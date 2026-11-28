@@ -17,9 +17,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - run: pip install -e ".[dev]"
       - run: python -m ruff check riskmesh tests
-      # informational until the RiskService split gives the mixins explicit collaborators
       - run: python -m mypy
-        continue-on-error: true
       - run: python -m pytest -q
 
   # The same test suite against real PostgreSQL and Neo4j servers.

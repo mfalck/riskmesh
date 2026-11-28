@@ -380,8 +380,9 @@ def load_settings(path: Optional[str] = None) -> Settings:
     s.audit_signing_key = _env("RISKMESH_AUDIT_SIGNING_KEY") or s.audit_signing_key
     s.audit_tsa_url = _env("RISKMESH_AUDIT_TSA_URL") or s.audit_tsa_url
     s.oidc_client_secret = _env("RISKMESH_OIDC_CLIENT_SECRET") or s.oidc_client_secret
-    if _env("RISKMESH_CORS_ORIGINS"):
-        s.cors_origins = [o.strip() for o in _env("RISKMESH_CORS_ORIGINS").split(",") if o.strip()]
+    origins = _env("RISKMESH_CORS_ORIGINS")
+    if origins:
+        s.cors_origins = [o.strip() for o in origins.split(",") if o.strip()]
     chosen = _env("RISKMESH_WORKSPACE")
     if ws_tables:
         _load_workspaces(s, ws_tables, base)

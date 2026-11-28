@@ -237,7 +237,7 @@ def analyse(risks: Dict[str, Dict[str, Any]], business_units: Dict[str, Dict[str
             cache[key] = aggregate([specs[rid] for rid in sorted(key)], n_points)
         return cache[key]
 
-    by_unit: Dict[str, List[str]] = {}
+    by_unit: Dict[Optional[str], List[str]] = {}
     for rid, r in risks.items():
         by_unit.setdefault(r.get("business_unit_id"), []).append(rid)
     per_unit = []
@@ -252,7 +252,7 @@ def analyse(risks: Dict[str, Dict[str, Any]], business_units: Dict[str, Dict[str
 
     total = dist_of(risks.keys())
     total_stats = total.statistics(percentiles)
-    report = {
+    report: Dict[str, Any] = {
         "engine": "analytic",
         "n_trials": None,
         "seed": None,
@@ -279,9 +279,9 @@ def analyse(risks: Dict[str, Dict[str, Any]], business_units: Dict[str, Dict[str
         from .appetite import evaluate
         report["appetite"] = []
         for a in appetites:
-            uid = a.get("business_unit_id")
-            dist = dist_of([rid for sub in _descendants(business_units, uid) for rid in by_unit.get(sub, [])]
-                           if uid else risks.keys())
+            unit = a.get("business_unit_id")
+            dist = dist_of([rid for sub in _descendants(business_units, unit) for rid in by_unit.get(sub, [])]
+                           if unit else risks.keys())
             report["appetite"].append(evaluate(a, dist.prob_exceed, dist.statistics(percentiles),
                                                dist.exceedance_curve()))
     if objectives:

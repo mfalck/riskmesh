@@ -203,6 +203,7 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
             return None
         user = svc.resolve_token(_token_from(authorization, x_api_key))
         svc.require_role(user, required_role(request.method, request.url.path, dict(request.query_params)))
+        assert user is not None  # require_role refuses anonymous callers
         svc.actor = user.username
         request.state.user = user
         return user

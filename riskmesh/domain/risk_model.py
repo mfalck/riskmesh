@@ -413,7 +413,7 @@ class SimulationResult:
 
     def _descendants(self, unit_id: str) -> List[str]:
         """unit_id plus all of its (grand)children."""
-        children: Dict[str, List[str]] = {}
+        children: Dict[Optional[str], List[str]] = {}
         for bu_id, bu in self.business_units.items():
             children.setdefault(bu.get("parent_id"), []).append(bu_id)
         out, stack = [], [unit_id]
@@ -474,7 +474,7 @@ class SimulationResult:
         # Diversification: sum of stand-alone P99s vs. P99 of the total
         standalone_p99 = sum(float(np.percentile(x, 99)) for x in self.risk_losses.values())
         total_stats = loss_statistics(total, percentiles)
-        report = {
+        report: Dict[str, Any] = {
             "n_trials": self.n_trials,
             "seed": self.seed,
             "total": total_stats,

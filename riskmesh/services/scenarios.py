@@ -11,7 +11,7 @@ Analytic engine: the levels and factors, not the drivers' year-to-year
 variation.
 """
 
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional
 
 from ..domain import analytic
 from ..domain import decisions as dec
@@ -100,7 +100,7 @@ class Scenarios(ServiceCore):
         total = dist(specs)
         appetite = []
         for a in self.appetites_for(None):
-            ids = specs.keys()
+            ids: Iterable[str] = specs.keys()
             if a.get("business_unit_id"):
                 below = set(self._descendant_ids(a["business_unit_id"]))
                 ids = [rid for rid, r in state.items() if r.get("business_unit_id") in below]
@@ -122,7 +122,7 @@ class Scenarios(ServiceCore):
     def evaluate_scenario(self, scenario_id: Optional[str] = None, scenario: Optional[Scenario] = None,
                           _today: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Today vs the scenario (pass an unsaved Scenario to try one out)."""
-        sc = scenario or self.get_scenario(scenario_id)
+        sc = scenario or self.get_scenario(scenario_id or "")
         if scenario is not None:
             self._validate_scenario(sc)
         drivers = {d.id: d for d in self.repo.list(Driver)}

@@ -58,7 +58,7 @@ class OidcClient:
 
     def discovery(self) -> Dict[str, Any]:
         if self._discovery is None:
-            url = self.s.oidc_issuer.rstrip("/") + "/.well-known/openid-configuration"
+            url = (self.s.oidc_issuer or "").rstrip("/") + "/.well-known/openid-configuration"
             self._discovery = self._http_get(url)
         return self._discovery
 
@@ -102,7 +102,7 @@ class OidcClient:
             raise AuthenticationError("The login expired or was not started here. Please try again.")
         _, nonce, verifier = pending
         data = {"grant_type": "authorization_code", "code": code, "redirect_uri": self.s.oidc_redirect_uri,
-                "client_id": self.s.oidc_client_id, "code_verifier": verifier}
+                "client_id": self.s.oidc_client_id or "", "code_verifier": verifier}
         if self.s.oidc_client_secret:
             data["client_secret"] = self.s.oidc_client_secret
         tokens = self._http_post(self.discovery()["token_endpoint"], data)

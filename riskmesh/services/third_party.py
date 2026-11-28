@@ -13,7 +13,7 @@ suppliers without an exit plan, and so on.
 
 from collections import defaultdict
 from datetime import date, timedelta
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Union
 
 from ..domain import consequences
 from ..domain.errors import ValidationError
@@ -461,10 +461,12 @@ class ThirdParty(ServiceCore):
         if bool(supplier_id) == bool(service_id):
             raise ValidationError("Give either a supplier or a service.")
         g = self._graph()
+        source: Union[Supplier, Service]
         if supplier_id:
             source = self.get_supplier(supplier_id)
             services = set(self._service_ids_hit_by_supplier(supplier_id, g))
         else:
+            assert service_id is not None
             source = self.get_service(service_id)
             services = {service_id}
         rows = consequences.stress(self._terms_for_services(services, g), hours)

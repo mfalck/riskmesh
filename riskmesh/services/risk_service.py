@@ -11,7 +11,7 @@ import functools
 import logging
 from collections import Counter, defaultdict
 from datetime import date, datetime, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from ..domain import analytic, audit, methods, risk_model
 from ..domain.consequences import Severity
@@ -239,7 +239,7 @@ class RiskService(UserAdmin, AnchorAdmin, Reporting, ThirdParty, Portfolio, Inci
             e.evidence_categories = list(dict.fromkeys(str(c).strip() for c in e.evidence_categories or []
                                                        if str(c).strip()))
             try:
-                e.frequency = risk_model.normalise_frequency(e.frequency)
+                e.frequency = risk_model.normalise_frequency(e.frequency) or e.frequency
                 e.residual_frequency = risk_model.normalise_frequency(e.residual_frequency)
                 risk_model.validate_frequency(e.frequency)
                 risk_model.build_impact_distribution(e.impact)
@@ -718,10 +718,10 @@ class RiskService(UserAdmin, AnchorAdmin, Reporting, ThirdParty, Portfolio, Inci
         # outage fields only when used, so the fingerprints of runs made before they existed stay valid
         rows = [{**{f: getattr(r, f) for f in fields}, **{f: engine[r.id][f] for f in shock if engine[r.id].get(f)}}
                 for r in risks]
-        out = {
+        out: Dict[str, Any] = {
             "risks": sorted(rows, key=lambda r: r["id"]),
             "units": sorted(({"id": u.id, "name": u.name, "parent_id": u.parent_id}
-                             for u in self.repo.list(BusinessUnit)), key=lambda u: u["id"]),
+                             for u in self.repo.list(BusinessUnit)), key=lambda u: str(u["id"])),
         }
         # only when used, so the fingerprints of runs made before they existed stay valid
         pairs = self.correlation_pairs([r.id for r in risks])
@@ -998,7 +998,7 @@ class RiskService(UserAdmin, AnchorAdmin, Reporting, ThirdParty, Portfolio, Inci
             for entity in items:
                 self._validate(entity)
 
-        known = {cls: ({e.id for e in items} if replace else {e.id for e in items} | {e.id for e in self.repo.list(cls)})
+        known: Dict[type, Set[str]] = {cls: ({e.id for e in items} if replace else {e.id for e in items} | {e.id for e in self.repo.list(cls)})
                  for cls, items in batch.items()}
         for items in batch.values():
             for entity in items:
@@ -1022,9 +1022,9 @@ class RiskService(UserAdmin, AnchorAdmin, Reporting, ThirdParty, Portfolio, Inci
         incoming = {cls: {e.id for e in items} for cls, items in batch.items()}
         if replace:  # remove what is not in the file (the audit log itself is kept)
             for cls in reversed(DATA_TYPES):
-                for e in self.repo.list(cls):
-                    if e.id not in incoming[cls]:
-                        self._remove(e, "removed by import (replace)")
+                for stored in self.repo.list(cls):
+                    if stored.id not in incoming[cls]:
+                        self._remove(stored, "removed by import (replace)")
         now = _now()
         for cls in DATA_TYPES:
             for entity in batch[cls]:

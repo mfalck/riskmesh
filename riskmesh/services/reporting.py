@@ -42,6 +42,12 @@ def _facts_hash(facts: List[PeriodFact]) -> str:
     return audit.sha256(rows)
 
 
+def _fact(fact: Optional[PeriodFact]) -> PeriodFact:
+    """A fact known to exist in at least one of the two periods compared."""
+    assert fact is not None
+    return fact
+
+
 def _avg(values: List[float]) -> Optional[float]:
     return sum(values) / len(values) if values else None
 
@@ -148,7 +154,8 @@ class Reporting(ServiceCore):
         units = {u.id: u for u in self.repo.list(BusinessUnit)}
         controls = self.repo.list(Control)
         events = [e for e in self.repo.list(RiskEvent) if start.isoformat() <= e.date[:10] <= end_s]
-        ev_count, ev_loss = defaultdict(int), defaultdict(float)
+        ev_count: Dict[str, int] = defaultdict(int)
+        ev_loss: Dict[str, float] = defaultdict(float)
         for e in events:
             ev_count[e.risk_id] += 1
             ev_loss[e.risk_id] += e.financial_impact or 0.0
@@ -173,11 +180,13 @@ class Reporting(ServiceCore):
         def summary(rows: List[PeriodFact], **fields) -> PeriodFact:
             return PeriodFact(
                 period_key=key, period_end=end_s, risk_count=len(rows),
-                high_risk_count=sum(f.high_risk_count for f in rows),
-                eal_inherent=sum(f.eal_inherent for f in rows), eal_residual=sum(f.eal_residual for f in rows),
-                score_inherent=_avg([f.score_inherent for f in rows]),
-                score_residual=_avg([f.score_residual for f in rows]),
-                events=sum(f.events for f in rows), actual_loss=sum(f.actual_loss for f in rows), **fields)
+                high_risk_count=sum(f.high_risk_count or 0 for f in rows),
+                eal_inherent=sum(f.eal_inherent or 0.0 for f in rows),
+                eal_residual=sum(f.eal_residual or 0.0 for f in rows),
+                score_inherent=_avg([f.score_inherent for f in rows if f.score_inherent is not None]),
+                score_residual=_avg([f.score_residual for f in rows if f.score_residual is not None]),
+                events=sum(f.events or 0 for f in rows), actual_loss=sum(f.actual_loss or 0.0 for f in rows),
+                **fields)
 
         sim_units_inh = {u["id"]: u for u in result["inherent"]["business_units"]}
         for u in result["residual"]["business_units"]:
@@ -233,11 +242,11 @@ class Reporting(ServiceCore):
 
         def diff_rows(level: str) -> List[Dict[str, Any]]:
             keys = sorted({k for k in fa if k[0] == level} | {k for k in fb if k[0] == level},
-                          key=lambda k: ((fb.get(k) or fa.get(k)).name or ""))
+                          key=lambda k: (_fact(fb.get(k) or fa.get(k)).name or ""))
             out = []
             for k in keys:
                 x, y = fa.get(k), fb.get(k)
-                row = {"id": k[1], "name": (y or x).name, "status": "new" if x is None else "removed" if y is None
+                row: Dict[str, Any] = {"id": k[1], "name": _fact(y or x).name, "status": "new" if x is None else "removed" if y is None
                        else "changed" if any(getattr(x, m) != getattr(y, m) for m in ("eal_inherent", "eal_residual"))
                        else "unchanged"}
                 for m in ("eal_inherent", "eal_residual", "p99", "score_inherent", "score_residual", "actual_loss"):
@@ -262,8 +271,8 @@ class Reporting(ServiceCore):
             "a": pa.key, "b": pb.key,
             "total": diff_rows("total")[0],
             "bridge": {k: v + 0.0 for k, v in (  # + 0.0 turns -0.0 into 0.0
-                ("start", ta.eal_residual), ("new_risks", new), ("removed_risks", -removed),
-                ("changed_estimates", estimates), ("controls", -control_effect), ("end", tb.eal_residual))},
+                ("start", ta.eal_residual or 0.0), ("new_risks", new), ("removed_risks", -removed),
+                ("changed_estimates", estimates), ("controls", -control_effect), ("end", tb.eal_residual or 0.0))},
             "risks": risks,
             "units": diff_rows("unit"),
             "categories": diff_rows("category"),

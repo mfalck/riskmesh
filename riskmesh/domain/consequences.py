@@ -70,12 +70,19 @@ class Severity:
 
     # -- the duration, discretised ----------------------------------------------------------
 
+    def _duration_spec(self) -> Dict[str, Any]:
+        """The outage duration; consequences (terms) are only stored together with one."""
+        if self.duration is None:
+            raise ValueError("Consequences per outage hour need an outage duration.")
+        return self.duration
+
     def _duration_points(self) -> Tuple[np.ndarray, np.ndarray]:
         """(hours, probability) of equally likely duration points (one point for a fixed duration)."""
         if self._points is None:
-            dist = build_impact_distribution(self.duration)
+            spec = self._duration_spec()
+            dist = build_impact_distribution(spec)
             if dist is None:
-                hours = np.array([float(self.duration["value"])])
+                hours = np.array([float(spec["value"])])
             else:
                 u = (np.arange(QUANTILE_POINTS) + 0.5) / QUANTILE_POINTS
                 hours = dist.ppf(np.minimum(u, 1 - DURATION_EPS))
@@ -124,7 +131,7 @@ class Severity:
         """Median loss of one event (exact without consequences, on a fine grid with them)."""
         if not self.terms:
             dist = self._impact_dist()
-            return float(self.impact["value"]) if dist is None else float(dist.median())
+            return float((self.impact or {}).get("value", 0.0)) if dist is None else float(dist.median())
         n = 2 ** 14
         cap = self.impact_cap(DURATION_EPS) + self.consequence_cap()
         if cap <= 0:
@@ -167,7 +174,7 @@ class Severity:
         x = sample_impact(self.impact, n, rng) if self.impact else np.zeros(n)
         if not self.terms or n == 0:
             return x, {}
-        hours = np.maximum(sample_impact(self.duration, n, rng), 0.0)
+        hours = np.maximum(sample_impact(self._duration_spec(), n, rng), 0.0)
         parts = {t["key"]: term_value(t, hours) for t in self.terms}
         return x + sum(parts.values()), parts
 

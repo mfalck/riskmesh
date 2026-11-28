@@ -11,7 +11,7 @@ import typing
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Dict, Iterable, Optional, Set, Tuple, Type
+from typing import Any, Dict, Iterable, Optional, Set, Tuple, Type, cast
 
 from ..domain import audit, risk_model
 from ..domain.errors import NotFoundError, ValidationError
@@ -153,7 +153,7 @@ class ServiceCore:
         for src, field_name, dst, is_list, _ in REFERENCES:
             if dst is not cls:
                 continue
-            for ref in self.repo.list(src):
+            for ref in self.repo.list(cast(Type[Entity], src)):
                 value = getattr(ref, field_name)
                 before = copy.deepcopy(ref)
                 if is_list and entity_id in value:
@@ -182,9 +182,10 @@ class ServiceCore:
 
     @staticmethod
     def _name(entity: Entity, what: str) -> None:
-        if not entity.name or not str(entity.name).strip():
+        name = getattr(entity, "name", None)  # every entity validated here has a name
+        if not name or not str(name).strip():
             raise ValidationError(f"{what} name cannot be empty.")
-        entity.name = str(entity.name).strip()
+        setattr(entity, "name", str(name).strip())  # noqa: B010
 
     @staticmethod
     def _enum(value: Any, allowed: Iterable[str], field_name: str) -> None:

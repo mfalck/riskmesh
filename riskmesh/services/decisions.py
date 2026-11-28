@@ -170,7 +170,7 @@ class Decisions(ServiceCore):
                 out.append("risks")
             return out
         missing = sorted(({"id": c.id, "name": c.name, "status": c.implementation_status, "missing": gaps(c)}
-                          for c in controls), key=lambda x: x["name"])
+                          for c in controls), key=lambda x: str(x["name"]))
         return {"controls": valued, "not_quantified": [m for m in missing if m["missing"]],
                 "total_p99": base if base is not None else (_total_p99(risks) if risks else 0.0)}
 
@@ -217,10 +217,10 @@ class Decisions(ServiceCore):
         left_out = [{"id": c.id, "name": c.name,
                      "first_year_cost": (c.implementation_cost or 0) + (c.annual_cost or 0)} for c in pool]
         units = {u.id: u.to_dict() for u in self.repo.list(BusinessUnit)}
-        out = {"budget": budget, "spent": spent, "chosen": steps, "left_out": left_out,
+        out: Dict[str, Any] = {"budget": budget, "spent": spent, "chosen": steps, "left_out": left_out,
                "note": "Tail figures from the analytic engine (risks independent)."}
         if before:
-            reports = {}
+            reports: Dict[str, Dict[str, Any]] = {}
             for key, risks in (("before", before), ("after", state)):
                 reports[key] = analytic.analyse(risks, units, residual=True, appetites=self.appetites_for(None),
                                                 objectives=self.objective_specs())

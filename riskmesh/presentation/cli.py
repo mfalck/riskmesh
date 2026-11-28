@@ -185,7 +185,7 @@ def _third_party(args, svc: RiskService) -> int:
         print(f"DORA register information for {cust.name} - provider {p['name']} (LEI {p['lei'] or 'missing'})")
         print(f"\n{'Rank':<6}{'Provider':<28}{'LEI / company no.':<24}{'Country':<9}Serves")
         for r in x["supply_chain"]:
-            prov = next((q for q in x["providers"] if q["name"] == r["provider"]), {})
+            prov: Dict[str, Any] = next((q for q in x["providers"] if q["name"] == r["provider"]), {})
             ident = r["lei"] or prov.get("company_number") or "-"
             print(f"{r['rank']:<6}{r['provider'][:27]:<28}{ident:<24}{prov.get('country') or '-':<9}"
                   f"{r['recipient']}  ({r['service']})")
@@ -194,12 +194,13 @@ def _third_party(args, svc: RiskService) -> int:
             for gap in x["gaps"]:
                 print(f"  - {gap}")
         if args.xlsx:
-            with open(args.xlsx, "wb") as f:
-                f.write(svc.export_dora_extract(cust.id))
+            with open(args.xlsx, "wb") as out_file:
+                out_file.write(svc.export_dora_extract(cust.id))
             print(f"\nWorkbook written to {args.xlsx}")
     elif cmd == "findings":
-        for f in svc.third_party_findings():
-            print(f"{f['severity'].upper():<7}{f['entity_type']:<10}{f['name'][:30]:<31}{f['finding']}")
+        for finding in svc.third_party_findings():
+            print(f"{finding['severity'].upper():<7}{finding['entity_type']:<10}{finding['name'][:30]:<31}"
+                  f"{finding['finding']}")
     elif cmd == "exposure":
         sup, ser = _find(svc.list_suppliers(), args.name), _find(svc.list_services(), args.name)
         if not sup and not ser:
@@ -263,7 +264,7 @@ def _period(args, svc: RiskService) -> int:
     elif cmd == "list":
         for p in svc.list_periods():
             total = svc.period_facts(p.key, "total")
-            eal = money(total[0].eal_residual).strip() if total else "–"
+            eal = money(total[0].eal_residual or 0.0).strip() if total else "–"
             print(f"{p.key:<9} {p.status:<7} {(p.closed_at or '')[:10]}  {p.closed_by or '':<12} expected loss {eal}"
                   + (f"  ({p.note})" if p.note else ""))
     elif cmd == "compare":
@@ -639,8 +640,8 @@ def run(args, svc: RiskService) -> int:
         return 0 if v["ok"] else 2
 
     elif args.command == "import":
-        with open(args.file, "rb") as f:
-            raw = f.read()
+        with open(args.file, "rb") as in_file:
+            raw = in_file.read()
         svc.source = f"import:{os.path.basename(args.file)}:sha256:{hashlib.sha256(raw).hexdigest()}"
         counts = svc.import_data(json.loads(raw.decode("utf-8")), replace=not args.merge)
         print("Imported:", ", ".join(f"{v} {k}" for k, v in counts.items()))
@@ -657,16 +658,16 @@ def run(args, svc: RiskService) -> int:
             if not sc:
                 print(f"Error: no scenario called {args.name!r}", file=sys.stderr)
                 return 1
-            r = svc.evaluate_scenario(sc.id)
-            b, a = r["before"], r["after"]
+            res = svc.evaluate_scenario(sc.id)
+            b, a = res["before"], res["after"]
             print(f"{sc.name}" + (f" ({sc.likelihood})" if sc.likelihood else ""))
-            for d in r["drivers"]:
+            for d in res["drivers"]:
                 print(f"  driver {d['name']}: {d['from']:g} -> {d['to']:g}")
-            if r["outage"]:
-                o = r["outage"]
+            if res["outage"]:
+                o = res["outage"]
                 print(f"  outage of {o['source']} for {o['hours']:g} hours: {money(o['cost']).strip()} "
                       f"(own {money(o['own_cost']).strip()}, penalties {money(o['penalties']).strip()})")
-            for x in r["risks"]:
+            for x in res["risks"]:
                 print(f"  {x['name']:<32}{money(x['before'])} ->{money(x['after'])}")
             print(f"  total expected loss {money(b['mean']).strip()} -> {money(a['mean']).strip()}, "
                   f"P99 {money(b['p99']).strip()} -> {money(a['p99']).strip()}")
@@ -738,13 +739,13 @@ def run(args, svc: RiskService) -> int:
     elif args.command == "objectives":
         o = svc.objective_overview()
         for x in o["objectives"]:
-            f = x["figures"] or {}
-            tol = f.get("tolerance")
+            fig = x["figures"] or {}
+            tol = fig.get("tolerance")
             verdict = "" if not tol else ("  OUTSIDE tolerance" if tol["breached"] else "  within tolerance")
             print(f"\n{x['name']}  [{x['criticality'].replace('_', ' ').lower()}]{verdict}")
-            if f:
-                print(f"  expected loss {money(f['mean']).strip()}/year, P90 {money(f['p90']).strip()}, "
-                      f"P99 {money(f['p99']).strip()}")
+            if fig:
+                print(f"  expected loss {money(fig['mean']).strip()}/year, P90 {money(fig['p90']).strip()}, "
+                      f"P99 {money(fig['p99']).strip()}")
             if tol:
                 print(f"  {tol['actual']:.1%} chance of losing more than {money(tol['loss']).strip()} "
                       f"(accepted {tol['probability']:.1%})")
@@ -757,11 +758,11 @@ def run(args, svc: RiskService) -> int:
     elif args.command == "calibrate":
         if not args.risk:
             print(f"{'Risk':<26}{'Events':>7}{'Years':>7}{'Estimate':>10}{'Data':>9}{'Suggested':>11}  Loss")
-            for r in svc.calibration_overview(args.expert_years):
-                obs = "-" if r["observed_rate"] is None else f"{r['observed_rate']:.2f}"
-                loss = "" if r["impact_change"] is None else f"{r['impact_change']:+.0%} median"
-                print(f"{r['name'][:25]:<26}{r['events']:>7}{r['years']:>7.1f}{r['current_rate']:>10.2f}{obs:>9}"
-                      f"{r['calibrated_rate']:>11.2f}  {loss}")
+            for cal in svc.calibration_overview(args.expert_years):
+                obs = "-" if cal["observed_rate"] is None else f"{cal['observed_rate']:.2f}"
+                loss = "" if cal["impact_change"] is None else f"{cal['impact_change']:+.0%} median"
+                print(f"{cal['name'][:25]:<26}{cal['events']:>7}{cal['years']:>7.1f}{cal['current_rate']:>10.2f}"
+                      f"{obs:>9}{cal['calibrated_rate']:>11.2f}  {loss}")
             print("\nEvents per year. Details: riskmesh calibrate \"<risk>\"  (--apply to accept)")
             return 0
         risk = _find(svc.list_risks(), args.risk)
@@ -785,18 +786,18 @@ def run(args, svc: RiskService) -> int:
             svc.apply_calibration(risk.id, expert_years=args.expert_years)
             print("Applied (recorded in the audit log).")
     elif args.command == "significance":
-        r = svc.significance_report(loss=args.loss, hours=args.hours)
-        t = r["threshold"]
+        report = svc.significance_report(loss=args.loss, hours=args.hours)
+        t = report["threshold"]
         if t["loss"] is None and t["outage_hours"] is None:
             print("No threshold set: add [nis2] significant_loss to the configuration or use --loss.")
             return 1
         print("Significant incident: loss above " + (money(t["loss"]).strip() if t["loss"] is not None else "-")
               + (f" or outage above {t['outage_hours']:g} h" if t["outage_hours"] is not None else ""))
         print(f"\n{'Risk':<32}{'Share of events':>16}{'Per year':>10}{'P(>=1)':>9}")
-        for x in r["risks"]:
+        for x in report["risks"]:
             print(f"{x['name'][:31]:<32}{x['share_of_events']:>16.1%}{x['expected_per_year']:>10.3f}"
                   f"{x['prob_at_least_one']:>9.1%}")
-        tot = r["total"]
+        tot = report["total"]
         once = f", about once in {tot['once_in_years']:.0f} years" if tot["once_in_years"] else ""
         print(f"\nExpected {tot['expected_per_year']:.3f} significant incidents a year{once}; "
               f"{tot['prob_at_least_one']:.1%} chance of at least one.")
@@ -805,8 +806,8 @@ def run(args, svc: RiskService) -> int:
         print("quantitative  Frequency and loss distributions, entered directly")
         for m in m_.all_methods():
             print(f"\n{m.key:<13} {m.label} (version {m.version})\n              {m.description}")
-            for f in m.fields:
-                print(f"              - {f['name']}{'' if f.get('required') else ' (optional)'}: {f['label']}")
+            for fld in m.fields:
+                print(f"              - {fld['name']}{'' if fld.get('required') else ' (optional)'}: {fld['label']}")
         counts = {}
         for r in svc.list_risks():
             counts[r.method] = counts.get(r.method, 0) + 1
@@ -832,7 +833,7 @@ def run(args, svc: RiskService) -> int:
             pair = f"{names.get(c.risk_a_id, c.risk_a_id)} ~ {names.get(c.risk_b_id, c.risk_b_id)}"
             print(f"{pair[:57]:<58}{c.coefficient:>12.2f}")
         for a in svc.list_appetites():
-            print(f"\nAppetite: {a.name} ({units.get(a.business_unit_id, 'whole organisation')})")
+            print(f"\nAppetite: {a.name} ({units.get(a.business_unit_id or '', 'whole organisation')})")
             for pt in a.points:
                 print(f"  at most {pt['probability']:.2%} chance per year of losing more than {money(pt['loss']).strip()}")
         print("\nSee 'riskmesh simulate' for whether the appetite is kept.")
@@ -844,9 +845,9 @@ def run(args, svc: RiskService) -> int:
 
     elif args.command == "runs":
         if args.runs_command == "list":
-            for r in svc.list_runs():
-                print(f"#{r['number']:<4} {r['created_at'][:19]}  {r['created_by']:<12} {r['mode']:<8} "
-                      f"{r['engine']:<12} {'STALE' if r['stale'] else 'current':<8} {r.get('label') or ''}")
+            for run_ in svc.list_runs():
+                print(f"#{run_['number']:<4} {run_['created_at'][:19]}  {run_['created_by']:<12} {run_['mode']:<8} "
+                      f"{run_['engine']:<12} {'STALE' if run_['stale'] else 'current':<8} {run_.get('label') or ''}")
         else:
             run_id = _resolve_run(svc, args.run)
             if args.runs_command == "show":

@@ -66,7 +66,7 @@ class Evidence(ServiceCore):
             self._non_negative(e.loss_p90, "loss_p90")
             if (e.loss_p10 is None) != (e.loss_p90 is None):
                 raise ValidationError("Give both loss_p10 and loss_p90, or neither.")
-            if e.loss_p10 is not None and not 0 < e.loss_p10 < e.loss_p90:
+            if e.loss_p10 is not None and e.loss_p90 is not None and not 0 < e.loss_p10 < e.loss_p90:
                 raise ValidationError("loss_p10 must be positive and below loss_p90.")
             if e.events_per_year is None and e.loss_p10 is None:
                 raise ValidationError("A benchmark needs events per year, a loss range, or both.")
@@ -173,6 +173,7 @@ class Evidence(ServiceCore):
         suppliers = {s.id: s for s in self.repo.list(Supplier)}
         matched = self._matches(risk, observations, units, suppliers)
         cats = self._categories(risk)
+        start: Optional[str]
         if since:
             self._date(since, "since")
             start = since[:10]
@@ -199,7 +200,8 @@ class Evidence(ServiceCore):
                 losses += [o.loss / o.count] * min(o.count, MAX_POINTS_PER_ROW)
         impact = cal.calibrate_impact(
             getattr(risk, impact_field), losses,
-            [(b.loss_p10, b.loss_p90, b.weight) for b in benchmarks if b.loss_p10 is not None], expert_events)
+            [(b.loss_p10, b.loss_p90, b.weight) for b in benchmarks
+             if b.loss_p10 is not None and b.loss_p90 is not None], expert_events)
         has_evidence = bool(in_window or benchmarks or years)
         return {
             "risk": {"id": risk.id, "name": risk.name, "category": risk.category,

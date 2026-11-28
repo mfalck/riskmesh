@@ -85,6 +85,12 @@ class Col:
         self.header, self.field, self.kind, self.required = header, field, kind, required
         self.values, self.ref, self.width, self.note = values, ref, width, note
 
+    @property
+    def target(self) -> Type[Entity]:
+        """The entity type a reference column points to."""
+        assert self.ref is not None, f"column {self.header!r} is not a reference"
+        return self.ref
+
 
 def _spec_cols(prefix: str, field: str) -> List[Col]:
     return ([Col(f"{prefix}: model", field, "spec_model", values=tuple(MODELS), width=14)]
@@ -442,7 +448,7 @@ class ExcelExchange(ServiceCore):
         from openpyxl.utils import get_column_letter
         from openpyxl.worksheet.datavalidation import DataValidation
 
-        data = {cls: sorted(self.repo.list(cls), key=lambda e: (getattr(e, "name", "") or "", e.id))
+        data: Dict[type, List[Entity]] = {cls: sorted(self.repo.list(cls), key=lambda e: (getattr(e, "name", "") or "", e.id))
                 for cls in DATA_TYPES}
         if customer_id:
             keep = self._customer_part(customer_id)
@@ -475,11 +481,11 @@ class ExcelExchange(ServiceCore):
             ws.append(["ID"] + [c.header + (" *" if c.required else "") for c in cols])
             for e in data[cls]:
                 ws.append([e.id] + [self._cell(e, c, names) for c in cols])
-            for i, c in enumerate(["ID"] + cols, start=1):
+            for i, width in enumerate([10] + [c.width for c in cols], start=1):
                 cell = ws.cell(row=1, column=i)
                 cell.font, cell.fill = head_font, head_fill
                 cell.alignment = Alignment(wrap_text=True, vertical="top")
-                ws.column_dimensions[get_column_letter(i)].width = 10 if i == 1 else c.width
+                ws.column_dimensions[get_column_letter(i)].width = width
             ws.row_dimensions[1].height = 32
             ws.freeze_panes = "C2"
             ws.auto_filter.ref = ws.dimensions
@@ -521,10 +527,10 @@ class ExcelExchange(ServiceCore):
     def _cell(e: Entity, c: Col, names: Dict[type, Dict[str, str]]) -> Any:
         v = getattr(e, c.field)
         if c.kind == "ref":
-            return names[c.ref].get(v, v) if v else None
+            return names[c.target].get(v, v) if v else None
         if c.kind == "refs":
             # only rows that are in the workbook (a customer's part leaves the rest out)
-            return SEP.join(names[c.ref][x] for x in v if x in names[c.ref]) or None
+            return SEP.join(names[c.target][x] for x in v if x in names[c.target]) or None
         if c.kind == "list":
             return SEP.join(v) or None
         if c.kind == "bool":
@@ -550,9 +556,9 @@ class ExcelExchange(ServiceCore):
         if c.kind == "time":
             return v.replace("T", " ") if v else None
         if c.kind == "levels":
-            return SEP.join(f"{names[c.ref].get(k, k)}={x:g}" for k, x in (v or {}).items()) or None
+            return SEP.join(f"{names[c.target].get(k, k)}={x:g}" for k, x in (v or {}).items()) or None
         if c.kind == "factors":
-            return SEP.join(f"{names[c.ref].get(k, k)}: " + ", ".join(f"{key} {x:g}" for key, x in f.items())
+            return SEP.join(f"{names[c.target].get(k, k)}: " + ", ".join(f"{key} {x:g}" for key, x in f.items())
                             for k, f in (v or {}).items()) or None
         if c.kind == "points":
             return SEP.join(f"{p['loss']:g} @ {p['probability'] * 100:g}%" for p in v or []) or None
@@ -616,7 +622,7 @@ class ExcelExchange(ServiceCore):
         if errors:
             raise ValidationError("The workbook could not be read:\n" + "\n".join(errors))
 
-        stored = {cls: {e.id: e for e in self.repo.list(cls)} for cls in DATA_TYPES}
+        stored: Dict[type, Dict[str, Entity]] = {cls: {e.id: e for e in self.repo.list(cls)} for cls in DATA_TYPES}
         ids: Dict[type, Dict[int, str]] = {}
         for cls, rows in rows_by_cls.items():
             ids[cls] = {r: (_text(cells.get("id")) or new_id()) for r, cells in rows}
@@ -627,20 +633,20 @@ class ExcelExchange(ServiceCore):
         # names that references can use: the workbook's rows, and stored entities the workbook keeps
         lookup: Dict[type, Dict[str, List[str]]] = {cls: {} for cls in DATA_TYPES}
         for cls in DATA_TYPES:
-            known: Dict[str, str] = {}
+            known: Dict[str, Optional[str]] = {}
             if cls in rows_by_cls:
                 name_col = "name" if cls is not ControlEvent else None
                 for r, cells in rows_by_cls[cls]:
                     known[ids[cls][r]] = _text(cells.get(name_col)) if name_col else None
                 if not replace:
-                    for e in stored[cls].values():
-                        known.setdefault(e.id, getattr(e, "name", None))
+                    for kept in stored[cls].values():
+                        known.setdefault(kept.id, getattr(kept, "name", None))
             else:
-                known = {e.id: getattr(e, "name", None) for e in stored[cls].values()}
-            for i, name in known.items():
-                lookup[cls].setdefault(i, [i])
+                known = {kept.id: getattr(kept, "name", None) for kept in stored[cls].values()}
+            for kid, name in known.items():
+                lookup[cls].setdefault(kid, [kid])
                 if name:
-                    lookup[cls].setdefault(name.lower(), []).append(i)
+                    lookup[cls].setdefault(name.lower(), []).append(kid)
 
         def resolve(cls: type, text: str) -> str:
             hits = lookup[cls].get(text) or lookup[cls].get(text.lower()) or []
@@ -720,9 +726,9 @@ class ExcelExchange(ServiceCore):
             return
         if c.kind == "ref":
             t = _text(raw)
-            d[c.field] = resolve(c.ref, t) if t else None
+            d[c.field] = resolve(c.target, t) if t else None
         elif c.kind == "refs":
-            d[c.field] = [resolve(c.ref, t) for t in _split(raw)]
+            d[c.field] = [resolve(c.target, t) for t in _split(raw)]
         elif c.kind == "list":
             values = _split(raw, comma=True)
             if c.values:
@@ -759,12 +765,12 @@ class ExcelExchange(ServiceCore):
         elif c.kind == "points":
             d[c.field] = _points(raw)
         elif c.kind == "levels":
-            out = {}
+            out: Dict[str, Any] = {}
             for part in _split(raw):
                 name, _, value = part.rpartition("=")
                 if not name or _number(value) is None:
                     raise ValueError(f"'{part}' should be 'driver=level', e.g. 'Economic climate=1.5'")
-                out[resolve(c.ref, name.strip())] = _number(value)
+                out[resolve(c.target, name.strip())] = _number(value)
             d[c.field] = out
         elif c.kind == "factors":
             out = {}
@@ -776,7 +782,7 @@ class ExcelExchange(ServiceCore):
                     if key.lower() not in ("frequency", "impact") or _number(value) is None:
                         raise ValueError(f"'{part}' should be 'risk: frequency 2, impact 1.5'")
                     f[key.lower()] = _number(value)
-                out[resolve(c.ref, name.strip())] = f
+                out[resolve(c.target, name.strip())] = f
             d[c.field] = out
         elif c.kind == "percent":
             v = _number(str(raw).replace("%", "") if isinstance(raw, str) else raw)

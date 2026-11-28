@@ -89,8 +89,11 @@ def sign(private_key, text: str) -> str:
 def verify_signature(public_key_pem: str, text: str, signature_b64: str) -> bool:
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
     try:
         key = serialization.load_pem_public_key(public_key_pem.encode())
+        if not isinstance(key, Ed25519PublicKey):  # anchors are signed with Ed25519 only
+            return False
         key.verify(base64.b64decode(signature_b64), text.encode())
         return True
     except (InvalidSignature, ValueError):

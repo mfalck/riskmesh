@@ -13,7 +13,7 @@ correlation of the losses themselves comes out lower when a risk has many
 loss-free years (all those zeros tie), which the report shows as `achieved`.
 """
 
-from typing import Dict, List, Sequence, Tuple
+from typing import Any, Dict, List, Sequence, Tuple
 
 import numpy as np
 from scipy import stats
@@ -64,7 +64,7 @@ def reorder(columns: Dict[str, np.ndarray], pairs: Sequence[Pair],
     return perms, adjusted
 
 
-def achieved(columns: Dict[str, np.ndarray], pairs: Sequence[Pair]) -> List[Dict[str, float]]:
+def achieved(columns: Dict[str, np.ndarray], pairs: Sequence[Pair]) -> List[Dict[str, Any]]:
     """The correlation of the simulated annual losses for each pair (Pearson)."""
     out = []
     for a, b, rho in pairs:

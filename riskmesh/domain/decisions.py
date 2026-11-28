@@ -36,7 +36,7 @@ def scale_frequency(spec: Dict[str, Any], k: float) -> Dict[str, Any]:
 
 def scale_impact(spec: Dict[str, Any], k: float) -> Optional[Dict[str, Any]]:
     """The loss spec times k, or None for a distribution that cannot be scaled this way."""
-    keys = SCALE_KEYS.get(spec.get("dist"))
+    keys = SCALE_KEYS.get(str(spec.get("dist")))
     if not keys:
         return None
     return {**spec, **{key: round(float(spec[key]) * k, 4) for key in keys}}

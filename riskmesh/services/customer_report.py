@@ -88,7 +88,7 @@ class CustomerReport(ServiceCore):
                               "resolved_at": inc.resolved_at, "root_cause": inc.root_cause,
                               "notify_by": mine["due"], "notified_at": mine["sent_at"], "notification": mine["status"]})
 
-        analysis = {}
+        analysis: Dict[str, Optional[Dict[str, Any]]] = {}
         for key, scope in (("ours", f"customer:{c['id']}"), ("customer", f"customer-own:{c['id']}")):
             try:
                 t = self.simulation_report(unit_id=scope)["total"]

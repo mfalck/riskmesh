@@ -66,6 +66,7 @@ def _column(name: str, hint: Any) -> Column:
     origin = typing.get_origin(base) or base
     if name == "id":
         return Column("id", String(64), primary_key=True)
+    col_type: Any
     if origin in (list, dict, List, Dict):
         col_type = JSON
     elif base is bool:

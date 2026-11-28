@@ -100,7 +100,7 @@ class UserAdmin(ServiceCore):
         self._check_user(user)
         if auth_source == "local":
             self._check_password_strength(password or "")
-            user.password_hash = hash_password(password)
+            user.password_hash = hash_password(password or "")
         self._save(user, "CREATE", details=user.username)
         return user
 
