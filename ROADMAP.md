@@ -17,7 +17,9 @@ empirically adequate). Every item below is checked against them.
 - Governance: tamper-evident audit trail, signed anchors, closed reporting periods, roles, SSO and the incident register with NIS2 deadlines.
 - Clients: REST API, CLI, desktop application and web app, plus the Excel workbook for bulk data.
 
-## Version 1 - next, in this order
+## Version 1 - done
+
+Built in this order:
 
 1. **Better numbers**
    - P80 in all reports, with P50 and P80 as the headline figures. P99 and TVaR move to the tail section and appetite. The percentiles shown are configurable.
@@ -39,6 +41,15 @@ empirically adequate). Every item below is checked against them.
    - Import vulnerability scans (e.g. Qualys CSV) and findings lists (audit, ISAE 3402, penetration tests) into an immutable raw archive: one file per import, with source, date and id.
    - KRIs with trends, such as critical patches within 14 days, age of open critical vulnerabilities and finding recurrence.
    - KRIs suggest driver levels, and findings mapped to ISO 27001 controls give control failure rates.
+
+## Next
+
+1. **Temporary, independent analyses (sandboxes)**
+   - Run a risk analysis that is marked as not affecting the overall picture: a project, an acquisition target, a proposed change or a workshop's what-if.
+   - Start it empty or as a copy of the main analysis (or part of it). Changes in it never touch the main analysis: not its data, reports, closed periods, appetite, KRIs or audit trail.
+   - Clearly marked in every client and report as "temporary - not part of the overall risk picture", with an owner, a purpose and an expiry date. It is archived or deleted when done.
+   - Optionally move chosen results (e.g. risks or controls) into the main analysis afterwards. The move is recorded in the main audit trail, with the sandbox as its source.
+   - Built on workspaces: a sandbox is a temporary workspace of its own, not a flag inside the main data, so the separation stays watertight.
 
 Smaller items to fit in along the way:
 
