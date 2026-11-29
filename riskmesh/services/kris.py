@@ -1,0 +1,512 @@
+"""
+KRIs and findings: vulnerability scans, findings lists and key risk indicators.
+
+- Raw archive: every imported file is kept exactly as received (ImportFile,
+  with its SHA-256). The same file cannot be imported twice. The archive is
+  never edited; the audit log records each import without the file's bytes.
+- Vulnerabilities are derived from the archived scans: each one is followed
+  across scans by host and plugin/QID. They are rebuilt from the archive
+  (rebuild_vulnerabilities), so they are not edited by hand.
+- Findings (audit, ISAE 3402, penetration test, supplier review) are data:
+  imported from a list or entered by hand, and kept up to date (status,
+  closing date, which control they concern).
+- KRIs measure the vulnerabilities, the findings or manual readings, with
+  green/red thresholds, a monthly trend, and the driver level they suggest.
+- Control failure rates: failed tests and findings against a control (by its
+  id or its ISO 27001 Annex A reference) give the share of the time it does
+  not work. Applied, it weakens the control's effect in the decisions.
+"""
+
+import base64
+import hashlib
+from datetime import date, timedelta
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+
+from ..domain import kri as k
+from ..domain.errors import ConflictError, ValidationError
+from ..domain.models import (
+    FINDING_SOURCES,
+    FINDING_STATUSES,
+    IMPORT_KINDS,
+    KRI_METRICS,
+    SEVERITIES,
+    Asset,
+    BusinessUnit,
+    Control,
+    ControlEvent,
+    Driver,
+    Finding,
+    ImportFile,
+    Kri,
+    KriReading,
+    Person,
+    Supplier,
+    Vulnerability,
+)
+from .core import ServiceCore, _now
+
+MAX_FILE_BYTES = 20_000_000
+
+
+class KrisFindings(ServiceCore):
+    """Mixin for RiskService."""
+
+    if TYPE_CHECKING:  # members of other service areas this one uses
+        def update_control(self, control_id: str, **changes: Any) -> Control: ...
+        def update_driver(self, driver_id: str, **changes: Any) -> Driver: ...
+
+    # -- validation (called from RiskService._validate) --------------------------------
+
+    def _validate_kri(self, e) -> bool:
+        if isinstance(e, ImportFile):
+            self._enum(e.file_kind, IMPORT_KINDS, "file_kind")
+            return True
+        if isinstance(e, Finding):
+            if not e.title or not str(e.title).strip():
+                raise ValidationError("A finding needs a title.")
+            e.title = str(e.title).strip()
+            self._enum(e.source_type, FINDING_SOURCES, "source_type")
+            self._enum(e.severity, SEVERITIES, "severity")
+            self._enum(e.status, FINDING_STATUSES, "status")
+            for f in ("found_at", "due_at", "closed_at"):
+                v = getattr(e, f)
+                if v is not None:
+                    self._date(v, f)
+                    setattr(e, f, str(v)[:10])
+            if e.closed_at and e.closed_at < e.found_at:
+                raise ValidationError("closed_at cannot be before found_at.")
+            if e.status == "CLOSED" and not e.closed_at:
+                e.closed_at = date.today().isoformat()
+            e.iso_control = k.iso_control(e.iso_control)
+            return True
+        if isinstance(e, Kri):
+            self._name(e, "KRI")
+            self._enum(e.metric, KRI_METRICS, "metric")
+            if not isinstance(e.params, dict):
+                raise ValidationError("params must be an object, e.g. {\"days\": 14}.")
+            if "severity" in e.params:
+                self._enum(str(e.params["severity"]).upper(), SEVERITIES, "params.severity")
+                e.params["severity"] = str(e.params["severity"]).upper()
+            for f in ("green", "red", "driver_at_green", "driver_at_red"):
+                v = getattr(e, f)
+                if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float))):
+                    raise ValidationError(f"{f} must be a number.")
+            if e.green is not None and e.red is not None:
+                if e.green == e.red:
+                    raise ValidationError("green and red cannot be the same value.")
+                e.higher_is_better = e.green > e.red  # the thresholds say which way is good
+            for f in ("driver_at_green", "driver_at_red"):
+                v = getattr(e, f)
+                if v is not None and not 0.05 <= v <= 20:
+                    raise ValidationError(f"{f} must be a driver level from 0.05 to 20 (1 = as estimated).")
+            if (e.driver_at_green is None) != (e.driver_at_red is None):
+                raise ValidationError("Give both driver_at_green and driver_at_red, or neither.")
+            if e.unit is None:
+                e.unit = k.METRIC_INFO[e.metric]["unit"]
+            return True
+        if isinstance(e, KriReading):
+            self._date(e.date, "date")
+            e.date = str(e.date)[:10]
+            if isinstance(e.value, bool) or not isinstance(e.value, (int, float)):
+                raise ValidationError("value must be a number.")
+            return True
+        return False
+
+    # -- the raw archive ------------------------------------------------------------------------
+
+    def _archive(self, file_kind: str, content: bytes, filename: str, source: Optional[str],
+                 received_at: Optional[str], options: Dict[str, Any]) -> ImportFile:
+        if not content:
+            raise ValidationError("The file is empty.")
+        if len(content) > MAX_FILE_BYTES:
+            raise ValidationError(f"The file is larger than {MAX_FILE_BYTES // 1_000_000} MB.")
+        digest = hashlib.sha256(content).hexdigest()
+        for f in self.repo.list(ImportFile):
+            if f.sha256 == digest:
+                raise ConflictError(f"This file was already imported on {(f.created_at or '')[:10]} "
+                                    f"as '{f.filename}'.")
+        if received_at:
+            self._date(received_at, "date")
+        entity = ImportFile(file_kind=file_kind, filename=(filename or "upload")[:200], sha256=digest,
+                            size=len(content), content_b64=base64.b64encode(content).decode("ascii"),
+                            source=source, received_at=(received_at or date.today().isoformat())[:10],
+                            options=options)
+        self._validate(entity)
+        now = _now()
+        entity.created_at = entity.updated_at = now
+        self.repo.save(entity)
+        stored = self.repo.get(ImportFile, entity.id) or entity
+        # the audit entry holds the fingerprint, not the file's bytes
+        listed = {key: v for key, v in stored.to_dict().items() if key != "content_b64"}
+        from ..domain import audit
+        self._audit("CREATE", "import_file", entity.id, f"{entity.filename} (sha256 {digest[:12]}…)",
+                    changes={key: [None, v] for key, v in listed.items()}, state=audit.state_hash(stored))
+        return entity
+
+    def _record_rows(self, file: ImportFile, rows: int) -> None:
+        """How many rows were read: part of the archive record, written once."""
+        file.rows = rows
+        self.repo.save(file)
+        from ..domain import audit
+        stored = self.repo.get(ImportFile, file.id) or file
+        self._audit("UPDATE", "import_file", file.id, f"{file.filename}: {rows} rows read",
+                    changes={"rows": [0, rows]}, state=audit.state_hash(stored))
+
+    def list_import_files(self, file_kind: Optional[str] = None) -> List[Dict[str, Any]]:
+        files = [f for f in self.repo.list(ImportFile) if not file_kind or f.file_kind == file_kind]
+        files.sort(key=lambda f: (f.received_at or "", f.created_at or ""), reverse=True)
+        return [{key: v for key, v in f.to_dict().items() if key != "content_b64"} for f in files]
+
+    def import_file_content(self, file_id: str) -> Tuple[str, bytes]:
+        """(filename, bytes) of an archived file, checked against its SHA-256."""
+        f = self._require(ImportFile, file_id, "Imported file")
+        data = base64.b64decode(f.content_b64)
+        if hashlib.sha256(data).hexdigest() != f.sha256:
+            raise ConflictError(f"The archived file '{f.filename}' does not match its SHA-256 any more.")
+        return f.filename, data
+
+    # -- vulnerability scans -----------------------------------------------------------------------
+
+    def import_scan(self, content: bytes, filename: str = "scan.csv", source: Optional[str] = None,
+                    scan_date: Optional[str] = None, full_scan: bool = False,
+                    business_unit_id: Optional[str] = None) -> Dict[str, Any]:
+        """
+        Archives a vulnerability scan and updates the vulnerabilities from it.
+        full_scan: the scan covered its hosts completely, so open vulnerabilities on
+        those hosts that it does not report are fixed (for exports without a status).
+        """
+        if business_unit_id:
+            self._require(BusinessUnit, business_unit_id, "Business unit")
+        day = (scan_date or date.today().isoformat())[:10]
+        self._date(day, "scan_date")
+        try:
+            rows = k.parse_scan(content, filename, day)
+        except ValueError as e:
+            raise ValidationError(f"Could not read the scan: {e}") from e
+        file = self._archive("vulnerability_scan", content, filename, source, day,
+                             {"full_scan": bool(full_scan), "business_unit_id": business_unit_id})
+        self._record_rows(file, len(rows))
+        result = self._apply_scan(file, rows)
+        return {"file": {key: v for key, v in file.to_dict().items() if key != "content_b64"}, **result}
+
+    def _apply_scan(self, file: ImportFile, rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+        day = file.received_at or (file.created_at or "")[:10]
+        assets = {a.name.strip().lower(): a for a in self.repo.list(Asset)}
+        existing = {v.key: v for v in self.repo.list(Vulnerability)}
+        counts = {"rows": len(rows), "new": 0, "updated": 0, "fixed": 0, "reopened": 0}
+        seen, hosts, unmatched = set(), set(), set()
+        default_unit = file.options.get("business_unit_id")
+        for r in rows:
+            key = k.vulnerability_key(r["host"], r["plugin_id"], r["title"])
+            seen.add(key)
+            hosts.add(r["host"].strip().lower())
+            asset = assets.get(r["host"].strip().lower())
+            if asset is None:
+                unmatched.add(r["host"])
+            v = existing.get(key)
+            fixed = r["status"] == "FIXED"
+            if v is None:
+                v = Vulnerability(key=key, host=r["host"], title=r["title"], severity=r["severity"],
+                                  first_found=r["first_found"], last_found=r["last_found"],
+                                  status="FIXED" if fixed else "OPEN",
+                                  fixed_at=(r["fixed_at"] or day) if fixed else None)
+                counts["new"] += 1
+                existing[key] = v
+            else:
+                was_fixed = v.status == "FIXED"
+                v.first_found = min(v.first_found, r["first_found"])
+                v.last_found = max(v.last_found, r["last_found"])
+                v.title, v.severity = r["title"], r["severity"]
+                if fixed and not was_fixed:
+                    v.status, v.fixed_at = "FIXED", r["fixed_at"] or day
+                    counts["fixed"] += 1
+                elif not fixed and was_fixed and r["last_found"] > (v.fixed_at or ""):
+                    v.status, v.fixed_at = "OPEN", None  # found again after it was fixed
+                    counts["reopened"] += 1
+                else:
+                    counts["updated"] += 1
+            v.plugin_id, v.cve, v.import_file_id = r["plugin_id"], r["cve"] or v.cve, file.id
+            v.asset_id = asset.id if asset else None
+            v.business_unit_id = asset.business_unit_id if asset else default_unit
+            v.created_at = v.created_at or _now()
+            v.updated_at = _now()
+            self.repo.save(v)
+        if file.options.get("full_scan"):
+            for v in existing.values():
+                if v.key not in seen and v.status == "OPEN" and v.host.strip().lower() in hosts \
+                        and v.first_found <= day:
+                    v.status, v.fixed_at, v.updated_at = "FIXED", day, _now()
+                    self.repo.save(v)
+                    counts["fixed"] += 1
+        return {**counts, "unmatched_hosts": sorted(unmatched)}
+
+    def rebuild_vulnerabilities(self) -> Dict[str, int]:
+        """Reads every archived scan again, oldest first (e.g. after a restore or a fix in the reader)."""
+        result = self._rebuild_vulnerabilities()
+        self._audit("REBUILD", "vulnerability", None,
+                    f"vulnerabilities rebuilt from {result['scans']} archived scans")
+        return result
+
+    def _rebuild_vulnerabilities(self) -> Dict[str, int]:
+        """The derived register from the archive (no audit entry: called by imports, which record themselves)."""
+        for v in self.repo.list(Vulnerability):
+            self.repo.delete(Vulnerability, v.id)
+        scans = sorted((f for f in self.repo.list(ImportFile) if f.file_kind == "vulnerability_scan"),
+                       key=lambda f: (f.received_at or "", f.created_at or ""))
+        for f in scans:
+            _, data = self.import_file_content(f.id)
+            self._apply_scan(f, k.parse_scan(data, f.filename, f.received_at))
+        return {"scans": len(scans), "vulnerabilities": len(self.repo.list(Vulnerability))}
+
+    def list_vulnerabilities(self, status: Optional[str] = None, severity: Optional[str] = None,
+                             host: Optional[str] = None) -> List[Vulnerability]:
+        out = self.repo.list(Vulnerability)
+        if status:
+            out = [v for v in out if v.status == status.upper()]
+        if severity:
+            out = [v for v in out if k.at_least(v.severity, severity.upper())]
+        if host:
+            out = [v for v in out if host.lower() in v.host.lower()]
+        return sorted(out, key=lambda v: (k.SEVERITY_RANK.get(v.severity, 9), v.first_found, v.host))
+
+    def vulnerability_summary(self) -> Dict[str, Any]:
+        today = date.today().isoformat()
+        vulns = self.repo.list(Vulnerability)
+        open_ = [v for v in vulns if v.status == "OPEN"]
+        by_sev = {s: sum(1 for v in open_ if v.severity == s) for s in SEVERITIES}
+        oldest = {s: max((k.days_between(v.first_found, today) for v in open_ if v.severity == s), default=None)
+                  for s in SEVERITIES}
+        return {"open": len(open_), "fixed": len(vulns) - len(open_), "open_by_severity": by_sev,
+                "oldest_open_days": oldest, "hosts": len({v.host.lower() for v in open_}),
+                "unmatched_hosts": sorted({v.host for v in open_ if not v.asset_id})[:50],
+                "scans": len([f for f in self.repo.list(ImportFile) if f.file_kind == "vulnerability_scan"])}
+
+    # -- findings --------------------------------------------------------------------------------
+
+    def create_finding(self, title: str, found_at: str, **optional: Any) -> Finding:
+        return self._create(Finding, title=title, found_at=found_at, **optional)
+
+    def get_finding(self, finding_id: str) -> Finding:
+        return self._require(Finding, finding_id, "Finding")
+
+    def list_findings(self, status: Optional[str] = None, source_type: Optional[str] = None,
+                      control_id: Optional[str] = None) -> List[Finding]:
+        out = self.repo.list(Finding)
+        if status:
+            out = [f for f in out if f.status == status.upper()]
+        if source_type:
+            out = [f for f in out if f.source_type == source_type.upper()]
+        if control_id:
+            out = [f for f in out if f.control_id == control_id]
+        return sorted(out, key=lambda f: (f.found_at, f.title), reverse=True)
+
+    def update_finding(self, finding_id: str, **changes: Any) -> Finding:
+        return self._update(Finding, finding_id, changes)
+
+    def delete_finding(self, finding_id: str) -> None:
+        self._delete(Finding, finding_id)
+
+    def import_findings(self, content: bytes, filename: str = "findings.csv", source: Optional[str] = None,
+                        source_type: str = "AUDIT", report_date: Optional[str] = None) -> Dict[str, Any]:
+        """
+        Archives a findings list (CSV or Excel) and creates or updates its findings.
+        A row with a reference updates the finding with that reference from the same
+        kind of source; otherwise one with the same title and date; otherwise it is new.
+        """
+        self._enum(source_type, FINDING_SOURCES, "source_type")
+        if report_date:
+            self._date(report_date, "report_date")
+        try:
+            rows = k.parse_findings(content, filename, source_type, report_date)
+        except ValueError as e:
+            raise ValidationError(f"Could not read the findings: {e}") from e
+        lookups = {
+            "control": {c.name.strip().lower(): c.id for c in self.repo.list(Control)},
+            "business_unit": {u.name.strip().lower(): u.id for u in self.repo.list(BusinessUnit)},
+            "supplier": {s.name.strip().lower(): s.id for s in self.repo.list(Supplier)},
+            "owner": {p.name.strip().lower(): p.id for p in self.repo.list(Person)},
+        }
+        errors = []
+        for n, r in enumerate(rows, start=1):
+            for col in lookups:
+                if r[col] and r[col].strip().lower() not in lookups[col]:
+                    errors.append(f"finding {n} ('{r['title'][:40]}'): no {col.replace('_', ' ')} called '{r[col]}'")
+        if errors:
+            raise ValidationError("Could not read the findings: " + "; ".join(errors[:10]))
+        file = self._archive("findings", content, filename, source, report_date, {"source_type": source_type})
+        self._record_rows(file, len(rows))
+        stored = self.repo.list(Finding)
+        created = updated = unchanged = 0
+        for r in rows:
+            data = {"title": r["title"], "reference": r["reference"], "severity": r["severity"],
+                    "found_at": r["found_at"], "status": r["status"], "due_at": r["due_at"],
+                    "closed_at": r["closed_at"], "iso_control": r["iso_control"], "source_type": r["source_type"],
+                    "description": r["description"], "import_file_id": file.id,
+                    "control_id": lookups["control"].get((r["control"] or "").lower()),
+                    "business_unit_id": lookups["business_unit"].get((r["business_unit"] or "").lower()),
+                    "supplier_id": lookups["supplier"].get((r["supplier"] or "").lower()),
+                    "owner_id": lookups["owner"].get((r["owner"] or "").lower())}
+            match = next((f for f in stored if r["reference"] and f.reference == r["reference"]
+                          and f.source_type == r["source_type"]), None) or \
+                next((f for f in stored if f.title.lower() == r["title"].lower() and f.found_at == r["found_at"]),
+                     None)
+            if match is None:
+                new = {key: v for key, v in data.items() if v is not None}  # the model's defaults for the rest
+                stored.append(self.create_finding(**new))
+                created += 1
+                continue
+            # keep what the list does not say (e.g. a control set by hand)
+            changes = {key: v for key, v in data.items()
+                       if v is not None and key != "import_file_id" and getattr(match, key) != v}
+            if changes:
+                self.update_finding(match.id, **changes)
+                updated += 1
+            else:
+                unchanged += 1
+        return {"file": {key: v for key, v in file.to_dict().items() if key != "content_b64"},
+                "rows": len(rows), "created": created, "updated": updated, "unchanged": unchanged}
+
+    def finding_summary(self) -> Dict[str, Any]:
+        today = date.today().isoformat()
+        items = self.repo.list(Finding)
+        open_ = [f for f in items if f.status in ("OPEN", "IN_PROGRESS")]
+        return {"open": len(open_), "overdue": sum(1 for f in open_ if f.due_at and f.due_at < today),
+                "open_by_severity": {s: sum(1 for f in open_ if f.severity == s) for s in SEVERITIES},
+                "open_by_source": {s: sum(1 for f in open_ if f.source_type == s) for s in FINDING_SOURCES},
+                "unmapped": sum(1 for f in items if not f.control_id and not f.iso_control)}
+
+    # -- KRIs -----------------------------------------------------------------------------------
+
+    def create_kri(self, name: str, metric: str = "manual", **optional: Any) -> Kri:
+        return self._create(Kri, name=name, metric=metric, **optional)
+
+    def get_kri(self, kri_id: str) -> Kri:
+        return self._require(Kri, kri_id, "KRI")
+
+    def list_kris(self) -> List[Kri]:
+        return sorted(self.repo.list(Kri), key=lambda x: x.name.lower())
+
+    def update_kri(self, kri_id: str, **changes: Any) -> Kri:
+        return self._update(Kri, kri_id, changes)
+
+    def delete_kri(self, kri_id: str) -> None:
+        self._delete(Kri, kri_id)
+
+    def create_kri_reading(self, kri_id: str, date: str, value: float, **optional: Any) -> KriReading:
+        kri = self.get_kri(kri_id)
+        if kri.metric != "manual":
+            raise ValidationError(f"'{kri.name}' is computed from the data; readings are for manual KRIs.")
+        return self._create(KriReading, kri_id=kri_id, date=date, value=value, **optional)
+
+    def list_kri_readings(self, kri_id: str) -> List[KriReading]:
+        return sorted(self.repo.list(KriReading, kri_id=kri_id), key=lambda r: r.date)
+
+    def update_kri_reading(self, reading_id: str, **changes: Any) -> KriReading:
+        return self._update(KriReading, reading_id, changes)
+
+    def delete_kri_reading(self, reading_id: str) -> None:
+        self._delete(KriReading, reading_id)
+
+    def _kri_data(self) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        return ([v.to_dict() for v in self.repo.list(Vulnerability)],
+                [f.to_dict() for f in self.repo.list(Finding)])
+
+    def kri_overview(self, as_of: Optional[str] = None, months: int = 12) -> Dict[str, Any]:
+        """Every KRI now and month by month back, its status, and the driver levels the KRIs suggest."""
+        day = (as_of or date.today().isoformat())[:10]
+        self._date(day, "as_of")
+        months = max(0, min(int(months), 60))
+        vulns, findings = self._kri_data()
+        drivers = {d.id: d for d in self.repo.list(Driver)}
+        dates = k.month_ends(day, months)
+        rows = []
+        by_driver: Dict[str, List[Tuple[str, float]]] = {}
+        for x in self.list_kris():
+            readings = [r.to_dict() for r in self.list_kri_readings(x.id)] if x.metric == "manual" else []
+            values = [k.metric_value(x.metric, x.params, d, vulns, findings, readings) for d in dates]
+            trend = [{"date": d, "value": v} for d, v in zip(dates, values)]
+            value = values[-1]
+            suggested = k.suggested_level(value, x.green, x.red, x.driver_at_green, x.driver_at_red) \
+                if x.driver_id else None
+            if suggested is not None and x.driver_id:
+                by_driver.setdefault(x.driver_id, []).append((x.name, suggested))
+            previous = next((v for v in reversed(values[:-1]) if v is not None), None)
+            rows.append({
+                "id": x.id, "name": x.name, "metric": x.metric, "label": k.METRIC_INFO[x.metric]["label"],
+                "params": {**k.METRIC_INFO[x.metric]["params"], **x.params}, "unit": x.unit,
+                "green": x.green, "red": x.red, "higher_is_better": x.higher_is_better,
+                "value": value, "status": k.status(value, x.green, x.red, x.higher_is_better),
+                "change": None if value is None or previous is None else value - previous,
+                "trend": trend,
+                "driver": ({"id": x.driver_id, "name": drivers[x.driver_id].name,
+                            "level": drivers[x.driver_id].level, "suggested": suggested}
+                           if x.driver_id in drivers else None),
+                "business_unit_id": x.business_unit_id, "owner_id": x.owner_id, "description": x.description,
+            })
+        suggestions = []
+        for did, items in sorted(by_driver.items(), key=lambda kv: drivers[kv[0]].name.lower()):
+            level = round(sum(v for _, v in items) / len(items), 3)
+            suggestions.append({"driver_id": did, "name": drivers[did].name, "level": drivers[did].level,
+                                "suggested": level, "kris": [n for n, _ in items]})
+        return {"as_of": day, "kris": rows, "driver_suggestions": suggestions,
+                "vulnerabilities": self.vulnerability_summary(), "findings": self.finding_summary(),
+                "metrics": {m: dict(info) for m, info in k.METRIC_INFO.items()}}
+
+    def apply_kri_suggestion(self, driver_id: str) -> Driver:
+        """Sets the driver's level to what its KRIs suggest (recorded with the KRIs as the basis)."""
+        s = next((x for x in self.kri_overview(months=0)["driver_suggestions"] if x["driver_id"] == driver_id), None)
+        if s is None:
+            raise ValidationError("No KRI with a value and a level mapping points to this driver.")
+        basis = f"level from KRIs: {', '.join(s['kris'])} (suggested {s['suggested']:g})"
+        with self.context(reason=f"{self.reason} - {basis}" if self.reason else basis):
+            return self.update_driver(driver_id, level=s["suggested"])
+
+    # -- control failure rates --------------------------------------------------------------------
+
+    def control_failure_rates(self, years: float = 3.0) -> List[Dict[str, Any]]:
+        """
+        Per control: tests (passed / partial / failed) and findings against it over the last
+        `years`, and the share of the time it fails. A finding counts as a failed check; a
+        partial test as half a failure. The prior comes from the effectiveness rating.
+        """
+        since = (date.today() - timedelta(days=int(365.25 * years))).isoformat()
+        tests: Dict[str, List[ControlEvent]] = {}
+        for ev in self.repo.list(ControlEvent):
+            if ev.date[:10] >= since and ev.status in ("PASSED", "FAILED", "PARTIAL"):
+                tests.setdefault(ev.control_id, []).append(ev)
+        findings = [f for f in self.repo.list(Finding) if f.found_at >= since]
+        out = []
+        for c in sorted(self.repo.list(Control), key=lambda c: c.name.lower()):
+            refs = {k.iso_control(r) for r in c.iso_refs if r}
+            mine = [f for f in findings if f.control_id == c.id or (f.iso_control and f.iso_control in refs)]
+            t = tests.get(c.id, [])
+            failed = sum(1 for e in t if e.status == "FAILED") + 0.5 * sum(1 for e in t if e.status == "PARTIAL")
+            estimate, prior = k.failure_rate(failed + len(mine), len(t) + len(mine), c.effectiveness_rating)
+            works = 1.0 - estimate
+            out.append({
+                "id": c.id, "name": c.name, "iso_refs": c.iso_refs, "status": c.implementation_status,
+                "tests": len(t), "failed_tests": failed, "findings": len(mine),
+                "finding_titles": [f.title for f in sorted(mine, key=lambda f: f.found_at, reverse=True)][:10],
+                "prior": prior, "failure_rate": round(estimate, 4), "current_failure_rate": c.failure_rate,
+                "frequency_reduction": c.frequency_reduction, "impact_reduction": c.impact_reduction,
+                "effective_frequency_reduction": (c.frequency_reduction or 0) * works
+                if c.frequency_reduction else None,
+                "evidence": len(t) + len(mine),
+            })
+        return out
+
+    def apply_failure_rate(self, control_id: str, years: float = 3.0) -> Control:
+        row = next((r for r in self.control_failure_rates(years) if r["id"] == control_id), None)
+        if row is None:
+            self._require(Control, control_id, "Control")
+            raise ValidationError("No failure rate for this control.")
+        basis = (f"failure rate from {row['tests']} tests ({row['failed_tests']:g} failed) and "
+                 f"{row['findings']} findings over {years:g} years")
+        with self.context(reason=f"{self.reason} - {basis}" if self.reason else basis):
+            return self.update_control(control_id, failure_rate=row["failure_rate"])
+
+
+KRI_WRITE_METHODS = ("import_scan", "rebuild_vulnerabilities", "import_findings", "create_finding",
+                     "update_finding", "delete_finding", "create_kri", "update_kri", "delete_kri",
+                     "create_kri_reading", "update_kri_reading", "delete_kri_reading", "apply_kri_suggestion",
+                     "apply_failure_rate")

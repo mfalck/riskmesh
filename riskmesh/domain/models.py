@@ -22,6 +22,12 @@ SUPPLIER_TIERS = ("CRITICAL", "IMPORTANT", "STANDARD")
 REGULATIONS = ("NIS2_ESSENTIAL", "NIS2_IMPORTANT", "DORA", "CER", "GDPR", "OTHER")
 INCIDENT_STATUSES = ("OPEN", "CONTAINED", "RESOLVED", "CLOSED")
 OBJECTIVE_CRITICALITIES = ("MISSION_CRITICAL", "IMPORTANT", "SUPPORTING")
+SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")  # most severe first
+FINDING_SOURCES = ("AUDIT", "ISAE3402", "PENTEST", "INTERNAL", "SUPPLIER", "OTHER")
+FINDING_STATUSES = ("OPEN", "IN_PROGRESS", "CLOSED", "ACCEPTED")
+IMPORT_KINDS = ("vulnerability_scan", "findings")
+KRI_METRICS = ("patched_within_days", "open_vulnerability_age", "open_vulnerabilities", "open_findings",
+               "overdue_findings", "finding_recurrence", "manual")
 
 
 def new_id() -> str:
@@ -391,6 +397,8 @@ class Control(Entity):
     impact_reduction: Optional[float] = None     # share of the loss per event it removes, 0-0.99
     driver_id: Optional[str] = None              # a driver it improves, e.g. patch automation -> patch hygiene
     driver_reduction: Optional[float] = None     # share it lowers that driver's level by, 0-0.9
+    iso_refs: List[str] = field(default_factory=list)  # ISO/IEC 27001:2022 Annex A controls, e.g. ["A.8.8"]
+    failure_rate: Optional[float] = None         # share of the time it does not work (from tests and findings)
 
 
 @dataclass
@@ -580,11 +588,115 @@ class PeriodFact(Entity):
     actual_loss: Optional[float] = None
 
 
+@dataclass
+class ImportFile(Entity):
+    """
+    One imported file exactly as it was received (raw archive): a vulnerability
+    scan or a findings list, with where it came from and its SHA-256. Never
+    changed after the import; what was read from it can always be rebuilt.
+    """
+    kind: ClassVar[str] = "import_file"
+    file_kind: str                       # vulnerability_scan | findings
+    filename: str
+    sha256: str
+    size: int
+    content_b64: str                     # the file's bytes, base64
+    source: Optional[str] = None         # e.g. "Qualys", "ISAE 3402 report 2025 (PwC)"
+    received_at: Optional[str] = None    # date of the scan or report
+    rows: int = 0                        # rows read from it
+    options: Dict[str, Any] = field(default_factory=dict)  # how it was read (to read it again the same way)
+    note: Optional[str] = None
+
+
+@dataclass
+class Vulnerability(Entity):
+    """
+    One weakness on one host, followed across scans (same host and plugin/QID).
+    Derived from the archived scans, so it is rebuilt from them, not edited.
+    """
+    kind: ClassVar[str] = "vulnerability"
+    key: str                             # host|plugin: the same vulnerability in every scan
+    host: str
+    title: str
+    severity: str                        # CRITICAL .. INFO
+    first_found: str                     # ISO date
+    last_found: str
+    status: str = "OPEN"                 # OPEN | FIXED
+    fixed_at: Optional[str] = None
+    plugin_id: Optional[str] = None      # QID / plugin id
+    cve: Optional[str] = None
+    asset_id: Optional[str] = None       # the asset whose name matches the host
+    business_unit_id: Optional[str] = None
+    import_file_id: Optional[str] = None  # the last scan that reported it
+
+
+@dataclass
+class Finding(Entity):
+    """
+    A finding from an audit, an ISAE 3402 report, a penetration test or a
+    supplier review. Mapped to an ISO 27001 Annex A control (and/or one of our
+    controls) it is evidence of how often that control fails.
+    """
+    kind: ClassVar[str] = "finding"
+    title: str
+    found_at: str                        # ISO date
+    source_type: str = "AUDIT"
+    severity: str = "MEDIUM"
+    status: str = "OPEN"
+    due_at: Optional[str] = None
+    closed_at: Optional[str] = None
+    reference: Optional[str] = None      # its id in the report, e.g. "ISAE-2025-03"
+    iso_control: Optional[str] = None    # e.g. "A.8.8"
+    control_id: Optional[str] = None
+    business_unit_id: Optional[str] = None
+    supplier_id: Optional[str] = None
+    owner_id: Optional[str] = None
+    description: Optional[str] = None
+    import_file_id: Optional[str] = None
+
+
+@dataclass
+class Kri(Entity):
+    """
+    A key risk indicator: a measured value with thresholds (green / red), a
+    trend, and optionally a driver it tells about. Built-in metrics are
+    computed from the vulnerabilities and findings; "manual" ones from readings.
+    With a driver, the value suggests the driver's level: `driver_at_green`
+    at the green threshold, `driver_at_red` at the red one, in between on a line.
+    """
+    kind: ClassVar[str] = "kri"
+    name: str
+    metric: str = "manual"
+    params: Dict[str, Any] = field(default_factory=dict)  # e.g. {"days": 14, "severity": "CRITICAL"}
+    unit: Optional[str] = None
+    green: Optional[float] = None
+    red: Optional[float] = None
+    higher_is_better: bool = False
+    driver_id: Optional[str] = None
+    driver_at_green: Optional[float] = None
+    driver_at_red: Optional[float] = None
+    business_unit_id: Optional[str] = None
+    owner_id: Optional[str] = None
+    description: Optional[str] = None
+
+
+@dataclass
+class KriReading(Entity):
+    """A measured value of a manual KRI."""
+    kind: ClassVar[str] = "kri_reading"
+    kri_id: str
+    date: str
+    value: float
+    note: Optional[str] = None
+
+
 # Data entities in dependency order (referenced types first)
 DATA_TYPES = (Person, BusinessUnit, Asset, Supplier, Service, Customer, Objective, Risk, Driver, DriverEffect,
               Scenario, Correlation, Appetite, Control,
-              RiskEvent, ControlEvent, Incident, Observation, Benchmark)
-ENTITY_TYPES = DATA_TYPES + (AuditEntry, AnalysisRun, User, ApiToken, AuditAnchor, ReportingPeriod, PeriodFact)
+              RiskEvent, ControlEvent, Incident, Observation, Benchmark, ImportFile, Finding, Kri, KriReading)
+# Vulnerability is derived from the archived scans (ImportFile), so it is not a data type of its own
+ENTITY_TYPES = DATA_TYPES + (AuditEntry, AnalysisRun, User, ApiToken, AuditAnchor, ReportingPeriod, PeriodFact,
+                             Vulnerability)
 # entities whose stored state verify_audit() compares with the audit trail
 VERIFIED_TYPES = DATA_TYPES + (User, ReportingPeriod)
 
@@ -633,4 +745,13 @@ REFERENCES = [
     (Observation, "business_unit_id", BusinessUnit, False, "OBSERVED_AT"),
     (Observation, "supplier_id", Supplier, False, "OBSERVED_AT"),
     (Observation, "risk_id", Risk, False, "EVIDENCE_FOR"),
+    (Finding, "control_id", Control, False, "FINDING_ON"),
+    (Finding, "business_unit_id", BusinessUnit, False, "FOUND_AT"),
+    (Finding, "supplier_id", Supplier, False, "FOUND_AT"),
+    (Finding, "owner_id", Person, False, "OWNED_BY"),
+    (Finding, "import_file_id", ImportFile, False, "IMPORTED_FROM"),
+    (Kri, "driver_id", Driver, False, "INDICATES"),
+    (Kri, "business_unit_id", BusinessUnit, False, "MEASURED_AT"),
+    (Kri, "owner_id", Person, False, "OWNED_BY"),
+    (KriReading, "kri_id", Kri, False, "READING_OF"),
 ]

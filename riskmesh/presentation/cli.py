@@ -372,6 +372,32 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("objectives", help="objectives, the risks that threaten them and the risk to each")
     scp = sub.add_parser("scenarios", help="named what-if cases compared with today")
     scp.add_argument("name", nargs="?", help="show one scenario in detail")
+    krip = sub.add_parser("kris", help="key risk indicators: values, status, trend and the driver levels they suggest")
+    krip.add_argument("--months", type=int, default=6, help="months of trend to show (default 6)")
+    krip.add_argument("--apply", metavar="DRIVER", help="set this driver's level to what its KRIs suggest")
+    vp = sub.add_parser("vulns", help="vulnerability scans: import (archived as received), list, rebuild")
+    vp_sub = vp.add_subparsers(dest="vulns_command", required=True)
+    vpi = vp_sub.add_parser("import", help="import a scan export (Qualys, Nessus, OpenVAS or any CSV)")
+    vpi.add_argument("file")
+    vpi.add_argument("--source", help='e.g. "Qualys"')
+    vpi.add_argument("--date", help="scan date (default today)")
+    vpi.add_argument("--full", action="store_true",
+                     help="the scan covered its hosts completely: what it no longer reports is fixed")
+    vpi.add_argument("--unit", help="business unit for hosts that match no asset")
+    vpl = vp_sub.add_parser("list", help="open vulnerabilities")
+    vpl.add_argument("--severity", default="high", help="this severity or worse (default high)")
+    vp_sub.add_parser("rebuild", help="read every archived scan again")
+    fp = sub.add_parser("findings", help="audit, ISAE 3402 and penetration test findings")
+    fp_sub = fp.add_subparsers(dest="findings_command", required=True)
+    fpi = fp_sub.add_parser("import", help="import a findings list (CSV or .xlsx), archived as received")
+    fpi.add_argument("file")
+    fpi.add_argument("--source", help='e.g. "ISAE 3402 report 2025"')
+    fpi.add_argument("--type", default="AUDIT", help="AUDIT, ISAE3402, PENTEST, INTERNAL, SUPPLIER or OTHER")
+    fpi.add_argument("--date", help="report date, for rows without a date")
+    fp_sub.add_parser("list", help="open findings")
+    frp = sub.add_parser("failure-rates", help="how often each control fails, from tests and findings")
+    frp.add_argument("--years", type=float, default=3.0)
+    frp.add_argument("--apply", metavar="CONTROL", help="store this control's failure rate (weakens its effect)")
     drvp = sub.add_parser("drivers", help="common causes behind risks, and what changing them would do")
     drvp.add_argument("--what-if", nargs="+", metavar="NAME=LEVEL",
                       help='try driver levels, e.g. --what-if "Patch and access hygiene=0.6"')
@@ -683,6 +709,84 @@ def run(args, svc: RiskService) -> int:
                                ([f"fixes {len(x['resolved'])}"] if x["resolved"] else []))
             print(f"{x['name'][:33]:<34}{money(x['mean'])}{money(x['p99'])}   {change}")
         print("\nColumns: expected annual loss, P99. Details: riskmesh scenarios \"<name>\"")
+    elif args.command == "kris":
+        if args.apply:
+            drv = _find(svc.list_drivers(), args.apply)
+            if drv is None:
+                print(f"Error: no driver called {args.apply!r}", file=sys.stderr)
+                return 1
+            print(f"{drv.name}: level {drv.level:g} -> {svc.apply_kri_suggestion(drv.id).level:g}")
+            return 0
+        o = svc.kri_overview(months=args.months)
+        if not o["kris"]:
+            print("No KRIs yet.")
+        for x in o["kris"]:
+            unit = x["unit"] or ""
+            value = "-" if x["value"] is None else f"{x['value']:.1f}{'%' if unit == '%' else ''}"
+            trend = " ".join("." if t["value"] is None else f"{t['value']:.0f}" for t in x["trend"])
+            print(f"{x['name'][:40]:<41}{value:>9}  {x['status']:<8} trend {trend}")
+            if x["driver"] and x["driver"]["suggested"] is not None:
+                print(f"    -> {x['driver']['name']}: level {x['driver']['level']:g}, "
+                      f"suggested {x['driver']['suggested']:g}")
+        v, f = o["vulnerabilities"], o["findings"]
+        print(f"\nVulnerabilities open: {v['open']} (" + ", ".join(
+            f"{n} {s.lower()}" for s, n in v["open_by_severity"].items() if n) + f") on {v['hosts']} hosts")
+        print(f"Findings open: {f['open']}, overdue {f['overdue']}, without a control {f['unmapped']}")
+        for sg in o["driver_suggestions"]:
+            print(f"Driver {sg['name']}: level {sg['level']:g}, KRIs suggest {sg['suggested']:g} "
+                  f"(riskmesh kris --apply \"{sg['name']}\")")
+    elif args.command == "vulns":
+        if args.vulns_command == "import":
+            unit = None
+            if args.unit:
+                bu = _find(svc.list_business_units(), args.unit)
+                if bu is None:
+                    print(f"Error: no business unit called {args.unit!r}", file=sys.stderr)
+                    return 1
+                unit = bu.id
+            with open(args.file, "rb") as in_file:
+                content = in_file.read()
+            scan = svc.import_scan(content, os.path.basename(args.file), args.source, args.date, args.full, unit)
+            print(f"{scan['rows']} rows: {scan['new']} new, {scan['updated']} seen again, {scan['fixed']} fixed, "
+                  f"{scan['reopened']} reopened. Archived with SHA-256 {scan['file']['sha256'][:16]}...")
+            if scan["unmatched_hosts"]:
+                print(f"Hosts that match no asset ({len(scan['unmatched_hosts'])}): "
+                      + ", ".join(scan["unmatched_hosts"][:10]))
+        elif args.vulns_command == "rebuild":
+            rebuilt = svc.rebuild_vulnerabilities()
+            print(f"Rebuilt {rebuilt['vulnerabilities']} vulnerabilities from {rebuilt['scans']} archived scans.")
+        else:
+            vuln_rows = svc.list_vulnerabilities("OPEN", args.severity)
+            for vu in vuln_rows[:200]:
+                print(f"{vu.severity:<9}{vu.first_found}  {vu.host[:28]:<29}{vu.title[:60]}")
+            print(f"{len(vuln_rows)} open")
+    elif args.command == "findings":
+        if args.findings_command == "import":
+            with open(args.file, "rb") as in_file:
+                content = in_file.read()
+            imported = svc.import_findings(content, os.path.basename(args.file), args.source, args.type.upper(), args.date)
+            print(f"{imported['rows']} findings: {imported['created']} new, {imported['updated']} updated, {imported['unchanged']} unchanged. "
+                  f"Archived with SHA-256 {imported['file']['sha256'][:16]}...")
+        else:
+            open_findings = [x for x in svc.list_findings() if x.status in ("OPEN", "IN_PROGRESS")]
+            for fi in open_findings:
+                print(f"{fi.severity:<9}{fi.found_at}  {fi.source_type:<9}{(fi.iso_control or '-'):<8}"
+                      f"{fi.title[:50]:<51}{('due ' + fi.due_at) if fi.due_at else ''}")
+            print(f"{len(open_findings)} open")
+    elif args.command == "failure-rates":
+        if args.apply:
+            ctl = _find(svc.list_controls(), args.apply)
+            if ctl is None:
+                print(f"Error: no control called {args.apply!r}", file=sys.stderr)
+                return 1
+            print(f"{ctl.name}: failure rate {svc.apply_failure_rate(ctl.id, args.years).failure_rate:.1%}")
+            return 0
+        print(f"{'Control':<34}{'Tests':>6}{'Failed':>7}{'Findings':>9}{'Fails':>8}  Effect (frequency)")
+        for row in svc.control_failure_rates(args.years):
+            eff = "" if row["frequency_reduction"] is None else \
+                f"-{row['frequency_reduction']:.0%} -> -{row['effective_frequency_reduction']:.0%}"
+            print(f"{row['name'][:33]:<34}{row['tests']:>6}{row['failed_tests']:>7g}{row['findings']:>9}"
+                  f"{row['failure_rate']:>8.0%}  {eff}")
     elif args.command == "drivers":
         o = svc.driver_overview()
         print(f"{'Driver':<32}{'Level':>7}{'Drives EAL':>14}{'EAL +-20%':>13}{'P99 +-20%':>13}")

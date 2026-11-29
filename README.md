@@ -561,6 +561,68 @@ is). API: `/api/observations`, `/api/benchmarks`, `/api/calibration`,
 `/api/risks/{id}/calibration`. The desktop application has a *Data* page and
 the web app a *Data & Calibration* page.
 
+## KRIs and findings: what is measured
+
+Estimates say what could happen; key risk indicators (KRIs), vulnerability
+scans and findings say how things stand. RiskMesh keeps the three together and
+lets them move the analysis.
+
+- **Raw archive.** Every imported file is kept exactly as received: a
+  vulnerability scan or a findings list, with its source, date and SHA-256.
+  The archive is never changed, and the same file cannot be imported twice.
+  The audit log records each import by its fingerprint, not its bytes.
+- **Vulnerability scans.** Import a CSV export from Qualys, Nessus, OpenVAS,
+  Defender or anything else with a host, a title and a severity. A report
+  header above the columns is fine, and Qualys severities 1-5, words and CVSS
+  scores are all understood. Each vulnerability is followed across scans by
+  host and QID/plugin: when it was first found, when it was fixed, and whether
+  it came back. A host whose name matches an asset is linked to it. With
+  `full_scan`, open vulnerabilities on the scanned hosts that a new scan no
+  longer reports are marked fixed. The register is derived from the archive
+  and can be rebuilt from it at any time (`riskmesh vulns rebuild`).
+- **Findings.** From audits, ISAE 3402 reports, penetration tests and supplier
+  reviews: imported from a list (CSV or Excel) or entered by hand. A finding
+  has a severity, a status, due and closing dates, and is mapped to an
+  ISO/IEC 27001:2022 Annex A control (`A.8.8`) and/or one of our controls.
+  Importing a new version of a list updates the findings with the same
+  reference and keeps what you set by hand.
+- **KRIs.** Built-in metrics are computed from the data as it stood on any
+  date, so every KRI has a monthly trend:
+
+  | Metric | Measures |
+  |---|---|
+  | `patched_within_days` | % of vulnerabilities (of a severity) fixed within N days |
+  | `open_vulnerability_age` | average age of open vulnerabilities |
+  | `open_vulnerabilities` | open vulnerabilities of a severity or worse |
+  | `open_findings` / `overdue_findings` | open findings, and those past their due date |
+  | `finding_recurrence` | % of findings on a control that had a finding before |
+  | `manual` | readings you add (e.g. a phishing simulation's click rate) |
+
+  Green and red thresholds give a status. A KRI can tell about a driver: give
+  the driver level at the green and at the red threshold, and the KRI's value
+  suggests a level in between. Applying it (`riskmesh kris --apply "<driver>"`)
+  changes every risk the driver drives and is recorded with the KRIs as the
+  reason.
+- **Control failure rates.** Failed tests and findings against a control (by
+  the control or its ISO 27001 references) give the share of the time it does
+  not work: a Beta-Binomial estimate with a starting point from the control's
+  effectiveness rating. A finding counts as a failed check and a partial test
+  as half. Stored on the control, the failure rate weakens its effect in
+  Decisions: a control that cuts events by 50% but fails 20% of the time cuts
+  them by 40%.
+
+```
+riskmesh vulns import qualys-2026-11.csv --source Qualys --date 2026-11-15
+riskmesh findings import isae3402-2025.xlsx --type isae3402 --source "ISAE 3402 2025"
+riskmesh kris                      # values, status, trend, suggested driver levels
+riskmesh failure-rates             # tests and findings per control
+```
+
+The web app has a *KRIs & findings* page with the indicators, findings,
+vulnerabilities, control failure rates and the archive (each file can be
+downloaded as it was received). The API is under `/api/kris`, `/api/findings`,
+`/api/vulnerabilities`, `/api/control-failure-rates` and `/api/import-files`.
+
 ## Incidents: the reporting clock
 
 An **incident** records when we became aware of it (`detected_at`, local time

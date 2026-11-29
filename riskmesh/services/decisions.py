@@ -16,7 +16,7 @@ figures come from the exact analytic engine, which treats risks as
 independent.
 """
 
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from ..domain import analytic, risk_model
 from ..domain import decisions as dec
@@ -58,6 +58,9 @@ class Decisions(ServiceCore):
             v = getattr(c, f)
             if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 0.99):
                 raise ValidationError(f"{f} must be a share from 0 to 0.99 (e.g. 0.3 for 30%).")
+        v = c.failure_rate
+        if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 1):
+            raise ValidationError("failure_rate must be a share from 0 to 1 (e.g. 0.1 for 10%).")
         v = c.driver_reduction
         if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 0.9):
             raise ValidationError("driver_reduction must be a share from 0 to 0.9 (e.g. 0.3 lowers the level by 30%).")
@@ -65,6 +68,12 @@ class Decisions(ServiceCore):
             raise ValidationError("Choose the driver the control improves.")
         if isinstance(c.lifetime_years, bool) or not isinstance(c.lifetime_years, (int, float)) or c.lifetime_years <= 0:
             raise ValidationError("lifetime_years must be positive.")
+
+    @staticmethod
+    def _effect(c: Control) -> Tuple[float, float]:
+        """(frequency, loss) reduction of a control, for the share of the time it works."""
+        works = 1.0 - (c.failure_rate or 0.0)
+        return (c.frequency_reduction or 0.0) * works, (c.impact_reduction or 0.0) * works
 
     @staticmethod
     def _has_direct(c: Control) -> bool:
@@ -88,7 +97,7 @@ class Decisions(ServiceCore):
             if self._has_direct(c):
                 for rid in c.risk_ids:
                     if rid in state:
-                        state[rid] = dec.apply_effect(state[rid], c.frequency_reduction or 0, c.impact_reduction or 0)
+                        state[rid] = dec.apply_effect(state[rid], *self._effect(c))
         return state
 
     def _new_ctx(self) -> Dict[str, Any]:
@@ -114,8 +123,7 @@ class Decisions(ServiceCore):
         if self._has_direct(c):
             for rid in c.risk_ids:
                 if rid in other:
-                    other[rid] = dec.apply_effect(other[rid], c.frequency_reduction or 0, c.impact_reduction or 0,
-                                                  remove=implemented)
+                    other[rid] = dec.apply_effect(other[rid], *self._effect(c), remove=implemented)
         without, with_ = (other, state) if implemented else (state, other)
         ids = [rid for rid in state if rid in other and abs(_eal(without[rid]) - _eal(with_[rid])) > 1e-6]
         benefit = sum(_eal(without[rid]) - _eal(with_[rid]) for rid in ids)
@@ -125,6 +133,7 @@ class Decisions(ServiceCore):
             "risks": [{"id": rid, "name": state[rid]["name"], "eal_without": _eal(without[rid]),
                        "eal_with": _eal(with_[rid])} for rid in ids],
             "frequency_reduction": c.frequency_reduction, "impact_reduction": c.impact_reduction,
+            "failure_rate": c.failure_rate,
             "driver": ({"id": dp[0], "name": ctx["drivers"][dp[0]].name, "reduction": c.driver_reduction}
                        if dp else None),
             "implementation_cost": c.implementation_cost, "annual_cost": c.annual_cost,
@@ -247,8 +256,10 @@ class Decisions(ServiceCore):
         dp = self._driver_part(c, drivers)
         basis = f"effect of control '{c.name}' built in"
         if self._has_direct(c):
-            basis += (f": frequency -{(c.frequency_reduction or 0):.0%}, "
-                      f"loss per event -{(c.impact_reduction or 0):.0%}")
+            fr, ir = self._effect(c)
+            basis += f": frequency -{fr:.0%}, loss per event -{ir:.0%}"
+            if c.failure_rate:
+                basis += f" (works {1 - c.failure_rate:.0%} of the time)"
         if dp:
             basis += f"; driver '{drivers[dp[0]].name}' -{c.driver_reduction:.0%}"
         reason = f"{self.reason} - {basis}" if self.reason else basis
@@ -258,7 +269,7 @@ class Decisions(ServiceCore):
                     risk = self.repo.get(Risk, rid)
                     if risk is None:
                         continue
-                    r = dec.apply_effect(risk.to_dict(), c.frequency_reduction or 0, c.impact_reduction or 0)
+                    r = dec.apply_effect(risk.to_dict(), *self._effect(c))
                     changes = {"residual_frequency": r["residual_frequency"], "residual_impact": r["residual_impact"]}
                     if r.get("residual_outage_hours"):
                         changes["residual_outage_hours"] = r["residual_outage_hours"]

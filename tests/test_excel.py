@@ -15,9 +15,10 @@ from riskmesh.storage import MemoryRepository
 
 
 def _strip(data):
-    return {k: sorted(({f: v for f, v in e.items() if f not in ("created_at", "updated_at")} for e in items),
-                      key=lambda e: e["id"])
-            for k, items in data.items() if k != "version"}
+    # the raw archive of imported files is not part of the workbook (it is kept as received)
+    return {k: sorted(({f: v for f, v in e.items() if f not in ("created_at", "updated_at", "import_file_id")}
+                       for e in items), key=lambda e: e["id"])
+            for k, items in data.items() if k not in ("version", "import_files")}
 
 
 def _edit(content: bytes, fn) -> bytes:

@@ -219,16 +219,16 @@ def seed_demo(svc: RiskService) -> None:
     # Controls and their tests
     edr = svc.create_control(it.id, "EDR on all endpoints", control_type="PREVENTIVE",
                              implementation_status="IMPLEMENTED", effectiveness_rating=4,
-                             owner_id=jane.id, risk_ids=[ransomware.id],
+                             owner_id=jane.id, risk_ids=[ransomware.id], iso_refs=["A.8.7"],
                              implementation_cost=150_000, annual_cost=90_000, frequency_reduction=0.6)
     backups = svc.create_control(it.id, "Offline backups", control_type="CORRECTIVE",
                                  implementation_status="IMPLEMENTED", effectiveness_rating=4,
-                                 owner_id=jane.id, risk_ids=[ransomware.id],
+                                 owner_id=jane.id, risk_ids=[ransomware.id], iso_refs=["A.8.13"],
                                  implementation_cost=80_000, annual_cost=40_000, impact_reduction=0.5)
     pentest = svc.create_control(dev.id, "Annual penetration test", control_type="DETECTIVE",
                                  implementation_status="IMPLEMENTED", effectiveness_rating=3,
                                  owner_id=david.id, risk_ids=[breach.id], annual_cost=60_000,
-                                 frequency_reduction=0.3)
+                                 frequency_reduction=0.3, iso_refs=["A.8.8"])
     svc.create_control(dev.id, "Web application firewall", control_type="PREVENTIVE",
                        implementation_status="IN_PROGRESS", owner_id=david.id, risk_ids=[breach.id],
                        implementation_cost=60_000, annual_cost=25_000, frequency_reduction=0.4)
@@ -259,6 +259,33 @@ def seed_demo(svc: RiskService) -> None:
     svc.create_control_event(four_eyes.id, "2026-08-11", event_type="REVIEW", status="FAILED",
                              description="3 of 40 sampled payments approved by one person only")
 
+    # KRIs and findings: a vulnerability scan (archived as received), audit and pentest findings,
+    # and indicators that tell the "Patch and access hygiene" driver where it stands
+    svc.import_scan(_demo_scan(), "qualys-2026-11-15.csv", source="Qualys (demo)", scan_date="2026-11-15")
+    for title, found, sev, iso, status, due, closed, src, ref in (
+            ("Critical patches not installed within the policy's 14 days", "2025-04-10", "HIGH", "A.8.8",
+             "CLOSED", "2025-07-01", "2025-06-20", "ISAE3402", "ISAE-2024-02"),
+            ("Critical patches not installed within the policy's 14 days", "2026-03-15", "HIGH", "A.8.8",
+             "OPEN", "2026-06-30", None, "ISAE3402", "ISAE-2025-01"),
+            ("Restore tests are not documented", "2026-03-15", "MEDIUM", "A.8.13", "CLOSED", "2026-09-30",
+             "2026-10-02", "ISAE3402", "ISAE-2025-02"),
+            ("Outdated TLS configuration on the customer portal", "2026-06-20", "HIGH", "A.8.24", "IN_PROGRESS",
+             "2026-12-31", None, "PENTEST", "PT-2026-04"),
+            ("Shared admin account on the payment server", "2026-06-20", "CRITICAL", "A.5.16", "OPEN",
+             "2026-08-31", None, "PENTEST", "PT-2026-01")):
+        svc.create_finding(title, found, severity=sev, iso_control=iso, status=status, due_at=due,
+                           closed_at=closed, source_type=src, reference=ref)
+    svc.create_kri("Critical patches within 14 days", "patched_within_days", params={"window": 120},
+                   green=90, red=60, driver_id=hygiene.id, driver_at_green=0.8, driver_at_red=1.4,
+                   owner_id=jane.id, description="Share of critical vulnerabilities fixed within 14 days")
+    svc.create_kri("Open critical vulnerabilities", "open_vulnerabilities", green=0, red=5, owner_id=jane.id)
+    svc.create_kri("Findings past their due date", "overdue_findings", green=0, red=3, owner_id=mike.id)
+    phishing = svc.create_kri("Phishing simulation click rate", unit="%", green=3, red=8, driver_id=hygiene.id,
+                              driver_at_green=0.9, driver_at_red=1.3, owner_id=mike.id)
+    for month, value in (("2026-06-30", 9.5), ("2026-07-31", 8.0), ("2026-08-31", 7.1), ("2026-09-30", 6.0),
+                         ("2026-10-31", 5.2)):
+        svc.create_kri_reading(phishing.id, month, value)
+
     # Loss events
     svc.create_risk_event(fraud.id, "CEO-fraud attempt", "2026-03-04", event_type="NEAR_MISS",
                           status="CLOSED", description="Fake invoice detected by the bank",
@@ -269,3 +296,26 @@ def seed_demo(svc: RiskService) -> None:
     svc.create_risk_event(ransomware.id, "Phishing with malware attachment", "2026-10-21",
                           event_type="INCIDENT", status="INVESTIGATING",
                           description="One laptop infected, isolated by EDR", financial_impact=4_200)
+
+
+def _demo_scan() -> bytes:
+    """A small Qualys-style export: report header, then one row per vulnerability."""
+    lines = ['"Scan Results","Demo Company A/S"', '"Scan date","11/15/2026"', "",
+             '"IP","DNS","QID","Title","Severity","Vuln Status","First Detected","Last Detected","Date Last Fixed"']
+    rows = [  # (host, qid, title, severity, first found, fixed)
+        ("srv-web01", "38170", "OpenSSL buffer overflow", 5, "9/2/2026", "9/9/2026"),
+        ("srv-web01", "38171", "Apache HTTP Server request smuggling", 5, "9/16/2026", "9/24/2026"),
+        ("srv-db01", "19501", "PostgreSQL privilege escalation", 5, "9/16/2026", "10/20/2026"),
+        ("srv-app02", "91001", "Windows SMB remote code execution", 5, "10/1/2026", "10/9/2026"),
+        ("srv-app02", "91002", "Windows kernel elevation of privilege", 5, "10/14/2026", "10/24/2026"),
+        ("srv-pay01", "91003", "Microsoft Exchange remote code execution", 5, "10/14/2026", ""),
+        ("srv-web02", "38172", "nginx resolver memory corruption", 5, "10/28/2026", "11/5/2026"),
+        ("srv-file01", "91004", "Windows Print Spooler remote code execution", 5, "10/28/2026", ""),
+        ("srv-web01", "38173", "TLS 1.0 enabled", 3, "6/20/2026", ""),
+        ("srv-db01", "19502", "PostgreSQL default port exposed", 2, "8/1/2026", ""),
+    ]
+    for host, qid, title, sev, first, fixed in rows:
+        status = "Fixed" if fixed else "Active"
+        last = fixed or "11/15/2026"
+        lines.append(f'"10.0.0.1","{host}","{qid}","{title}","{sev}","{status}","{first}","{last}","{fixed}"')
+    return ("\n".join(lines) + "\n").encode()

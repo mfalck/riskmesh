@@ -29,14 +29,18 @@ from ..domain.models import (
     CONTROL_EVENT_TYPES,
     CONTROL_TYPES,
     DATA_TYPES,
+    FINDING_SOURCES,
+    FINDING_STATUSES,
     IMPLEMENTATION_STATUSES,
     INCIDENT_STATUSES,
+    KRI_METRICS,
     OBJECTIVE_CRITICALITIES,
     ORGANIZATION_TYPES,
     REGULATIONS,
     RISK_EVENT_STATUSES,
     RISK_EVENT_TYPES,
     SERVICE_CRITICALITIES,
+    SEVERITIES,
     SUPPLIER_TIERS,
     Appetite,
     Asset,
@@ -49,7 +53,10 @@ from ..domain.models import (
     Driver,
     DriverEffect,
     Entity,
+    Finding,
     Incident,
+    Kri,
+    KriReading,
     Objective,
     Observation,
     Person,
@@ -233,6 +240,8 @@ SHEETS: List[Tuple[str, Type[Entity], List[Col]]] = [
         Col("Lower loss per event %", "impact_reduction", "percent", width=10),
         Col("Improves driver", "driver_id", "ref", ref=Driver, width=24),
         Col("Lowers the driver %", "driver_reduction", "percent", width=10),
+        Col("ISO 27001", "iso_refs", "list", width=14),
+        Col("Fails %", "failure_rate", "percent", width=9),
         Col("Description", "description", width=40)]),
     ("Risk events", RiskEvent, [
         Col("Name", "name", required=True, width=28),
@@ -274,6 +283,35 @@ SHEETS: List[Tuple[str, Type[Entity], List[Col]]] = [
         Col("Type", "event_type", "enum", values=CONTROL_EVENT_TYPES, width=12),
         Col("Status", "status", "enum", values=CONTROL_EVENT_STATUSES, width=12),
         Col("Description", "description", width=40)]),
+    ("Findings", Finding, [
+        Col("Title", "title", required=True, width=36),
+        Col("Found", "found_at", "date", required=True, width=12),
+        Col("Source", "source_type", "enum", values=FINDING_SOURCES, width=11),
+        Col("Severity", "severity", "enum", values=SEVERITIES, width=10),
+        Col("Status", "status", "enum", values=FINDING_STATUSES, width=12),
+        Col("Due", "due_at", "date", width=12), Col("Closed", "closed_at", "date", width=12),
+        Col("Reference", "reference", width=14), Col("ISO 27001", "iso_control", width=10),
+        Col("Control", "control_id", "ref", ref=Control, width=26),
+        Col("Organisation", "business_unit_id", "ref", ref=BusinessUnit, width=20),
+        Col("Supplier", "supplier_id", "ref", ref=Supplier, width=20),
+        Col("Owner", "owner_id", "ref", ref=Person, width=20),
+        Col("Description", "description", width=40)]),
+    ("KRIs", Kri, [
+        Col("Name", "name", required=True, width=32),
+        Col("Measures", "metric", "enum", values=KRI_METRICS, width=22),
+        Col("Settings (JSON)", "params", "json", width=24),
+        Col("Unit", "unit", width=8), Col("Green at", "green", "number", width=9),
+        Col("Red at", "red", "number", width=9),
+        Col("Driver", "driver_id", "ref", ref=Driver, width=24),
+        Col("Driver level at green", "driver_at_green", "number", width=10),
+        Col("Driver level at red", "driver_at_red", "number", width=10),
+        Col("Organisation", "business_unit_id", "ref", ref=BusinessUnit, width=20),
+        Col("Owner", "owner_id", "ref", ref=Person, width=20),
+        Col("Description", "description", width=40)]),
+    ("KRI readings", KriReading, [
+        Col("KRI", "kri_id", "ref", required=True, ref=Kri, width=32),
+        Col("Date", "date", "date", required=True, width=12),
+        Col("Value", "value", "number", required=True, width=10), Col("Note", "note", width=30)]),
 ]
 SHEET_OF = {cls: name for name, cls, _ in SHEETS}
 
@@ -741,7 +779,8 @@ class ExcelExchange(ServiceCore):
             t = _text(raw)
             if t is None:
                 return  # empty: the stored value (or for a new row the default) applies
-            t = t.upper().replace(" ", "_")
+            t = t.replace(" ", "_")
+            t = next((v for v in c.values if v.lower() == t.lower()), t)  # the allowed spelling, any case
             if t not in c.values:
                 raise ValueError(f"'{raw}' is not one of {', '.join(c.values)}")
             d[c.field] = t

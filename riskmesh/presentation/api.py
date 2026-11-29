@@ -64,6 +64,8 @@ def required_role(method: str, path: str, query: Dict[str, str]) -> str:
         return "admin"
     if path == "/api/import":
         return "editor" if query.get("replace", "true").lower() == "false" else "admin"
+    if path == "/api/vulnerabilities/rebuild":
+        return "admin"
     if path == "/api/import.xlsx":  # merge by default; replacing (deleting rows not in the workbook) is for admins
         return "admin" if query.get("replace", "false").lower() == "true" else "editor"
     if method in ("GET", "HEAD", "OPTIONS"):
@@ -1063,6 +1065,117 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         # the audit log records exactly which content was imported
         svc.source = f"import:sha256:{audit.sha256(data)}"
         return {"imported": svc.import_data(data, replace=replace)}
+
+    # -- KRIs and findings -------------------------------------------------------------
+
+    async def _upload(request: Request) -> bytes:
+        content = await request.body()
+        if not content:
+            raise ValidationError("Send the file as the request body.")
+        if len(content) > MAX_UPLOAD_BYTES:
+            raise ValidationError(f"The file is larger than {MAX_UPLOAD_BYTES // 1_000_000} MB.")
+        return content
+
+    @api.get("/kris/overview", tags=["kris"])
+    async def kri_overview(as_of: Optional[str] = None, months: int = 12):
+        """Every KRI now and month by month back, its status, and the driver levels the KRIs suggest."""
+        return svc.kri_overview(as_of, months)
+
+    @api.get("/kris", tags=["kris"])
+    async def list_kris():
+        return [x.to_dict() for x in svc.list_kris()]
+
+    @api.post("/kris", status_code=201, tags=["kris"])
+    async def create_kri(body: s.KriCreate):
+        d = body.model_dump()
+        return svc.create_kri(d.pop("name"), d.pop("metric"), **d).to_dict()
+
+    @api.patch("/kris/{kri_id}", tags=["kris"])
+    async def update_kri(kri_id: str, body: s.KriUpdate):
+        return svc.update_kri(kri_id, **_changes(body)).to_dict()
+
+    @api.delete("/kris/{kri_id}", status_code=204, tags=["kris"])
+    async def delete_kri(kri_id: str):
+        svc.delete_kri(kri_id)
+
+    @api.get("/kris/{kri_id}/readings", tags=["kris"])
+    async def list_kri_readings(kri_id: str):
+        return [r.to_dict() for r in svc.list_kri_readings(kri_id)]
+
+    @api.post("/kris/{kri_id}/readings", status_code=201, tags=["kris"])
+    async def create_kri_reading(kri_id: str, body: s.KriReadingCreate):
+        return svc.create_kri_reading(kri_id, **body.model_dump()).to_dict()
+
+    @api.delete("/kri-readings/{reading_id}", status_code=204, tags=["kris"])
+    async def delete_kri_reading(reading_id: str):
+        svc.delete_kri_reading(reading_id)
+
+    @api.post("/drivers/{driver_id}/apply-kris", tags=["kris"])
+    async def apply_kri_suggestion(driver_id: str):
+        """Sets the driver's level to what its KRIs suggest."""
+        return svc.apply_kri_suggestion(driver_id).to_dict()
+
+    @api.get("/findings", tags=["kris"])
+    async def list_findings(status: Optional[str] = None, source_type: Optional[str] = None,
+                            control_id: Optional[str] = None):
+        return [f.to_dict() for f in svc.list_findings(status, source_type, control_id)]
+
+    @api.post("/findings", status_code=201, tags=["kris"])
+    async def create_finding(body: s.FindingCreate):
+        d = body.model_dump()
+        return svc.create_finding(d.pop("title"), d.pop("found_at"), **d).to_dict()
+
+    @api.patch("/findings/{finding_id}", tags=["kris"])
+    async def update_finding(finding_id: str, body: s.FindingUpdate):
+        return svc.update_finding(finding_id, **_changes(body)).to_dict()
+
+    @api.delete("/findings/{finding_id}", status_code=204, tags=["kris"])
+    async def delete_finding(finding_id: str):
+        svc.delete_finding(finding_id)
+
+    @api.post("/findings/import", tags=["kris"])
+    async def import_findings(request: Request, filename: str = "findings.csv", source: Optional[str] = None,
+                              source_type: str = "AUDIT", report_date: Optional[str] = None):
+        """Upload a findings list (CSV or .xlsx as the request body). It is archived as received."""
+        return svc.import_findings(await _upload(request), filename, source, source_type, report_date)
+
+    @api.get("/vulnerabilities", tags=["kris"])
+    async def list_vulnerabilities(status: Optional[str] = None, severity: Optional[str] = None,
+                                   host: Optional[str] = None, limit: int = 500):
+        return [v.to_dict() for v in svc.list_vulnerabilities(status, severity, host)[:max(1, min(limit, 5000))]]
+
+    @api.post("/vulnerabilities/import", tags=["kris"])
+    async def import_scan(request: Request, filename: str = "scan.csv", source: Optional[str] = None,
+                          scan_date: Optional[str] = None, full_scan: bool = False,
+                          business_unit_id: Optional[str] = None):
+        """Upload a vulnerability scan export (CSV as the request body). It is archived as received."""
+        return svc.import_scan(await _upload(request), filename, source, scan_date, full_scan, business_unit_id)
+
+    @api.post("/vulnerabilities/rebuild", tags=["kris"])
+    async def rebuild_vulnerabilities():
+        """Reads every archived scan again (admin)."""
+        return svc.rebuild_vulnerabilities()
+
+    @api.get("/import-files", tags=["kris"])
+    async def list_import_files(file_kind: Optional[str] = None):
+        """The raw archive: every imported scan and findings list, with its SHA-256."""
+        return svc.list_import_files(file_kind)
+
+    @api.get("/import-files/{file_id}/content", tags=["kris"])
+    async def import_file_content(file_id: str):
+        name, data = svc.import_file_content(file_id)
+        safe = re.sub(r'[^A-Za-z0-9._ -]', "_", name)
+        return Response(data, media_type="application/octet-stream",
+                        headers={"Content-Disposition": f'attachment; filename="{safe}"'})
+
+    @api.get("/control-failure-rates", tags=["kris"])  # not under /controls/{id}, which is matched first
+    async def control_failure_rates(years: float = 3.0):
+        """Per control: tests and findings, and the share of the time it fails."""
+        return svc.control_failure_rates(years)
+
+    @api.post("/controls/{control_id}/apply-failure-rate", tags=["kris"])
+    async def apply_failure_rate(control_id: str, years: float = 3.0):
+        return svc.apply_failure_rate(control_id, years).to_dict()
 
     app.include_router(auth)
     app.include_router(api)

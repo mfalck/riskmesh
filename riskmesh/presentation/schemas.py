@@ -219,6 +219,8 @@ class ControlCreate(_In):
     impact_reduction: Optional[float] = Field(None, ge=0, le=0.99)
     driver_id: Optional[str] = None
     driver_reduction: Optional[float] = Field(None, ge=0, le=0.9)
+    iso_refs: Optional[List[str]] = None
+    failure_rate: Optional[float] = Field(None, ge=0, le=1)
 
 
 class ControlUpdate(_In):
@@ -237,6 +239,8 @@ class ControlUpdate(_In):
     impact_reduction: Optional[float] = Field(None, ge=0, le=0.99)
     driver_id: Optional[str] = None
     driver_reduction: Optional[float] = Field(None, ge=0, le=0.9)
+    iso_refs: Optional[List[str]] = None
+    failure_rate: Optional[float] = Field(None, ge=0, le=1)
 
 
 class ControlOut(_Out):
@@ -255,6 +259,8 @@ class ControlOut(_Out):
     impact_reduction: Optional[float] = None
     driver_id: Optional[str] = None
     driver_reduction: Optional[float] = None
+    iso_refs: List[str] = []
+    failure_rate: Optional[float] = None
 
 
 # -- Third parties: suppliers, services, customers --------------------------------
@@ -868,3 +874,76 @@ class AnchorCreate(_In):
 class TokenCreate(_In):
     name: str = Field(..., min_length=1, max_length=100)
     days: Optional[int] = Field(None, ge=1, le=3650, description="None = does not expire")
+
+
+# -- KRIs and findings ----------------------------------------------------------------------
+
+class FindingCreate(_In):
+    title: str
+    found_at: str
+    source_type: str = "AUDIT"
+    severity: str = "MEDIUM"
+    status: str = "OPEN"
+    due_at: Optional[str] = None
+    closed_at: Optional[str] = None
+    reference: Optional[str] = None
+    iso_control: Optional[str] = None
+    control_id: Optional[str] = None
+    business_unit_id: Optional[str] = None
+    supplier_id: Optional[str] = None
+    owner_id: Optional[str] = None
+    description: Optional[str] = None
+
+
+class FindingUpdate(_In):
+    title: Optional[str] = None
+    found_at: Optional[str] = None
+    source_type: Optional[str] = None
+    severity: Optional[str] = None
+    status: Optional[str] = None
+    due_at: Optional[str] = None
+    closed_at: Optional[str] = None
+    reference: Optional[str] = None
+    iso_control: Optional[str] = None
+    control_id: Optional[str] = None
+    business_unit_id: Optional[str] = None
+    supplier_id: Optional[str] = None
+    owner_id: Optional[str] = None
+    description: Optional[str] = None
+
+
+class KriCreate(_In):
+    name: str
+    metric: str = "manual"
+    params: Dict[str, Any] = {}
+    unit: Optional[str] = None
+    green: Optional[float] = None
+    red: Optional[float] = None
+    driver_id: Optional[str] = None
+    driver_at_green: Optional[float] = Field(None, ge=0.05, le=20)
+    driver_at_red: Optional[float] = Field(None, ge=0.05, le=20)
+    business_unit_id: Optional[str] = None
+    owner_id: Optional[str] = None
+    description: Optional[str] = None
+
+
+class KriUpdate(_In):
+    name: Optional[str] = None
+    metric: Optional[str] = None
+    params: Optional[Dict[str, Any]] = None
+    unit: Optional[str] = None
+    green: Optional[float] = None
+    red: Optional[float] = None
+    driver_id: Optional[str] = None
+    driver_at_green: Optional[float] = Field(None, ge=0.05, le=20)
+    driver_at_red: Optional[float] = Field(None, ge=0.05, le=20)
+    business_unit_id: Optional[str] = None
+    owner_id: Optional[str] = None
+    description: Optional[str] = None
+
+
+class KriReadingCreate(_In):
+    date: str
+    value: float
+    note: Optional[str] = None
+

@@ -35,6 +35,7 @@ from ..domain.models import (
     Control,
     ControlEvent,
     Entity,
+    ImportFile,
     Person,
     Risk,
     RiskEvent,
@@ -49,6 +50,7 @@ from .drivers import DRIVER_WRITE_METHODS, Drivers
 from .evidence import EVIDENCE_WRITE_METHODS, Evidence
 from .excel import ExcelExchange
 from .incidents import INCIDENT_WRITE_METHODS, Incidents
+from .kris import KRI_WRITE_METHODS, KrisFindings
 from .objectives import OBJECTIVE_WRITE_METHODS, Objectives
 from .portfolio import PORTFOLIO_WRITE_METHODS, Portfolio
 from .reporting import REPORTING_WRITE_METHODS, Reporting
@@ -65,7 +67,7 @@ CONTROL_TEST_SCORE = {"PASSED": 1.0, "PARTIAL": 0.5, "FAILED": 0.0}
 
 class RiskService(UserAdmin, AnchorAdmin, Reporting, ThirdParty, Portfolio, Incidents, DoraExtract, Evidence,
                   Objectives, Decisions, Drivers,
-                  Scenarios, CustomerReport, Significance, ExcelExchange):
+                  Scenarios, CustomerReport, Significance, ExcelExchange, KrisFindings):
 
     def reset_all(self) -> None:
         """
@@ -264,6 +266,8 @@ class RiskService(UserAdmin, AnchorAdmin, Reporting, ThirdParty, Portfolio, Inci
                 raise ValidationError("effectiveness_rating must be 1-5.")
             self._validate_control_economics(e)
             e.risk_ids = list(dict.fromkeys(e.risk_ids or []))
+            from ..domain.kri import iso_control
+            e.iso_refs = list(dict.fromkeys(r for r in (iso_control(x) for x in e.iso_refs or []) if r))
         elif isinstance(e, RiskEvent):
             self._name(e, "Risk event")
             self._enum(e.event_type, RISK_EVENT_TYPES, "event_type")
@@ -276,7 +280,7 @@ class RiskService(UserAdmin, AnchorAdmin, Reporting, ThirdParty, Portfolio, Inci
             self._date(e.date, "date")
         elif not (self._validate_portfolio(e) or self._validate_incident(e) or self._validate_evidence(e)
                      or self._validate_objective(e) or self._validate_driver(e)
-                     or self._validate_scenario(e)):
+                     or self._validate_scenario(e) or self._validate_kri(e)):
             self._validate_third_party(e)
         # Unit name uniqueness and hierarchy cycles need the repository:
         # see _check_unit_rules and import_data.
@@ -1036,6 +1040,8 @@ class RiskService(UserAdmin, AnchorAdmin, Reporting, ThirdParty, Portfolio, Inci
                 self._save(entity, "UPDATE" if existing else "CREATE", existing,
                            f"imported: {getattr(entity, 'name', entity.id)}", stamp=False)
         counts = {cls.kind: len(items) for cls, items in batch.items()}
+        if batch[ImportFile] or replace:  # vulnerabilities are derived from the archived scans
+            self._rebuild_vulnerabilities()
         self._audit("IMPORT", "data", None,
                     ("replace " if replace else "merge ") + ", ".join(f"{v} {k}" for k, v in counts.items() if v))
         return counts
@@ -1059,7 +1065,7 @@ WRITE_METHODS = (
      + PORTFOLIO_WRITE_METHODS + INCIDENT_WRITE_METHODS
      + EVIDENCE_WRITE_METHODS + OBJECTIVE_WRITE_METHODS
      + DECISION_WRITE_METHODS + DRIVER_WRITE_METHODS
-     + SCENARIO_WRITE_METHODS)
+     + SCENARIO_WRITE_METHODS + KRI_WRITE_METHODS)
 
 
 def _write(method):
