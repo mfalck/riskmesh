@@ -15,10 +15,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - run: pip install -e ".[dev]"
+      - run: pip install -e ".[dev]" pytest-github-actions-annotate-failures
       - run: python -m ruff check riskmesh tests
       - run: python -m mypy
-      - run: python -m pytest -q
+      - run: python -m pytest -q -rf
 
   # The same test suite against real PostgreSQL and Neo4j servers.
   databases:

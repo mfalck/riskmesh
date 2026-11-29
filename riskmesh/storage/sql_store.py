@@ -57,7 +57,7 @@ SCHEMA_VERSION = 1
 MIGRATIONS: Dict[int, Callable[[Connection], None]] = {}
 
 metadata = MetaData()
-LONG_TEXT = {"description", "details", "impact_description"}
+LONG_TEXT = {"description", "details", "impact_description", "content_b64"}  # content_b64: an archived file
 
 
 def _column(name: str, hint: Any) -> Column:
