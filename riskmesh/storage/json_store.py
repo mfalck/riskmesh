@@ -4,6 +4,7 @@ import copy
 import json
 import logging
 import os
+import sys
 import tempfile
 import threading
 from contextlib import contextmanager
@@ -97,13 +98,13 @@ class _ProcessLock:
         self.path = path
         self.handle = open(path, "a+b")  # noqa: SIM115 - held open for the lock's lifetime, closed in release()
         try:
-            if os.name == "nt":
+            if sys.platform == "win32":  # sys.platform, so type checkers see one branch per platform
                 import msvcrt
                 self.handle.seek(0)
                 msvcrt.locking(self.handle.fileno(), msvcrt.LK_NBLCK, 1)
             else:
                 import fcntl
-                fcntl.flock(self.handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)  # type: ignore[attr-defined,unused-ignore]
+                fcntl.flock(self.handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as e:
             self.handle.close()
             raise StorageError(
@@ -114,13 +115,13 @@ class _ProcessLock:
         if self.handle.closed:
             return
         try:
-            if os.name == "nt":
+            if sys.platform == "win32":
                 import msvcrt
                 self.handle.seek(0)
                 msvcrt.locking(self.handle.fileno(), msvcrt.LK_UNLCK, 1)
             else:
                 import fcntl
-                fcntl.flock(self.handle.fileno(), fcntl.LOCK_UN)  # type: ignore[attr-defined,unused-ignore]
+                fcntl.flock(self.handle.fileno(), fcntl.LOCK_UN)
         finally:
             self.handle.close()
 
