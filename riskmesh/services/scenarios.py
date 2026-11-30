@@ -130,7 +130,7 @@ class Scenarios(ServiceCore):
         missing = [f"driver {d}" for d in sc.driver_levels if d not in drivers] + \
                   [f"risk {r}" for r in sc.risk_factors if r not in risks]
         levels = {d: lvl for d, lvl in sc.driver_levels.items() if d in drivers}
-        units = {u.id: u.to_dict() for u in self.repo.list(BusinessUnit)}
+        units = {u.id: u.to_dict() for u in self.repo.list(BusinessUnit) if not u.closed_on}
         if _today is None:  # the overview computes today once for all scenarios
             state0 = self._state_at()
             _today = {"state": state0, "summary": self._summary(state0, units)}
@@ -177,7 +177,7 @@ class Scenarios(ServiceCore):
         scenarios = self.list_scenarios()
         cache = None
         if scenarios:
-            units = {u.id: u.to_dict() for u in self.repo.list(BusinessUnit)}
+            units = {u.id: u.to_dict() for u in self.repo.list(BusinessUnit) if not u.closed_on}
             state0 = self._state_at()
             cache = {"state": state0, "summary": self._summary(state0, units)}
         for sc in scenarios:

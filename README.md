@@ -282,6 +282,73 @@ Deleting keeps the data consistent: deleting a unit removes its assets, risks,
 controls and events; deleting a risk removes its events and unlinks it from
 controls; deleting a person clears the roles they held.
 
+## An organisation that changes
+
+Departments are renamed, moved, split and merged. RiskMesh keeps track of who
+became what, so risks and figures can be followed through a reorganisation.
+
+- **Permanent numbers.** RiskMesh gives each unit a number (`BU-0012`) that
+  never changes and is never reused, not even after the unit is deleted or the
+  data is replaced by an import. `code` is free for your own number, e.g. from
+  HR.
+- **History.** Every change of name, parent, code, type or matrix membership is
+  recorded with the date it took effect, whether it was made in a form, in
+  Excel or by an import. The date can be earlier than today, but not before
+  the unit's latest change. It is refused if the organisation would have been
+  impossible on any date since then, such as a unit below itself. Future
+  dates are refused: plan a coming reorganisation in its own workspace. The
+  history can only be added to, and it is covered by the audit trail.
+- **Closing.** A unit that no longer exists is closed, not deleted. That needs
+  it to be empty. It keeps its number and history, its name can be used again,
+  and nothing new can be put in it. Deleting is for mistakes.
+- **Splits and mergers.** Everything that belongs to a unit that closes
+  (risks, controls, assets, services, appetites, objectives, findings, KRIs,
+  observations and the units below it) must be given to a successor. Who owns
+  the risk in each successor must be decided too, and so must where each one
+  belongs in the matrix if a unit was in it. "Nobody" and "none" are fine,
+  but not deciding is refused. It all happens in one transaction.
+- **On any date.** See the organisation as it was on any day, and trace a unit
+  by its number, its name or a name it once had: what it came from and what
+  it became.
+- **Reports.** Closed periods keep the structure they were reported on. A
+  unit's trend can also be shown on today's organisation
+  (`structure=current`), by adding up the risks of each period. That works for
+  figures that can be added up, such as expected loss, counts and actual
+  loss. It is refused for percentiles, which cannot. What cannot be placed,
+  such as a deleted risk in a unit that was later split, is shown as
+  unallocated rather than guessed.
+- **Matrix.** Add dimensions such as product, project, geography or legal
+  entity, with values in a hierarchy, and choose which values each unit
+  belongs to. A unit without a value in a dimension follows the nearest unit
+  above that has one. Each dimension rolls up by itself. A risk that several
+  values share counts in each of them, but only once in every row above and
+  in the total. The figures come from the analytic engine, so risks are
+  treated as independent. Membership is part of each unit's history; the names
+  and hierarchy of the values themselves are not (changes to them are in the
+  audit log).
+
+```
+riskmesh org history IT                      # changes, what it came from and became
+riskmesh org show 2025-12-31                 # the organisation on that date
+riskmesh org close "Old team" --date 2026-06-30
+riskmesh org plan IT --out split.json        # everything that must be decided
+riskmesh org reorganise split.json --date 2026-07-01
+riskmesh org matrix Product
+```
+
+**Upgrading.** Units from before this version get their number the first time
+the data is opened, and the organisation as it is that day becomes the start of
+the history. Earlier dates are shown as unknown, not as empty. A unit that was
+changed outside RiskMesh is left alone, so `riskmesh audit verify` still
+reports it. Closed periods are not touched.
+
+The web app has all of this under *Structure* (units, history and matrix) and
+in the *Reports* trend. The desktop app shows numbers and history, sets
+effective dates and matrix values, and closes units; splits and mergers are
+done in the web app or with the commands above. The Excel workbook has the
+number, the closing date and the matrix, but not the history. The API is under
+`/api/organisation`, `/api/org-dimensions` and `/api/org-nodes`.
+
 ## Third parties: suppliers, services and customers
 
 For organisations that are a supplier themselves (for example to customers

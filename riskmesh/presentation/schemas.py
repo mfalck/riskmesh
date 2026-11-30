@@ -38,6 +38,8 @@ class BusinessUnitCreate(_In):
     organization_type: OrgType = "DEPARTMENT"
     lei: Optional[str] = None
     country: Optional[str] = None
+    dimension_node_ids: List[str] = []
+    effective_date: Optional[str] = Field(None, description="when it came into being (default: today)")
 
 
 class BusinessUnitUpdate(_In):
@@ -50,6 +52,8 @@ class BusinessUnitUpdate(_In):
     delegate_ids: Optional[List[str]] = None
     lei: Optional[str] = None
     country: Optional[str] = None
+    dimension_node_ids: Optional[List[str]] = None
+    effective_date: Optional[str] = Field(None, description="when the change took effect (default: today)")
 
 
 class BusinessUnitOut(_Out):
@@ -62,6 +66,64 @@ class BusinessUnitOut(_Out):
     delegate_ids: List[str] = []
     lei: Optional[str] = None
     country: Optional[str] = None
+    number: Optional[str] = None
+    closed_on: Optional[str] = None
+    dimension_node_ids: List[str] = []
+
+
+class UnitClose(_In):
+    effective_date: Optional[str] = None
+    note: Optional[str] = Field(None, max_length=250)
+
+
+class Successor(_In):
+    """An existing unit (id) or a new one (key and name). risk_owner_id and delegate_ids must be given."""
+    id: Optional[str] = None
+    key: Optional[str] = None
+    name: Optional[str] = None
+    parent_id: Optional[str] = None
+    code: Optional[str] = None
+    organization_type: Optional[OrgType] = None
+    description: Optional[str] = None
+    dimension_node_ids: Optional[List[str]] = None
+    risk_owner_id: Optional[str] = None
+    delegate_ids: Optional[List[str]] = None
+
+
+class Reorganisation(_In):
+    predecessor_ids: List[str]
+    successors: List[Successor]
+    assignments: Dict[str, str] = Field({}, description="item id -> successor id or key")
+    default: Optional[str] = Field(None, description="the successor that gets every item without an assignment")
+    effective_date: Optional[str] = None
+    note: Optional[str] = Field(None, max_length=250)
+
+
+class OrgDimensionCreate(_In):
+    name: str
+    description: Optional[str] = None
+
+
+class OrgDimensionUpdate(_In):
+    name: Optional[str] = None
+    description: Optional[str] = None
+
+
+class OrgNodeCreate(_In):
+    dimension_id: str
+    name: str
+    parent_id: Optional[str] = None
+    code: Optional[str] = None
+    owner_id: Optional[str] = None
+    description: Optional[str] = None
+
+
+class OrgNodeUpdate(_In):
+    name: Optional[str] = None
+    parent_id: Optional[str] = None
+    code: Optional[str] = None
+    owner_id: Optional[str] = None
+    description: Optional[str] = None
 
 
 class RiskOwnerAssign(_In):

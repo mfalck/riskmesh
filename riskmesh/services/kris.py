@@ -54,6 +54,8 @@ class KrisFindings(ServiceCore):
     if TYPE_CHECKING:  # members of other service areas this one uses
         def update_control(self, control_id: str, **changes: Any) -> Control: ...
         def update_driver(self, driver_id: str, **changes: Any) -> Driver: ...
+        def _open_unit(self, unit_id: str) -> BusinessUnit: ...
+        def current_unit_id(self, unit_id: Optional[str]) -> Optional[str]: ...
 
     # -- validation (called from RiskService._validate) --------------------------------
 
@@ -176,7 +178,7 @@ class KrisFindings(ServiceCore):
         those hosts that it does not report are fixed (for exports without a status).
         """
         if business_unit_id:
-            self._require(BusinessUnit, business_unit_id, "Business unit")
+            self._open_unit(business_unit_id)
         day = (scan_date or date.today().isoformat())[:10]
         self._date(day, "scan_date")
         try:
@@ -195,7 +197,8 @@ class KrisFindings(ServiceCore):
         existing = {v.key: v for v in self.repo.list(Vulnerability)}
         counts = {"rows": len(rows), "new": 0, "updated": 0, "fixed": 0, "reopened": 0}
         seen, hosts, unmatched = set(), set(), set()
-        default_unit = file.options.get("business_unit_id")
+        # the unit may have been merged into another since the file was received
+        default_unit = self.current_unit_id(file.options.get("business_unit_id"))
         for r in rows:
             key = k.vulnerability_key(r["host"], r["plugin_id"], r["title"])
             seen.add(key)
@@ -322,7 +325,8 @@ class KrisFindings(ServiceCore):
             raise ValidationError(f"Could not read the findings: {e}") from e
         lookups = {
             "control": {c.name.strip().lower(): c.id for c in self.repo.list(Control)},
-            "business_unit": {u.name.strip().lower(): u.id for u in self.repo.list(BusinessUnit)},
+            "business_unit": {u.name.strip().lower(): u.id for u in self.repo.list(BusinessUnit)
+                              if not u.closed_on},
             "supplier": {s.name.strip().lower(): s.id for s in self.repo.list(Supplier)},
             "owner": {p.name.strip().lower(): p.id for p in self.repo.list(Person)},
         }

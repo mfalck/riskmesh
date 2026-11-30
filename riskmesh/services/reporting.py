@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from ..domain import audit
 from ..domain.errors import ConflictError, NotFoundError, ValidationError
-from ..domain.models import BusinessUnit, Control, PeriodFact, ReportingPeriod, RiskEvent
+from ..domain.models import BusinessUnit, Control, PeriodFact, ReportingPeriod, Risk, RiskEvent
 from ..domain.periods import parse_period
 from .core import ServiceCore
 
@@ -32,6 +32,10 @@ if TYPE_CHECKING:  # the assembled service: the areas this module calls
 FACT_METRICS = ("risk_count", "high_risk_count", "eal_inherent", "eal_residual", "p50", "p90", "p99", "tvar99",
                 "p99_inherent", "score_inherent", "score_residual", "controls", "control_effectiveness",
                 "events", "actual_loss")
+
+
+# figures that can be added up, so closed periods can be shown on today's organisation
+ADDITIVE_METRICS = ("risk_count", "high_risk_count", "eal_inherent", "eal_residual", "events", "actual_loss")
 
 
 def _facts_hash(facts: List[PeriodFact]) -> str:
@@ -56,6 +60,7 @@ class Reporting(ServiceCore):
 
     if TYPE_CHECKING:  # members of other service areas this one uses
         def _descendant_ids(self, unit_id: str, units: Optional[List[BusinessUnit]] = None) -> List[str]: ...
+        def current_unit_id(self, unit_id: Optional[str]) -> Optional[str]: ...
         anchor_on_period_close: bool
         def anchoring_enabled(self) -> bool: ...
         def control_effectiveness(self) -> Optional[float]: ...
@@ -218,8 +223,20 @@ class Reporting(ServiceCore):
     # -- reports ---------------------------------------------------------------------------------
 
     def trend(self, metric: str = "eal_residual", level: str = "total",
-              entity_id: Optional[str] = None, period_type: Optional[str] = None) -> List[Dict[str, Any]]:
-        """One value per closed period, oldest first (e.g. expected loss of a unit per quarter)."""
+              entity_id: Optional[str] = None, period_type: Optional[str] = None,
+              structure: str = "reported") -> List[Dict[str, Any]]:
+        """
+        One value per closed period, oldest first (e.g. expected loss of a unit per quarter).
+        For a unit, structure="current" adds the risks of each period up on today's
+        organisation. Only for figures that can be added up (percentiles cannot). The
+        frozen figures themselves never change. `unallocated` is the part of the period
+        that cannot be placed in a unit today (e.g. a deleted risk in a unit that was split).
+        """
+        if structure not in ("reported", "current"):
+            raise ValidationError("structure must be 'reported' or 'current'.")
+        if structure == "current" and (level != "unit" or metric not in ADDITIVE_METRICS):
+            raise ValidationError("Only units can be shown on today's organisation, and only "
+                                  f"{', '.join(ADDITIVE_METRICS)}: other figures cannot be added up.")
         if metric not in FACT_METRICS:
             raise ValidationError(f"metric must be one of {', '.join(FACT_METRICS)}.")
         closed = {p.key: p for p in self.repo.list(ReportingPeriod) if p.status == "closed"
@@ -228,8 +245,35 @@ class Reporting(ServiceCore):
                 if f.period_key in closed and (entity_id is None or f.entity_id == entity_id)]
         if level != "total" and entity_id is None:
             raise ValidationError("Give entity_id for unit, category or risk trends.")
+        if structure == "current":
+            return self._trend_on_current(metric, str(entity_id), closed)
         return [{"period": f.period_key, "period_end": f.period_end, "value": getattr(f, metric)}
                 for f in sorted(rows, key=lambda f: f.period_end)]
+
+    def _trend_on_current(self, metric: str, unit_id: str, closed: Dict[str, ReportingPeriod]) -> List[Dict[str, Any]]:
+        unit = self._require(BusinessUnit, unit_id, "Business unit")
+        if unit.closed_on:
+            raise ValidationError(f"'{unit.name}' is closed, so it is not part of today's organisation; "
+                                  "use structure='reported'.")
+        subtree = set(self._descendant_ids(unit_id))
+        risk_unit = {r.id: r.business_unit_id for r in self.repo.list(Risk)}
+        where: Dict[Optional[str], Optional[str]] = {}
+        out = []
+        for period in sorted(closed.values(), key=lambda p: p.end):
+            value = unallocated = 0.0
+            for f in self.repo.list(PeriodFact, period_key=period.key, level="risk"):
+                now = risk_unit.get(str(f.entity_id))
+                if now is None:  # deleted since: where its unit then belongs today
+                    if f.business_unit_id not in where:
+                        where[f.business_unit_id] = self.current_unit_id(f.business_unit_id)
+                    now = where[f.business_unit_id]
+                amount = getattr(f, metric) or 0
+                if now in subtree:
+                    value += amount
+                elif now is None:
+                    unallocated += amount
+            out.append({"period": period.key, "period_end": period.end, "value": value, "unallocated": unallocated})
+        return out
 
     def compare_periods(self, a: str, b: str) -> Dict[str, Any]:
         """Risk-by-risk comparison of two closed periods, with the bridge and heat-map moves."""

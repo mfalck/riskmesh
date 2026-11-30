@@ -225,7 +225,7 @@ class Decisions(ServiceCore):
         state = ctx["state"]
         left_out = [{"id": c.id, "name": c.name,
                      "first_year_cost": (c.implementation_cost or 0) + (c.annual_cost or 0)} for c in pool]
-        units = {u.id: u.to_dict() for u in self.repo.list(BusinessUnit)}
+        units = {u.id: u.to_dict() for u in self.repo.list(BusinessUnit) if not u.closed_on}
         out: Dict[str, Any] = {"budget": budget, "spent": spent, "chosen": steps, "left_out": left_out,
                "note": "Tail figures from the analytic engine (risks independent)."}
         if before:

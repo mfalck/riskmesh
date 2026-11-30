@@ -123,10 +123,22 @@ class UnitDialog(BaseDialog):
         self.lei.setPlaceholderText("Legal Entity Identifier, for a company (customers' DORA registers)")
         self.country = QLineEdit((unit.country or "") if unit else "")
         self.country.setPlaceholderText("e.g. DK")
-        for label, w in (("Name", self.name), ("Code", self.code), ("Type", self.kind),
+        self.effective = QLineEdit()
+        self.effective.setPlaceholderText("YYYY-MM-DD, if earlier than today")
+        self.nodes = None
+        dims = {x.id: x.name for x in svc.list_org_dimensions()}
+        if dims:
+            self.nodes = _check_list(svc.list_org_nodes(), unit.dimension_node_ids if unit else [],
+                                     lambda n: f"{dims[n.dimension_id]}: {n.name}", 90)
+        if unit:
+            self.form.addRow("Number", QLabel(unit.number or "-"))
+        for label, w in (("Name", self.name), ("Own number (code)", self.code), ("Type", self.kind),
                          ("Part of", self.parent_unit), ("Risk owner", self.owner), ("LEI", self.lei),
-                         ("Country", self.country), ("Description", self.description)):
-            self.form.addRow(label, w)
+                         ("Country", self.country), ("Also belongs to", self.nodes),
+                         ("Description", self.description),
+                         ("In effect from", self.effective)):
+            if w is not None:
+                self.form.addRow(label, w)
         self.finish()
 
     def values(self) -> Dict[str, Any]:
@@ -134,7 +146,9 @@ class UnitDialog(BaseDialog):
                 "organization_type": self.kind.currentData(), "parent_id": self.parent_unit.currentData(),
                 "risk_owner_id": self.owner.currentData(), "lei": self.lei.text().strip() or None,
                 "country": self.country.text().strip() or None,
-                "description": self.description.toPlainText().strip() or None}
+                **({"dimension_node_ids": _checked(self.nodes)} if self.nodes is not None else {}),
+                "description": self.description.toPlainText().strip() or None,
+                "effective_date": self.effective.text().strip() or None}
 
 
 class RiskDialog(BaseDialog):

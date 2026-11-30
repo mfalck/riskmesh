@@ -49,7 +49,7 @@ class DoraExtract(ServiceCore):
 
     def our_entity(self) -> Optional[BusinessUnit]:
         """The legal entity customers contract with: the top unit of type COMPANY (else the first top unit)."""
-        tops = sorted((u for u in self.repo.list(BusinessUnit) if not u.parent_id), key=lambda u: u.name)
+        tops = sorted((u for u in self.repo.list(BusinessUnit) if not u.parent_id and not u.closed_on), key=lambda u: u.name)
         return next((u for u in tops if u.organization_type == "COMPANY"), tops[0] if tops else None)
 
     def dora_extract(self, customer_id: str) -> Dict[str, Any]:

@@ -5,6 +5,7 @@ from typing import Any, Dict, List, Optional
 
 from .config import Settings
 from .domain.errors import NotFoundError
+from .domain.models import BusinessUnit
 from .services import RiskService
 from .services.risk_service import ScoringScale
 from .storage import create_repository
@@ -27,6 +28,9 @@ def make_service(settings: Settings, actor: Optional[str] = None, source: str = 
     svc.anchor_on_period_close = settings.anchor_on_period_close
     svc.significant_loss = settings.significant_loss
     svc.significant_outage_hours = settings.significant_outage_hours
+    if any(not u.number for u in repo.list(BusinessUnit)):  # data from before department numbers
+        with svc.context(actor="system", source="upgrade"):
+            svc.register_organisation()
     return svc
 
 

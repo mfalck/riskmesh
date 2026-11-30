@@ -60,6 +60,8 @@ from ..domain.models import (
     KriReading,
     Objective,
     Observation,
+    OrgDimension,
+    OrgNode,
     Person,
     Risk,
     RiskEvent,
@@ -106,13 +108,23 @@ def _spec_cols(prefix: str, field: str) -> List[Col]:
 
 
 SHEETS: List[Tuple[str, Type[Entity], List[Col]]] = [
+    ("Dimensions", OrgDimension, [
+        Col("Name", "name", required=True, width=24), Col("Description", "description", width=40)]),
+    ("Dimension values", OrgNode, [
+        Col("Name", "name", required=True, width=28),
+        Col("Dimension", "dimension_id", "ref", required=True, ref=OrgDimension, width=24),
+        Col("Parent", "parent_id", "ref", ref=OrgNode, width=24), Col("Code", "code", width=10),
+        Col("Owner", "owner_id", "ref", ref=Person, width=20), Col("Description", "description", width=40)]),
     ("Organisation", BusinessUnit, [
-        Col("Name", "name", required=True, width=28), Col("Code", "code", width=10),
+        Col("Name", "name", required=True, width=28), Col("Number", "number", width=11),
+        Col("Code", "code", width=10),
         Col("Type", "organization_type", "enum", values=ORGANIZATION_TYPES, width=14),
         Col("Parent", "parent_id", "ref", ref=BusinessUnit, width=24),
         Col("Risk owner", "risk_owner_id", "ref", ref=Person, width=20),
         Col("Delegates", "delegate_ids", "refs", ref=Person, width=24),
         Col("LEI", "lei", width=22), Col("Country", "country", width=9),
+        Col("Dimension values", "dimension_node_ids", "refs", ref=OrgNode, width=28),
+        Col("Closed on", "closed_on", "date", width=12),
         Col("Description", "description", width=40)]),
     ("People", Person, [
         Col("Name", "name", required=True, width=24), Col("Title", "title", width=20),

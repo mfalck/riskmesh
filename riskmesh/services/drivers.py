@@ -186,7 +186,7 @@ class Drivers(ServiceCore):
             if isinstance(lvl, bool) or not isinstance(lvl, (int, float)) or not 0.05 <= lvl <= 20:
                 raise ValidationError("Levels must be numbers from 0.05 to 20.")
         before, after = self._state_at(), self._state_at(levels)
-        units = {u.id: u.to_dict() for u in self.repo.list(BusinessUnit)}
+        units = {u.id: u.to_dict() for u in self.repo.list(BusinessUnit) if not u.closed_on}
         out: Dict[str, Any] = {"levels": {did: {"name": known[did].name, "from": known[did].level, "to": lvl}
                                           for did, lvl in levels.items()}}
         out["risks"] = sorted(({"id": rid, "name": before[rid]["name"], "before": self._eal(before[rid]),

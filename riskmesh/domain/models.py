@@ -22,6 +22,8 @@ SUPPLIER_TIERS = ("CRITICAL", "IMPORTANT", "STANDARD")
 REGULATIONS = ("NIS2_ESSENTIAL", "NIS2_IMPORTANT", "DORA", "CER", "GDPR", "OTHER")
 INCIDENT_STATUSES = ("OPEN", "CONTAINED", "RESOLVED", "CLOSED")
 OBJECTIVE_CRITICALITIES = ("MISSION_CRITICAL", "IMPORTANT", "SUPPORTING")
+ORG_EVENT_TYPES = ("REGISTERED", "CREATED", "RENAMED", "MOVED", "CHANGED", "SPLIT", "MERGED", "REORGANISED",
+                   "CLOSED", "REOPENED", "DELETED")
 SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")  # most severe first
 FINDING_SOURCES = ("AUDIT", "ISAE3402", "PENTEST", "INTERNAL", "SUPPLIER", "OTHER")
 FINDING_STATUSES = ("OPEN", "IN_PROGRESS", "CLOSED", "ACCEPTED")
@@ -78,6 +80,56 @@ class BusinessUnit(Entity):
     # for a legal entity (the top company): what customers' DORA registers ask about us
     lei: Optional[str] = None                    # Legal Entity Identifier, 20 characters
     country: Optional[str] = None                # ISO country code, e.g. "DK"
+    # given by RiskMesh, unique, never changed and never reused ("BU-0012"); `code` is your own number
+    number: Optional[str] = None
+    closed_on: Optional[str] = None              # ISO date from which the unit no longer exists (it is kept)
+    dimension_node_ids: List[str] = field(default_factory=list)  # matrix: e.g. its product, project, country
+
+
+@dataclass
+class OrgDimension(Entity):
+    """A way to look across the line organisation (matrix): product, project, geography, legal entity ..."""
+    kind: ClassVar[str] = "org_dimension"
+    name: str
+    description: Optional[str] = None
+
+
+@dataclass
+class OrgNode(Entity):
+    """One value of a dimension, e.g. "Denmark" below "Nordics". Units belong to nodes."""
+    kind: ClassVar[str] = "org_node"
+    name: str
+    dimension_id: str
+    parent_id: Optional[str] = None
+    code: Optional[str] = None
+    owner_id: Optional[str] = None
+    description: Optional[str] = None
+
+
+@dataclass
+class OrgEvent(Entity):
+    """
+    One change to the organisation, with the date it took effect. Only ever
+    added. `states` holds each affected unit as it was after the change, so
+    the organisation on any date can be rebuilt. The ids are kept as plain
+    values: the history of a deleted unit stays.
+    """
+    kind: ClassVar[str] = "org_event"
+    event_type: str
+    effective_date: str
+    seq: int
+    unit_ids: List[str] = field(default_factory=list)
+    states: Dict[str, Any] = field(default_factory=dict)
+    predecessor_ids: List[str] = field(default_factory=list)
+    successor_ids: List[str] = field(default_factory=list)
+    note: Optional[str] = None
+
+
+@dataclass
+class NumberSeries(Entity):
+    """The highest number given out, so that numbers of deleted units are never reused."""
+    kind: ClassVar[str] = "number_series"
+    last_number: int = 0
 
 
 @dataclass
@@ -691,12 +743,13 @@ class KriReading(Entity):
 
 
 # Data entities in dependency order (referenced types first)
-DATA_TYPES = (Person, BusinessUnit, Asset, Supplier, Service, Customer, Objective, Risk, Driver, DriverEffect,
+DATA_TYPES = (Person, OrgDimension, OrgNode, BusinessUnit, Asset, Supplier, Service, Customer, Objective, Risk, Driver, DriverEffect,
               Scenario, Correlation, Appetite, Control,
-              RiskEvent, ControlEvent, Incident, Observation, Benchmark, ImportFile, Finding, Kri, KriReading)
+              RiskEvent, ControlEvent, Incident, Observation, Benchmark, ImportFile, Finding, Kri, KriReading,
+              OrgEvent)
 # Vulnerability is derived from the archived scans (ImportFile), so it is not a data type of its own
 ENTITY_TYPES = DATA_TYPES + (AuditEntry, AnalysisRun, User, ApiToken, AuditAnchor, ReportingPeriod, PeriodFact,
-                             Vulnerability)
+                             Vulnerability, NumberSeries)
 # entities whose stored state verify_audit() compares with the audit trail
 VERIFIED_TYPES = DATA_TYPES + (User, ReportingPeriod)
 
@@ -705,6 +758,10 @@ REFERENCES = [
     (BusinessUnit, "parent_id", BusinessUnit, False, "CHILD_OF"),
     (BusinessUnit, "risk_owner_id", Person, False, "HAS_RISK_OWNER"),
     (BusinessUnit, "delegate_ids", Person, True, "HAS_DELEGATE"),
+    (BusinessUnit, "dimension_node_ids", OrgNode, True, "MEMBER_OF"),
+    (OrgNode, "dimension_id", OrgDimension, False, "IN_DIMENSION"),
+    (OrgNode, "parent_id", OrgNode, False, "CHILD_OF"),
+    (OrgNode, "owner_id", Person, False, "OWNED_BY"),
     (Asset, "business_unit_id", BusinessUnit, False, "BELONGS_TO"),
     (Risk, "business_unit_id", BusinessUnit, False, "BELONGS_TO"),
     (Risk, "asset_ids", Asset, True, "AFFECTS"),

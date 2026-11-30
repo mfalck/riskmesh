@@ -29,7 +29,7 @@ from contextvars import ContextVar
 from typing import Any, Dict, List, Optional, cast
 from urllib.parse import parse_qs, quote, unquote
 
-from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Request, status
+from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 
@@ -373,8 +373,8 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     # -- business units ----------------------------------------------------
 
     @api.get("/business-units", response_model=List[s.BusinessUnitOut], tags=["organisation"])
-    async def list_business_units():
-        return [u.to_dict() for u in svc.list_business_units()]
+    async def list_business_units(include_closed: bool = False):
+        return [u.to_dict() for u in svc.list_business_units(include_closed)]
 
     @api.get("/business-units/tree", tags=["organisation"])
     async def organisation_tree():
@@ -399,6 +399,78 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     @api.delete("/business-units/{unit_id}", tags=["organisation"])
     async def delete_business_unit(unit_id: str, cascade: bool = False):
         return {"deleted": svc.delete_business_unit(unit_id, cascade=cascade)}
+
+    @api.post("/business-units/{unit_id}/close", response_model=s.BusinessUnitOut, tags=["organisation"])
+    async def close_business_unit(unit_id: str, body: s.UnitClose):
+        """Closes a unit that nothing belongs to. It keeps its number and history."""
+        return svc.close_business_unit(unit_id, body.effective_date, body.note).to_dict()
+
+    @api.post("/business-units/{unit_id}/reopen", response_model=s.BusinessUnitOut, tags=["organisation"])
+    async def reopen_business_unit(unit_id: str, body: s.UnitClose):
+        return svc.reopen_business_unit(unit_id, body.effective_date, body.note).to_dict()
+
+    @api.get("/organisation", tags=["organisation"])
+    async def organisation_as_of(date: str):
+        """The organisation as it was on a date."""
+        return svc.organisation_as_of(date)
+
+    @api.get("/organisation/history", tags=["organisation"])
+    async def organisation_history():
+        """Every change to the organisation, newest first."""
+        return svc.organisation_history()
+
+    @api.get("/organisation/history/{unit}", tags=["organisation"])
+    async def unit_history(unit: str):
+        """One unit, by id, number, name or former name: its changes, what it came from and what it became."""
+        return svc.unit_history(unit)
+
+    @api.get("/organisation/plan", tags=["organisation"])
+    async def plan_reorganisation(unit_id: List[str] = Query(...)):
+        """What must be decided before these units are split or merged."""
+        return svc.plan_reorganisation(unit_id)
+
+    @api.post("/organisation/reorganise", tags=["organisation"])
+    async def reorganise(body: s.Reorganisation):
+        """Splits, merges or replaces units. All or nothing, and nothing moves without a decision."""
+        return svc.reorganise(body.predecessor_ids, [x.model_dump(exclude_unset=True) for x in body.successors],
+                              body.assignments, body.default, body.effective_date, body.note)
+
+    @api.get("/org-dimensions", tags=["organisation"])
+    async def list_org_dimensions():
+        return [x.to_dict() for x in svc.list_org_dimensions()]
+
+    @api.post("/org-dimensions", status_code=201, tags=["organisation"])
+    async def create_org_dimension(body: s.OrgDimensionCreate):
+        return svc.create_org_dimension(**body.model_dump()).to_dict()
+
+    @api.patch("/org-dimensions/{dimension_id}", tags=["organisation"])
+    async def update_org_dimension(dimension_id: str, body: s.OrgDimensionUpdate):
+        return svc.update_org_dimension(dimension_id, **_changes(body)).to_dict()
+
+    @api.delete("/org-dimensions/{dimension_id}", status_code=204, tags=["organisation"])
+    async def delete_org_dimension(dimension_id: str):
+        svc.delete_org_dimension(dimension_id)
+
+    @api.get("/org-dimensions/{dimension_id}/overview", tags=["organisation"])
+    async def dimension_overview(dimension_id: str, residual: bool = True):
+        """The risk per value of a dimension. A risk counts once in every roll-up and in the total."""
+        return svc.dimension_overview(dimension_id, residual)
+
+    @api.get("/org-nodes", tags=["organisation"])
+    async def list_org_nodes(dimension_id: Optional[str] = None):
+        return [x.to_dict() for x in svc.list_org_nodes(dimension_id)]
+
+    @api.post("/org-nodes", status_code=201, tags=["organisation"])
+    async def create_org_node(body: s.OrgNodeCreate):
+        return svc.create_org_node(**body.model_dump()).to_dict()
+
+    @api.patch("/org-nodes/{node_id}", tags=["organisation"])
+    async def update_org_node(node_id: str, body: s.OrgNodeUpdate):
+        return svc.update_org_node(node_id, **_changes(body)).to_dict()
+
+    @api.delete("/org-nodes/{node_id}", status_code=204, tags=["organisation"])
+    async def delete_org_node(node_id: str):
+        svc.delete_org_node(node_id)
 
     @api.put("/business-units/{unit_id}/risk-owner", response_model=s.BusinessUnitOut, tags=["organisation"])
     async def assign_risk_owner(unit_id: str, body: s.RiskOwnerAssign):
@@ -1012,8 +1084,9 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
 
     @api.get("/reports/trend", tags=["reports"])
     async def trend(metric: str = "eal_residual", level: str = "total", entity_id: Optional[str] = None,
-                    period_type: Optional[str] = None):
-        return svc.trend(metric, level, entity_id, period_type)
+                    period_type: Optional[str] = None, structure: str = "reported"):
+        """structure=current shows a unit's earlier periods on today's organisation."""
+        return svc.trend(metric, level, entity_id, period_type, structure)
 
     @api.get("/reports/compare", tags=["reports"])
     async def compare_periods(a: str, b: str):

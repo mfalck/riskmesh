@@ -141,15 +141,18 @@ class OrganisationPage(Page):
         self.layout_.addWidget(heading("Organisation"))
         buttons = QHBoxLayout()
         for text, slot in (("New unit", self.add), ("New sub-unit", self.add_child), ("Edit", self.edit),
-                           ("Delete", self.delete)):
+                           ("Close", self.close_unit), ("Delete", self.delete)):
             b = QPushButton(text)
             b.clicked.connect(slot)
             self.edit_buttons.append(b)
             buttons.addWidget(b)
+        history = QPushButton("History")  # for viewers too
+        history.clicked.connect(self.history)
+        buttons.addWidget(history)
         buttons.addStretch()
         self.layout_.addLayout(buttons)
         self.tree = QTreeWidget()
-        self.tree.setHeaderLabels(["Unit", "Code", "Type", "Risks", "Avg score", "Expected loss / year"])
+        self.tree.setHeaderLabels(["Unit", "Number", "Code", "Type", "Risks", "Avg score", "Expected loss / year"])
         self.tree.itemDoubleClicked.connect(lambda *_: self.edit())
         self.layout_.addWidget(self.tree)
 
@@ -160,19 +163,19 @@ class OrganisationPage(Page):
         def add(nodes, parent):
             for n in nodes:
                 s = summary.get(n["id"], {})
-                item = QTreeWidgetItem([n["name"], n.get("code") or "", title(n["organization_type"]),
+                item = QTreeWidgetItem([n["name"], n.get("number") or "", n.get("code") or "", title(n["organization_type"]),
                                         str(s.get("risk_count", 0)),
                                         f"{s.get('average_inherent_score', 0):.1f}",
                                         money(s.get("expected_annual_loss", 0))])
                 item.setData(0, Qt.UserRole, n["id"])
-                for col in (3, 4, 5):
+                for col in (4, 5, 6):
                     item.setTextAlignment(col, Qt.AlignRight | Qt.AlignVCenter)
                 (parent.addChild(item) if parent else self.tree.addTopLevelItem(item))
                 add(n["children"], item)
 
         add(self.svc.organisation_tree(), None)
         self.tree.expandAll()
-        for col in range(6):
+        for col in range(7):
             self.tree.resizeColumnToContents(col)
 
     def _selected(self) -> Optional[str]:
@@ -209,6 +212,32 @@ class OrganisationPage(Page):
         if uid:
             self._open(self.svc.get_business_unit(uid))
 
+    def close_unit(self):
+        uid = self._selected()
+        if not uid:
+            return
+        unit = self.svc.get_business_unit(uid)
+        day, ok = QInputDialog.getText(
+            self, "Close unit", f"Close '{unit.name}' ({unit.number})? It must be empty. Its number and history "
+            "are kept.\nTo split or merge units, use the web app or the command line.\n\n"
+            "Closed from (YYYY-MM-DD, empty = today):")
+        if ok and guarded(self, lambda: self.svc.close_business_unit(uid, day.strip() or None)):
+            self.changed()
+
+    def history(self):
+        uid = self._selected()
+        h = guarded(self, lambda: self.svc.unit_history(uid)) if uid else None
+        if h:
+            lines = [f"{h['number']}  {h['name']}"]
+            for label, units in (("Came from", h["came_from"]), ("Became", h["became"])):
+                if units:
+                    lines.append(f"{label}: " + ", ".join(f"{u['number']} {u['name']}" for u in units))
+            for e in h["events"]:
+                lines.append(f"{e['effective_date']}  {title(e['event_type'])}" + (f" - {e['note']}" if e["note"] else ""))
+            if len(h["names"]) > 1:
+                lines.append("Names: " + " -> ".join(h["names"]))
+            QMessageBox.information(self, "History", "\n".join(lines))
+
     def delete(self):
         uid = self._selected()
         if not uid:
@@ -216,7 +245,8 @@ class OrganisationPage(Page):
         unit = self.svc.get_business_unit(uid)
         reason, ok = QInputDialog.getText(
             self, "Delete unit", f"Delete '{unit.name}' and everything below it (sub-units, assets, risks, "
-            "controls, events)?\n\nReason (recorded in the audit log):")
+            "controls, events)?\n\nDelete is for mistakes: a unit that existed should be closed instead.\n\n"
+            "Reason (recorded in the audit log):")
         if ok:
             with self.svc.context(reason=reason or None):
                 if guarded(self, lambda: self.svc.delete_business_unit(uid, cascade=True)) is not None:

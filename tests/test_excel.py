@@ -15,10 +15,10 @@ from riskmesh.storage import MemoryRepository
 
 
 def _strip(data):
-    # the raw archive of imported files is not part of the workbook (it is kept as received)
+    # not part of the workbook: the raw archive of imported files and the history of the organisation
     return {k: sorted(({f: v for f, v in e.items() if f not in ("created_at", "updated_at", "import_file_id")}
                        for e in items), key=lambda e: e["id"])
-            for k, items in data.items() if k not in ("version", "import_files")}
+            for k, items in data.items() if k not in ("version", "import_files", "org_events")}
 
 
 def _edit(content: bytes, fn) -> bytes:
@@ -44,8 +44,9 @@ def test_round_trip_changes_nothing(svc):
     content = svc.export_excel()
     preview = svc.import_excel(content, dry_run=True)
     assert all(c["created"] == c["updated"] == c["removed"] == 0 for c in preview["changes"].values())
+    history = svc.organisation_history()
     svc.import_excel(content)
-    assert _strip(svc.export_data()) == before
+    assert _strip(svc.export_data()) == before and svc.organisation_history() == history
     empty = RiskService(MemoryRepository())
     empty.import_excel(content)
     assert _strip(empty.export_data()) == before

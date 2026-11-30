@@ -11,7 +11,7 @@ import functools
 import logging
 from collections import Counter, defaultdict
 from datetime import date, datetime, timezone
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple, cast
 
 from ..domain import analytic, audit, methods, risk_model
 from ..domain.consequences import Severity
@@ -24,6 +24,7 @@ from ..domain.models import (
     ENTITY_TYPES,
     IMPLEMENTATION_STATUSES,
     ORGANIZATION_TYPES,
+    REFERENCES,
     RISK_EVENT_STATUSES,
     RISK_EVENT_TYPES,
     VERIFIED_TYPES,
@@ -36,6 +37,8 @@ from ..domain.models import (
     ControlEvent,
     Entity,
     ImportFile,
+    OrgEvent,
+    OrgNode,
     Person,
     Risk,
     RiskEvent,
@@ -52,6 +55,7 @@ from .excel import ExcelExchange
 from .incidents import INCIDENT_WRITE_METHODS, Incidents
 from .kris import KRI_WRITE_METHODS, KrisFindings
 from .objectives import OBJECTIVE_WRITE_METHODS, Objectives
+from .organisation import ORGANISATION_WRITE_METHODS, Organisation
 from .portfolio import PORTFOLIO_WRITE_METHODS, Portfolio
 from .reporting import REPORTING_WRITE_METHODS, Reporting
 from .scenarios import SCENARIO_WRITE_METHODS, Scenarios
@@ -67,7 +71,8 @@ CONTROL_TEST_SCORE = {"PASSED": 1.0, "PARTIAL": 0.5, "FAILED": 0.0}
 
 class RiskService(UserAdmin, AnchorAdmin, Reporting, ThirdParty, Portfolio, Incidents, DoraExtract, Evidence,
                   Objectives, Decisions, Drivers,
-                  Scenarios, CustomerReport, Significance, ExcelExchange, KrisFindings):
+                  Scenarios, CustomerReport, Significance, ExcelExchange, KrisFindings,
+                  Organisation):
 
     def reset_all(self) -> None:
         """
@@ -211,6 +216,10 @@ class RiskService(UserAdmin, AnchorAdmin, Reporting, ThirdParty, Portfolio, Inci
             self._name(e, "Business unit")
             self._enum(e.organization_type, ORGANIZATION_TYPES, "organization_type")
             e.delegate_ids = list(dict.fromkeys(e.delegate_ids or []))
+            e.dimension_node_ids = sorted(set(e.dimension_node_ids or []))
+            if e.closed_on is not None:
+                self._date(e.closed_on, "closed_on")
+                e.closed_on = str(e.closed_on)[:10]
             self._lei(e)
         elif isinstance(e, Asset):
             self._name(e, "Asset")
@@ -280,7 +289,8 @@ class RiskService(UserAdmin, AnchorAdmin, Reporting, ThirdParty, Portfolio, Inci
             self._date(e.date, "date")
         elif not (self._validate_portfolio(e) or self._validate_incident(e) or self._validate_evidence(e)
                      or self._validate_objective(e) or self._validate_driver(e)
-                     or self._validate_scenario(e) or self._validate_kri(e)):
+                     or self._validate_scenario(e) or self._validate_kri(e)
+                     or self._validate_organisation(e)):
             self._validate_third_party(e)
         # Unit name uniqueness and hierarchy cycles need the repository:
         # see _check_unit_rules and import_data.
@@ -302,29 +312,55 @@ class RiskService(UserAdmin, AnchorAdmin, Reporting, ThirdParty, Portfolio, Inci
                 stack.extend(children.get(current, []))
         return out
 
+    def _open_units(self) -> List[BusinessUnit]:
+        return [u for u in self.repo.list(BusinessUnit) if not u.closed_on]
+
     def _check_unit_rules(self, bu: BusinessUnit) -> None:
         for other in self.repo.list(BusinessUnit, name=bu.name.strip() if bu.name else bu.name):
-            if other.id != bu.id:
+            if other.id != bu.id and not other.closed_on and not bu.closed_on:
                 raise ConflictError(f"Business unit with name '{bu.name}' already exists.")
         if bu.parent_id and bu.parent_id in self._descendant_ids(bu.id):
             raise ValidationError("A business unit cannot be placed below itself.")
 
     def create_business_unit(self, name: str, description: Optional[str] = None,
-                             parent_id: Optional[str] = None, **optional: Any) -> BusinessUnit:
+                             parent_id: Optional[str] = None, effective_date: Optional[str] = None,
+                             **optional: Any) -> BusinessUnit:
+        """effective_date: when the unit came into being, if that was earlier than today."""
+        self._not_by_hand(optional)
         bu = BusinessUnit(name=name, description=description, parent_id=parent_id, **optional)
         self._validate(bu)
         self._check_unit_rules(bu)
-        return self._create(BusinessUnit, **{k: v for k, v in bu.to_dict().items()
-                                             if k not in ("created_at", "updated_at")})
+        self._number_units([bu], self.repo.list(BusinessUnit))
+        created = self._create(BusinessUnit, **{k: v for k, v in bu.to_dict().items()
+                                                if k not in ("created_at", "updated_at")})
+        self._sync_history(effective_date)
+        return created
+
+    @staticmethod
+    def _not_by_hand(fields: Dict[str, Any]) -> None:
+        if fields.get("number") is not None:
+            raise ValidationError("RiskMesh gives each unit its permanent number; use `code` for your own.")
+        if fields.get("closed_on") is not None:
+            raise ValidationError("Close a unit with close_business_unit (or split or merge it).")
 
     def get_business_unit(self, unit_id: str) -> BusinessUnit:
         return self._require(BusinessUnit, unit_id, "Business unit")
 
-    def list_business_units(self) -> List[BusinessUnit]:
-        return sorted(self.repo.list(BusinessUnit), key=lambda b: b.name)
+    def list_business_units(self, include_closed: bool = False) -> List[BusinessUnit]:
+        units = self.repo.list(BusinessUnit) if include_closed else self._open_units()
+        return sorted(units, key=lambda b: b.name)
 
-    def update_business_unit(self, unit_id: str, **changes: Any) -> BusinessUnit:
+    def update_business_unit(self, unit_id: str, effective_date: Optional[str] = None,
+                             **changes: Any) -> BusinessUnit:
+        """effective_date: when a new name, parent etc. took effect, if that was earlier than today."""
         candidate = self.get_business_unit(unit_id)
+        if set(changes) & {"number", "closed_on"}:
+            raise ValidationError("A unit's number never changes, and it is closed with close_business_unit.")
+        if candidate.closed_on and set(changes) - {"description"}:
+            raise ConflictError(f"'{candidate.name}' was closed on {candidate.closed_on}; reopen it to change it.")
+        if candidate.number is None:  # from before numbers existed
+            self._number_units([candidate], self.repo.list(BusinessUnit))
+            changes["number"] = candidate.number
         for k, v in changes.items():
             if hasattr(candidate, k):
                 setattr(candidate, k, v)
@@ -332,13 +368,17 @@ class RiskService(UserAdmin, AnchorAdmin, Reporting, ThirdParty, Portfolio, Inci
             self._validate(candidate)
         self._lei(candidate)
         self._check_unit_rules(candidate)
-        return self._update(BusinessUnit, unit_id, changes)
+        updated = self._update(BusinessUnit, unit_id, changes)
+        self._sync_history(effective_date)
+        return updated
 
     def delete_business_unit(self, unit_id: str, cascade: bool = False) -> List[str]:
         """
         Deletes a unit with everything that belongs to it (assets, risks,
         controls, events). If it has child units, `cascade=True` is required
         and the whole subtree is deleted. Returns the deleted unit IDs.
+        For mistakes: a unit that really existed is closed, split or merged
+        instead. Its number is not reused and its history is kept either way.
         """
         self.get_business_unit(unit_id)
         units = self._descendant_ids(unit_id)
@@ -349,6 +389,7 @@ class RiskService(UserAdmin, AnchorAdmin, Reporting, ThirdParty, Portfolio, Inci
             self._delete_unit_objectives(uid)
             self._delete_observations_at("business_unit_id", uid)
             self._delete(BusinessUnit, uid)
+        self._sync_history()
         return units
 
     def assign_risk_owner(self, unit_id: str, person_id: Optional[str]) -> BusinessUnit:
@@ -369,8 +410,8 @@ class RiskService(UserAdmin, AnchorAdmin, Reporting, ThirdParty, Portfolio, Inci
         return self._update(BusinessUnit, unit_id, {"delegate_ids": [d for d in bu.delegate_ids if d != person_id]})
 
     def organisation_tree(self) -> List[Dict[str, Any]]:
-        """Nested hierarchy: [{id, name, ..., children: [...]}, ...]."""
-        units = self.repo.list(BusinessUnit)
+        """Nested hierarchy of the units that are not closed: [{id, name, ..., children: [...]}, ...]."""
+        units = self._open_units()
         known = {u.id for u in units}
         nodes = {u.id: {**u.to_dict(), "children": []} for u in units}
         roots = []
@@ -646,7 +687,7 @@ class RiskService(UserAdmin, AnchorAdmin, Reporting, ThirdParty, Portfolio, Inci
         risks = self._scoped_risks(unit_id)
         if not risks:
             raise ValidationError("There are no risks to simulate.")
-        units = {u.id: u.to_dict() for u in self.repo.list(BusinessUnit)}
+        units = {u.id: u.to_dict() for u in self._open_units()}
         return risk_model.run_simulation(self._scoped_engine(risks, unit_id), units, n_trials=n_trials, seed=seed,
                                          residual=residual,
                                          correlations=self.correlation_pairs([r.id for r in risks]))
@@ -665,7 +706,7 @@ class RiskService(UserAdmin, AnchorAdmin, Reporting, ThirdParty, Portfolio, Inci
             risks = self._scoped_risks(unit_id)
             if not risks:
                 raise ValidationError("There are no risks to analyse.")
-            units = {u.id: u.to_dict() for u in self.repo.list(BusinessUnit)}
+            units = {u.id: u.to_dict() for u in self._open_units()}
             try:
                 report = analytic.analyse(self._scoped_engine(risks, unit_id), units, residual=residual,
                                           appetites=self.appetites_for(unit_id),
@@ -725,7 +766,7 @@ class RiskService(UserAdmin, AnchorAdmin, Reporting, ThirdParty, Portfolio, Inci
         out: Dict[str, Any] = {
             "risks": sorted(rows, key=lambda r: r["id"]),
             "units": sorted(({"id": u.id, "name": u.name, "parent_id": u.parent_id}
-                             for u in self.repo.list(BusinessUnit)), key=lambda u: str(u["id"])),
+                             for u in self._open_units()), key=lambda u: str(u["id"])),
         }
         # only when used, so the fingerprints of runs made before they existed stay valid
         pairs = self.correlation_pairs([r.id for r in risks])
@@ -968,7 +1009,7 @@ class RiskService(UserAdmin, AnchorAdmin, Reporting, ThirdParty, Portfolio, Inci
             scores = [self.risk_scores(r, graph) for r in risks_by_unit.get(u.id, [])]
             n = len(scores)
             out.append({
-                "id": u.id, "name": u.name, "code": u.code, "parent_id": u.parent_id,
+                "id": u.id, "number": u.number, "name": u.name, "code": u.code, "parent_id": u.parent_id,
                 "organization_type": u.organization_type, "description": u.description,
                 "risk_count": n,
                 "average_inherent_score": sum(s["inherent"]["score"] for s in scores) / n if n else 0.0,
@@ -997,6 +1038,17 @@ class RiskService(UserAdmin, AnchorAdmin, Reporting, ThirdParty, Portfolio, Inci
             batch = {cls: [cls.from_dict(d) for d in data.get(cls.kind + "s", [])] for cls in DATA_TYPES}
         except (TypeError, KeyError, AttributeError) as e:
             raise ValidationError(f"Invalid import file: {e}") from e
+        # files from before units could be closed or belong to dimensions do not reopen or remove them
+        given = {d.get("id"): d for d in data.get(BusinessUnit.kind + "s", [])}
+        valid_nodes = {n.id for n in batch[OrgNode]} | (set() if replace else {n.id for n in self.repo.list(OrgNode)})
+        for unit in batch[BusinessUnit]:
+            current = self.repo.get(BusinessUnit, unit.id)
+            if current is not None and "closed_on" not in given[unit.id]:
+                unit.closed_on = current.closed_on
+            if current is not None and "dimension_node_ids" not in given[unit.id]:
+                unit.dimension_node_ids = [n for n in current.dimension_node_ids if n in valid_nodes]
+        if OrgEvent.kind + "s" not in data:
+            batch[OrgEvent] = self.repo.list(OrgEvent)  # a file without history does not erase it
 
         for items in batch.values():
             for entity in items:
@@ -1014,13 +1066,14 @@ class RiskService(UserAdmin, AnchorAdmin, Reporting, ThirdParty, Portfolio, Inci
         units = batch[BusinessUnit] + ([] if replace else
                                        [u for u in self.repo.list(BusinessUnit)
                                         if u.id not in {b.id for b in batch[BusinessUnit]}])
-        names = Counter(u.name for u in units)
+        names = Counter(u.name for u in units if not u.closed_on)
         dupes = [n for n, c in names.items() if c > 1]
         if dupes:
             raise ConflictError(f"Duplicate business unit names: {', '.join(dupes)}")
         for u in batch[BusinessUnit]:
             if u.parent_id and u.parent_id in self._descendant_ids(u.id, units):
                 raise ValidationError(f"Business unit '{u.name}' is placed below itself.")
+        self._check_organisation_import(batch, units, replace)
 
         # Write phase: one audit entry per entity that actually changes.
         incoming = {cls: {e.id for e in items} for cls, items in batch.items()}
@@ -1039,12 +1092,44 @@ class RiskService(UserAdmin, AnchorAdmin, Reporting, ThirdParty, Portfolio, Inci
                     continue  # unchanged
                 self._save(entity, "UPDATE" if existing else "CREATE", existing,
                            f"imported: {getattr(entity, 'name', entity.id)}", stamp=False)
+        self._sync_history()
         counts = {cls.kind: len(items) for cls, items in batch.items()}
         if batch[ImportFile] or replace:  # vulnerabilities are derived from the archived scans
             self._rebuild_vulnerabilities()
         self._audit("IMPORT", "data", None,
                     ("replace " if replace else "merge ") + ", ".join(f"{v} {k}" for k, v in counts.items() if v))
         return counts
+
+
+    def _check_organisation_import(self, batch: Dict[Any, List[Any]], units: List[BusinessUnit],
+                                   replace: bool) -> None:
+        """History is never rewritten, numbers are permanent and nothing belongs to a closed unit."""
+        for event in batch[OrgEvent]:
+            stored = self.repo.get(OrgEvent, event.id)
+            if stored is not None and audit.diff(stored, event):
+                raise ConflictError(f"The file changes recorded history (the change of {stored.effective_date}); "
+                                    "history can only be added to.")
+        own = {e.id for e in batch[OrgEvent]}
+        events = batch[OrgEvent] + ([] if replace else [e for e in self.repo.list(OrgEvent) if e.id not in own])
+        incoming = {u.id for u in batch[BusinessUnit]}
+        self._number_units(batch[BusinessUnit], [u for u in units if u.id not in incoming], events)
+        closed = {u.id: u for u in units if u.closed_on}
+        if closed:
+            checked: List[Any] = [e for items in batch.values() for e in items]
+            checked += [u for u in units if u.id not in incoming]
+            if not replace:
+                new = {e.id for e in checked}
+                checked += [e for cls in DATA_TYPES for e in self.repo.list(cls) if e.id not in new]
+            for entity in checked:
+                for src, field_name, dst, is_list, _ in REFERENCES:
+                    if dst is BusinessUnit and src is type(entity) and not is_list:
+                        unit = closed.get(getattr(entity, field_name))
+                        if unit is not None:
+                            self._check_not_closed(cast(Entity, entity), unit)
+        nodes = {n.id: n for n in ([] if replace else self.repo.list(OrgNode))}
+        nodes.update({n.id: n for n in batch[OrgNode]})
+        for node in batch[OrgNode]:
+            self._check_node(node, list(nodes.values()))
 
 
 # ---------------------------------------------------------------------------
@@ -1065,7 +1150,7 @@ WRITE_METHODS = (
      + PORTFOLIO_WRITE_METHODS + INCIDENT_WRITE_METHODS
      + EVIDENCE_WRITE_METHODS + OBJECTIVE_WRITE_METHODS
      + DECISION_WRITE_METHODS + DRIVER_WRITE_METHODS
-     + SCENARIO_WRITE_METHODS + KRI_WRITE_METHODS)
+     + SCENARIO_WRITE_METHODS + KRI_WRITE_METHODS + ORGANISATION_WRITE_METHODS)
 
 
 def _write(method):

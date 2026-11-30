@@ -82,7 +82,7 @@ def print_report(report: Dict[str, Any], title: str) -> None:
 
 def print_tree(nodes: List[Dict[str, Any]], indent: int = 0) -> None:
     for n in nodes:
-        print("  " * indent + f"- {n['name']}  ({n['id'][:8]})")
+        print("  " * indent + f"- {n['name']}  ({n.get('number') or n['id'][:8]})")
         print_tree(n["children"], indent + 1)
 
 
@@ -147,6 +147,85 @@ def _excel(args, svc: RiskService) -> int:
 def _find(items, name: str):
     hits = [x for x in items if x.id == name or x.name.lower() == name.lower()]
     return hits[0] if hits else None
+
+
+def _organisation(args, svc: RiskService) -> int:
+    cmd = args.org_command
+    if cmd == "show":
+        view = svc.organisation_as_of(args.date)
+        if not view["complete"]:
+            print(f"Nothing is known before {view['known_since']}, when the history was started, "
+                  "about units that are older than that.")
+        print_tree(view["tree"])
+    elif cmd == "history":
+        if args.unit:
+            h = svc.unit_history(args.unit)
+            state = " (deleted)" if h["deleted"] else f" (closed {h['closed_on']})" if h["closed_on"] else ""
+            print(f"{h['number']}  {h['name']}{state}")
+            for label, units in (("Came from", h["came_from"]), ("Became", h["became"])):
+                if units:
+                    print(f"  {label}: " + ", ".join(f"{u['number']} {u['name']}" for u in units))
+            history = h["events"]
+        else:
+            history = svc.organisation_history()
+        for e in history:
+            if e["successors"]:
+                text = " + ".join(str(u["name"]) for u in e["predecessors"]) + " -> " + \
+                    " + ".join(str(u["name"]) for u in e["successors"])
+            else:
+                text = ", ".join(f"{u['before']} -> {u['name']}" if u["before"] and u["before"] != u["name"]
+                                 else str(u["name"]) for u in e["units"])
+            print(f"{e['effective_date']}  {e['event_type'].lower():<12}{text}"
+                  + (f"  ({e['note']})" if e["note"] else ""))
+    elif cmd == "close":
+        unit = svc.close_business_unit(svc.find_unit(args.unit), args.date, args.note)
+        print(f"{unit.number} {unit.name} is closed from {unit.closed_on}.")
+    elif cmd == "plan":
+        ids = [svc.find_unit(u) for u in args.units]
+        plan = svc.plan_reorganisation(ids)
+        template = {
+            "_help": "Fill in successors: an existing unit {\"id\": ...} or a new one {\"key\": \"a\", \"name\": ..., "
+                     "\"parent_id\": ...}, each with \"risk_owner_id\" and \"delegate_ids\" (null and [] for nobody), "
+                     "and \"dimension_node_ids\" if a unit belongs to the matrix. "
+                     "Give every item a successor (its id or key) in assignments, or set default for the rest.",
+            "_units": plan["units"], "_items": plan["items"], "predecessor_ids": ids, "successors": [],
+            "assignments": {x["id"]: None for x in plan["items"]}, "default": None}
+        with open(args.out, "x", encoding="utf-8") as plan_file:
+            json.dump(template, plan_file, indent=2, ensure_ascii=False)
+        print(f"Wrote {args.out} with {len(plan['items'])} items to place. "
+              f"Fill it in and run: riskmesh org reorganise {args.out}")
+    elif cmd == "reorganise":
+        with open(args.file, encoding="utf-8") as plan_file:
+            filled = json.load(plan_file)
+        done = svc.reorganise(filled["predecessor_ids"], filled["successors"],
+                              {i: t for i, t in (filled.get("assignments") or {}).items() if t},
+                              filled.get("default"), args.date, args.note)
+        ev = done["event"]
+        print(f"{ev['event_type'].lower()} from {ev['effective_date']}: "
+              + " + ".join(f"{u['number']} {u['name']}" for u in ev["predecessors"]) + " -> "
+              + " + ".join(f"{u['number']} {u['name']}" for u in ev["successors"])
+              + f". {len(done['moved'])} items moved.")
+    else:
+        dims = svc.list_org_dimensions()
+        if args.dimension:
+            hit = _find(dims, args.dimension)
+            if hit is None:
+                print(f"Error: no dimension called {args.dimension!r}", file=sys.stderr)
+                return 1
+            dims = [hit]
+        for dim in dims:
+            o = svc.dimension_overview(dim.id)
+            print(f"\n{o['name']:<32}{'Risks':>6}{'Expected':>15}{'P80':>15}  (with everything below)")
+            for n in o["nodes"]:
+                f = n["rolled_up"]
+                print(f"{n['name'][:31]:<32}{f['risk_count']:>6} {money(f['mean'])} {money(f['p80'])}")
+            for label, f in (("Not assigned", o["unassigned"]), ("Total", o["total"])):
+                print(f"{label:<32}{f['risk_count']:>6} {money(f['mean'])} {money(f['p80'])}")
+            if o["shared_risks"]:
+                print(f"{o['shared_risks']} risks are shared by several values; each counts once in the total.")
+        if not dims:
+            print("No dimensions yet.")
+    return 0
 
 
 def _third_party(args, svc: RiskService) -> int:
@@ -363,6 +442,23 @@ def build_parser() -> argparse.ArgumentParser:
     tps.add_argument("name", help="supplier or service name (or id)")
     tps.add_argument("hours", type=float)
     sub.add_parser("tree", help="show the organisation hierarchy")
+    orgp = sub.add_parser("org", help="the organisation over time: history, dates, splits, mergers and the matrix")
+    org_sub = orgp.add_subparsers(dest="org_command", required=True)
+    org_sub.add_parser("show", help="the organisation on a date").add_argument("date", help="YYYY-MM-DD")
+    orgh = org_sub.add_parser("history", help="what changed and when, for one unit or the whole organisation")
+    orgh.add_argument("unit", nargs="?", help="number, name or former name")
+    orgc = org_sub.add_parser("close", help="close a unit that nothing belongs to (its number and history are kept)")
+    orgp_ = org_sub.add_parser("plan", help="write a file with the decisions a split or merger needs")
+    orgp_.add_argument("units", nargs="+", help="the units to split or merge (number or name)")
+    orgp_.add_argument("--out", required=True, metavar="FILE", help="JSON file to fill in")
+    orgr = org_sub.add_parser("reorganise", help="carry out a filled-in plan (all or nothing)")
+    orgr.add_argument("file")
+    orgm = org_sub.add_parser("matrix", help="the risk per value of a dimension; a risk counts once in each total")
+    orgm.add_argument("dimension", nargs="?")
+    orgc.add_argument("unit", help="number or name")
+    for q in (orgc, orgr):
+        q.add_argument("--date", help="when it took effect (default today)")
+        q.add_argument("--note")
     sub.add_parser("portfolio", help="correlations between risks and the risk appetite")
     sigp = sub.add_parser("significance", help="NIS2: how often a single incident would be significant")
     sigp.add_argument("--loss", type=float, help="threshold per incident (default: from the configuration)")
@@ -607,6 +703,9 @@ def run(args, svc: RiskService) -> int:
 
     elif args.command == "tree":
         print_tree(svc.organisation_tree())
+
+    elif args.command == "org":
+        return _organisation(args, svc)
 
     elif args.command == "risks":
         units = {u.id: u.name for u in svc.list_business_units()}

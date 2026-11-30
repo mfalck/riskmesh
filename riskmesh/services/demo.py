@@ -259,6 +259,15 @@ def seed_demo(svc: RiskService) -> None:
     svc.create_control_event(four_eyes.id, "2026-08-11", event_type="REVIEW", status="FAILED",
                              description="3 of 40 sampled payments approved by one person only")
 
+    # The matrix: products across the line organisation (finance works for both, so its risk is shared)
+    product = svc.create_org_dimension("Product", "What we deliver, across the departments")
+    digital = svc.create_org_node(product.id, "Digital services")
+    portal_node = svc.create_org_node(product.id, "Customer portal", parent_id=digital.id, owner_id=david.id)
+    hosting_node = svc.create_org_node(product.id, "Managed hosting", parent_id=digital.id, owner_id=jane.id)
+    svc.update_business_unit(dev.id, dimension_node_ids=[portal_node.id])
+    svc.update_business_unit(it.id, dimension_node_ids=[hosting_node.id])
+    svc.update_business_unit(finance.id, dimension_node_ids=[portal_node.id, hosting_node.id])
+
     # KRIs and findings: a vulnerability scan (archived as received), audit and pentest findings,
     # and indicators that tell the "Patch and access hygiene" driver where it stands
     svc.import_scan(_demo_scan(), "qualys-2026-11-15.csv", source="Qualys (demo)", scan_date="2026-11-15")

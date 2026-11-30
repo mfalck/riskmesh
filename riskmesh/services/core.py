@@ -15,7 +15,7 @@ from typing import Any, Dict, Iterable, Optional, Set, Tuple, Type, cast
 
 from ..domain import audit, risk_model
 from ..domain.errors import NotFoundError, ValidationError
-from ..domain.models import REFERENCES, AuditEntry, Entity
+from ..domain.models import REFERENCES, AuditEntry, BusinessUnit, Entity
 from ..storage.base import E, Repository
 
 
@@ -174,9 +174,19 @@ class ServiceCore:
                 continue
             value = getattr(entity, field_name)
             for ref_id in (value or []) if is_list else ([value] if value else []):
-                exists = ref_id in known_ids[dst] if known_ids is not None else self.repo.get(dst, ref_id)
-                if not exists:
+                target = self.repo.get(dst, ref_id) if known_ids is None else None
+                if not (target if known_ids is None else ref_id in known_ids[dst]):
                     raise NotFoundError(f"{type(entity).__name__}.{field_name}: {dst.__name__} '{ref_id}' not found.")
+                if isinstance(target, BusinessUnit):
+                    self._check_not_closed(entity, target)
+
+    @staticmethod
+    def _check_not_closed(entity: Entity, unit: BusinessUnit) -> None:
+        """Nothing can belong to a closed unit, except units that are closed themselves."""
+        if unit.closed_on and not (isinstance(entity, BusinessUnit) and entity.closed_on):
+            label = getattr(entity, "name", None) or getattr(entity, "title", None) or entity.kind
+            raise ValidationError(f"'{label}' cannot belong to '{unit.name}' ({unit.number}): "
+                                  f"the unit was closed on {unit.closed_on}.")
 
     # -- field validation (no repository access, so it also works on import batches) --
 
