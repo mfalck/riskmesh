@@ -50,6 +50,31 @@ Built in this order:
    - Clearly marked in every client and report as "temporary - not part of the overall risk picture", with an owner, a purpose and an expiry date. It is archived or deleted when done.
    - Optionally move chosen results (e.g. risks or controls) into the main analysis afterwards. The move is recorded in the main audit trail, with the sandbox as its source.
    - Built on workspaces: a sandbox is a temporary workspace of its own, not a flag inside the main data, so the separation stays watertight.
+2. **An organisation that changes**
+   - Today: one hierarchy with one parent per unit, as it is now. Units have an internal id and an optional free-text `code`, but no history.
+   - A permanent department number per unit, visible in all clients, reports and the Excel workbook. It is unique, survives a change of name or parent, and is never reused. An organisation's own numbers (e.g. from HR) can be kept next to it.
+   - Renaming, moving, splitting, merging and closing a unit are recorded as events with an effective date. Predecessors and successors can be traced both ways, and a closed unit is kept rather than deleted.
+   - A split or merge asks where each risk, control, asset and owner goes. Nothing moves silently.
+   - The organisation as of any date. Closed periods keep the structure they were reported on, and trends can be shown on either the old or the current structure.
+   - Matrix organisations: besides its line parent, a unit can belong to other dimensions (e.g. project, product, geography or legal entity). Each dimension has its own roll-up, and a risk counts only once in each total.
+3. **Databases: MySQL alongside PostgreSQL**
+   - Today: PostgreSQL is supported and tested in CI, next to SQLite, JSON files and Neo4j.
+   - Add MySQL on the same terms: an install extra, the full test suite against a real server in CI, and a documented setup. Decide whether MariaDB is supported too.
+   - The same guarantees as on PostgreSQL: one writer at a time for the audit chain, database protection of the audit log, and room for large archived files (MySQL's plain TEXT stops at 64 KB).
+   - PostgreSQL: a guide for production use (backup, restore, upgrades and least-privilege database users), and a tested way to move data between backends with the audit trail intact.
+4. **Translated user interface**
+   - Today: the texts are in English and written directly in the code, while the web app formats numbers the Danish way.
+   - Buttons, menus, forms, messages and help texts in the desktop and web apps come from language files. English and Danish first; a new language needs a file, not code.
+   - The language is chosen per user, with a default in the configuration. Dates and numbers follow the chosen locale.
+   - Reports, such as the customer assurance report, can be made in the reader's language, independently of the user's.
+   - Stored values, API fields and the audit trail are not translated, so data and fingerprints do not depend on the language. Excel files can be read back whatever language they were exported in.
+   - CI checks that no translation is missing.
+5. **Currency**
+   - Today: `[scoring] currency` can be set (default DKK), but nothing uses it. Amounts are shown without a currency.
+   - The currency (e.g. DKK, EUR, USD, as ISO 4217 codes) is set per workspace and shown with every amount in all clients, reports and exports. Periods and runs record the currency they were made in.
+   - Changing the label never converts amounts. A conversion is a separate, audited action with a stated rate and date, and it covers everything in money, including the impact bands, the NIS2 threshold and appetite. Closed periods stay as reported.
+   - Defaults that depend on the currency, such as the NIS2 threshold (EUR 500,000) and the impact bands, must be confirmed when the currency is chosen.
+   - Later, if needed: entering single amounts in another currency with the rate and its source. Exchange-rate uncertainty would be modelled as a driver.
 
 Smaller items to fit in along the way:
 
