@@ -30,7 +30,7 @@ Built in this order:
 2. **Customer scope**
    - Run an analysis for exactly one customer's part of the graph: its services, the suppliers behind them, and the risks to them.
    - Two perspectives: our loss at the customer, and the customer's own loss per outage hour.
-   - Extracts for that customer only: the report with the analysis figures, and an Excel workbook of the customer's part.
+   - Extracts for that customer only: the report with the analysis figures, and an Excel workbook for the customer (its agreement and basic data only). The internal data for a separate analysis is a separate workbook on the command line.
 3. **Split `RiskService`**
    - Turn the mixins into explicit application services per area: organisation and risks, third parties, portfolio, decisions, evidence, incidents, reporting and admin.
    - Then make mypy blocking in CI.

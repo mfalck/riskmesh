@@ -121,9 +121,17 @@ def _excel(args, svc: RiskService) -> int:
                 print(f"Error: no customer called {args.customer!r}", file=sys.stderr)
                 return 1
             customer_id = cust.id
+        if args.internal_analysis and not customer_id:
+            print("Error: --internal-analysis needs --customer", file=sys.stderr)
+            return 1
+        if customer_id and not args.internal_analysis:
+            content, what = svc.export_customer_workbook(customer_id), " (for the customer; read it before you send it)"
+        else:
+            content = svc.export_excel(internal_analysis_for=customer_id)
+            what = " (INTERNAL: do not send it to the customer)" if customer_id else ""
         with open(args.file, "wb") as f:
-            f.write(svc.export_excel(customer_id))
-        print(f"Workbook written to {args.file}" + (" (only that customer's part)" if customer_id else ""))
+            f.write(content)
+        print(f"Workbook written to {args.file}{what}")
         return 0
     with open(args.file, "rb") as f:
         content = f.read()
@@ -447,7 +455,9 @@ def build_parser() -> argparse.ArgumentParser:
     xl_sub = xl.add_subparsers(dest="excel_command", required=True)
     xle = xl_sub.add_parser("export", help="write all data (or an empty template) to a workbook")
     xle.add_argument("file")
-    xle.add_argument("--customer", help="only this customer's part")
+    xle.add_argument("--customer", help="the workbook for this customer (agreement and basic data only)")
+    xle.add_argument("--internal-analysis", action="store_true",
+                     help="with --customer: the internal data for a separate analysis; not for the customer")
     xli = xl_sub.add_parser("import", help="read a workbook; shows what changes and asks first")
     xli.add_argument("file")
     xli.add_argument("--replace", action="store_true", help="delete stored rows that are missing from a sheet")

@@ -28,7 +28,7 @@ if TYPE_CHECKING:  # the assembled service: the areas this module calls
     from ..domain.models import BusinessUnit, ControlEvent, ReportingPeriod
 
 
-REPORT_VERSION = "1"
+REPORT_VERSION = "2"  # 2: without the root causes of incidents
 
 
 class CustomerReport(ServiceCore):
@@ -85,7 +85,7 @@ class CustomerReport(ServiceCore):
             if mine is None:
                 continue
             incidents.append({"title": inc.title, "detected_at": inc.detected_at, "status": inc.status,
-                              "resolved_at": inc.resolved_at, "root_cause": inc.root_cause,
+                              "resolved_at": inc.resolved_at,
                               "notify_by": mine["due"], "notified_at": mine["sent_at"], "notification": mine["status"]})
 
         analysis: Dict[str, Optional[Dict[str, Any]]] = {}

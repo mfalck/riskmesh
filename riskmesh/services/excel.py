@@ -73,6 +73,7 @@ from ..domain.models import (
 )
 from ..domain.risk_model import negbin_from_range, rate_p90_of
 from .core import ServiceCore
+from .spreadsheet import append_row, set_value
 
 SEP = "; "
 MAX_ERRORS = 25
@@ -330,6 +331,24 @@ SHEETS: List[Tuple[str, Type[Entity], List[Col]]] = [
 ]
 SHEET_OF = {cls: name for name, cls, _ in SHEETS}
 
+# Everything a customer gets in its workbook. Only these columns are written, so a new field or sheet is
+# never sent by accident. Decided on 2026-11-30: the customer's own agreement, and names and basic data of
+# its services, suppliers, risks and controls. Never people, costs, loss figures, assessment inputs, causes of
+# incidents, internal ids or free text (descriptions, notes). Adding a column here is a decision to send it.
+CUSTOMER_SHEETS: List[Tuple[str, Type[Entity], Tuple[str, ...]]] = [
+    ("Agreement", Customer, (
+        "Name", "Sector", "Regulation", "Critical function", "Services", "Contract start", "Contract end",
+        "Contract value", "Notify within hours", "Audit rights", "Exit support", "Penalty per hour",
+        "Penalty after hours", "Penalty cap")),
+    ("Services", Service, (
+        "Name", "Criticality", "RTO hours", "RPO hours", "Suppliers", "ICT service type", "Data locations")),
+    ("Suppliers", Supplier, (
+        "Name", "Tier", "Country", "Personal data", "Data locations", "Certifications", "Subcontractors", "LEI",
+        "Company number", "Ultimate parent")),
+    ("Risks", Risk, ("Name", "Category", "Services", "Suppliers")),
+    ("Controls", Control, ("Name", "Type", "Implementation", "Risks", "ISO 27001")),
+]
+
 README = [
     "RiskMesh workbook",
     "",
@@ -467,8 +486,8 @@ class ExcelExchange(ServiceCore):
     def _customer_part(self, customer_id: str) -> Dict[type, set]:
         """
         The ids of everything that belongs to one customer's part of the graph. Types that are not
-        listed here are left out, so a new sheet is never sent to a customer by accident (internal
-        findings and KRIs, for example, are not the customer's).
+        listed here are left out (internal findings and KRIs, for example, are not the customer's).
+        What the customer itself may see of it is decided by CUSTOMER_SHEETS.
         """
         p = self.customer_profile(customer_id)
         services = {s["id"] for s in p["services"]}
@@ -534,11 +553,53 @@ class ExcelExchange(ServiceCore):
             shown[key] = {**a, "name": names.get(cid, "Other control")}
         return Risk.from_dict({**risk.to_dict(), "method_adjustments": shown})
 
-    def export_excel(self, customer_id: Optional[str] = None) -> bytes:
+    def export_customer_workbook(self, customer_id: str) -> bytes:
+        """The workbook for a customer: only the columns in CUSTOMER_SHEETS. It cannot be imported."""
+        from openpyxl import Workbook
+        from openpyxl.styles import Alignment, Font, PatternFill
+        from openpyxl.utils import get_column_letter
+
+        keep = self._customer_part(customer_id)
+        classes = {cls for _, cls, _ in CUSTOMER_SHEETS}
+        data = {cls: sorted((e for e in self.repo.list(cls) if e.id in keep[cls]), key=lambda e: getattr(e, "name", ""))
+                for cls in classes}
+        # only what is in the workbook can be referred to, and always by its name (never by its id)
+        names = {cls: {e.id: getattr(e, "name", "") for e in items} for cls, items in data.items()}
+        columns = {cls: {c.header: c for c in cols} for _, cls, cols in SHEETS}
+
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "Read me"
+        for line in (f"Information for {names[Customer][customer_id]}", f"Prepared {date.today().isoformat()}.", "",
+                     "Your agreement, and basic information about the services you receive, the suppliers",
+                     "behind them, the risks to them and the controls on those risks.",
+                     "Lists are separated by ';'."):
+            append_row(ws, [line])
+        ws["A1"].font = Font(bold=True, size=14)
+        ws.column_dimensions["A"].width = 100
+        for title, cls, headers in CUSTOMER_SHEETS:
+            ws = wb.create_sheet(title)
+            cols = [columns[cls][h] for h in headers]
+            assert all(c.ref is None or c.ref in classes for c in cols)
+            append_row(ws, headers)
+            for e in data[cls]:
+                append_row(ws, [self._cell(e, c, names) for c in cols])
+            for i, c in enumerate(cols, start=1):
+                cell = ws.cell(row=1, column=i)
+                cell.font, cell.fill = Font(bold=True, color="FFFFFF"), PatternFill("solid", fgColor="1E3A5F")
+                cell.alignment = Alignment(wrap_text=True, vertical="top")
+                ws.column_dimensions[get_column_letter(i)].width = c.width
+            ws.freeze_panes = "B2"
+        buf = io.BytesIO()
+        wb.save(buf)
+        return buf.getvalue()
+
+    def export_excel(self, *, internal_analysis_for: Optional[str] = None) -> bytes:
         """
-        All data as a workbook; with customer_id only that customer's part (its services, the
-        suppliers behind them, the risks to them and what belongs to those), plus the people and
-        organisation units the rows refer to, and the benchmarks.
+        All data as a workbook. With internal_analysis_for (a customer's id) only what is needed to
+        analyse that customer separately: its services, the suppliers behind them, the risks to them
+        and what belongs to those, plus the people and units the rows refer to, and the benchmarks.
+        That part is INTERNAL (estimates, costs, people); export_customer_workbook is for the customer.
         """
         from openpyxl import Workbook
         from openpyxl.styles import Alignment, Font, PatternFill
@@ -547,15 +608,17 @@ class ExcelExchange(ServiceCore):
 
         data: Dict[type, List[Entity]] = {cls: sorted(self.repo.list(cls), key=lambda e: (getattr(e, "name", "") or "", e.id))
                 for cls in DATA_TYPES}
-        if customer_id:
-            data = self._customer_data(customer_id, data)
+        if internal_analysis_for:
+            data = self._customer_data(internal_analysis_for, data)
         names = self._names(data)
 
         wb = Workbook()
         ws = wb.active
         ws.title = "Read me"
+        if internal_analysis_for:
+            append_row(ws, ["INTERNAL - do not send this workbook to the customer"])
         for line in README:
-            ws.append([line])
+            append_row(ws, [line])
         ws["A1"].font = Font(bold=True, size=14)
         ws.column_dimensions["A"].width = 110
 
@@ -567,16 +630,16 @@ class ExcelExchange(ServiceCore):
             letter = get_column_letter(i)
             lists.cell(row=1, column=i, value=cls.__name__)
             for r, v in enumerate(values, start=2):
-                lists.cell(row=r, column=i, value=v)
+                set_value(lists.cell(row=r, column=i), v)
             if values:
                 list_ranges[cls] = f"Lists!${letter}$2:${letter}${len(values) + 1}"
 
         head_font, head_fill = Font(bold=True, color="FFFFFF"), PatternFill("solid", fgColor="1E3A5F")
         for title, cls, cols in SHEETS:
             ws = wb.create_sheet(title)
-            ws.append(["ID"] + [c.header + (" *" if c.required else "") for c in cols])
+            append_row(ws, ["ID"] + [c.header + (" *" if c.required else "") for c in cols])
             for e in data[cls]:
-                ws.append([e.id] + [self._cell(e, c, names) for c in cols])
+                append_row(ws, [e.id] + [self._cell(e, c, names) for c in cols])
             for i, width in enumerate([10] + [c.width for c in cols], start=1):
                 cell = ws.cell(row=1, column=i)
                 cell.font, cell.fill = head_font, head_fill

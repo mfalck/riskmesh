@@ -329,17 +329,14 @@ def facts_to_csv(facts: List[PeriodFact]) -> str:
     """All facts as CSV (UTF-8 with BOM, so Excel shows æøå correctly)."""
     import csv
     import io
+
+    from .spreadsheet import csv_value
     columns = [c for c in PeriodFact.field_names() if c not in ("id", "created_at", "updated_at")]
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\r\n")
     writer.writerow(columns)
     for f in facts:
-        row = []
-        for c in columns:
-            v = getattr(f, c)
-            text = "" if v is None else str(v)
-            row.append("'" + text if text[:1] in ("=", "+", "-", "@") and not text[1:2].isdigit() else text)
-        writer.writerow(row)
+        writer.writerow([csv_value(getattr(f, c)) for c in columns])
     return "\ufeff" + buf.getvalue()
 
 

@@ -143,6 +143,3 @@ def test_api_download_preview_and_roles():
         assert preview["applied"] is False and preview["changes"]["risk"]["unchanged"] == 7
         assert c.post("/api/import.xlsx", content=b"").status_code == 422
         assert c.post("/api/import.xlsx", content=b"junk").status_code == 422
-    from riskmesh.presentation.api import required_role
-    assert required_role("POST", "/api/import.xlsx", {}) == "editor"
-    assert required_role("POST", "/api/import.xlsx", {"replace": "true"}) == "admin"

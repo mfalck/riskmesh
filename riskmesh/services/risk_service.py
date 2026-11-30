@@ -199,6 +199,7 @@ class RiskService(UserAdmin, AnchorAdmin, Reporting, ThirdParty, Portfolio, Inci
         anchors = self.check_anchors({e.seq: e for e in entries})
         if check_data:
             data_errors.extend(self.check_periods())
+            data_errors.extend(self.check_archive(entries))
         return {
             "ok": not chain_errors and not data_errors and not anchors["anchor_errors"],
             **anchors,
@@ -260,19 +261,20 @@ class RiskService(UserAdmin, AnchorAdmin, Reporting, ThirdParty, Portfolio, Inci
                 e.frequency = risk_model.normalise_frequency(e.frequency) or e.frequency
                 e.residual_frequency = risk_model.normalise_frequency(e.residual_frequency)
                 risk_model.validate_frequency(e.frequency)
-                risk_model.build_impact_distribution(e.impact)
+                risk_model.check_impact(e.impact)
                 if e.residual_frequency:
                     risk_model.validate_frequency(e.residual_frequency)
                 if e.residual_impact:
-                    risk_model.build_impact_distribution(e.residual_impact)
+                    risk_model.check_impact(e.residual_impact)
                 for label, spec in (("outage_hours", e.outage_hours),
                                     ("residual_outage_hours", e.residual_outage_hours)):
                     if spec:
+                        risk_model.check_impact(spec)
                         dist = risk_model.build_impact_distribution(spec)
                         low = float(spec["value"]) if dist is None else float(dist.ppf(0.001))
                         if low < 0:
                             raise ValueError(f"{label} cannot be negative")
-            except (ValueError, TypeError, AttributeError) as ex:
+            except (ValueError, TypeError, AttributeError, KeyError, ArithmeticError) as ex:
                 raise ValidationError(f"Risk '{e.name}': {ex}") from ex
         elif isinstance(e, Control):
             self._name(e, "Control")
@@ -1200,6 +1202,7 @@ class RiskService(UserAdmin, AnchorAdmin, Reporting, ThirdParty, Portfolio, Inci
         for items in batch.values():
             for entity in items:
                 self._validate(entity)
+        self._check_archive_import(batch[ImportFile])
 
         known: Dict[type, Set[str]] = {cls: ({e.id for e in items} if replace else {e.id for e in items} | {e.id for e in self.repo.list(cls)})
                  for cls, items in batch.items()}

@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from riskmesh.config import Settings
 from riskmesh.domain.errors import AuthenticationError, ConflictError, ValidationError
-from riskmesh.presentation.api import create_app, required_role
+from riskmesh.presentation.api import create_app, needs, required_role
 from riskmesh.services import RiskService
 from riskmesh.services.users import check_password, hash_password
 from riskmesh.storage import MemoryRepository
@@ -81,15 +81,12 @@ def test_reset_keeps_users():
 
 
 def test_access_policy():
-    assert required_role("GET", "/api/risks", {}) == "viewer"
-    assert required_role("POST", "/api/risks", {}) == "editor"
-    assert required_role("POST", "/api/simulations/compare", {}) == "viewer"
-    assert required_role("POST", "/api/drivers/what-if", {}) == "viewer"
-    assert required_role("POST", "/api/drivers", {}) == "editor"
-    assert required_role("PATCH", "/api/runs/x", {}) == "editor"
-    assert required_role("POST", "/api/import", {}) == "admin"
-    assert required_role("POST", "/api/import", {"replace": "false"}) == "editor"
-    assert required_role("GET", "/api/users", {}) == "admin"
+    # the policy for every operation is checked in test_security.py
+    def endpoint(): ...
+    assert required_role("GET", endpoint) == "viewer"
+    assert required_role("DELETE", endpoint) == "editor"
+    assert required_role("GET", needs("admin")(endpoint)) == "admin"
+    assert required_role("GET", None) == "admin"
 
 
 # -- API ------------------------------------------------------------------------------
@@ -196,10 +193,3 @@ def test_single_sign_on_rejects_bad_tokens_and_unmapped_users(idp):
     r = c.get("/api/auth/oidc/callback?code=good-code&state=forged", follow_redirects=False)
     assert "#error=" in r.headers["location"]
     assert c.post("/api/auth/login", json={"username": "admin", "password": PW}).status_code == 404  # no passwords
-
-
-def test_closing_periods_needs_admin():
-    assert required_role("POST", "/api/periods/2026-Q4/close", {}) == "admin"
-    assert required_role("POST", "/api/periods/2026-Q4/reopen", {}) == "admin"
-    assert required_role("GET", "/api/reports/compare", {}) == "viewer"
-    assert required_role("POST", "/api/audit-log/anchor", {}) == "admin"

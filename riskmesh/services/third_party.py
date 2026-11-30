@@ -15,8 +15,8 @@ from collections import defaultdict
 from datetime import date, timedelta
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Union
 
-from ..domain import consequences
-from ..domain.errors import ValidationError
+from ..domain import consequences, risk_model
+from ..domain.errors import ConflictError, ValidationError
 from ..domain.models import (
     REGULATIONS,
     SERVICE_CRITICALITIES,
@@ -429,8 +429,27 @@ class ThirdParty(ServiceCore):
         g = g or self._graph()
         return self._terms_for_services(self._services_disrupted(risk, g), g)
 
+    @staticmethod
+    def _check_usable(risk: Risk) -> None:
+        """
+        Estimates are checked when they are stored, but earlier versions accepted more. Leaving such a
+        risk out would make the totals too low, so the calculation stops and says which risk it is.
+        """
+        try:
+            risk_model.validate_frequency(risk.frequency)
+            if risk.residual_frequency:
+                risk_model.validate_frequency(risk.residual_frequency)
+            risk_model.check_impact(risk.impact)
+            for spec in (risk.residual_impact, risk.outage_hours, risk.residual_outage_hours):
+                if spec:
+                    risk_model.check_impact(spec)
+        except (ValueError, TypeError, AttributeError) as e:
+            raise ConflictError(f"The estimates of the risk '{risk.name}' (id {risk.id}) cannot be used: {e}. "
+                                "Correct or delete this risk; nothing can be calculated until then.") from e
+
     def engine_risk(self, risk: Risk, g: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """The risk as the calculation engines see it: its fields plus resolved consequences."""
+        self._check_usable(risk)
         d = risk.to_dict()
         if risk.outage_hours or risk.residual_outage_hours:
             terms = self.consequence_terms(risk, g if g and "services" in g else None)

@@ -26,7 +26,7 @@ import re
 import time
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
-from typing import Any, Dict, List, Optional, cast
+from typing import Any, Callable, Dict, List, Optional, TypeVar, cast
 from urllib.parse import parse_qs, quote, unquote
 
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query, Request, status
@@ -41,6 +41,7 @@ from ..domain import models as m
 from ..domain.errors import AuthenticationError, ConflictError, NotFoundError, PermissionDenied, ValidationError
 from ..domain.models import User
 from ..services import RiskService
+from ..services.core import request_context
 from . import schemas as s
 
 
@@ -54,26 +55,28 @@ MAX_UPLOAD_BYTES = 20_000_000
 LOCKOUT_SECONDS = 60
 
 
-def required_role(method: str, path: str, query: Dict[str, str]) -> str:
-    """The whole access policy in one place."""
-    if path.startswith(("/api/users", "/api/tokens")):
+F = TypeVar("F", bound=Callable[..., Any])
+
+
+def needs(role: str) -> Callable[[F], F]:
+    """
+    Marks an endpoint with the role it needs (put it directly above the function). It belongs to the
+    function, not to the URL, so a proxy prefix or an odd URL cannot change it.
+    """
+    def mark(fn: F) -> F:
+        fn.__dict__["riskmesh_role"] = role
+        return fn
+    return mark
+
+
+def required_role(method: str, endpoint: Optional[Callable[..., Any]]) -> str:
+    """The role marked with @needs; otherwise viewer to read and editor to change. Unknown: admin."""
+    if endpoint is None:
         return "admin"
-    if path.startswith("/api/periods/") and path.endswith(("/close", "/reopen")):
-        return "admin"  # official figures
-    if path == "/api/audit-log/anchor" and method == "POST":
-        return "admin"
-    if path == "/api/import":
-        return "editor" if query.get("replace", "true").lower() == "false" else "admin"
-    if path == "/api/vulnerabilities/rebuild":
-        return "admin"
-    if path == "/api/import.xlsx":  # merge by default; replacing (deleting rows not in the workbook) is for admins
-        return "admin" if query.get("replace", "false").lower() == "true" else "editor"
-    if method in ("GET", "HEAD", "OPTIONS"):
-        return "viewer"
-    if path in ("/api/simulations", "/api/simulations/compare", "/api/drivers/what-if", "/api/scenarios/try") or (
-            path.startswith("/api/runs/") and path.endswith("/reproduce")):
-        return "viewer"  # running an analysis (or a what-if) does not change risk data
-    return "editor"
+    marked = getattr(endpoint, "riskmesh_role", None)
+    if marked:
+        return marked
+    return "viewer" if method in ("GET", "HEAD", "OPTIONS") else "editor"
 
 
 class _CurrentService:
@@ -113,7 +116,8 @@ class WorkspaceMiddleware:
             return await response(scope, receive, send)
         token = self.current.set(wid)
         try:
-            await self.app(scope, receive, send)
+            with request_context():  # who is calling is kept per request, never on the shared service
+                await self.app(scope, receive, send)
         finally:
             self.current.reset(token)
 
@@ -204,11 +208,16 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
             svc.actor = unquote(x_user_id or "anonymous")[:100] or "anonymous"
             return None
         user = svc.resolve_token(_token_from(authorization, x_api_key))
-        svc.require_role(user, required_role(request.method, request.url.path, dict(request.query_params)))
+        svc.require_role(user, required_role(request.method, request.scope.get("endpoint")))
         assert user is not None  # require_role refuses anonymous callers
         svc.actor = user.username
         request.state.user = user
         return user
+
+    def _may_replace(request: Request, replace: bool) -> None:
+        """Replacing deletes what is not in the file: for admins. Uses the value the import itself uses."""
+        if replace and auth_on:
+            svc.require_role(getattr(request.state, "user", None), "admin")
 
     # every /api route (except /api/auth/*) goes through authorize()
     api = APIRouter(prefix="/api", dependencies=[Depends(authorize)])
@@ -308,37 +317,45 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     # -- users and API tokens (admin) -------------------------------------------
 
     @api.get("/users", tags=["users"])
+    @needs("admin")
     async def list_users():
         return [svc.user_view(u) for u in svc.list_users()]
 
     @api.post("/users", status_code=201, tags=["users"])
+    @needs("admin")
     async def create_user(body: s.UserCreate):
         return svc.user_view(svc.create_user(body.username, body.role, body.password, body.display_name, body.email))
 
     @api.patch("/users/{user_id}", tags=["users"])
+    @needs("admin")
     async def update_user(user_id: str, body: s.UserUpdate):
         return svc.user_view(svc.update_user(user_id, **_changes(body)))
 
     @api.put("/users/{user_id}/password", tags=["users"])
+    @needs("admin")
     async def set_user_password(user_id: str, body: s.PasswordSet):
         svc.set_password(user_id, body.password)
         return {"ok": True}
 
     @api.delete("/users/{user_id}", status_code=204, tags=["users"])
+    @needs("admin")
     async def delete_user(user_id: str):
         svc.delete_user(user_id)
 
     @api.get("/users/{user_id}/tokens", tags=["users"])
+    @needs("admin")
     async def list_tokens(user_id: str):
         return [{k: v for k, v in t.to_dict().items() if k != "token_hash"} for t in svc.list_tokens(user_id)]
 
     @api.post("/users/{user_id}/tokens", status_code=201, tags=["users"])
+    @needs("admin")
     async def create_token(user_id: str, body: s.TokenCreate):
         """An API token for scripts. The token is shown only in this response."""
         token, record = svc.issue_token(user_id, "api", body.name, hours=body.days * 24 if body.days else None)
         return {"token": token, **{k: v for k, v in record.to_dict().items() if k != "token_hash"}}
 
     @api.delete("/tokens/{token_id}", status_code=204, tags=["users"])
+    @needs("admin")
     async def revoke_token(token_id: str):
         svc.revoke_token(token_id)
 
@@ -763,10 +780,10 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
 
     @api.get("/customers/{customer_id}/export.xlsx", tags=["third parties"])
     async def customer_workbook(customer_id: str):
-        """The Excel workbook with only this customer's part (e.g. to start a separate analysis)."""
+        """The Excel workbook for this customer: its agreement and basic data only (see CUSTOMER_SHEETS)."""
         name = svc.get_customer(customer_id).name
         safe = re.sub(r"[^A-Za-z0-9]+", "-", name).strip("-") or "customer"
-        return Response(svc.export_excel(customer_id),
+        return Response(svc.export_customer_workbook(customer_id),
                         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                         headers={"Content-Disposition": f'attachment; filename="riskmesh-{safe}.xlsx"'})
 
@@ -882,6 +899,7 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         return svc.scenario_overview()
 
     @api.post("/scenarios/try", tags=["scenarios"])
+    @needs("viewer")
     async def try_scenario(body: s.ScenarioIn):
         """Evaluates a scenario without saving it."""
         from ..domain.models import Scenario
@@ -918,6 +936,7 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         return svc.driver_overview()
 
     @api.post("/drivers/what-if", tags=["drivers"])
+    @needs("viewer")
     async def driver_what_if(body: s.WhatIf):
         """What setting drivers to these levels would do to the risks, the total, appetite and objectives."""
         return svc.driver_what_if(body.levels)
@@ -1041,6 +1060,7 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         return svc.dashboard_summary()
 
     @api.post("/simulations", tags=["analysis"])
+    @needs("viewer")
     async def simulate(body: s.SimulationRequest):
         """One report (residual or inherent). Stored as a run; reused while the data is unchanged."""
         d = body.model_dump()
@@ -1049,6 +1069,7 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
                                 label=d["label"])
 
     @api.post("/simulations/compare", tags=["analysis"])
+    @needs("viewer")
     async def compare(n_trials: int = 10_000, seed: int = 42, unit_id: Optional[str] = None,
                       engine: str = "analytic", cache: bool = True, label: Optional[str] = None):
         """Inherent vs residual. Stored as a run; reused while the data is unchanged."""
@@ -1073,6 +1094,7 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         return svc.run_meta(svc.label_run(run_id, body.label))
 
     @api.post("/runs/{run_id}/reproduce", tags=["analysis"])
+    @needs("viewer")
     async def reproduce_run(run_id: str):
         """Recalculates the run and checks that the result is identical."""
         return svc.reproduce_run(run_id)
@@ -1084,11 +1106,13 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         return [p.to_dict() for p in svc.list_periods()]
 
     @api.post("/periods/{key}/close", tags=["reports"])
+    @needs("admin")
     async def close_period(key: str, body: s.PeriodClose):
         """Freezes the period's figures (admin). Anchors the audit chain if configured."""
         return svc.close_period(key, body.note).to_dict()
 
     @api.post("/periods/{key}/reopen", tags=["reports"])
+    @needs("admin")
     async def reopen_period(key: str):
         return svc.reopen_period(key).to_dict()
 
@@ -1120,6 +1144,7 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         return [a.to_dict() for a in svc.list_anchors()]
 
     @api.post("/audit-log/anchor", status_code=201, tags=["audit"])
+    @needs("admin")
     async def create_anchor(body: s.AnchorCreate):
         """Signs and/or time-stamps the current chain head (admin)."""
         return svc.create_anchor(body.reason).to_dict()
@@ -1145,6 +1170,7 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         Upload a workbook (the request body is the .xlsx file). dry_run=true only checks it and
         returns what would change. replace=true deletes stored rows that are missing from a sheet.
         """
+        _may_replace(request, replace)
         content = await request.body()
         if not content:
             raise ValidationError("Send the .xlsx file as the request body.")
@@ -1155,7 +1181,8 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         return svc.import_excel(content, replace=replace, dry_run=dry_run)
 
     @api.post("/import", tags=["data"])
-    async def import_data(data: Dict[str, Any], replace: bool = True):
+    async def import_data(data: Dict[str, Any], request: Request, replace: bool = True):
+        _may_replace(request, replace)
         # the audit log records exactly which content was imported
         svc.source = f"import:sha256:{audit.sha256(data)}"
         return {"imported": svc.import_data(data, replace=replace)}
@@ -1246,6 +1273,7 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         return svc.import_scan(await _upload(request), filename, source, scan_date, full_scan, business_unit_id)
 
     @api.post("/vulnerabilities/rebuild", tags=["kris"])
+    @needs("admin")
     async def rebuild_vulnerabilities():
         """Reads every archived scan again (admin)."""
         return svc.rebuild_vulnerabilities()

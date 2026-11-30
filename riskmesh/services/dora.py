@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional
 from ..domain.errors import ValidationError
 from ..domain.models import BusinessUnit, Customer, Incident
 from .core import ServiceCore
+from .spreadsheet import append_row
 
 LEI_PATTERN = re.compile(r"^[A-Z0-9]{18}[0-9]{2}$")
 
@@ -142,7 +143,7 @@ class DoraExtract(ServiceCore):
         if x["gaps"]:
             lines += ["Still missing:"] + [f"- {gap}" for gap in x["gaps"]]
         for line in lines:
-            ws.append([line])
+            append_row(ws, [line])
         ws["A1"].font = Font(bold=True, size=14)
         ws.column_dimensions["A"].width = 100
 
@@ -151,9 +152,9 @@ class DoraExtract(ServiceCore):
 
         def sheet(title: str, headers: List[str], rows: List[List[Any]]) -> None:
             s = wb.create_sheet(title)
-            s.append(headers)
+            append_row(s, headers)
             for r in rows:
-                s.append(r)
+                append_row(s, r)
             for i, h in enumerate(headers, start=1):
                 c = s.cell(row=1, column=i)
                 c.font, c.fill = Font(bold=True, color="FFFFFF"), PatternFill("solid", fgColor="1E3A5F")

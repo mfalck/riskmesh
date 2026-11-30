@@ -58,10 +58,10 @@ def test_report_includes_both_perspectives(svc):
     assert "Your loss from outages of our services" in svc.customer_report_html(c.id)
 
 
-def test_workbook_with_only_the_customers_part(svc):
+def test_the_internal_part_can_start_a_separate_analysis(svc):
     seed_demo(svc)
     c = bank(svc)
-    wb = load_workbook(io.BytesIO(svc.export_excel(c.id)))
+    wb = load_workbook(io.BytesIO(svc.export_excel(internal_analysis_for=c.id)))
 
     def names(sheet):
         ws = wb[sheet]
@@ -72,11 +72,11 @@ def test_workbook_with_only_the_customers_part(svc):
     assert "Payroll processing" not in names("Services") and wb["Appetite"].max_row == 1
     # the part can start a separate analysis: it imports into an empty store without errors
     empty = RiskService(MemoryRepository())
-    empty.import_excel(svc.export_excel(c.id))
+    empty.import_excel(svc.export_excel(internal_analysis_for=c.id))
     assert len(empty.list_risks()) == 3 and len(empty.list_customers()) == 1
 
 
-def test_workbook_never_contains_what_is_not_the_customers(svc):
+def test_the_internal_part_has_nothing_unrelated_to_the_customer(svc):
     """Everything is left out unless it is listed: no internal findings, KRIs or unrelated people."""
     seed_demo(svc)
     stranger = svc.create_person("Not Involved", email="not.involved@example.com")
@@ -85,7 +85,7 @@ def test_workbook_never_contains_what_is_not_the_customers(svc):
                "Drivers", "Driver effects", "Correlations", "Controls", "Risk events", "Control tests",
                "Incidents", "Observations", "Benchmarks"}
     for c in svc.list_customers():
-        wb = load_workbook(io.BytesIO(svc.export_excel(c.id)))
+        wb = load_workbook(io.BytesIO(svc.export_excel(internal_analysis_for=c.id)))
         filled = {t for t in wb.sheetnames if t not in ("Read me", "Lists") and wb[t].max_row > 1}
         assert filled <= allowed, filled - allowed
         text = " ".join(str(v) for t in wb.sheetnames for row in wb[t].iter_rows(values_only=True) for v in row if v)

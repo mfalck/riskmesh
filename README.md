@@ -161,7 +161,8 @@ risk/control events and asset editing (use the web app, CLI or API).
 * **frequency** (events per year): `poisson` (`rate`) or `bernoulli` (`p`, at most one event).
 * **impact** (loss per event): `lognorm_p10_p90` (low/high estimate, 80% interval),
   `pert` / `triangular` (`min`, `mode`, `max`), `uniform`, `fixed`, or any
-  `scipy.stats` distribution via `{"dist": "gamma", "params": {...}}`.
+  common continuous `scipy.stats` distribution with a finite mean via `{"dist": "gamma", "params": {...}}`
+  (the allowed names are in `SCIPY_DISTRIBUTIONS` in `riskmesh/domain/risk_model.py`).
 * **residual_*** (optional): the same after controls. Simulations use them by
   default; `--inherent` / `"residual": false` ignores them.
 
@@ -793,12 +794,18 @@ gives two perspectives:
 Scoped runs are stored and reproducible like any other. The assurance report
 shows both perspectives (expected, P50, P80, P99). `GET
 /api/customers/{id}/export.xlsx` (`riskmesh excel export file.xlsx --customer
-...`) writes a workbook with only that customer's part: its services and the
-suppliers behind them, the risks to them, the controls, incidents, objectives,
-drivers and observations that belong to those, and the people and units they
-refer to. Control adjustments keep their effect, but only name controls that
-are in the part. References to anything outside the part are left out, so the workbook
-can start a separate analysis.
+...`) writes a workbook **for the customer**: its own agreement, and names and
+basic data of its services, suppliers, risks and controls. It has no people,
+costs, loss figures, assessment inputs, causes of incidents, internal ids or
+descriptions and notes; the columns are listed in `CUSTOMER_SHEETS`
+(`riskmesh/services/excel.py`). Names can reveal something too, so read the
+workbook before you send it. It cannot be imported.
+
+To start a separate analysis of a customer, add `--internal-analysis`. That
+workbook has everything the analysis needs (estimates, costs, people, incidents,
+drivers ...), without what belongs to other customers only, and can be imported
+into an empty workspace. It is **internal**: never send it to the customer. It
+is only available on the command line.
 
 ## Customer assurance report
 
@@ -1115,8 +1122,25 @@ docker compose up -d --build
 ```
 
 This starts PostgreSQL, the API (two worker processes, login on, first admin
-from `RISKMESH_ADMIN_USER`/`RISKMESH_ADMIN_PASSWORD`) and a nightly `pg_dump`
-into `./backups` (30 days kept). Extra settings go in `./config/riskmesh.toml`.
+from `RISKMESH_ADMIN_USER`/`RISKMESH_ADMIN_PASSWORD`) and a daily `pg_dump`
+into `./backups`. Extra settings go in `./config/riskmesh.toml`.
+
+**Backups.** A backup is only saved once `pg_dump` has succeeded and the file is
+complete. Backups older than 30 days are deleted, but only after a new one has
+succeeded, and the newest 7 complete ones are always kept. A failed backup is
+tried again every hour, and `docker compose ps` shows the backup service as
+unhealthy after 26 hours without a successful one: monitor that. Check regularly
+that a backup can be restored (it uses a temporary database, not your data):
+
+```powershell
+docker compose run --rm backup once
+docker compose run --rm backup check
+```
+
+Only the file's owner (root in the container) can read the backups, because they
+contain password hashes. They are not encrypted: also keep encrypted copies
+somewhere else, as these are on the same server as the database.
+
 Put a TLS-terminating reverse proxy (Caddy, nginx, Azure App Gateway, ...) in
 front before exposing it to the internet.
 

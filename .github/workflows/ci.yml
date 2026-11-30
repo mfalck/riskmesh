@@ -73,6 +73,10 @@ jobs:
             -H 'Content-Type: application/json' -d '{"name":"CI"}'
           test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/api/risks)" = "401"
           curl -fsS http://localhost:8000/api/audit-log/verify -H "Authorization: Bearer $token" | grep '"ok":true'
+      - name: Make a backup and restore it
+        run: |
+          docker compose run --rm backup once
+          docker compose run --rm backup check
       - name: Logs on failure
         if: failure()
         run: docker compose logs

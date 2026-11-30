@@ -193,11 +193,13 @@ def test_a_customer_never_sees_controls_that_are_not_theirs(svc, gone):
         svc.update_control(c.id, risk_ids=[])
     else:
         svc.update_control(c.id, name="Patch routine")
-    text = workbook_text(svc.export_excel(customer.id))
-    assert "Outage" in text and "Falcon" not in text
+    for content in (svc.export_customer_workbook(customer.id),
+                    svc.export_excel(internal_analysis_for=customer.id)):
+        assert "Outage" in workbook_text(content) and "Falcon" not in workbook_text(content)
+    text = workbook_text(svc.export_excel(internal_analysis_for=customer.id))
     assert "Nightfall" not in text and "Internal programmes" not in text and "Secret project" not in text
     other = RiskService(MemoryRepository())
-    other.import_excel(svc.export_excel(customer.id))
+    other.import_excel(svc.export_excel(internal_analysis_for=customer.id))
     assert figures(other)["Outage"][:4] == figures(svc)["Outage"][:4]  # the effect itself is kept
     assert "Falcon" in json.dumps(svc.get_risk(risk.id).method_adjustments)  # our own data is untouched
     assert "Falcon" in workbook_text(svc.export_excel())

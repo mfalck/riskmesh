@@ -15,7 +15,7 @@ A risk is described by two distributions:
     {"dist": "fixed", "value": 250_000}
     {"dist": "primary_secondary", "primary": <spec>, "probability": 0.3, "secondary": <spec>}
                                          # always the primary loss; sometimes a secondary one on top
-    {"dist": "<any scipy.stats name>", "params": {...}}   # e.g. "gamma"
+    {"dist": "<one of SCIPY_DISTRIBUTIONS>", "params": {...}}   # e.g. "gamma"
 
 Annual loss for one risk = sum of `impact` over `frequency` events.
 Risks are simulated independently with Monte Carlo and can be rolled up
@@ -25,6 +25,9 @@ customers at the same time (a common shock): see consequences.py.
 """
 
 import hashlib
+import json
+import math
+from functools import lru_cache
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 import numpy as np
@@ -38,6 +41,87 @@ ENGINE_VERSION = "monte_carlo-2"  # bump when results change, so stored runs are
 # =========================================================================
 # Distribution helpers
 # =========================================================================
+
+# The distributions of scipy.stats that can be used by name. This is a security boundary: the name
+# comes from users, and scipy.stats also holds functions (one of them starts a test run). Never look
+# a user's text up in a module; add a distribution here instead.
+SCIPY_DISTRIBUTIONS = frozenset({
+    "alpha", "anglit", "arcsine", "argus", "beta", "betaprime", "bradford", "burr", "burr12", "cauchy", "chi",
+    "chi2", "cosine", "dgamma", "dweibull", "erlang", "expon", "exponnorm", "exponpow", "exponweib", "f",
+    "fatiguelife", "fisk", "foldcauchy", "foldnorm", "gamma", "genexpon", "genextreme", "gengamma", "genhalflogistic",
+    "genlogistic", "gennorm", "genpareto", "gompertz", "gumbel_l", "gumbel_r", "halfcauchy", "halfgennorm",
+    "halflogistic", "halfnorm", "hypsecant", "invgamma", "invgauss", "invweibull", "johnsonsb", "johnsonsu",
+    "kappa3", "laplace", "laplace_asymmetric", "loggamma", "logistic", "loglaplace", "lognorm", "loguniform",
+    "lomax", "maxwell", "mielke", "moyal", "nakagami", "norm", "norminvgauss", "pareto", "pearson3", "powerlaw",
+    "powerlognorm", "powernorm", "rayleigh", "rdist", "recipinvgauss", "reciprocal", "rice", "semicircular",
+    "skewnorm", "t", "trapezoid", "triang", "truncexpon", "truncnorm", "truncpareto", "uniform", "wald",
+    "weibull_max", "weibull_min",
+    "crystalball", "gausshyper", "genhyperbolic", "geninvgauss", "gibrat", "jf_skew_t", "kappa4", "ncf", "nct",
+    "ncx2", "truncweibull_min", "tukeylambda",
+})
+
+
+def _finite(value: Any, name: str) -> float:
+    """The value as an ordinary number (not true/false, NaN or infinity)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, str, np.number)):
+        raise ValueError(f"{name} must be a number")
+    try:
+        number = float(value)
+    except (ValueError, OverflowError):
+        raise ValueError(f"{name} must be a number") from None
+    if not math.isfinite(number):
+        raise ValueError(f"{name} must be a finite number")
+    return number
+
+
+def _scipy_distribution(name: Any, params: Any):
+    """A frozen scipy distribution; only names in SCIPY_DISTRIBUTIONS and numeric parameters are used."""
+    if not isinstance(name, str) or name not in SCIPY_DISTRIBUTIONS:
+        raise ValueError(f"Unknown impact distribution: {str(name)[:50]!r}")
+    family = getattr(stats, name, None)
+    if not isinstance(family, stats.rv_continuous):  # not in this version of scipy
+        raise ValueError(f"The distribution {name!r} is not available")
+    if not isinstance(params, dict):
+        raise ValueError("params must be an object with numbers")
+    shapes = [x.strip() for x in family.shapes.split(",")] if family.shapes else []
+    unknown = {str(p)[:50] for p in params} - {*shapes, "loc", "scale"}
+    missing = [x for x in shapes if x not in params]
+    if unknown or missing:
+        raise ValueError(f"{name} takes the parameters {', '.join([*shapes, 'loc', 'scale'])}")
+    numbers = {k: _finite(v, f"{name}: {k}") for k, v in params.items()}
+    if numbers.get("scale", 1.0) <= 0:
+        raise ValueError(f"{name}: scale must be above 0")
+    return family(**numbers)
+
+
+def check_impact(spec: Any) -> None:
+    """Raises ValueError unless a loss (or duration) spec can be used in every calculation."""
+    if not isinstance(spec, dict):
+        raise ValueError("a distribution must be an object")
+    try:
+        key = json.dumps(spec, sort_keys=True)
+    except (TypeError, ValueError, RecursionError):
+        raise ValueError("a distribution can only contain text and numbers") from None
+    _check_impact(key)
+
+
+@lru_cache(maxsize=4096)  # only what is usable is remembered; an exception is raised again each time
+def _check_impact(key: str) -> None:
+    spec = json.loads(key)
+    try:
+        dist = build_impact_distribution(spec)
+        if isinstance(dist, PrimarySecondary):
+            check_impact(dist.primary_spec)
+            check_impact(dist.secondary_spec)
+        elif dist is not None:
+            for what, value in (("median", dist.median()), ("average", dist.mean()), ("P99.9", dist.ppf(0.999))):
+                if not math.isfinite(float(value)):
+                    raise ValueError(f"the {what} of this distribution is not a finite number")
+    except ValueError:
+        raise
+    except (TypeError, AttributeError, KeyError, ArithmeticError) as e:
+        raise ValueError("the distribution cannot be calculated") from e
+
 
 def _require(spec: Dict[str, Any], *keys: str):
     missing = [k for k in keys if k not in spec]
@@ -169,6 +253,10 @@ def build_impact_distribution(spec: Dict[str, Any]):
     dist = spec.get("dist")
     if dist == "primary_secondary":
         return PrimarySecondary(spec)
+    if isinstance(dist, str) and dist in ("lognorm_p10_p90", "pert", "triangular", "uniform", "fixed"):
+        for name in ("p10", "p90", "min", "mode", "max", "value", "lambda"):
+            if spec.get(name) is not None:
+                _finite(spec[name], name)
     if dist == "lognorm_p10_p90":
         _require(spec, "p10", "p90")
         p10, p90 = float(spec["p10"]), float(spec["p90"])
@@ -197,17 +285,16 @@ def build_impact_distribution(spec: Dict[str, Any]):
         return stats.uniform(loc=lo, scale=hi - lo)
     if dist == "fixed":
         _require(spec, "value")
+        _finite(spec["value"], "value")
         return None
-    if dist and hasattr(stats, dist):
-        try:
-            return getattr(stats, dist)(**spec.get("params", {}))
-        except Exception as e:
-            raise ValueError(f"Could not create scipy distribution '{dist}' with {spec.get('params')}: {e}") from e
-    raise ValueError(f"Unknown impact distribution: {dist!r}")
+    return _scipy_distribution(dist, spec.get("params") or {})
 
 
 def validate_frequency(spec: Dict[str, Any]):
     ftype = spec.get("type")
+    for name in ("rate", "p", "shape", "rate_p90"):
+        if spec.get(name) is not None:
+            _finite(spec[name], name)
     if ftype == "poisson":
         _require(spec, "rate")
         if float(spec["rate"]) < 0:
@@ -274,6 +361,9 @@ def normalise_frequency(spec: Optional[Dict[str, Any]]) -> Optional[Dict[str, An
     """A negbin given as rate + rate_p90 gets its shape; one given with a shape gets its rate_p90 (for display)."""
     if not spec or spec.get("type") != "negbin":
         return spec
+    for name in ("rate", "rate_p90", "shape"):
+        if spec.get(name) is not None:
+            _finite(spec[name], name)
     if spec.get("rate_p90") is not None and spec.get("rate") is not None:
         if float(spec["rate_p90"]) < float(spec["rate"]):
             raise ValueError("the high estimate (P90) of the rate is below the rate")
@@ -379,14 +469,7 @@ def summarize_distribution(dist_type: str, **params) -> Dict[str, Any]:
     of a named scipy.stats distribution. Values are plain floats
     so the result can be stored as JSON.
     """
-    try:
-        dist_class = getattr(stats, dist_type)
-    except AttributeError:
-        raise ValueError(f"Distribution '{dist_type}' is not found in scipy.stats") from None
-    try:
-        dist = dist_class(**params)
-    except Exception as e:
-        raise ValueError(f"Failed to instantiate '{dist_type}' with {params}: {e}") from e
+    dist = _scipy_distribution(dist_type, params)
     skew, kurt = dist.stats(moments="sk")
     return {
         "dist_type": dist_type,

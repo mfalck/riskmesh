@@ -31,6 +31,7 @@ from ..domain.models import (
     KRI_METRICS,
     SEVERITIES,
     Asset,
+    AuditEntry,
     BusinessUnit,
     Control,
     ControlEvent,
@@ -144,6 +145,51 @@ class KrisFindings(ServiceCore):
         self._audit("CREATE", "import_file", entity.id, f"{entity.filename} (sha256 {digest[:12]}…)",
                     changes={key: [None, v] for key, v in listed.items()}, state=audit.state_hash(stored))
         return entity
+
+    @staticmethod
+    def _archive_error(f: ImportFile) -> Optional[str]:
+        """Why a file is not the one its checksum and size describe, or None."""
+        try:
+            data = base64.b64decode(f.content_b64, validate=True)
+        except (ValueError, TypeError):
+            return "the stored file cannot be read"
+        if hashlib.sha256(data).hexdigest() != f.sha256:
+            return "the file does not match its SHA-256"
+        return None if len(data) == f.size else "the file does not have its recorded size"
+
+    def _check_archive_import(self, files: List[ImportFile]) -> None:
+        """An archived file is never changed by an import, and a new one must match its checksum."""
+        from ..domain import audit
+        for f in files:
+            stored = self.repo.get(ImportFile, f.id)
+            if stored is None:
+                error = self._archive_error(f)
+                if error:
+                    raise ValidationError(f"The archived file '{f.filename}' cannot be imported: {error}.")
+                continue
+            f.created_at = f.created_at or stored.created_at
+            if audit.diff(stored, f):
+                raise ConflictError(f"The import changes the archived file '{stored.filename}'; "
+                                    "archived files can only be added.")
+
+    def check_archive(self, entries: List[AuditEntry]) -> List[Dict[str, Any]]:
+        """
+        Archived files that do not match their checksum, or are not the file that was first archived
+        (an earlier version let an import replace both the file and its checksum).
+        """
+        first: Dict[str, Any] = {}
+        for e in entries:  # oldest first
+            if (e.entity_type == ImportFile.kind and e.action == "CREATE" and e.entity_id
+                    and "sha256" in (e.changes or {})):
+                first.setdefault(e.entity_id, (e.changes or {})["sha256"][1])
+        errors = []
+        for f in self.repo.list(ImportFile):
+            error = self._archive_error(f)
+            if error is None and first.get(f.id, f.sha256) != f.sha256:
+                error = "the file was replaced after it was archived"
+            if error:
+                errors.append({"entity_type": f.kind, "entity_id": f.id, "error": f"{f.filename}: {error}"})
+        return errors
 
     def _record_rows(self, file: ImportFile, rows: int) -> None:
         """How many rows were read: part of the archive record, written once."""

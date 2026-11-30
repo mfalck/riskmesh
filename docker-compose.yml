@@ -44,8 +44,10 @@ services:
     volumes:
       - ./config:/config:ro
 
-  # Nightly database dump; keeps 30 days. Restore with:
-  #   gunzip -c backups/<file>.sql.gz | docker compose exec -T db psql -U riskmesh riskmesh
+  # Daily database dump; keeps 30 days and always the newest 7 complete ones (see docker/backup.sh).
+  # "docker compose ps" shows it as unhealthy when there has been no successful backup for 26 hours.
+  #   docker compose run --rm backup once     # make one now
+  #   docker compose run --rm backup check    # restore the newest one into a temporary database
   backup:
     image: postgres:16
     restart: unless-stopped
@@ -56,15 +58,14 @@ services:
       PGPASSWORD: ${POSTGRES_PASSWORD}
     volumes:
       - ./backups:/backups
-    entrypoint: ["/bin/sh", "-c"]
-    command:
-      - |
-        while true; do
-          f=/backups/riskmesh-$$(date +%Y-%m-%d_%H%M).sql.gz
-          pg_dump -h db -U riskmesh riskmesh | gzip > "$$f" && echo "backup $$f"
-          find /backups -name 'riskmesh-*.sql.gz' -mtime +30 -delete
-          sleep 86400
-        done
+      - ./docker/backup.sh:/backup.sh:ro
+    entrypoint: ["/bin/sh", "/backup.sh"]
+    command: ["daily"]
+    healthcheck:
+      test: ["CMD-SHELL", "find /backups/.last-success -mmin -1560 | grep -q ."]
+      interval: 5m
+      timeout: 10s
+      start_period: 5m
 
 volumes:
   pgdata:

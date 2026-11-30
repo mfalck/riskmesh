@@ -9,6 +9,7 @@ split out of RiskService; either way this is the only place that writes.
 import copy
 import typing
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, Optional, Set, Tuple, Type, cast
@@ -24,6 +25,29 @@ class ScoringScale:
     """Thresholds that turn quantitative specs into 1-5 scores."""
     likelihood_bands: tuple = risk_model.DEFAULT_LIKELIHOOD_BANDS  # P(>=1 event / year)
     impact_bands: tuple = risk_model.DEFAULT_IMPACT_BANDS          # median loss per event
+
+
+@dataclass
+class AuditContext:
+    """Who, where and why, as recorded in the audit log."""
+    actor: str = "system"
+    source: str = "system"
+    reason: Optional[str] = None
+
+
+# One service is shared by all requests, and a request can wait (e.g. for an upload) while others run.
+# Each request therefore has its own context; without one (CLI, desktop) the service's own is used.
+_request_context: ContextVar[Optional[AuditContext]] = ContextVar("riskmesh_request_context", default=None)
+
+
+@contextmanager
+def request_context(actor: str = "anonymous", source: str = "api"):
+    """Everything inside (one request) has its own actor, source and reason."""
+    token = _request_context.set(AuditContext(actor, source))
+    try:
+        yield
+    finally:
+        _request_context.reset(token)
 
 
 def _package_version() -> str:
@@ -46,13 +70,38 @@ class ServiceCore:
                  source: str = "system"):
         self.repo = repo
         self.scoring = scoring or ScoringScale()
-        # Context recorded in the audit log; set per request by the API / per command by the CLI.
-        self.actor = actor
-        self.source = source
-        self.reason: Optional[str] = None
+        # Recorded in the audit log outside requests (CLI, desktop); see AuditContext.
+        self._own_context = AuditContext(actor, source)
         self._last_audit_ts: Optional[datetime] = None
         self._head: Optional[Tuple[int, str]] = None  # (seq, hash) of the latest audit entry
         self._tx_depth = 0
+
+    def _audit_context(self) -> AuditContext:
+        return _request_context.get() or self._own_context
+
+    @property
+    def actor(self) -> str:
+        return self._audit_context().actor
+
+    @actor.setter
+    def actor(self, value: str) -> None:
+        self._audit_context().actor = value
+
+    @property
+    def source(self) -> str:
+        return self._audit_context().source
+
+    @source.setter
+    def source(self, value: str) -> None:
+        self._audit_context().source = value
+
+    @property
+    def reason(self) -> Optional[str]:
+        return self._audit_context().reason
+
+    @reason.setter
+    def reason(self, value: Optional[str]) -> None:
+        self._audit_context().reason = value
 
     @contextmanager
     def context(self, actor: Optional[str] = None, source: Optional[str] = None, reason: Optional[str] = None):
