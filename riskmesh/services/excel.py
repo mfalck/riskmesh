@@ -36,6 +36,7 @@ from ..domain.models import (
     KRI_METRICS,
     OBJECTIVE_CRITICALITIES,
     ORGANIZATION_TYPES,
+    REFERENCES,
     REGULATIONS,
     RISK_EVENT_STATUSES,
     RISK_EVENT_TYPES,
@@ -450,7 +451,11 @@ class ExcelExchange(ServiceCore):
     # -- export ------------------------------------------------------------------------------------
 
     def _customer_part(self, customer_id: str) -> Dict[type, set]:
-        """The ids of everything that belongs to one customer's part of the graph."""
+        """
+        The ids of everything that belongs to one customer's part of the graph. Types that are not
+        listed here are left out, so a new sheet is never sent to a customer by accident (internal
+        findings and KRIs, for example, are not the customer's).
+        """
         p = self.customer_profile(customer_id)
         services = {s["id"] for s in p["services"]}
         suppliers = {s["id"] for s in p["suppliers"]}
@@ -472,14 +477,41 @@ class ExcelExchange(ServiceCore):
                           if o.risk_id in risks or (o.supplier_id in suppliers)},
             Asset: {a for s in self.repo.list(Service) if s.id in services for a in s.asset_ids}
             | {a for r in self.repo.list(Risk) if r.id in risks for a in r.asset_ids},
-            Appetite: set(), Scenario: set(),
+            Benchmark: {b.id for b in self.repo.list(Benchmark)},  # public figures
         }
+
+    def _customer_data(self, customer_id: str, data: Dict[type, List[Entity]]) -> Dict[type, List[Entity]]:
+        """Only the customer's part of the data, and the units and people its rows refer to."""
+        keep = self._customer_part(customer_id)
+        out: Dict[type, List[Entity]] = {cls: [e for e in items if e.id in keep.get(cls, ())]
+                                         for cls, items in data.items()}
+
+        def referred(target: type) -> set:
+            ids: set = set()
+            for src, field_name, dst, is_list, _ in REFERENCES:
+                if dst is target:
+                    for e in out.get(src, []):
+                        value = getattr(e, field_name)
+                        ids.update(value or [] if is_list else [value] if value else [])
+            return ids
+
+        units = {u.id: u for u in data[BusinessUnit]}
+        wanted: set = set()
+        for uid in referred(BusinessUnit):
+            current: Optional[str] = uid
+            while current in units and current not in wanted:  # with the units above it
+                wanted.add(current)
+                current = getattr(units[current], "parent_id", None)
+        out[BusinessUnit] = [u for u in data[BusinessUnit] if u.id in wanted]
+        people = referred(Person)  # after the units: their risk owners and delegates are included
+        out[Person] = [p for p in data[Person] if p.id in people]
+        return out
 
     def export_excel(self, customer_id: Optional[str] = None) -> bytes:
         """
         All data as a workbook; with customer_id only that customer's part (its services, the
-        suppliers behind them, the risks to them and what belongs to those), plus the people,
-        organisation units and benchmarks the rows refer to.
+        suppliers behind them, the risks to them and what belongs to those), plus the people and
+        organisation units the rows refer to, and the benchmarks.
         """
         from openpyxl import Workbook
         from openpyxl.styles import Alignment, Font, PatternFill
@@ -489,8 +521,7 @@ class ExcelExchange(ServiceCore):
         data: Dict[type, List[Entity]] = {cls: sorted(self.repo.list(cls), key=lambda e: (getattr(e, "name", "") or "", e.id))
                 for cls in DATA_TYPES}
         if customer_id:
-            keep = self._customer_part(customer_id)
-            data = {cls: [e for e in items if cls not in keep or e.id in keep[cls]] for cls, items in data.items()}
+            data = self._customer_data(customer_id, data)
         names = self._names(data)
 
         wb = Workbook()

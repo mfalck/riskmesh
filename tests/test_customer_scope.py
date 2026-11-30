@@ -76,6 +76,26 @@ def test_workbook_with_only_the_customers_part(svc):
     assert len(empty.list_risks()) == 3 and len(empty.list_customers()) == 1
 
 
+def test_workbook_never_contains_what_is_not_the_customers(svc):
+    """Everything is left out unless it is listed: no internal findings, KRIs or unrelated people."""
+    seed_demo(svc)
+    stranger = svc.create_person("Not Involved", email="not.involved@example.com")
+    unit = svc.create_business_unit("Secret project")
+    allowed = {"Organisation", "People", "Assets", "Suppliers", "Services", "Customers", "Objectives", "Risks",
+               "Drivers", "Driver effects", "Correlations", "Controls", "Risk events", "Control tests",
+               "Incidents", "Observations", "Benchmarks"}
+    for c in svc.list_customers():
+        wb = load_workbook(io.BytesIO(svc.export_excel(c.id)))
+        filled = {t for t in wb.sheetnames if t not in ("Read me", "Lists") and wb[t].max_row > 1}
+        assert filled <= allowed, filled - allowed
+        text = " ".join(str(v) for t in wb.sheetnames for row in wb[t].iter_rows(values_only=True) for v in row if v)
+        assert stranger.name not in text and stranger.email not in text and unit.name not in text
+        assert "Shared admin account" not in text and "Phishing simulation" not in text
+        assert wb["People"].max_row > 1 and wb["Organisation"].max_row > 1  # those the rows refer to
+        others = {x.name for x in svc.list_customers()} - {c.name}
+        assert not any(name in text for name in others)
+
+
 def test_api():
     svc = RiskService(MemoryRepository())
     seed_demo(svc)
