@@ -21,7 +21,7 @@ import io
 import json
 import re
 from datetime import date, datetime
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple, Type
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple, Type, cast
 
 from ..domain import audit
 from ..domain.errors import ValidationError
@@ -517,9 +517,22 @@ class ExcelExchange(ServiceCore):
                 wanted.add(current)
                 current = getattr(units[current], "parent_id", None)
         out[BusinessUnit] = [u for u in data[BusinessUnit] if u.id in wanted]
+        # an adjustment keeps the name its control had then, also when the control was renamed, unlinked
+        # or deleted since. Only the customer's own controls are named; the effects are kept
+        names = {c.id: getattr(c, "name", "") for c in out[Control]}
+        out[Risk] = [self._without_internal_names(cast(Risk, r), names) for r in out[Risk]]
         people = referred(Person)  # after the units: their risk owners and delegates are included
         out[Person] = [p for p in data[Person] if p.id in people]
         return out
+
+    @staticmethod
+    def _without_internal_names(risk: Risk, names: Dict[str, str]) -> Risk:
+        """A copy whose control adjustments only name (and identify) the controls in `names`."""
+        shown: Dict[str, Any] = {}
+        for cid, a in risk.method_adjustments.items():
+            key = cid if cid in names else f"control-{len(shown) + 1}"
+            shown[key] = {**a, "name": names.get(cid, "Other control")}
+        return Risk.from_dict({**risk.to_dict(), "method_adjustments": shown})
 
     def export_excel(self, customer_id: Optional[str] = None) -> bytes:
         """

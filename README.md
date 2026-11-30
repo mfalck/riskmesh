@@ -796,7 +796,8 @@ shows both perspectives (expected, P50, P80, P99). `GET
 ...`) writes a workbook with only that customer's part: its services and the
 suppliers behind them, the risks to them, the controls, incidents, objectives,
 drivers and observations that belong to those, and the people and units they
-refer to. References to anything outside the part are left out, so the workbook
+refer to. Control adjustments keep their effect, but only name controls that
+are in the part. References to anything outside the part are left out, so the workbook
 can start a separate analysis.
 
 ## Customer assurance report
