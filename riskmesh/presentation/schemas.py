@@ -907,23 +907,27 @@ Role = Literal["viewer", "editor", "admin"]
 
 
 class LoginRequest(_In):
-    username: str
-    password: str
+    username: str = Field(..., max_length=200)
+    password: str = Field(..., max_length=1024)
 
 
-class PasswordChange(_In):
-    current_password: str
-    new_password: str = Field(..., min_length=10)
+class _NewPassword(_In):
+    revoke_api_tokens: bool = Field(False, description="Also end the user's API tokens (sessions always end)")
 
 
-class PasswordSet(_In):
-    password: str = Field(..., min_length=10)
+class PasswordChange(_NewPassword):
+    current_password: str = Field(..., max_length=1024)
+    new_password: str = Field(..., min_length=10, max_length=1024)
+
+
+class PasswordSet(_NewPassword):
+    password: str = Field(..., min_length=10, max_length=1024)
 
 
 class UserCreate(_In):
     username: str
     role: Role = "viewer"
-    password: str = Field(..., min_length=10)
+    password: str = Field(..., min_length=10, max_length=1024)
     display_name: Optional[str] = None
     email: Optional[str] = None
 
@@ -945,7 +949,7 @@ class AnchorCreate(_In):
 
 class TokenCreate(_In):
     name: str = Field(..., min_length=1, max_length=100)
-    days: Optional[int] = Field(None, ge=1, le=3650, description="None = does not expire")
+    days: Optional[int] = Field(365, ge=1, le=3650, description="null = does not expire")
 
 
 # -- KRIs and findings ----------------------------------------------------------------------

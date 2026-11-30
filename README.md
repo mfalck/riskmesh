@@ -1090,7 +1090,7 @@ py -m riskmesh audit verify
 ## Connecting the Lovable front end
 
 The web app should call this API instead of connecting to Neo4j from the
-browser. Main endpoints (all under `/api`, full list at `/docs`):
+browser. Main endpoints (all under `/api`, full list at `/docs`, which is off when there is a login unless `[api] docs = true`):
 
 | Page | Endpoint |
 |---|---|
@@ -1140,8 +1140,21 @@ py -m riskmesh users token reportbot --name "Power BI"   # API token for scripts
 Clients send `Authorization: Bearer <token>`: a login session from
 `POST /api/auth/login` (expires after `session_hours`) or an API token. The
 audit log records the authenticated user - a client can no longer choose the
-name. Five wrong passwords lock that username for a minute. Admins manage users
-in the web app (*Users*) or via `/api/users`.
+name. Admins manage users in the web app (*Users*) or via `/api/users`.
+
+*Guessing passwords* is limited to 5 wrong ones per user and address in a minute,
+and in 15 minutes to 50 per user (from any address) and 100 per address. All
+workers of a server count together; several servers each have their own count.
+Behind a reverse proxy, set `FORWARDED_ALLOW_IPS` to the proxy's address, or all
+users count as one address. Never set it to `*` when others can reach the API
+directly: they could then choose their own address.
+
+*API tokens* expire after a year unless something else is chosen (`--days 0` or
+`"days": null` = never); tokens made earlier are not changed. A password change
+ends the sessions, but not the API tokens. It says how many still work; end them
+too if someone else may have had access (`users password NAME --revoke-tokens`,
+or `"revoke_api_tokens": true`). A new username may not differ from another only
+in capital letters.
 
 **Single sign-on (Entra ID).** Register an app in Entra ID with the redirect
 URI `https://<your-api>/api/auth/oidc/callback`, create app roles
@@ -1151,6 +1164,12 @@ in `[auth.oidc]` (issuer `https://login.microsoftonline.com/<tenant>/v2.0`,
 `frontend_url`). Users are created on first sign-in and their role follows the
 claims on every login. The API handles the code exchange (with PKCE), so the
 client secret never reaches the browser.
+
+A sign-in can only be completed in the browser and the tab that started it. It is
+kept in a cookie, so it works with any number of workers, but the web app must use
+the same API address as `redirect_uri` (`127.0.0.1` and `localhost` are different
+addresses). Use https for both: the cookie is better protected then. Update the API
+before the web app; single sign-on does not work with a new web app and an old API.
 
 **Desktop app.** With login enabled it asks for a local account. It works
 directly on the database, so its login decides who is recorded and what the
@@ -1166,7 +1185,24 @@ docker compose up -d --build
 
 This starts PostgreSQL, the API (two worker processes, login on, first admin
 from `RISKMESH_ADMIN_USER`/`RISKMESH_ADMIN_PASSWORD`) and a daily `pg_dump`
-into `./backups`. Extra settings go in `./config/riskmesh.toml`.
+into `./backups`. Extra settings go in `./config/riskmesh.toml`. The API can only
+be reached from the same computer unless `RISKMESH_BIND` says otherwise.
+
+**Limits.** Analyses run in two threads per worker and other figures in four, so
+they do not stop other requests. At most 40 in each group (15 per user) can run or
+wait; more get HTTP 503. A simulation can have up to 20 million events per risk,
+300 million in all, and 100 million years times risks. Requests can be up to 2 MB,
+uploaded files 20 MB and a JSON import 200 MB. A workbook can be up to 100 MB
+unpacked, with 100,000 rows and 300 columns per sheet, and a CSV file 200,000 rows.
+The structure of a workbook is also checked, without loading it into memory first.
+Imports and other changes still run one at a time in each worker, so a large import
+delays that worker's other requests. If the data changes during an analysis, it is
+run again, so a stored run always fits its data.
+
+**Packages.** The image has exactly the packages in `requirements.lock`, checked
+against their checksums. Images and CI actions are locked too. Locked versions get
+no security updates by themselves: take in Dependabot's proposals, run
+`python tools/lock.py` regularly, and let CI build and test the result.
 
 **Backups.** A backup is only saved once `pg_dump` has succeeded and the file is
 complete. Backups older than 30 days are deleted, but only after a new one has
@@ -1185,7 +1221,9 @@ contain password hashes. They are not encrypted: also keep encrypted copies
 somewhere else, as these are on the same server as the database.
 
 Put a TLS-terminating reverse proxy (Caddy, nginx, Azure App Gateway, ...) in
-front before exposing it to the internet.
+front before exposing it to the internet. Let the web server that hosts the web
+app send `X-Frame-Options: DENY` and `X-Content-Type-Options: nosniff`; the API
+sends its own security headers.
 
 **Several users at once.** With the SQL backend any number of API workers,
 desktop apps and CLI sessions can work on the same database: every change runs

@@ -20,10 +20,11 @@ import contextlib
 import io
 import json
 import re
+from collections import Counter
 from datetime import date, datetime
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple, Type, cast
 
-from ..domain import audit
+from ..domain import audit, xlsx
 from ..domain.errors import ValidationError
 from ..domain.models import (
     CONTROL_EVENT_STATUSES,
@@ -744,12 +745,14 @@ class ExcelExchange(ServiceCore):
         return {"changes": changes, "sheets": sheets, "replace": replace, "applied": not dry_run}
 
     def _read_workbook(self, content: bytes, replace: bool) -> Tuple[Dict[str, Any], List[str]]:
-        from openpyxl import load_workbook
         try:
-            wb = load_workbook(io.BytesIO(content), data_only=True, read_only=True)
-        except Exception as e:  # zipfile.BadZipFile, KeyError, InvalidFileException, ...
-            raise ValidationError(f"Not an Excel workbook (.xlsx): {e}") from e
+            return self._read_sheets(xlsx.open_workbook(content), replace)
+        except ValidationError:
+            raise
+        except ValueError as e:  # not a workbook, damaged, or too large
+            raise ValidationError(f"The workbook could not be used: {e}") from e
 
+    def _read_sheets(self, wb: Any, replace: bool) -> Tuple[Dict[str, Any], List[str]]:
         errors: List[str] = []
         rows_by_cls: Dict[type, List[Tuple[int, Dict[str, Any]]]] = {}
         present: List[str] = []
@@ -758,7 +761,7 @@ class ExcelExchange(ServiceCore):
                 continue
             present.append(title)
             ws = wb[title]
-            it = ws.iter_rows(values_only=True)
+            it = xlsx.rows(ws)
             header = next(it, None) or ()
             index = {}
             for i, h in enumerate(header):
@@ -785,7 +788,7 @@ class ExcelExchange(ServiceCore):
         ids: Dict[type, Dict[int, str]] = {}
         for cls, rows in rows_by_cls.items():
             ids[cls] = {r: (_text(cells.get("id")) or new_id()) for r, cells in rows}
-            dupes = [i for i in set(ids[cls].values()) if list(ids[cls].values()).count(i) > 1]
+            dupes = [i for i, n in Counter(ids[cls].values()).items() if n > 1]
             if dupes:
                 errors.append(f"{SHEET_OF[cls]}: the same ID appears twice ({dupes[0]}).")
 

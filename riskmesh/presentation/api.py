@@ -20,14 +20,15 @@ request works on; without it, the default one. Each workspace has its own
 storage, users and tokens, so a login only works in its own workspace.
 """
 
+import hmac
+import json
 import logging
 import os
 import re
-import time
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from typing import Any, Callable, Dict, List, Optional, TypeVar, cast
-from urllib.parse import parse_qs, quote, unquote
+from urllib.parse import parse_qs, quote, unquote, urlencode
 
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -43,6 +44,11 @@ from ..domain.models import User
 from ..services import RiskService
 from ..services.core import request_context
 from . import schemas as s
+from .attempts import AttemptLimiter
+from .body_limit import BodyLimitMiddleware
+from .headers import SecurityHeadersMiddleware
+from .heavy import HeavyWork
+from .oidc import STATE_TTL, PendingLogin
 
 
 def _changes(model) -> Dict[str, Any]:
@@ -50,9 +56,8 @@ def _changes(model) -> Dict[str, Any]:
 
 
 log = logging.getLogger(__name__)
-MAX_FAILED_LOGINS = 5
 MAX_UPLOAD_BYTES = 20_000_000
-LOCKOUT_SECONDS = 60
+MAX_IMPORT_BYTES = 200_000_000  # JSON import: includes the raw archive
 
 
 F = TypeVar("F", bound=Callable[..., Any])
@@ -146,21 +151,33 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     if settings.oidc_login:
         from .oidc import OidcClient
         oidc = OidcClient(settings)
-    failed_logins: Dict[str, List[float]] = {}
+    attempts = AttemptLimiter.shared()
+
+    # analyses can take long, so the other figures have threads of their own (only for endpoints that read)
+    analysis, figures = (HeavyWork(lambda: f"{current_ws.get()}|{svc.actor}", threads) for threads in (2, 4))
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         yield
+        analysis.close()
+        figures.close()
+        attempts.close()
         workspaces.close()
 
     app = FastAPI(
         lifespan=lifespan,
         title="RiskMesh API",
         version=__version__,
+        docs_url="/docs" if settings.show_docs else None,
+        redoc_url="/redoc" if settings.show_docs else None,
+        openapi_url="/openapi.json" if settings.show_docs else None,
         description="Enterprise risk management with quantitative (Monte Carlo) risk analysis.",
     )
     app.state.workspaces = workspaces  # e.g. for creating a workspace's first admin in tests
     app.add_middleware(WorkspaceMiddleware, workspaces=workspaces, current=current_ws)
+    app.add_middleware(BodyLimitMiddleware, larger={
+        "/api/import": MAX_IMPORT_BYTES, "/api/import.xlsx": MAX_UPLOAD_BYTES,
+        "/api/findings/import": MAX_UPLOAD_BYTES, "/api/vulnerabilities/import": MAX_UPLOAD_BYTES})
     if settings.cors_origins:  # added last, so it is outermost: also answers errors and pre-flight requests
         app.add_middleware(
             CORSMiddleware,
@@ -168,6 +185,7 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
             allow_methods=["*"],
             allow_headers=["*"],
         )
+    app.add_middleware(SecurityHeadersMiddleware, docs=settings.show_docs)
 
     # -- errors & auth ---------------------------------------------------
 
@@ -203,7 +221,7 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         svc.source = "api"
         svc.reason = (unquote(x_change_reason)[:500] or None) if x_change_reason else None
         if not auth_on:
-            if settings.api_key and x_api_key != settings.api_key:
+            if settings.api_key and not hmac.compare_digest((x_api_key or "").encode(), settings.api_key.encode()):
                 raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Missing or invalid X-API-Key header")
             svc.actor = unquote(x_user_id or "anonymous")[:100] or "anonymous"
             return None
@@ -238,17 +256,9 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     async def login(body: s.LoginRequest, request: Request):
         if not settings.local_login:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Password login is not enabled")
-        key = f"{body.username.lower()}|{request.client.host if request.client else ''}"
-        now = time.time()
-        recent = [t for t in failed_logins.get(key, []) if now - t < LOCKOUT_SECONDS]
-        if len(recent) >= MAX_FAILED_LOGINS:
-            raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many failed attempts; wait a minute.")
-        try:
-            user = svc.authenticate(body.username, body.password)
-        except AuthenticationError:
-            failed_logins[key] = recent + [now]
-            raise
-        failed_logins.pop(key, None)
+        attempt = attempts.begin(current_ws.get(), body.username, request.client.host if request.client else "")
+        user = svc.authenticate(body.username, body.password)
+        attempts.succeeded(attempt)
         with svc.context(actor=user.username, source="api"):
             token, record = svc.issue_token(user.id, "session", hours=settings.session_hours)
         return {"token": token, "expires_at": record.expires_at, "user": svc.user_view(user)}
@@ -270,49 +280,67 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         return {**svc.user_view(user), "auth_mode": settings.auth_mode, "workspace": current_ws.get()}
 
     @auth.post("/password")
-    async def change_own_password(body: s.PasswordChange, authorization: Optional[str] = Header(None)):
+    async def change_own_password(body: s.PasswordChange, request: Request,
+                                  authorization: Optional[str] = Header(None)):
         user = svc.resolve_token(_token_from(authorization, None))
         if user is None:
             raise AuthenticationError("Please log in.")
+        attempt = attempts.begin(current_ws.get(), user.username, request.client.host if request.client else "")
         svc.authenticate(user.username, body.current_password)
+        attempts.succeeded(attempt)
         with svc.context(actor=user.username, source="api"):
-            svc.set_password(user.id, body.new_password)
-        return {"ok": True}
+            left = svc.set_password(user.id, body.new_password, body.revoke_api_tokens)
+        return {"ok": True, "api_tokens_active": left}
 
     @auth.get("/oidc/login")
-    async def oidc_login():
+    async def oidc_login(start: str = ""):
+        """Starts single sign-on. `start` is the web app's random value; it comes back with the token."""
         if oidc is None or not workspaces.settings_for(current_ws.get()).workspace_sso:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Single sign-on is not enabled")
-        return RedirectResponse(oidc.login_url(context=current_ws.get()), status_code=302)
+        url, cookie = oidc.begin(context=current_ws.get(), start=start)
+        response = RedirectResponse(url, status_code=302)
+        # lax: it must come along when the provider sends the browser back
+        response.set_cookie(oidc.cookie, cookie, max_age=STATE_TTL, path="/", secure=oidc.secure, httponly=True,
+                            samesite="lax")
+        return response
 
     @auth.get("/oidc/callback")
-    async def oidc_callback(code: Optional[str] = None, state: Optional[str] = None, error: Optional[str] = None,
-                            error_description: Optional[str] = None):
+    async def oidc_callback(request: Request, code: Optional[str] = None, state: Optional[str] = None,
+                            error: Optional[str] = None):
         if oidc is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Single sign-on is not enabled")
-        target = settings.oidc_frontend_url.rstrip("/") + "/login"
-        # the provider calls back without our header: the workspace was remembered with the login's state
-        wid = oidc.context_for(state or "") or workspaces.default
-        if wid not in workspaces:
-            wid = workspaces.default
-        ws_part = f"&workspace={quote(wid)}"
+
+        def back(**values: str) -> RedirectResponse:
+            assert oidc is not None
+            response = RedirectResponse(f"{settings.oidc_frontend_url.rstrip('/')}/login#{urlencode(values)}", status_code=302)
+            response.delete_cookie(oidc.cookie, path="/", secure=oidc.secure, httponly=True, samesite="lax")
+            return response
+
+        try:  # first of all: was this login started in this browser?
+            pending = PendingLogin.from_cookie(request.cookies.get(oidc.cookie), state)
+        except AuthenticationError as e:
+            return back(error=str(e))
+        # the provider calls back without our header: the workspace is in the login's cookie
+        wid = pending.context if pending.context in workspaces else workspaces.default
+        own = {"workspace": wid, "start": pending.start}
         reset = current_ws.set(wid)
         try:
-            if error:
-                raise AuthenticationError(error_description or error)
+            if error:  # never shown as it is: the text comes from the address
+                log.warning("Single sign-on was not completed: %.100r", error)
+                raise AuthenticationError("The sign-in was cancelled or refused by the identity provider.")
             here = workspaces.settings_for(wid)
             if not here.workspace_sso:
                 raise AuthenticationError("Single sign-on is not enabled for this workspace.")
-            ident = oidc.identity(oidc.complete(code or "", state or ""), here)
+            ident = oidc.identity(oidc.complete(code or "", pending), here)
             with svc.context(actor=ident["username"], source="api:oidc"):
                 user = svc.upsert_external_user(ident["external_id"], ident["username"], ident["role"],
                                                 ident["display_name"], ident["email"])
                 token, _ = svc.issue_token(user.id, "session", hours=settings.session_hours)
         except AuthenticationError as e:
-            return RedirectResponse(f"{target}#error={quote(str(e))}{ws_part}", status_code=302)
+            return back(error=str(e), **own)
         finally:
             current_ws.reset(reset)
-        return RedirectResponse(f"{target}#token={token}{ws_part}", status_code=302)
+        return back(token=token, **own)
 
     # -- users and API tokens (admin) -------------------------------------------
 
@@ -334,8 +362,7 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     @api.put("/users/{user_id}/password", tags=["users"])
     @needs("admin")
     async def set_user_password(user_id: str, body: s.PasswordSet):
-        svc.set_password(user_id, body.password)
-        return {"ok": True}
+        return {"ok": True, "api_tokens_active": svc.set_password(user_id, body.password, body.revoke_api_tokens)}
 
     @api.delete("/users/{user_id}", status_code=204, tags=["users"])
     @needs("admin")
@@ -384,6 +411,8 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
 
     @app.get("/health", tags=["meta"])
     async def health():
+        if auth_on:  # open to everyone, so nothing about the installation
+            return {"status": "ok"}
         here = workspaces.settings_for(current_ws.get())
         return {"status": "ok", "workspace": here.workspace,
                 "backend": here.backend if service is None else type(svc.repo).__name__}
@@ -399,7 +428,8 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         return svc.organisation_tree()
 
     @api.get("/business-units/risk-summary", tags=["organisation"])
-    async def unit_risk_summary():
+    @figures
+    def unit_risk_summary():
         return svc.unit_risk_summary()
 
     @api.post("/business-units", response_model=s.BusinessUnitOut, status_code=201, tags=["organisation"])
@@ -470,7 +500,8 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         svc.delete_org_dimension(dimension_id)
 
     @api.get("/org-dimensions/{dimension_id}/overview", tags=["organisation"])
-    async def dimension_overview(dimension_id: str, residual: bool = True):
+    @figures
+    def dimension_overview(dimension_id: str, residual: bool = True):
         """The risk per value of a dimension. A risk counts once in every roll-up and in the total."""
         return svc.dimension_overview(dimension_id, residual)
 
@@ -552,17 +583,20 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     # -- third parties --------------------------------------------------------
 
     @api.get("/third-parties/overview", tags=["third parties"])
-    async def third_party_overview():
+    @figures
+    def third_party_overview():
         """Concentration (who depends on which supplier and service) and review findings."""
         return svc.third_party_overview()
 
     @api.get("/third-parties/stress-test", tags=["third parties"])
-    async def stress_test(hours: float, supplier_id: Optional[str] = None, service_id: Optional[str] = None):
+    @figures
+    def stress_test(hours: float, supplier_id: Optional[str] = None, service_id: Optional[str] = None):
         """What an outage of exactly `hours` costs per service and customer if a supplier or service goes down."""
         return svc.stress_test(hours, supplier_id=supplier_id, service_id=service_id)
 
     @api.get("/risks/{risk_id}/consequences", tags=["third parties"])
-    async def risk_consequences(risk_id: str):
+    @figures
+    def risk_consequences(risk_id: str):
         """The services and customers one event of the risk costs money, per hour of outage."""
         return svc.consequence_terms(svc.get_risk(risk_id))
 
@@ -580,7 +614,8 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         return svc.get_supplier(supplier_id).to_dict()
 
     @api.get("/suppliers/{supplier_id}/exposure", tags=["third parties"])
-    async def supplier_exposure(supplier_id: str):
+    @figures
+    def supplier_exposure(supplier_id: str):
         """Services and customers hit if the supplier fails (also via suppliers that subcontract to it)."""
         return svc.supplier_exposure(supplier_id)
 
@@ -593,7 +628,8 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         svc.delete_supplier(supplier_id)
 
     @api.get("/objectives/overview", tags=["objectives"])
-    async def objective_overview(residual: bool = True):
+    @figures
+    def objective_overview(residual: bool = True):
         """Every objective with the risks that threaten it, the risk to it and review findings."""
         return svc.objective_overview(residual)
 
@@ -653,7 +689,8 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         return svc.evidence_categories()
 
     @api.get("/calibration", tags=["evidence"])
-    async def calibration_overview(expert_years: float = 2.0, expert_events: float = 5.0):
+    @figures
+    def calibration_overview(expert_years: float = 2.0, expert_events: float = 5.0):
         """Every risk with evidence: its estimate, what the data says and the suggested estimate."""
         return svc.calibration_overview(expert_years, expert_events)
 
@@ -754,7 +791,8 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         return svc.get_service(service_id).to_dict()
 
     @api.get("/services/{service_id}/exposure", tags=["third parties"])
-    async def service_exposure(service_id: str):
+    @figures
+    def service_exposure(service_id: str):
         return svc.service_exposure(service_id)
 
     @api.patch("/services/{service_id}", response_model=s.ServiceOut, tags=["third parties"])
@@ -779,7 +817,8 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         return svc.get_customer(customer_id).to_dict()
 
     @api.get("/customers/{customer_id}/export.xlsx", tags=["third parties"])
-    async def customer_workbook(customer_id: str):
+    @figures
+    def customer_workbook(customer_id: str):
         """The Excel workbook for this customer: its agreement and basic data only (see CUSTOMER_SHEETS)."""
         name = svc.get_customer(customer_id).name
         safe = re.sub(r"[^A-Za-z0-9]+", "-", name).strip("-") or "customer"
@@ -788,22 +827,26 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
                         headers={"Content-Disposition": f'attachment; filename="riskmesh-{safe}.xlsx"'})
 
     @api.get("/customers/{customer_id}/report", tags=["third parties"])
-    async def customer_report(customer_id: str):
+    @figures
+    def customer_report(customer_id: str):
         """The customer's assurance report as data (with a SHA-256 fingerprint of its content)."""
         return svc.customer_report(customer_id)
 
     @api.get("/customers/{customer_id}/report.html", tags=["third parties"])
-    async def customer_report_html(customer_id: str):
+    @figures
+    def customer_report_html(customer_id: str):
         """The assurance report as a printable page (print / save as PDF in the browser)."""
         return Response(svc.customer_report_html(customer_id), media_type="text/html; charset=utf-8")
 
     @api.get("/customers/{customer_id}/dora", tags=["third parties"])
-    async def customer_dora(customer_id: str):
+    @figures
+    def customer_dora(customer_id: str):
         """What the customer's DORA register of information needs from us (providers, supply chain, gaps)."""
         return svc.dora_extract(customer_id)
 
     @api.get("/customers/{customer_id}/dora.xlsx", tags=["third parties"])
-    async def customer_dora_xlsx(customer_id: str):
+    @figures
+    def customer_dora_xlsx(customer_id: str):
         name = svc.get_customer(customer_id).name
         safe = re.sub(r"[^A-Za-z0-9]+", "-", name).strip("-") or "customer"
         return Response(svc.export_dora_extract(customer_id),
@@ -811,7 +854,8 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
                         headers={"Content-Disposition": f'attachment; filename="dora-{safe}.xlsx"'})
 
     @api.get("/customers/{customer_id}/profile", tags=["third parties"])
-    async def customer_profile(customer_id: str):
+    @figures
+    def customer_profile(customer_id: str):
         """What the customer depends on: services, suppliers incl. fourth parties, risks, controls, findings."""
         return svc.customer_profile(customer_id)
 
@@ -826,7 +870,8 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     # -- risks --------------------------------------------------------------
 
     @api.get("/risks", response_model=List[s.RiskOut], tags=["risks"])
-    async def list_risks(business_unit_id: Optional[str] = None, category: Optional[str] = None,
+    @figures
+    def list_risks(business_unit_id: Optional[str] = None, category: Optional[str] = None,
                          include_children: bool = False):
         return svc.list_risk_views(unit_id=business_unit_id, category=category,
                                    include_children=include_children)
@@ -874,7 +919,8 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         return svc.outdated_assessments()
 
     @api.get("/lost-control-effects", tags=["decisions"])
-    async def lost_control_effects():
+    @figures
+    def lost_control_effects():
         """Implemented controls whose effect on a risk assessed with a method was lost (from the audit log)."""
         return svc.lost_control_effects()
 
@@ -889,18 +935,21 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         return svc.risk_view(svc.update_assessment_method(risk_id))
 
     @api.get("/significance", tags=["analysis"])
-    async def significance(residual: bool = True, loss: Optional[float] = None, hours: Optional[float] = None):
+    @figures
+    def significance(residual: bool = True, loss: Optional[float] = None, hours: Optional[float] = None):
         """NIS2: expected significant incidents per year (a single incident above the threshold), per risk."""
         return svc.significance_report(residual, loss, hours)
 
     @api.get("/scenarios/overview", tags=["scenarios"])
-    async def scenario_overview():
+    @analysis
+    def scenario_overview():
         """Every scenario next to today: total, P99 and which appetites and objectives it breaks."""
         return svc.scenario_overview()
 
     @api.post("/scenarios/try", tags=["scenarios"])
     @needs("viewer")
-    async def try_scenario(body: s.ScenarioIn):
+    @analysis
+    def try_scenario(body: s.ScenarioIn):
         """Evaluates a scenario without saving it."""
         from ..domain.models import Scenario
         d = {k: v for k, v in body.model_dump().items() if v is not None}
@@ -918,7 +967,8 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         return svc.create_scenario(d.pop("name"), **d).to_dict()
 
     @api.get("/scenarios/{scenario_id}", tags=["scenarios"])
-    async def evaluate_scenario(scenario_id: str):
+    @analysis
+    def evaluate_scenario(scenario_id: str):
         """Today vs the scenario: per risk, the total, appetite and objectives."""
         return svc.evaluate_scenario(scenario_id)
 
@@ -931,13 +981,15 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         svc.delete_scenario(scenario_id)
 
     @api.get("/drivers/overview", tags=["drivers"])
-    async def driver_overview():
+    @figures
+    def driver_overview():
         """Drivers, the risks they drive and a tornado: total expected loss and P99 at -20% / +20%."""
         return svc.driver_overview()
 
     @api.post("/drivers/what-if", tags=["drivers"])
     @needs("viewer")
-    async def driver_what_if(body: s.WhatIf):
+    @analysis
+    def driver_what_if(body: s.WhatIf):
         """What setting drivers to these levels would do to the risks, the total, appetite and objectives."""
         return svc.driver_what_if(body.levels)
 
@@ -976,12 +1028,14 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         svc.delete_driver_effect(effect_id)
 
     @api.get("/decisions/controls", tags=["decisions"])
-    async def control_values(tail: bool = True):
+    @analysis
+    def control_values(tail: bool = True):
         """What each control is worth: expected loss it removes vs its annualised cost, and its P99 effect."""
         return svc.control_values(tail)
 
     @api.get("/decisions/plan", tags=["decisions"])
-    async def investment_plan(budget: float, include_in_progress: bool = True):
+    @analysis
+    def investment_plan(budget: float, include_in_progress: bool = True):
         """Which planned controls to fund within the budget (first-year cost), and what that changes."""
         return svc.investment_plan(budget, include_in_progress)
 
@@ -1049,19 +1103,22 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         return [a.to_dict() for a in svc.list_audit(limit, entity_type, action, entity_id)]
 
     @api.get("/audit-log/verify", tags=["audit"])
-    async def verify_audit(check_data: bool = True):
+    @figures
+    def verify_audit(check_data: bool = True):
         """Checks the hash chain and that stored data matches the last audited state."""
         return svc.verify_audit(check_data)
 
     # -- analysis -----------------------------------------------------------
 
     @api.get("/dashboard", tags=["analysis"])
-    async def dashboard():
+    @figures
+    def dashboard():
         return svc.dashboard_summary()
 
     @api.post("/simulations", tags=["analysis"])
     @needs("viewer")
-    async def simulate(body: s.SimulationRequest):
+    @analysis
+    def simulate(body: s.SimulationRequest):
         """One report (residual or inherent). Stored as a run; reused while the data is unchanged."""
         d = body.model_dump()
         return svc.run_analysis(mode="single", engine=d["engine"], n_trials=d["n_trials"], seed=d["seed"],
@@ -1070,7 +1127,8 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
 
     @api.post("/simulations/compare", tags=["analysis"])
     @needs("viewer")
-    async def compare(n_trials: int = 10_000, seed: int = 42, unit_id: Optional[str] = None,
+    @analysis
+    def compare(n_trials: int = 10_000, seed: int = 42, unit_id: Optional[str] = None,
                       engine: str = "analytic", cache: bool = True, label: Optional[str] = None):
         """Inherent vs residual. Stored as a run; reused while the data is unchanged."""
         if not 100 <= n_trials <= 1_000_000:
@@ -1081,7 +1139,8 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     # -- run register ---------------------------------------------------------
 
     @api.get("/runs", tags=["analysis"])
-    async def list_runs(limit: int = 100):
+    @figures
+    def list_runs(limit: int = 100):
         """Stored analysis runs, newest first, without reports; `stale` = data changed since."""
         return svc.list_runs(limit)
 
@@ -1095,7 +1154,8 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
 
     @api.post("/runs/{run_id}/reproduce", tags=["analysis"])
     @needs("viewer")
-    async def reproduce_run(run_id: str):
+    @analysis
+    def reproduce_run(run_id: str):
         """Recalculates the run and checks that the result is identical."""
         return svc.reproduce_run(run_id)
 
@@ -1152,11 +1212,13 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     # -- import / export ----------------------------------------------------
 
     @api.get("/export", tags=["data"])
-    async def export_data():
+    @figures
+    def export_data():
         return svc.export_data()
 
     @api.get("/export.xlsx", tags=["data"])
-    async def export_excel():
+    @figures
+    def export_excel():
         """All data as an Excel workbook (also the template: edit it and upload it again)."""
         from datetime import date as _date
         return Response(svc.export_excel(),
@@ -1174,15 +1236,21 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         content = await request.body()
         if not content:
             raise ValidationError("Send the .xlsx file as the request body.")
-        if len(content) > MAX_UPLOAD_BYTES:
-            raise ValidationError(f"The file is larger than {MAX_UPLOAD_BYTES // 1_000_000} MB.")
         import hashlib
         svc.source = f"excel:sha256:{hashlib.sha256(content).hexdigest()}"
         return svc.import_excel(content, replace=replace, dry_run=dry_run)
 
-    @api.post("/import", tags=["data"])
-    async def import_data(data: Dict[str, Any], request: Request, replace: bool = True):
+    @api.post("/import", tags=["data"], openapi_extra={"requestBody": {
+        "required": True, "content": {"application/json": {"schema": {"type": "object"}}}}})
+    async def import_data(request: Request, replace: bool = True):
+        """Imports an export. The file is only received once the user is known to be allowed to."""
         _may_replace(request, replace)
+        try:
+            data = json.loads(await request.body())
+        except (ValueError, RecursionError) as e:
+            raise ValidationError("The request body is not valid JSON.") from e
+        if not isinstance(data, dict):
+            raise ValidationError("The request body must be a JSON object.")
         # the audit log records exactly which content was imported
         svc.source = f"import:sha256:{audit.sha256(data)}"
         return {"imported": svc.import_data(data, replace=replace)}
@@ -1193,12 +1261,11 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         content = await request.body()
         if not content:
             raise ValidationError("Send the file as the request body.")
-        if len(content) > MAX_UPLOAD_BYTES:
-            raise ValidationError(f"The file is larger than {MAX_UPLOAD_BYTES // 1_000_000} MB.")
         return content
 
     @api.get("/kris/overview", tags=["kris"])
-    async def kri_overview(as_of: Optional[str] = None, months: int = 12):
+    @figures
+    def kri_overview(as_of: Optional[str] = None, months: int = 12):
         """Every KRI now and month by month back, its status, and the driver levels the KRIs suggest."""
         return svc.kri_overview(as_of, months)
 

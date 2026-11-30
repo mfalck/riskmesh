@@ -2,14 +2,14 @@
 #
 #   cp .env.example .env        # set passwords
 #   docker compose up -d --build
-#   -> API on http://localhost:8000/docs, log in with RISKMESH_ADMIN_USER / RISKMESH_ADMIN_PASSWORD
+#   -> API on http://localhost:8000 (this computer only), log in with RISKMESH_ADMIN_USER / RISKMESH_ADMIN_PASSWORD
 #
 # Put a riskmesh.toml in ./config for further settings (single sign-on, scoring, ...);
 # the environment variables below override it.
 
 services:
   db:
-    image: postgres:16
+    image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
     restart: unless-stopped
     environment:
       POSTGRES_DB: riskmesh
@@ -37,10 +37,15 @@ services:
       RISKMESH_ADMIN_USER: ${RISKMESH_ADMIN_USER:-admin}
       RISKMESH_ADMIN_PASSWORD: ${RISKMESH_ADMIN_PASSWORD:?set RISKMESH_ADMIN_PASSWORD in .env}
       RISKMESH_CORS_ORIGINS: ${RISKMESH_CORS_ORIGINS:-}
+      # the reverse proxy's address as the API sees it, so failed logins are counted per user's address
+      # and not for the whole proxy. Only list your own proxy: it can say which address a request is from.
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1}
       RISKMESH_OIDC_CLIENT_SECRET: ${RISKMESH_OIDC_CLIENT_SECRET:-}
     command: ["riskmesh", "serve", "--host", "0.0.0.0", "--port", "8000", "--workers", "${RISKMESH_WORKERS:-2}"]
     ports:
-      - "${RISKMESH_PORT:-8000}:8000"
+      # only this computer by default: passwords must not cross a network without TLS, so put a
+      # reverse proxy in front. RISKMESH_BIND=0.0.0.0 opens the port to the network.
+      - "${RISKMESH_BIND:-127.0.0.1}:${RISKMESH_PORT:-8000}:8000"
     volumes:
       - ./config:/config:ro
 
@@ -49,7 +54,7 @@ services:
   #   docker compose run --rm backup once     # make one now
   #   docker compose run --rm backup check    # restore the newest one into a temporary database
   backup:
-    image: postgres:16
+    image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
     restart: unless-stopped
     depends_on:
       db:

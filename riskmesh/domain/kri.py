@@ -19,9 +19,11 @@ import re
 from datetime import date, datetime, timedelta
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from . import xlsx
 from .models import SEVERITIES
 
 SEVERITY_RANK = {s: i for i, s in enumerate(SEVERITIES)}  # 0 = most severe
+MAX_CSV_ROWS = 200_000
 MAX_HEADER_SCAN = 60  # Qualys puts a report header above the column names
 
 # -- severities and dates -------------------------------------------------------------------
@@ -102,13 +104,18 @@ def _norm(h: Any) -> str:
 
 def read_table(content: bytes, filename: str = "") -> List[List[Any]]:
     """All rows of a CSV (any common delimiter and encoding) or the first sheet of an .xlsx."""
+    try:
+        return _read_table(content, filename)
+    except csv.Error as e:
+        raise ValueError(f"not a readable CSV file: {e}") from e
+
+
+def _read_table(content: bytes, filename: str) -> List[List[Any]]:
     if filename.lower().endswith((".xlsx", ".xlsm")) or content[:2] == b"PK":
-        from openpyxl import load_workbook
-        try:
-            wb = load_workbook(io.BytesIO(content), data_only=True, read_only=True)
-        except Exception as e:  # zip errors, invalid files
-            raise ValueError(f"not a readable Excel workbook: {e}") from e
-        return [list(r) for r in wb.worksheets[0].iter_rows(values_only=True)]
+        wb = xlsx.open_workbook(content)
+        if not wb.worksheets:
+            raise ValueError("the workbook has no sheets")
+        return [list(r) for r in xlsx.rows(wb.worksheets[0])]
     try:
         text = content.decode("utf-8-sig")
     except UnicodeDecodeError:
@@ -117,7 +124,12 @@ def read_table(content: bytes, filename: str = "") -> List[List[Any]]:
     sample = "\n".join(text.splitlines()[:MAX_HEADER_SCAN])
     delimiter = max(",;\t|", key=lambda c: max((len(r) for r in csv.reader(io.StringIO(sample), delimiter=c)),
                                                default=0))
-    return list(csv.reader(io.StringIO(text), delimiter=delimiter))
+    rows: List[List[Any]] = []
+    for row in csv.reader(io.StringIO(text), delimiter=delimiter):
+        if len(rows) >= MAX_CSV_ROWS:
+            raise ValueError(f"the file has more than {MAX_CSV_ROWS:,} rows; split it")
+        rows.append(row)
+    return rows
 
 
 def find_columns(rows: Sequence[Sequence[Any]], aliases: Dict[str, Sequence[str]],

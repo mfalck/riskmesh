@@ -1,8 +1,9 @@
 # RiskMesh API server
 #   docker build -t riskmesh .
-#   docker run -p 8000:8000 -e RISKMESH_BACKEND=sql -e RISKMESH_SQL_URL=... riskmesh
+#   docker run -p 127.0.0.1:8000:8000 -e RISKMESH_AUTH_MODE=local -e RISKMESH_BACKEND=sql -e RISKMESH_SQL_URL=... riskmesh
+# Login is off unless RISKMESH_AUTH_MODE (or riskmesh.toml) turns it on.
 # See docker-compose.yml for a complete setup with PostgreSQL and backups.
-FROM python:3.12-slim
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -10,9 +11,12 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     RISKMESH_CONFIG=/config/riskmesh.toml
 
 WORKDIR /app
-COPY pyproject.toml README.md LICENSE NOTICE ./
+COPY pyproject.toml README.md LICENSE NOTICE requirements.lock ./
 COPY riskmesh ./riskmesh
-RUN pip install ".[api,sql,neo4j,postgres]" \
+# exactly the packages in requirements.lock (made by tools/lock.py), checked against their checksums
+RUN pip install --require-hashes -r requirements.lock \
+    && pip install --no-deps --no-build-isolation . \
+    && pip check \
     && useradd --system --uid 1000 --home /data riskmesh \
     && mkdir -p /data /config && chown riskmesh /data
 

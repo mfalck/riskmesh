@@ -1,0 +1,13 @@
+# Versions are locked, so security updates only arrive when they are taken in. Dependabot proposes them
+# as pull requests (CI tests each one). It does not know requirements.lock: run tools/lock.py for that.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: {interval: weekly}
+  - package-ecosystem: docker
+    directory: /
+    schedule: {interval: weekly}
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule: {interval: weekly}
