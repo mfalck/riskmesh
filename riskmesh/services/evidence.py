@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence
 
 from ..domain import calibration as cal
 from ..domain.errors import ValidationError
+from ..domain.methods import QUANTITATIVE
 from ..domain.models import Benchmark, BusinessUnit, Observation, Risk, Supplier
 from .core import ServiceCore
 
@@ -207,6 +208,10 @@ class Evidence(ServiceCore):
             "risk": {"id": risk.id, "name": risk.name, "category": risk.category,
                      "evidence_categories": sorted(cats)},
             "since": start, "years": round(years, 2), "has_evidence": has_evidence,
+            # a method derives the estimates from its inputs, so a calibrated estimate would be lost
+            "apply_blocked": None if (risk.method or QUANTITATIVE) == QUANTITATIVE else
+            "This risk is assessed with a method, so its estimates follow from the method's inputs. Use the "
+            "suggestion to change the inputs, or change the method to 'quantitative' first.",
             "frequency_field": freq_field, "frequency": frequency,
             "impact_field": impact_field, "impact": impact,
             "impact_note": None if impact else "The loss is not a lognormal range (low P10 / high P90): "
@@ -238,6 +243,8 @@ class Evidence(ServiceCore):
                           expert_years: float = 2.0, expert_events: float = 5.0, uncertain: bool = False) -> Risk:
         """Replaces the risk's (residual) frequency and/or loss with the suggestion; recorded with its basis."""
         c = self.calibrate_risk(risk_id, expert_years, expert_events)
+        if c["apply_blocked"]:
+            raise ValidationError(c["apply_blocked"])
         changes: Dict[str, Any] = {}
         if frequency:
             # uncertain: keep the remaining uncertainty about the rate (a negative binomial)

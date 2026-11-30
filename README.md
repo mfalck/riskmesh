@@ -230,9 +230,40 @@ the command line. A new method is a class with the `RiskMethod` interface
 (`riskmesh/domain/methods.py`), registered with `methods.register(...)` or
 shipped in another package through the entry point group `riskmesh.methods`.
 No change to the core is needed. In the Excel workbook the Risks sheet has
-*Method* and *Method inputs (JSON)*. The web app's risk form shows the
-quantitative fields only for now. A risk with a method gets its distributions
-from the method, so edit its inputs rather than the distributions.
+*Method*, *Method inputs (JSON)* and *Control adjustments (JSON)*.
+
+**Changes to a risk with a method.** The method derives the frequency and the
+loss from its inputs each time the risk is stored, so:
+
+- **Implementing a control** adds its effect as an adjustment on top of the
+  method's figures after controls. There is one per control, each with its
+  name, factors and date. The web app shows them in the risk form, where they
+  can be removed but not changed.
+- **A new assessment** (changed inputs, or another method) needs a decision
+  when the risk has adjustments, because it may already take the controls into
+  account. Send `method_adjustments` with those that still apply on top of it,
+  or `{}` for none. A merge import that changes the assessment but keeps the
+  adjustments is refused; `replace=true` takes the file as it is. Updating to
+  a new version of the method keeps them.
+- **Other changes to the estimates** are refused with an explanation instead
+  of being lost. That includes applying a calibration, which still shows what
+  the data suggests. Change the inputs, or change the method to `quantitative`,
+  which keeps the figures and makes them editable. The web and desktop forms
+  show a method's estimates without letting you edit them.
+- A control's effect on the loss is also refused, for every kind of risk, when
+  the loss distribution cannot be scaled. It used to be ignored.
+
+**Effects lost before this version.** Implementing a control on such a risk
+used to mark it as implemented while its effect was lost, so the risk after
+controls could be too high. The audit log shows exactly where: the effect was
+built in, but no estimate changed. The web app's *Risks* page, `riskmesh
+lost-effects` and `GET /api/lost-control-effects` list the controls that are
+still implemented, linked to the risk and have an effect. Decide each one:
+add the control's current effect (`--add "<control>" "<risk>"`), or record
+that the assessment already includes it (`--included`). Nothing changes until
+then, and closed periods and stored runs keep what was reported. Lost
+calibrations and edits made in a form are not listed. Nor is data that was
+imported without its audit log: check those risks by hand.
 
 ### Two calculation engines
 

@@ -149,6 +149,36 @@ def _find(items, name: str):
     return hits[0] if hits else None
 
 
+def _lost_effects(args, svc: RiskService) -> int:
+    choice = args.add or args.included
+    if choice:
+        control, risk = _find(svc.list_controls(), choice[0]), _find(svc.list_risks(), choice[1])
+        if control is None or risk is None:
+            print(f"Error: no {'control' if control is None else 'risk'} called "
+                  f"{choice[0] if control is None else choice[1]!r}", file=sys.stderr)
+            return 1
+        svc.resolve_lost_effect(control.id, risk.id, apply=bool(args.add))
+        print("Recorded in the audit log.")
+        return 0
+    rows = svc.lost_control_effects()
+    if not rows:
+        print("No lost effects found in the audit log.")
+        return 0
+    print("These controls were marked as implemented, but their effect on the risk was lost. Nothing changes "
+          "until you decide each one.")
+    print(f"\n{'Control -> risk (own loss after controls)':<58}{'Now':>14} ->{'with effect':>14}")
+    for row in rows:
+        with_effect = money(row["expected_loss_with_effect"]) if not row["problem"] else f"{'-':>14}"
+        print(f"{(row['control'] + ' -> ' + row['risk'])[:57]:<58}{money(row['expected_loss_now'])} ->{with_effect}")
+        if row["problem"]:
+            print(f"    {row['problem']}")
+        if row["reassessed_since"]:
+            print("    The risk was assessed again since, so the control may already be included.")
+    print('\nriskmesh lost-effects --add "<control>" "<risk>"        add the effect\n'
+          'riskmesh lost-effects --included "<control>" "<risk>"   the assessment already includes it')
+    return 0
+
+
 def _third_party(args, svc: RiskService) -> int:
     cmd = args.tp_command
     if cmd == "overview":
@@ -367,6 +397,11 @@ def build_parser() -> argparse.ArgumentParser:
     sigp = sub.add_parser("significance", help="NIS2: how often a single incident would be significant")
     sigp.add_argument("--loss", type=float, help="threshold per incident (default: from the configuration)")
     sigp.add_argument("--hours", type=float, help="also count outages longer than this")
+    lep = sub.add_parser("lost-effects", help="implemented controls whose effect on an ISO 27005 or FAIR risk was lost")
+    which = lep.add_mutually_exclusive_group()
+    which.add_argument("--add", nargs=2, metavar=("CONTROL", "RISK"), help="add the control's effect to the risk")
+    which.add_argument("--included", nargs=2, metavar=("CONTROL", "RISK"),
+                       help="the risk's assessment already takes the control into account")
     metp = sub.add_parser("methods", help="the assessment methods available (ISO 27005, FAIR, plugins), and "
                                           "assessments made with a version that was corrected since")
     metp.add_argument("--update", metavar="RISK", help="recalculate this risk with the current version of its method")
@@ -907,6 +942,8 @@ def run(args, svc: RiskService) -> int:
         once = f", about once in {tot['once_in_years']:.0f} years" if tot["once_in_years"] else ""
         print(f"\nExpected {tot['expected_per_year']:.3f} significant incidents a year{once}; "
               f"{tot['prob_at_least_one']:.1%} chance of at least one.")
+    elif args.command == "lost-effects":
+        return _lost_effects(args, svc)
     elif args.command == "methods":
         from ..domain import methods as m_
         if args.update:

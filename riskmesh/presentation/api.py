@@ -784,6 +784,16 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         """Risks calculated with a method version that was corrected since, with the old and new figures."""
         return svc.outdated_assessments()
 
+    @api.get("/lost-control-effects", tags=["decisions"])
+    async def lost_control_effects():
+        """Implemented controls whose effect on a risk assessed with a method was lost (from the audit log)."""
+        return svc.lost_control_effects()
+
+    @api.post("/controls/{control_id}/lost-effect", response_model=s.RiskOut, tags=["decisions"])
+    async def resolve_lost_effect(control_id: str, body: s.LostEffectDecision):
+        """Adds the lost effect to the risk, or records that the assessment already includes the control."""
+        return svc.risk_view(svc.resolve_lost_effect(control_id, body.risk_id, body.apply))
+
     @api.post("/risks/{risk_id}/update-method", response_model=s.RiskOut, tags=["risks"])
     async def update_assessment_method(risk_id: str):
         """Recalculates one risk with the current version of its method."""

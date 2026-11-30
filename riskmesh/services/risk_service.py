@@ -13,7 +13,7 @@ from collections import Counter, defaultdict
 from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from ..domain import analytic, audit, methods, risk_model
+from ..domain import analytic, audit, decisions, methods, risk_model
 from ..domain.consequences import Severity
 from ..domain.errors import ConflictError, NotFoundError, ValidationError
 from ..domain.models import (
@@ -233,10 +233,16 @@ class RiskService(UserAdmin, AnchorAdmin, Reporting, ThirdParty, Portfolio, Inci
                     raise ValidationError(f"Risk '{e.name}': {ex}") from ex
                 # a method that keeps earlier versions returns the version the assessment was made with
                 e.method_inputs = {"method_version": m.version, **inputs}
-                for f, spec in m.to_specs(inputs, self.scoring).items():
+                try:
+                    e.method_adjustments = decisions.check_adjustments(e.method_adjustments)
+                    specs = decisions.adjust_specs(m.to_specs(inputs, self.scoring), e.method_adjustments)
+                except ValueError as ex:
+                    raise ValidationError(f"Risk '{e.name}': {ex}") from ex
+                for f, spec in specs.items():
                     setattr(e, f, spec)
             else:
-                e.method, e.method_inputs = methods.QUANTITATIVE, {}
+                # the estimates are entered directly; they already contain what was adjusted before
+                e.method, e.method_inputs, e.method_adjustments = methods.QUANTITATIVE, {}, {}
                 if not e.frequency or not e.impact:
                     raise ValidationError(f"Risk '{e.name}': give a frequency and an impact, or an assessment method.")
             e.evidence_categories = list(dict.fromkeys(str(c).strip() for c in e.evidence_categories or []
@@ -429,6 +435,11 @@ class RiskService(UserAdmin, AnchorAdmin, Reporting, ThirdParty, Portfolio, Inci
                     impact: Optional[Dict[str, Any]] = None, **optional: Any) -> Risk:
         """Optional: description, category, asset_ids, owner_id, residual_frequency, residual_impact,
         service_ids, supplier_ids; or method + method_inputs instead of frequency/impact."""
+        if (optional.get("method") or methods.QUANTITATIVE) != methods.QUANTITATIVE:
+            if optional.get("method_adjustments"):
+                raise ValidationError("Control adjustments are made when a control is implemented.")
+            given = {"frequency": frequency, "impact": impact, **optional}
+            self._no_lost_estimates({f: given.get(f) for f in self.ESTIMATES if given.get(f)}, None)
         self._use_current_method(optional.get("method"), optional)
         return self._create(Risk, name=name, business_unit_id=unit_id, frequency=frequency, impact=impact,
                             **optional)
@@ -445,9 +456,65 @@ class RiskService(UserAdmin, AnchorAdmin, Reporting, ThirdParty, Portfolio, Inci
         return sorted(risks, key=lambda r: r.name)
 
     def update_risk(self, risk_id: str, **changes: Any) -> Risk:
+        stored = self.get_risk(risk_id)
         if "method" in changes or "method_inputs" in changes:
-            self._use_current_method(changes.get("method"), changes, self.get_risk(risk_id))
+            self._use_current_method(changes.get("method"), changes, stored)
+        key = (changes["method"] or methods.QUANTITATIVE) if "method" in changes else stored.method
+        if key and key != methods.QUANTITATIVE:
+            given = {f: changes.pop(f) for f in self.ESTIMATES if f in changes}
+            self._no_lost_estimates(given, stored)
+            self._check_adjustment_change(changes, stored, key)
+        elif changes.get("method_adjustments"):
+            raise ValidationError("Control adjustments are only for risks assessed with a method; "
+                                  "change the estimates instead.")
         return self._update(Risk, risk_id, changes)
+
+    ESTIMATES = ("frequency", "impact", "residual_frequency", "residual_impact")
+
+    @staticmethod
+    def _no_lost_estimates(given: Dict[str, Any], stored: Optional[Risk]) -> None:
+        """
+        A method derives these from its inputs each time the risk is stored, so a change to them
+        would be lost. It is refused; a form that sends them back unchanged is fine.
+        """
+        changed = [f for f, v in given.items() if stored is None or v != getattr(stored, f)]
+        if changed:
+            raise ValidationError(
+                f"{', '.join(changed)} cannot be set on a risk assessed with a method: they follow from the "
+                "method's inputs. Change the inputs, or change the method to 'quantitative' to enter estimates.")
+
+    @staticmethod
+    def _same_assessment(key: Optional[str], inputs: Any, stored: Risk) -> bool:
+        """True when these inputs say the same as the stored ones (apart from the method's version)."""
+        if key != stored.method:
+            return False
+        try:
+            m = methods.get(str(key))
+            a, b = (m.validate({k: v for k, v in (x or {}).items() if k != "method_version"})
+                    for x in (inputs, stored.method_inputs))
+        except (ValueError, AttributeError):
+            return False  # _validate reports what is wrong
+        return a == b
+
+    def _check_adjustment_change(self, changes: Dict[str, Any], stored: Risk, key: str) -> None:
+        """
+        Adjustments come from implementing controls; by hand they can only be removed. A new
+        assessment may already take the controls into account, so then it must be decided
+        whether they still apply: otherwise they could be counted twice, or lost.
+        """
+        if "method_adjustments" in changes:
+            wanted = changes["method_adjustments"] or {}
+            if not isinstance(wanted, dict) or any(stored.method_adjustments.get(c) != a for c, a in wanted.items()):
+                raise ValidationError("Control adjustments can only be removed here; they are made when a "
+                                      "control is implemented.")
+            changes["method_adjustments"] = wanted
+            return
+        active = [a.get("name") or c for c, a in stored.method_adjustments.items() if not a.get("included")]
+        if active and not self._same_assessment(key, changes.get("method_inputs", stored.method_inputs), stored):
+            raise ValidationError(
+                f"The figures after controls also include: {', '.join(active)}. Decide whether the new assessment "
+                "already takes them into account: send method_adjustments with those that still apply on top of "
+                "it (as they are stored), or {} if none do.")
 
     @staticmethod
     def _use_current_method(method: Optional[str], data: Dict[str, Any], stored: Optional[Risk] = None) -> None:
@@ -488,7 +555,7 @@ class RiskService(UserAdmin, AnchorAdmin, Reporting, ThirdParty, Portfolio, Inci
                 if not why:
                     continue
                 inputs = m.validate({k: v for k, v in risk.method_inputs.items() if k != "method_version"})
-                new = m.to_specs(inputs, self.scoring)
+                new = decisions.adjust_specs(m.to_specs(inputs, self.scoring), risk.method_adjustments)
             except ValueError:  # e.g. a plugin that is not installed
                 continue
             now = {f: getattr(risk, f) for f in new}
@@ -1101,6 +1168,18 @@ class RiskService(UserAdmin, AnchorAdmin, Reporting, ThirdParty, Portfolio, Inci
         for u in batch[BusinessUnit]:
             if u.parent_id and u.parent_id in self._descendant_ids(u.id, units):
                 raise ValidationError(f"Business unit '{u.name}' is placed below itself.")
+
+        if not replace:  # a restore of everything is taken as it is
+            for new in batch[Risk]:
+                old = self.repo.get(Risk, new.id)
+                active = [a for a in old.method_adjustments.values() if not a.get("included")] if old else []
+                if (old and active and new.method_adjustments == old.method_adjustments
+                        and not self._same_assessment(new.method, new.method_inputs, old)):
+                    raise ValidationError(
+                        f"The file changes the assessment of '{new.name}', whose figures after controls also include "
+                        f"{', '.join(str(a.get('name')) for a in active)}. They could be counted twice. Empty its "
+                        "control adjustments in the file if the new assessment takes them into account; otherwise "
+                        "change the assessment in the program.")
 
         # Write phase: one audit entry per entity that actually changes.
         incoming = {cls: {e.id for e in items} for cls, items in batch.items()}

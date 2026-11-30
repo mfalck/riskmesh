@@ -196,6 +196,7 @@ SHEETS: List[Tuple[str, Type[Entity], List[Col]]] = [
         Col("Threatens objectives", "objective_ids", "refs", ref=Objective, width=28),
         Col("Method", "method", width=14),
         Col("Method inputs (JSON)", "method_inputs", "json", width=40),
+        Col("Control adjustments (JSON)", "method_adjustments", "json", width=40),
         Col("Description", "description", width=40)]),
     ("Drivers", Driver, [
         Col("Name", "name", required=True, width=30), Col("Level", "level", "number", width=8),

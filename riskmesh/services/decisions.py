@@ -16,13 +16,15 @@ figures come from the exact analytic engine, which treats risks as
 independent.
 """
 
+from datetime import date
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from ..domain import analytic, risk_model
 from ..domain import decisions as dec
 from ..domain.consequences import Severity
 from ..domain.errors import ValidationError
-from ..domain.models import BusinessUnit, Control, Driver, Risk
+from ..domain.methods import QUANTITATIVE
+from ..domain.models import AuditEntry, BusinessUnit, Control, Driver, Risk
 from .core import ServiceCore
 
 ACTIVE = ("PLANNED", "IN_PROGRESS", "IMPLEMENTED")
@@ -263,11 +265,16 @@ class Decisions(ServiceCore):
         if dp:
             basis += f"; driver '{drivers[dp[0]].name}' -{c.driver_reduction:.0%}"
         reason = f"{self.reason} - {basis}" if self.reason else basis
+        if self._has_direct(c):
+            self._check_applicable(c)
         with self.context(reason=reason):
             if self._has_direct(c):
                 for rid in c.risk_ids:
                     risk = self.repo.get(Risk, rid)
                     if risk is None:
+                        continue
+                    if risk.method and risk.method != QUANTITATIVE:
+                        self._adjust(risk, c, shorten_outage=True)
                         continue
                     r = dec.apply_effect(risk.to_dict(), *self._effect(c))
                     changes = {"residual_frequency": r["residual_frequency"], "residual_impact": r["residual_impact"]}
@@ -279,4 +286,125 @@ class Decisions(ServiceCore):
             return self.update_control(control_id, implementation_status="IMPLEMENTED")
 
 
-DECISION_WRITE_METHODS = ("implement_control",)
+    # -- controls on risks assessed with a method ---------------------------------------------
+
+    def _check_applicable(self, c: Control) -> None:
+        """Refuses an effect on the loss that a risk's distribution cannot take (it would be lost)."""
+        _, ir = self._effect(c)
+        for rid in c.risk_ids if ir else ():
+            risk = self.repo.get(Risk, rid)
+            if risk is not None and dec.scale_impact(risk.residual_impact or risk.impact, 1 - ir) is None:
+                dist = (risk.residual_impact or risk.impact).get("dist")
+                raise ValidationError(f"The effect on the loss cannot be built into '{risk.name}', which uses a "
+                                      f"'{dist}' distribution. Change its estimate by hand and set the control's "
+                                      "status, or remove the effect on the loss.")
+
+    def _adjust(self, risk: Risk, c: Control, included: bool = False, shorten_outage: bool = False) -> None:
+        """
+        Records the control's effect as a visible adjustment on top of the method's figures (the
+        method derives its own each time the risk is stored), or that the assessment includes it.
+        """
+        fr, ir = (0.0, 0.0) if included else self._effect(c)
+        entry: Dict[str, Any] = {"name": c.name, "frequency": round(1 - fr, 8), "impact": round(1 - ir, 8),
+                                 "date": date.today().isoformat()}
+        if included:
+            entry = {**entry, "frequency": 1.0, "impact": 1.0, "included": True}
+        changes: Dict[str, Any] = {"method_adjustments": {**risk.method_adjustments, c.id: entry}}
+        outage = risk.residual_outage_hours or risk.outage_hours
+        if shorten_outage and outage and ir:
+            changes["residual_outage_hours"] = dec.scale_impact(outage, 1 - ir) or outage
+        self._update(Risk, risk.id, changes)
+
+    def lost_control_effects(self) -> List[Dict[str, Any]]:
+        """
+        Controls implemented before adjustments existed, whose effect on a risk assessed with a
+        method was lost. Found exactly, in the audit log: the entry says the effect was built
+        into the risk, but its estimates did not change. Controls whose status was set by hand
+        are not included, because then no effect was meant to be built in. Data imported
+        without its audit log cannot be checked. Nothing is changed.
+        """
+        risks = {r.id: r for r in self.repo.list(Risk) if r.method and r.method != QUANTITATIVE}
+        logs: Dict[str, List[AuditEntry]] = {}
+
+        def log(entity_id: str) -> List[AuditEntry]:
+            if entity_id not in logs:
+                logs[entity_id] = sorted(self.repo.list(AuditEntry, entity_id=entity_id), key=lambda e: e.seq or 0)
+            return logs[entity_id]
+
+        out = []
+        for c in sorted(self.repo.list(Control), key=lambda c: c.name.lower()):
+            mine = [risks[rid] for rid in c.risk_ids if rid in risks]
+            if not mine or c.implementation_status != "IMPLEMENTED" or not any(self._effect(c)):
+                continue
+            built_in = [e for e in log(c.id) if e.reason and "effect of control '" in e.reason
+                        and "' built in" in e.reason
+                        and ((e.changes or {}).get("implementation_status") or [None, None])[1] == "IMPLEMENTED"]
+            if not built_in:
+                continue
+            done = built_in[-1]  # the latest time it was implemented
+            for risk in mine:
+                entries = log(risk.id)
+                # the same operation recorded the same reason on the risk, just before the control
+                attempts = [e for e in entries if e.reason == done.reason and (e.seq or 0) < (done.seq or 0)]
+                if not attempts or set(attempts[-1].changes or {}) & {"residual_frequency", "residual_impact",
+                                                                      "method_adjustments"}:
+                    continue
+                later = [e.changes or {} for e in entries if (e.seq or 0) > (attempts[-1].seq or 0)]
+                if any(c.id in (ch["method_adjustments"][1] or {}) for ch in later if "method_adjustments" in ch):
+                    continue  # it was decided, also if a new assessment has removed it since
+                fr, ir = self._effect(c)
+                row: Dict[str, Any] = {
+                    "control_id": c.id, "control": c.name, "risk_id": risk.id, "risk": risk.name,
+                    "method": risk.method, "implemented_at": done.timestamp, "frequency_reduction": fr,
+                    "impact_reduction": ir, "reassessed_since": any(self._reassessed(ch) for ch in later)}
+                try:
+                    factors = {c.id: {"frequency": 1 - fr, "impact": 1 - ir}}
+                    specs = dec.adjust_specs(risk.to_dict(), factors)
+                    row["expected_loss_now"] = self._own_eal(risk.to_dict())
+                    row["expected_loss_with_effect"] = self._own_eal(specs)
+                    row["problem"] = None
+                except ValueError as e:
+                    row.update(expected_loss_now=self._own_eal(risk.to_dict()), expected_loss_with_effect=None,
+                               problem=str(e))
+                out.append(row)
+        return out
+
+    @staticmethod
+    def _own_eal(specs: Dict[str, Any]) -> float:
+        """The risk's own expected annual loss after controls, before drivers and outages."""
+        return risk_model.expected_annual_loss(specs.get("residual_frequency") or specs["frequency"],
+                                               specs.get("residual_impact") or specs["impact"])
+
+    @staticmethod
+    def _reassessed(changes: Dict[str, Any]) -> bool:
+        """The method or its inputs changed (not just the version of the method)."""
+        if "method" in changes:
+            return True
+        before, after = changes.get("method_inputs") or ({}, {})
+        return {**(before or {}), "method_version": None} != {**(after or {}), "method_version": None}
+
+    def resolve_lost_effect(self, control_id: str, risk_id: str, apply: bool) -> Risk:
+        """
+        Decides one lost effect: apply=True adds the control's current effect to the risk's figures
+        after controls; apply=False records that the assessment already takes it into account.
+        An outage was already shortened when the control was implemented, so it is left alone.
+        """
+        row = next((r for r in self.lost_control_effects()
+                    if r["control_id"] == control_id and r["risk_id"] == risk_id), None)
+        c, risk = self._require(Control, control_id, "Control"), self._require(Risk, risk_id, "Risk")
+        if row is None:
+            raise ValidationError("No lost effect of this control was found on this risk.")
+        if apply and row["problem"]:
+            raise ValidationError(row["problem"])
+        if apply:
+            basis = (f"lost effect of control '{c.name}' added: frequency -{row['frequency_reduction']:.0%}, loss per "
+                     f"event -{row['impact_reduction']:.0%}; expected annual loss {row['expected_loss_now']:,.0f} -> "
+                     f"{row['expected_loss_with_effect']:,.0f}")
+        else:
+            basis = f"control '{c.name}' is already included in the assessment"
+        with self.context(reason=f"{self.reason} - {basis}" if self.reason else basis):
+            self._adjust(risk, c, included=not apply)
+        return self._require(Risk, risk_id, "Risk")
+
+
+DECISION_WRITE_METHODS = ("implement_control", "resolve_lost_effect")

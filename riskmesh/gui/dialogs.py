@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..domain import risk_model
+from ..domain.methods import QUANTITATIVE
 from ..domain.models import (
     CONTROL_TYPES,
     IMPLEMENTATION_STATUSES,
@@ -200,6 +201,19 @@ class RiskDialog(BaseDialog):
         self.preview.setTextFormat(Qt.RichText)
         self.layout_.addWidget(self.preview)
 
+        # a method derives the estimates from its inputs, so changes made here would be lost
+        self.from_method = bool(risk and risk.method and risk.method != QUANTITATIVE)
+        if risk and self.from_method:
+            text = (f"Assessed with {risk.method}: the estimates follow from the method's inputs and can't be changed "
+                    "here. Change the inputs with Excel or the API.")
+            active = [str(a.get("name")) for a in risk.method_adjustments.values() if not a.get("included")]
+            if active:
+                text += " The figures after controls include: " + ", ".join(active) + "."
+            note = QLabel(text)
+            note.setTextFormat(Qt.PlainText)
+            note.setWordWrap(True)
+            self.layout_.insertWidget(self.layout_.indexOf(inherent), note)
+
         if risk:
             self.freq.set_spec(risk.frequency)
             self.impact.set_spec(risk.impact)
@@ -226,6 +240,9 @@ class RiskDialog(BaseDialog):
         for editor in (self.freq, self.impact, self.res_freq, self.res_impact):
             editor.changed.connect(self._update_preview)
         self._update_preview()
+        if self.from_method:
+            for widget in (inherent, self.has_residual, self.residual_box):
+                widget.setEnabled(False)
         self.finish()
 
     def _score_text(self, label: str, freq: Dict[str, Any], impact: Dict[str, Any]) -> str:
@@ -252,16 +269,19 @@ class RiskDialog(BaseDialog):
 
     def values(self) -> Dict[str, Any]:
         residual = self.has_residual.isChecked()
+        estimates = {} if self.from_method else {
+            "frequency": self.freq.spec(),
+            "impact": self.impact.spec(),
+            "residual_frequency": self.res_freq.spec() if residual else None,
+            "residual_impact": self.res_impact.spec() if residual else None,
+        }
         return {
             "name": self.name.text(),
             "business_unit_id": self.unit.currentData(),
             "category": self.category.currentText().strip() or None,
             "owner_id": self.owner.currentData(),
             "description": self.description.toPlainText().strip() or None,
-            "frequency": self.freq.spec(),
-            "impact": self.impact.spec(),
-            "residual_frequency": self.res_freq.spec() if residual else None,
-            "residual_impact": self.res_impact.spec() if residual else None,
+            **estimates,
             "service_ids": _checked(self.services),
             "supplier_ids": _checked(self.suppliers), "evidence_categories": _split(self.evidence.text()),
             "objective_ids": _checked(self.objectives),
