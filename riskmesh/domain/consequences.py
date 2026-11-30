@@ -21,17 +21,19 @@ add up in the tail instead of averaging out as independent risks would.
 Different events (and different risks) are still independent.
 
 Both engines use this class: Monte Carlo samples it, the analytic engine
-asks for its distribution on a grid.
+asks for its distribution as points (see compound.py).
 """
 
+import json
+from functools import lru_cache
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import numpy as np
 
-from .risk_model import build_impact_distribution, impact_upper, sample_impact, severity_grid
+from .compound import AccuracyError, Part, compound, discretise
+from .risk_model import build_impact_distribution, sample_impact
 
-QUANTILE_POINTS = 20_000   # duration discretised by this many equally likely points
-DURATION_EPS = 1e-6        # extreme duration tail collapsed onto this quantile (like the analytic engine)
+ONE_EVENT = {"type": "bernoulli", "p": 1.0}
 
 
 def term_value(term: Dict[str, Any], hours):
@@ -77,17 +79,15 @@ class Severity:
         return self.duration
 
     def _duration_points(self) -> Tuple[np.ndarray, np.ndarray]:
-        """(hours, probability) of equally likely duration points (one point for a fixed duration)."""
+        """(hours, probability) of closely spaced duration points (one point for a fixed duration)."""
         if self._points is None:
-            spec = self._duration_spec()
-            dist = build_impact_distribution(spec)
-            if dist is None:
-                hours = np.array([float(spec["value"])])
+            parts = discretise(self._duration_spec())
+            if len(parts) == 1:
+                hours, prob = parts[0].x, parts[0].p
             else:
-                u = (np.arange(QUANTILE_POINTS) + 0.5) / QUANTILE_POINTS
-                hours = dist.ppf(np.minimum(u, 1 - DURATION_EPS))
-            hours = np.maximum(hours, 0.0)
-            self._points = (hours, np.full(len(hours), 1.0 / len(hours)))
+                both = compound(ONE_EVENT, parts)
+                hours, prob = both.x, both.pmf
+            self._points = (np.maximum(hours, 0.0), prob)
         return self._points
 
     def consequence_points(self, terms: Optional[List[Dict[str, Any]]] = None) -> Tuple[np.ndarray, np.ndarray]:
@@ -106,56 +106,38 @@ class Severity:
         dist = self._impact_dist()
         return float(self.impact["value"]) if dist is None else float(dist.mean())
 
-    def impact_cap(self, eps: float) -> float:
-        if not self.impact:
-            return 0.0
-        return impact_upper(self.impact, eps)
-
     def consequence_mean(self, terms: Optional[List[Dict[str, Any]]] = None) -> float:
         if not self.terms:
             return 0.0
         values, prob = self.consequence_points(terms)
         return float(np.dot(values, prob))
 
-    def consequence_cap(self) -> float:
-        if not self.terms:
-            return 0.0
-        values, _ = self.consequence_points()
-        return float(values.max())
-
     def mean(self) -> float:
         return self.impact_mean() + self.consequence_mean()
 
     def median(self) -> float:
-        """Median loss of one event (exact without consequences, on a fine grid with them)."""
+        """Median loss of one event."""
         if not self.terms:
             dist = self._impact_dist()
             return float((self.impact or {}).get("value", 0.0)) if dist is None else float(dist.median())
-        n = 2 ** 14
-        cap = self.impact_cap(DURATION_EPS) + self.consequence_cap()
-        if cap <= 0:
-            return 0.0
-        h = cap / (n // 2)
-        cdf = np.cumsum(self.pmf(h, n, DURATION_EPS))
-        return float(np.searchsorted(cdf, 0.5 - 1e-12) * h)
+        return _median(json.dumps([self.impact, self.duration, self.terms], sort_keys=True))
 
-    # -- on a grid (analytic engine) -------------------------------------------------------------
+    # -- as points (analytic engine) -------------------------------------------------------------
 
-    def pmf(self, h: float, n: int, eps: float) -> np.ndarray:
-        """Probabilities of the event loss on 0, h, ..., (n-1)h."""
-        if self.impact:
-            base = severity_grid(self.impact, h, n, eps)
-        else:
-            base = np.zeros(n)
-            base[0] = 1.0
+    def parts(self) -> Tuple[Part, ...]:
+        """The loss of one event as independent amounts: the ordinary loss, and all consequences together."""
+        out = discretise(self.impact) if self.impact else ()
         if not self.terms:
-            return base
+            return out
         values, prob = self.consequence_points()
-        cons = np.bincount(np.minimum(np.rint(values / h).astype(np.int64), n - 1), weights=prob, minlength=n)
-        if not self.impact:
-            return cons
-        out = np.fft.irfft(np.fft.rfft(base) * np.fft.rfft(cons), n=n)  # the caller's grid has room for both
-        return np.clip(out, 0.0, None)
+        x, where = np.unique(values, return_inverse=True)
+        p = np.bincount(where.ravel(), weights=prob)
+        mean = float(np.dot(x, p))
+        var = float(np.dot((x - mean) ** 2, p))
+        if (any(t.get("cap") is None and float(t.get("per_hour") or 0.0) for t in self.terms)
+                and not all(np.isfinite(part.var) for part in discretise(self._duration_spec()))):
+            var = float("inf")
+        return (*out, Part(x, p, mean, var))
 
     # -- sampling (Monte Carlo) --------------------------------------------------------------------
 
@@ -167,6 +149,16 @@ class Severity:
         hours = np.maximum(sample_impact(self._duration_spec(), n, rng), 0.0)
         parts = {t["key"]: term_value(t, hours) for t in self.terms}
         return x + sum(parts.values()), parts
+
+
+@lru_cache(maxsize=4096)
+def _median(key: str) -> float:
+    """The median of one event with consequences (for the 1-5 scores, so needed in every list of risks)."""
+    severity = Severity(*json.loads(key))
+    try:
+        return compound(ONE_EVENT, severity.parts()).quantile(0.5)
+    except AccuracyError:  # enough for a score, which is a band; the engine itself refuses such a risk
+        return float(np.median(severity.sample(400_000, np.random.default_rng(0))[0]))
 
 
 def stress(terms: List[Dict[str, Any]], hours: float) -> List[Dict[str, Any]]:

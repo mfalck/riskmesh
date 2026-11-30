@@ -12,6 +12,7 @@ from scipy import stats
 
 from riskmesh.config import Settings
 from riskmesh.domain import analytic, decisions, methods
+from riskmesh.domain.compound import discretise
 from riskmesh.domain.consequences import Severity
 from riskmesh.domain.errors import ValidationError
 from riskmesh.domain.models import AnalysisRun
@@ -106,7 +107,8 @@ def test_monte_carlo_agrees_with_the_exact_engine(name):
     losses = simulate_annual_loss(freq, impact, 1_000_000, np.random.default_rng(3))
     assert losses.mean() == pytest.approx(by_hand(CASES[name]), rel=0.02)
     for x in (50_000, 250_000, 600_000, 2_000_000, 10_000_000):
-        assert np.mean(losses > x + exact.h) == pytest.approx(exact.prob_exceed(x + exact.h), abs=0.003)
+        x += exact.step_at(x)
+        assert np.mean(losses > x) == pytest.approx(exact.prob_exceed(x), abs=0.003)
 
 
 def test_version_1_was_wrong_in_these_cases():
@@ -187,22 +189,19 @@ def test_controls_drivers_and_outages_work_on_it():
     assert sim.risk_losses["r"].mean() == pytest.approx(0.8 * mean, rel=0.02)
 
 
-def test_other_risks_are_calculated_exactly_as_before():
-    """Moving the grid code must not change any stored or frozen figure."""
-    for spec in ({"dist": "lognorm_p10_p90", "p10": 5e4, "p90": 1e6}, {"dist": "fixed", "value": 250_000},
-                 {"dist": "pert", "min": 1e4, "mode": 5e4, "max": 4e5}):
-        h, n, eps = 500.0, 2 ** 14, analytic.SEVERITY_EPS
-        want = np.zeros(n)
-        if spec["dist"] == "fixed":
-            want[500] = 1.0
-        else:
-            d = (stats.lognorm(s=np.log(20) / (2 * stats.norm.ppf(0.9)), scale=np.sqrt(5e4 * 1e6))
-                 if spec["dist"] != "pert" else stats.beta(1 + 4 * 4 / 39, 1 + 4 * 35 / 39, loc=1e4, scale=3.9e5))
-            k = min(n - 1, int(np.ceil(d.ppf(1 - eps) / h)))
-            cdf = d.cdf((np.arange(k + 1) + 0.5) * h)
-            want[0], want[1:k + 1] = cdf[0], np.diff(cdf)
-            want[k] += 1 - cdf[-1]
-        assert np.allclose(analytic._severity_pmf(spec, h, n), want, atol=1e-12)
+def test_the_points_of_a_loss_have_its_probabilities_and_moments():
+    """What the FAIR figures are built from: the points must be the distribution they stand for."""
+    for spec in ({"dist": "lognorm_p10_p90", "p10": 5e4, "p90": 1e6}, {"dist": "pert", "min": 1e4, "mode": 5e4, "max": 4e5}):
+        d = (stats.lognorm(s=np.log(20) / (2 * stats.norm.ppf(0.9)), scale=np.sqrt(5e4 * 1e6))
+             if spec["dist"] != "pert" else stats.beta(1 + 4 * 4 / 39, 1 + 4 * 35 / 39, loc=1e4, scale=3.9e5))
+        (part,) = discretise(spec)
+        assert part.p.sum() == pytest.approx(1, abs=1e-12)
+        assert np.dot(part.x, part.p) == pytest.approx(d.mean(), rel=1e-6)
+        assert np.dot((part.x - d.mean()) ** 2, part.p) == pytest.approx(d.var(), rel=1e-4)
+        cdf = np.cumsum(part.p)
+        for q in (0.01, 0.1, 0.5, 0.9, 0.99, 0.9999):
+            assert part.x[np.searchsorted(cdf, q)] == pytest.approx(d.ppf(q), rel=1e-3)
+    assert discretise({"dist": "fixed", "value": 250_000})[0].x.tolist() == [250_000]
 
 
 # -- stored assessments -----------------------------------------------------------------------------------

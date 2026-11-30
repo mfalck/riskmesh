@@ -270,16 +270,58 @@ imported without its audit log: check those risks by hand.
 
 | | `analytic` (default) | `monte_carlo` |
 |---|---|---|
-| Method | Exact compound distribution via FFT (`riskmesh/domain/analytic.py`) | Simulation of many years |
-| Precision | Grid step reported as `grid_step` (a few thousand on the demo total, finer per risk) | Sampling noise, shrinks with `n_trials` |
+| Method | Compound distribution via FFT (`riskmesh/domain/compound.py`) | Simulation of many years |
+| Precision | Mean and std are exact; every percentile is within 0.5% (see below), or the calculation stops with an error | Sampling noise, shrinks with `n_trials` |
 | Repeatability | Always identical | Identical with the same `seed` |
-| Speed (demo) | ~1 s, independent of precision | ~2 s for 1 million years |
-| Limits | Independent risks only (reports a warning when correlations are set); the std of very heavy tails can be a few % low | Applies correlations between risks |
+| Speed (demo) | Under 1 s; 5-10 s for a report on 200 risks, faster when repeated | ~2 s for 1 million years |
+| Limits | Independent risks only (reports a warning when correlations are set) | Applies correlations between risks |
 
-On the demo data both agree within 0.4% for mean, P50, P90, P99 and TVaR 99
-(Monte Carlo with 1 million years). Choose with `"engine"` in
+On the demo data, without correlations and the drivers' year-to-year variation
+(which only Monte Carlo applies), both agree within 0.1% for mean, P50, P80 and
+P90, and within the sampling noise (about 0.3%) for P99 and TVaR 99, compared
+with 4 million simulated years. The drivers' variation moves P50 and P90 of
+the demo by about 1%. Choose with `"engine"` in
 `POST /api/simulations`, `engine=` on `/api/simulations/compare`, or
 `riskmesh simulate --engine monte_carlo`.
+
+**Accuracy of the analytic engine.** A percentile is within 0.5% of the exact
+amount. Where the curve is so flat that the amount is not well-defined, the
+probability of exceeding it is within 1% of the right one instead (1.00%
+could be 0.99%). With gains as well as losses, the 0.5% is of the amount plus
+the standard deviation. Small and very large losses can be mixed freely: the
+engine uses a series of grids, each ten times finer than the one before. Each
+result is calculated twice with different steps while it is made, and the mean
+and the variance of the grids are compared with the exact ones. If they do not
+agree, finer grids are used. If that is not enough, the calculation stops and
+says which risk or sum it was; use Monte Carlo for that analysis. Closing a
+period or anything else that needs the figure then stops too, and nothing is
+stored. This happens for losses that can also be extreme gains
+and, except for fixed losses, from a few hundred million events a year. `std`
+is `null` when the standard deviation is infinite. `grid_step` is now the step
+around P99, and `max` is the loss exceeded once in a million years.
+
+The checks are estimates, not a mathematical proof. `tests/test_compound.py`
+compares the engine with exact solutions and with simulation.
+
+**Figures from before `analytic-3`.** Earlier versions used one grid for each
+risk or sum. Losses that were small compared with its step were rounded to 0,
+or up. Expected losses in risk lists and closed periods come from a formula
+and were right, except for risks with outage consequences: with very uncertain
+durations they were too low (0.4% for a P10-P90 of 0.5-48 hours, 4% for
+0.1-100 hours). The 1-5 impact score of such a risk could also be wrong,
+because the median loss of one event could be rounded to 0 or up (by 21% in
+one test) when the ordinary loss was very uncertain. The mean in reports,
+percentiles, TVaR, and what is based on them (appetite, objectives, control
+values, customer reports) could be wrong. It affected more than very frequent events: 200 ordinary lognormal
+risks together had a mean 10% too low and P50 13% too low, a FAIR-like risk
+with a rare secondary loss had P90 15% too low, and small losses next to one
+very large one gave P50-P99 of 0, or up to 15% too high. New analyses are
+always recalculated. Closed periods and stored runs keep what was reported:
+`riskmesh period accuracy` lists the closed figures that show signs of the
+error, and the periods with outage consequences, whose expected losses and
+scores cannot be checked this way. It changes nothing, and no signs is not a
+guarantee. Whether to reopen and close a period again is your decision; note that closing again uses today's
+data. Decisions based on affected figures should be looked at again.
 
 ### Stored results and the run register
 
@@ -464,8 +506,8 @@ services the risk names, and every service behind a supplier it names
 (including through subcontractors). So an outage of a supplier behind three
 customers costs all three penalties at once, and the tail of the loss
 distribution shows that concentration instead of averaging it away as
-independent risks would. Both engines handle it (the analytic engine exactly
-on its grid); reports list the annual consequences per customer and service
+independent risks would. Both engines handle it (the analytic engine within
+its stated accuracy); reports list the annual consequences per customer and service
 under `consequences`, and the derived 1-5 scores include them.
 
 `/api/third-parties/stress-test?hours=24&supplier_id=...` (or `service_id`)
@@ -1016,6 +1058,7 @@ py -m riskmesh period close 2026-Q4 --note "Q4 risk assessment"   # also 2026-11
 py -m riskmesh period compare 2026-Q3 2026-Q4
 py -m riskmesh period trend --metric p99
 py -m riskmesh period export facts.csv
+py -m riskmesh period accuracy        # closed figures that may be inaccurate (read-only)
 ```
 
 Closing runs the analysis (stored as run "Period 2026-Q4"), writes a flat

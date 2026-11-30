@@ -147,7 +147,7 @@ class Drivers(ServiceCore):
     def _totals(self, state: Dict[str, Dict[str, Any]]) -> Dict[str, float]:
         if not state:
             return {"mean": 0.0, "p90": 0.0, "p99": 0.0}
-        dist = analytic.aggregate([analytic._specs(r, True) for r in state.values()], analytic.DEFAULT_POINTS)
+        dist = analytic.aggregate([analytic._specs(r, True) for r in state.values()])
         return {"mean": sum(self._eal(r) for r in state.values()), "p90": dist.quantile(0.9), "p99": dist.quantile(0.99)}
 
     def driver_overview(self) -> Dict[str, Any]:

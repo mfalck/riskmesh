@@ -144,7 +144,7 @@ class PrimarySecondary:
     The loss of one event: the primary loss, and with a given probability also an
     independent secondary loss. Has the parts of scipy's interface that are used for
     losses (mean, cdf, ppf, median, rvs). The analytic engine combines the two on its
-    grid instead (see severity_grid), so it does not depend on `cdf`.
+    grids instead (see compound.py), so it does not depend on `cdf`.
     """
     POINTS = 2000  # equally likely values of the secondary loss, used by cdf and ppf
 
@@ -208,41 +208,6 @@ class PrimarySecondary:
         hit = random_state.random(size) < self.probability
         out[hit] += sample_impact(self.secondary_spec, int(hit.sum()), random_state)
         return out
-
-
-def impact_upper(spec: Dict[str, Any], eps: float) -> float:
-    """The loss of one event that is taken as the largest (exceeded with a probability of about eps)."""
-    dist = build_impact_distribution(spec)
-    if isinstance(dist, PrimarySecondary):
-        return dist.upper(eps)
-    return float(_part(dist, spec, "ppf", 1 - eps))
-
-
-def severity_grid(spec: Dict[str, Any], h: float, n: int, eps: float) -> np.ndarray:
-    """
-    Probabilities of the loss of one event on 0, h, ..., (n-1)h: each cell's probability is put
-    on its middle, and the extreme tail (beyond 1 - eps) on that quantile.
-    """
-    pmf = np.zeros(n)
-    dist = build_impact_distribution(spec)
-    if dist is None:
-        pmf[min(int(round(float(spec["value"]) / h)), n - 1)] = 1.0
-        return pmf
-    if isinstance(dist, PrimarySecondary):
-        primary = severity_grid(dist.primary_spec, h, n, eps)
-        if dist.probability == 0:
-            return primary
-        secondary = dist.probability * severity_grid(dist.secondary_spec, h, n, eps)
-        secondary[0] += 1.0 - dist.probability
-        # the caller's grid has room for both (see impact_upper), so the sum does not wrap around
-        return np.clip(np.fft.irfft(np.fft.rfft(primary) * np.fft.rfft(secondary), n=n), 0.0, None)
-    x_cap = float(dist.ppf(1 - eps))
-    k_max = min(n - 1, max(1, int(np.ceil(x_cap / h))))
-    cdf = dist.cdf((np.arange(k_max + 1) + 0.5) * h)  # F at the upper edge of each cell
-    pmf[0] = cdf[0]                                    # includes any negative support
-    pmf[1:k_max + 1] = np.diff(cdf)
-    pmf[k_max] += 1.0 - cdf[-1]                        # extreme tail, so total mass is exactly 1
-    return pmf
 
 
 def build_impact_distribution(spec: Dict[str, Any]):

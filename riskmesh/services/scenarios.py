@@ -94,7 +94,7 @@ class Scenarios(ServiceCore):
         def dist(ids):
             key = frozenset(i for i in ids if i in specs)
             if key not in cache:
-                cache[key] = analytic.aggregate([specs[i] for i in sorted(key)], analytic.DEFAULT_POINTS)
+                cache[key] = analytic.aggregate([specs[i] for i in sorted(key)])
             return cache[key]
 
         total = dist(specs)

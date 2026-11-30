@@ -619,7 +619,7 @@ class Organisation(ServiceCore):
             key = frozenset(ids)
             if key not in cache:
                 try:
-                    stats = analytic.aggregate([specs[i] for i in sorted(key)], analytic.DEFAULT_POINTS).statistics()
+                    stats = analytic.aggregate([specs[i] for i in sorted(key)]).statistics()
                 except ValueError as e:
                     raise ValidationError(str(e)) from e
                 cache[key] = {"risk_count": len(key), **{f: stats[f] for f in ("mean", "p50", "p80", "p90", "p99")}}

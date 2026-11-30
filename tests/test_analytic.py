@@ -9,7 +9,7 @@ from riskmesh.services.demo import seed_demo
 
 
 def test_poisson_with_fixed_loss_is_exactly_poisson():
-    dist = analytic.aggregate([({"type": "poisson", "rate": 2.0}, {"dist": "fixed", "value": 1000})], 2 ** 12)
+    dist = analytic.aggregate([({"type": "poisson", "rate": 2.0}, {"dist": "fixed", "value": 1000})])
     k = np.round(dist.x / 1000).astype(int)
     for n in range(8):
         mass = dist.pmf[k == n].sum()
@@ -31,17 +31,15 @@ def test_bernoulli_has_point_mass_at_zero():
     ({"type": "poisson", "rate": 0.3}, {"dist": "gamma", "params": {"a": 2, "scale": 1000}}),
 ])
 def test_mean_and_variance_match_exact_moments(freq, impact):
-    s = analytic.aggregate([(freq, impact)], analytic.RISK_POINTS).statistics()
+    s = analytic.aggregate([(freq, impact)]).statistics()
     d = risk_model.build_impact_distribution(impact)
     if freq["type"] == "poisson":
         mean, var = freq["rate"] * d.mean(), freq["rate"] * d.moment(2)
     else:
         p = freq["p"]
         mean, var = p * d.mean(), p * d.moment(2) - (p * d.mean()) ** 2
-    assert s["mean"] == pytest.approx(mean, rel=2e-3)
-    # The std of very heavy tails is driven by losses rarer than 1 in a million, which
-    # the engine collapses onto that quantile, so it is up to a few percent too low.
-    assert s["std"] == pytest.approx(var ** 0.5, rel=5e-2)
+    assert s["mean"] == pytest.approx(mean, rel=1e-9)
+    assert s["std"] == pytest.approx(var ** 0.5, rel=1e-4)
 
 
 def test_sum_of_independent_risks_adds_means_and_variances():

@@ -616,7 +616,7 @@ class RiskService(UserAdmin, AnchorAdmin, Reporting, ThirdParty, Portfolio, Inci
     def _own_figures(specs: Dict[str, Any], prefix: str) -> Dict[str, float]:
         freq = specs.get(prefix + "frequency") or specs["frequency"]
         impact = specs.get(prefix + "impact") or specs["impact"]
-        stats = analytic.aggregate([(freq, impact)], analytic.RISK_POINTS).statistics()
+        stats = analytic.aggregate([(freq, impact)]).statistics()
         return {f: stats[f] for f in ("mean", "p50", "p80", "p90", "p99")}
 
     def update_assessment_method(self, risk_id: str) -> Risk:
@@ -861,6 +861,8 @@ class RiskService(UserAdmin, AnchorAdmin, Reporting, ThirdParty, Portfolio, Inci
                                           appetites=self.appetites_for(unit_id),
                                           correlated=len(self.correlation_pairs([r.id for r in risks])),
                                           objectives=self.objective_specs([r.id for r in risks]))
+            except analytic.AccuracyError:
+                raise
             except ValueError as e:
                 raise ValidationError(f"{e} (try engine='monte_carlo')") from e
         elif engine == "monte_carlo":

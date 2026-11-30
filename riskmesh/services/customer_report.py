@@ -21,6 +21,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from ..domain import audit
+from ..domain.compound import AccuracyError
 from ..domain.models import Incident
 from .core import ServiceCore
 
@@ -63,7 +64,9 @@ class CustomerReport(ServiceCore):
             row = next((x for x in rep.get("consequences", {}).get("customers", []) if x["id"] == c["id"]), None)
             if row:
                 exposure = {"mean": row["mean"], "p90": row["p90"], "p99": row["p99"]}
-        except Exception:  # no risks yet, or nothing the analytic engine can compute
+        except AccuracyError:  # never a report that silently leaves out the figures
+            raise
+        except Exception:  # no risks yet
             pass
 
         objectives = []
@@ -93,6 +96,8 @@ class CustomerReport(ServiceCore):
             try:
                 t = self.simulation_report(unit_id=scope)["total"]
                 analysis[key] = {k: t[k] for k in ("mean", "p50", "p80", "p90", "p99")}
+            except AccuracyError:
+                raise
             except Exception:  # no risks, or no own loss per hour set
                 analysis[key] = None
 

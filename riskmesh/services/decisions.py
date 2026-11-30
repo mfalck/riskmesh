@@ -37,7 +37,7 @@ def _eal(risk: Dict[str, Any]) -> float:
 
 
 def _total_p99(risks: Dict[str, Dict[str, Any]]) -> float:
-    dist = analytic.aggregate([analytic._specs(r, True) for r in risks.values()], analytic.DEFAULT_POINTS)
+    dist = analytic.aggregate([analytic._specs(r, True) for r in risks.values()])
     return dist.quantile(0.99)
 
 

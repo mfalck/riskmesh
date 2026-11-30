@@ -17,11 +17,11 @@ in both periods and "control effect" is inherent minus residual loss.
 
 from collections import defaultdict
 from datetime import date, datetime, timezone
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence
 
-from ..domain import audit
+from ..domain import analytic, audit
 from ..domain.errors import ConflictError, NotFoundError, ValidationError
-from ..domain.models import BusinessUnit, Control, PeriodFact, ReportingPeriod, Risk, RiskEvent
+from ..domain.models import AnalysisRun, BusinessUnit, Control, PeriodFact, ReportingPeriod, Risk, RiskEvent
 from ..domain.periods import parse_period
 from .core import ServiceCore
 
@@ -50,6 +50,33 @@ def _fact(fact: Optional[PeriodFact]) -> PeriodFact:
     """A fact known to exist in at least one of the two periods compared."""
     assert fact is not None
     return fact
+
+
+def _run_figures(report: Dict[str, Any], fact: PeriodFact) -> Optional[Dict[str, Any]]:
+    """The figures in a run's report that a fact was made from (categories have none)."""
+    if fact.level == "total":
+        return report.get("total")
+    if fact.level == "unit":
+        return next((u["rolled_up"] for u in report.get("business_units", []) if u["id"] == fact.entity_id), None)
+    if fact.level == "risk":
+        return next((r for r in report.get("risks", []) if r["id"] == fact.entity_id), None)
+    return None
+
+
+def _signs_of_error(stats: Dict[str, Any], exact_mean: float, figures: Sequence[str]) -> List[Dict[str, Any]]:
+    """How the figures of the old analytic engine show that its grid was too coarse for them."""
+    out: List[Dict[str, Any]] = []
+    if exact_mean and abs(stats["mean"] / exact_mean - 1) > analytic.TOLERANCE:
+        out.append({"sign": "mean", "error": stats["mean"] / exact_mean - 1})
+    for name in figures:
+        q, value, step = float(name[1:]) / 100, stats.get(name), stats.get("grid_step") or 0.0
+        if value is None:
+            continue
+        if value == 0 and exact_mean and stats.get("prob_any_loss", 0.0) > 1 - q + 1e-9:
+            out.append({"sign": "zero", "figure": name, "step": step})
+        elif value and step > analytic.TOLERANCE * abs(value):
+            out.append({"sign": "step", "figure": name, "error": step / abs(value)})
+    return out
 
 
 def _avg(values: List[float]) -> Optional[float]:
@@ -149,6 +176,46 @@ class Reporting(ServiceCore):
                 errors.append({"entity_type": "reporting_period", "entity_id": p.id,
                                "error": f"the frozen figures of period {p.key} were changed"})
         return errors
+
+    def period_accuracy(self) -> List[Dict[str, Any]]:
+        """
+        Closed figures that may be inaccurate: before analytic-3 the engine used one grid per
+        risk or sum, and could round away (or up) losses that were small compared with its step.
+        Only reads: compares each period's frozen figures with the run they came from. The
+        expected loss in a period comes from a formula instead of a grid, so if the run's own
+        mean is different, the percentiles next to it are off as well. A step that is large
+        compared with a percentile shows the same. One row per closed period calculated that way.
+
+        `outages`: the period has risks with outage consequences. Their expected loss and 1-5
+        scores could be wrong too (see README), which cannot be seen from the frozen figures.
+        """
+        out = []
+        for period in self.list_periods():
+            if period.status != "closed":
+                continue
+            run = self.repo.get(AnalysisRun, period.run_id) if period.run_id else None
+            if run is not None and run.params.get("engine_version") == analytic.ENGINE_VERSION:
+                continue
+            row: Dict[str, Any] = {"period": period.key, "run_id": period.run_id,
+                                   "run_number": run.number if run else None,
+                                   "engine_version": run.params.get("engine_version") if run else None,
+                                   "run_found": run is not None, "affected": [],
+                                   "outages": bool(run and any((run.report.get(side) or {}).get("consequences")
+                                                               for side in ("inherent", "residual")))}
+            facts = self.period_facts(period.key) if run else []
+            for fact in sorted(facts, key=lambda f: ("total", "unit", "category", "risk").index(f.level)):
+                problems = []
+                # the only percentile before controls in a period is P99
+                for side, eal, figures in (("residual", fact.eal_residual, ("p50", "p90", "p99")),
+                                           ("inherent", fact.eal_inherent, ("p99",))):
+                    stats = _run_figures(run.report.get(side) or {}, fact)  # type: ignore[union-attr]
+                    if stats is not None:
+                        problems += [{"basis": side, **p} for p in _signs_of_error(stats, eal or 0.0, figures)]
+                if problems:
+                    row["affected"].append({"level": fact.level, "entity_id": fact.entity_id, "name": fact.name,
+                                            "problems": problems})
+            out.append(row)
+        return out
 
     # -- building the fact table ---------------------------------------------------------
 

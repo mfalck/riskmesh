@@ -404,7 +404,37 @@ def _period(args, svc: RiskService) -> int:
         with open(args.file, "w", encoding="utf-8", newline="") as f:
             f.write(facts_to_csv(svc.period_facts()))
         print(f"Period facts written to {args.file}")
+    elif cmd == "accuracy":
+        _period_accuracy(svc)
     return 0
+
+
+def _period_accuracy(svc: RiskService) -> None:
+    rows = svc.period_accuracy()
+    if not rows:
+        print("No closed periods were calculated with an earlier version of the analytic engine.")
+        return
+    print("P50-P99 and TVaR of these periods come from an earlier version of the analytic engine. Expected losses "
+          "and scores are only affected for risks with outage consequences. Nothing is changed.")
+    for row in rows:
+        if not row["run_found"]:
+            print(f"\n{row['period']}: its run is not stored, so this cannot be checked.")
+            continue
+        print(f"\n{row['period']} (run #{row['run_number']}, {row['engine_version']}): "
+              + (f"{len(row['affected'])} with signs of error" if row["affected"] else "no signs of error"))
+        if row["outages"]:
+            print("  Has outage consequences: check these risks' expected loss and 1-5 scores too (not visible here).")
+        for a in row["affected"]:
+            signs = []
+            for p in a["problems"]:
+                if p["sign"] == "mean":
+                    signs.append(f"mean {p['error']:+.1%}")
+                elif p["sign"] == "zero":
+                    signs.append(f"{p['figure'].upper()} rounded to 0")
+                else:
+                    signs.append(f"{p['figure'].upper()} +/-{p['error']:.1%}")
+                signs[-1] += " (before controls)" if p["basis"] == "inherent" else ""
+            print(f"  {a['level']:<6}{(a['name'] or '')[:31]:<32}{', '.join(signs)}")
 
 
 def _users(args, svc: RiskService) -> int:
@@ -624,6 +654,8 @@ def build_parser() -> argparse.ArgumentParser:
     ptr.add_argument("--level", default="total", choices=["total", "unit", "category", "risk"])
     ptr.add_argument("--entity", help="unit id, category or risk id")
     per_sub.add_parser("export", help="all period facts as CSV").add_argument("file")
+    per_sub.add_parser("accuracy", help="closed figures that may be inaccurate (calculated before analytic-3); "
+                                        "only shows them")
 
     usr = sub.add_parser("users", help="manage users who log in to the API / web app")
     usr_sub = usr.add_subparsers(dest="users_command", required=True)
