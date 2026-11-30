@@ -16,6 +16,7 @@ otherwise inherent):
 """
 
 import copy
+import math
 from typing import Any, Dict, Optional
 
 FREQ_KEYS = {"poisson": "rate", "bernoulli": "p", "negbin": "rate"}
@@ -36,6 +37,9 @@ def scale_frequency(spec: Dict[str, Any], k: float) -> Dict[str, Any]:
 
 def scale_impact(spec: Dict[str, Any], k: float) -> Optional[Dict[str, Any]]:
     """The loss spec times k, or None for a distribution that cannot be scaled this way."""
+    if spec.get("dist") == "primary_secondary":
+        primary, secondary = scale_impact(spec["primary"], k), scale_impact(spec["secondary"], k)
+        return {**spec, "primary": primary, "secondary": secondary} if primary and secondary else None
     keys = SCALE_KEYS.get(str(spec.get("dist")))
     if not keys:
         return None
@@ -62,6 +66,36 @@ def apply_effect(risk: Dict[str, Any], frequency_reduction: float, impact_reduct
     if outage and ki != 1.0:
         r["residual_outage_hours"] = scale_impact(outage, ki) or outage
     return r
+
+
+def check_adjustments(adjustments: Any) -> Dict[str, Any]:
+    """Control adjustments on a risk assessed with a method, checked (ValueError with a plain message)."""
+    if not isinstance(adjustments or {}, dict):
+        raise ValueError("method_adjustments must be an object with the control ids as keys.")
+    for a in (adjustments or {}).values():
+        if not isinstance(a, dict):
+            raise ValueError("Each control adjustment needs a frequency and an impact factor.")
+        for f in ("frequency", "impact"):
+            v = a.get(f)
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 < v <= 1:
+                raise ValueError(f"The {f} factor of a control adjustment must be above 0 and at most 1.")
+        if a.get("included") and (a["frequency"] != 1 or a["impact"] != 1):
+            raise ValueError("A control that is already included in the assessment cannot change it as well.")
+    return dict(adjustments or {})
+
+
+def adjust_specs(specs: Dict[str, Any], adjustments: Dict[str, Any]) -> Dict[str, Any]:
+    """A method's specs with the control adjustments multiplied onto the figures after controls."""
+    kf = math.prod(float(a["frequency"]) for a in adjustments.values())
+    ki = math.prod(float(a["impact"]) for a in adjustments.values())
+    if kf == 1 and ki == 1:
+        return specs
+    freq = specs.get("residual_frequency") or specs["frequency"]
+    impact = specs.get("residual_impact") or specs["impact"]
+    scaled = impact if ki == 1 else scale_impact(impact, ki)
+    if scaled is None:
+        raise ValueError(f"The effect of a control on the loss cannot be applied to a '{impact.get('dist')}' distribution.")
+    return {**specs, "residual_frequency": scale_frequency(freq, kf), "residual_impact": scaled}
 
 
 def annualised_cost(implementation_cost: Optional[float], annual_cost: Optional[float],

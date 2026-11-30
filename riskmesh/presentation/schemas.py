@@ -222,6 +222,14 @@ class RiskUpdate(_In):
     objective_ids: Optional[List[str]] = None
     method: Optional[str] = None
     method_inputs: Optional[Dict[str, Any]] = None
+    method_adjustments: Optional[Dict[str, Any]] = Field(
+        None, description="the control adjustments that still apply (they can only be removed); required when "
+                          "the method's inputs change on a risk that has any")
+
+
+class LostEffectDecision(_In):
+    risk_id: str
+    apply: bool = Field(..., description="true: add the control's effect; false: the assessment already includes it")
 
 
 class ScoreOut(BaseModel):
@@ -261,6 +269,8 @@ class RiskOut(_Out):
     method: str = "quantitative"
     method_inputs: Dict[str, Any] = {}
     method_summary: Optional[str] = None
+    method_outdated: Optional[str] = None
+    method_adjustments: Dict[str, Any] = {}
 
 
 # -- Controls ---------------------------------------------------------------

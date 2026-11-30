@@ -41,6 +41,14 @@ class RiskMethod:
         """One line in the method's own terms, e.g. 'L4 x C3 = 12 (High)'."""
         return ""
 
+    def outdated(self, inputs: Dict[str, Any]) -> Optional[str]:
+        """
+        Why an assessment stored with an earlier version should be looked at again, or None.
+        Such a method's `validate` keeps the inputs' "method_version" and `to_specs` follows
+        it, so stored figures only change when someone decides to update the assessment.
+        """
+        return None
+
     def describe(self) -> Dict[str, Any]:
         return {"key": self.key, "label": self.label, "version": self.version, "description": self.description,
                 "fields": self.fields}
@@ -122,6 +130,16 @@ def _range(inputs: Dict[str, Any], name: str, lo: float, hi: float, required: bo
 
 def _pert_mean(r: Dict[str, float]) -> float:
     return (r["min"] + 4 * r["mode"] + r["max"]) / 6
+
+
+def _pert_square_mean(r: Dict[str, float]) -> float:
+    """The mean of the square of a PERT (its variance plus its mean squared)."""
+    lo, width = r["min"], r["max"] - r["min"]
+    variance = 0.0
+    if width > 0:
+        a, b = 1 + 4 * (r["mode"] - lo) / width, 1 + 4 * (r["max"] - r["mode"]) / width  # a + b = 6
+        variance = width ** 2 * a * b / (36 * 7)
+    return variance + _pert_mean(r) ** 2
 
 
 def _pert(min_: float, mode: float, max_: float) -> Dict[str, Any]:
@@ -222,13 +240,25 @@ class FAIR(RiskMethod):
     FAIR's top of the taxonomy: loss event frequency = threat event frequency
     x vulnerability (the share of threat events that become loss events), and
     loss magnitude = primary loss + (probability of secondary loss x secondary
-    loss). Estimates are three-point (min, most likely, max). The frequency
-    becomes a Poisson rate of the expected LEF; the loss per event a PERT with
-    the combined range and the combined expected value. Residual: the
-    vulnerability and/or threat event frequency after controls (FAIR-CAM's
-    resistance), and optionally lower losses.
+    loss). Estimates are three-point (min, most likely, max), as PERTs.
+
+    Frequency: the true threat event frequency and vulnerability are unknown,
+    but taken as constant within a year and independent of each other. The
+    events are then Poisson with an uncertain rate, which is expressed as a
+    negative binomial with the exact mean and variance of that rate (a gamma
+    in place of the product of two PERTs). Loss per event: the primary loss,
+    and with its probability also the secondary loss, each with its own
+    distribution. Residual: the vulnerability and/or threat event frequency
+    after controls (FAIR-CAM's resistance), and optionally lower losses.
+
+    Version 1 combined the two losses into one PERT, whose most likely value
+    was forced into its range. That could make the expected loss several
+    times too high. It also replaced the frequency by its average, which made
+    the tail too low. Assessments made with it keep their figures until they
+    are updated (see `outdated`).
     """
     key = "fair"
+    version = "2"
     label = "FAIR (threat event frequency, vulnerability, loss magnitude)"
     description = ("Open FAIR: LEF = TEF x Vulnerability; loss = primary + P(secondary) x secondary. "
                    "Three-point estimates; residual via vulnerability or TEF after controls.")
@@ -244,7 +274,12 @@ class FAIR(RiskMethod):
     ]
 
     def validate(self, inputs):
+        version = str(inputs.get("method_version") or self.version)
+        if version not in ("1", self.version):
+            raise ValueError(f"This FAIR assessment was made with version {version} of the method, "
+                             f"which this program does not know (it has version {self.version}).")
         out: Dict[str, Any] = {
+            "method_version": version,
             "tef": _range(inputs, "tef", 0, 10_000),
             "vulnerability": _range(inputs, "vulnerability", 0, 1),
             "primary_loss": _range(inputs, "primary_loss", 0, 1e13),
@@ -263,24 +298,45 @@ class FAIR(RiskMethod):
             raise ValueError("primary_loss must be above 0.")
         return out
 
+    def outdated(self, inputs):
+        if str(inputs.get("method_version")) != "1":
+            return None
+        return ("Calculated with version 1 of the FAIR method, which can overstate the expected loss "
+                "and understate the tail.")
+
     @staticmethod
     def _parts(tef, vuln, primary, p_sec, secondary) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+        mean = _pert_mean(tef) * _pert_mean(vuln)
+        variance = _pert_square_mean(tef) * _pert_square_mean(vuln) - mean ** 2
+        freq: Dict[str, Any] = {"type": "poisson", "rate": round(mean, 9)}
+        if mean > 0 and variance > 1e-6 * mean ** 2:  # otherwise the rate is as good as certain
+            freq = {"type": "negbin", "rate": round(mean, 9), "shape": round(mean ** 2 / variance, 6)}
+        impact = _pert(primary["min"], primary["mode"], primary["max"])
+        if secondary and p_sec:
+            impact = {"dist": "primary_secondary", "primary": impact, "probability": p_sec,
+                      "secondary": _pert(secondary["min"], secondary["mode"], secondary["max"])}
+        return freq, impact
+
+    @staticmethod
+    def _parts_v1(tef, vuln, primary, p_sec, secondary) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+        """As version 1 calculated it (see the class); only for assessments that were made with it."""
         lef = _pert_mean(tef) * _pert_mean(vuln)
         mean = _pert_mean(primary) + (p_sec or 0) * (_pert_mean(secondary) if secondary else 0)
         lo = primary["min"]
         hi = primary["max"] + (secondary["max"] if secondary and p_sec else 0)
-        # a PERT over the combined range whose mean is the combined expected loss
+        # meant to keep the mean, but _pert forces a mode outside the range to its nearest end
         mode = (6 * mean - lo - hi) / 4
         return {"type": "poisson", "rate": round(lef, 6)}, _pert(lo, mode, hi)
 
     def to_specs(self, inputs, scale):
         p_sec, sec = inputs.get("secondary_probability"), inputs.get("secondary_loss")
-        freq, impact = self._parts(inputs["tef"], inputs["vulnerability"], inputs["primary_loss"], p_sec, sec)
+        parts = self._parts_v1 if self.outdated(inputs) else self._parts
+        freq, impact = parts(inputs["tef"], inputs["vulnerability"], inputs["primary_loss"], p_sec, sec)
         out = {"frequency": freq, "impact": impact, "residual_frequency": None, "residual_impact": None}
         if any(k in inputs for k in ("residual_vulnerability", "residual_tef", "residual_primary_loss")):
-            rf, ri = self._parts(inputs.get("residual_tef", inputs["tef"]),
-                                 inputs.get("residual_vulnerability", inputs["vulnerability"]),
-                                 inputs.get("residual_primary_loss", inputs["primary_loss"]), p_sec, sec)
+            rf, ri = parts(inputs.get("residual_tef", inputs["tef"]),
+                           inputs.get("residual_vulnerability", inputs["vulnerability"]),
+                           inputs.get("residual_primary_loss", inputs["primary_loss"]), p_sec, sec)
             out["residual_frequency"], out["residual_impact"] = rf, ri
         return out
 

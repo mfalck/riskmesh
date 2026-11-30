@@ -37,8 +37,9 @@ from scipy import stats
 from .consequences import Severity
 from .risk_model import (
     DEFAULT_PERCENTILES,
-    build_impact_distribution,
     consequence_report,
+    impact_upper,
+    severity_grid,
     term_index,
     validate_frequency,
 )
@@ -62,8 +63,7 @@ def _upper_bound(freq: Dict[str, Any], impact) -> float:
     if isinstance(impact, Severity):
         x_cap = impact.impact_cap(SEVERITY_EPS) + impact.consequence_cap()
     else:
-        dist = build_impact_distribution(impact)
-        x_cap = float(impact["value"]) if dist is None else float(dist.ppf(1 - SEVERITY_EPS))
+        x_cap = impact_upper(impact, SEVERITY_EPS)
     if freq["type"] == "poisson":
         n_cap = max(1.0, float(stats.poisson.ppf(1 - COUNT_EPS, float(freq["rate"]))))
     elif freq["type"] == "negbin":
@@ -81,18 +81,7 @@ def _severity_pmf(impact, h: float, n: int) -> np.ndarray:
     """Severity probabilities on 0, h, ..., (n-1)h (rounding method, tail on the last point)."""
     if isinstance(impact, Severity):
         return impact.pmf(h, n, SEVERITY_EPS)
-    pmf = np.zeros(n)
-    dist = build_impact_distribution(impact)
-    if dist is None:
-        pmf[min(int(round(float(impact["value"]) / h)), n - 1)] = 1.0
-        return pmf
-    x_cap = float(dist.ppf(1 - SEVERITY_EPS))
-    k_max = min(n - 1, max(1, int(np.ceil(x_cap / h))))
-    cdf = dist.cdf((np.arange(k_max + 1) + 0.5) * h)  # F at the upper edge of each cell
-    pmf[0] = cdf[0]                                    # includes any negative support
-    pmf[1:k_max + 1] = np.diff(cdf)
-    pmf[k_max] += 1.0 - cdf[-1]                        # extreme tail, so total mass is exactly 1
-    return pmf
+    return severity_grid(impact, h, n, SEVERITY_EPS)
 
 
 def _transform(freq: Dict[str, Any], impact: Dict[str, Any], h: float, n: int) -> np.ndarray:

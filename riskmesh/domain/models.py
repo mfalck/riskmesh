@@ -185,6 +185,10 @@ class Risk(Entity):
     # "iso27005" or "fair" whose inputs are kept here and from which the specs above are derived
     method: str = "quantitative"
     method_inputs: Dict[str, Any] = field(default_factory=dict)
+    # what implemented controls do on top of the method's figures after controls, by control id:
+    # {"name", "frequency": factor, "impact": factor, "date", "included": True when it is already in the
+    # assessment (then both factors are 1)}
+    method_adjustments: Dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass

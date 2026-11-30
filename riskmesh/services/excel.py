@@ -16,6 +16,7 @@ Everything goes through import_data, so validation, cascades and the audit
 log are exactly as for a JSON import.
 """
 
+import contextlib
 import io
 import json
 import re
@@ -207,6 +208,7 @@ SHEETS: List[Tuple[str, Type[Entity], List[Col]]] = [
         Col("Threatens objectives", "objective_ids", "refs", ref=Objective, width=28),
         Col("Method", "method", width=14),
         Col("Method inputs (JSON)", "method_inputs", "json", width=40),
+        Col("Control adjustments (JSON)", "method_adjustments", "json", width=40),
         Col("Description", "description", width=40)]),
     ("Drivers", Driver, [
         Col("Name", "name", required=True, width=30), Col("Level", "level", "number", width=8),
@@ -931,6 +933,11 @@ class ExcelExchange(ServiceCore):
                     c["created"] += 1
                 else:
                     new = cls.from_dict({**d, "created_at": old.created_at, "updated_at": old.updated_at})
+                    if isinstance(new, Risk) and new.method and new.method != "quantitative":
+                        # its frequency and loss follow from the method's inputs when it is stored,
+                        # not from the (rounded) columns, so compare what would be stored
+                        with contextlib.suppress(ValidationError):  # reported by the import itself
+                            self._validate(new)
                     c["updated" if audit.diff(old, new) else "unchanged"] += 1
             if replace:
                 c["removed"] = len(set(stored) - incoming)

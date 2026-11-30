@@ -192,9 +192,29 @@ assessment can be read back in its own terms.
   quantified risks.
 - **FAIR** - threat event frequency and vulnerability (three-point
   estimates), loss event frequency = TEF x vulnerability, loss = primary loss
-  + P(secondary) x secondary loss. Becomes a Poisson rate and a PERT with the
-  combined range and expected value. Residual: vulnerability and/or TEF (and
-  primary loss) after controls.
+  + P(secondary) x secondary loss. The TEF and the vulnerability are unknown
+  but taken as constant within a year and independent of each other, so the
+  number of events is a Poisson with an uncertain rate: a negative binomial
+  with the exact mean and variance of TEF x vulnerability. Each event has the
+  primary loss and, with its probability, also the secondary loss, each with
+  its own PERT (`primary_secondary`). Both engines calculate this, and the
+  tests compare them with an independent FAIR simulation. Residual:
+  vulnerability and/or TEF (and primary loss) after controls.
+
+**FAIR version 2.** Version 1 combined the two losses into one PERT. With a
+secondary loss, that often made the expected loss too high: by 21% in one test
+case, and 8 times in another with a rare but large secondary loss. It also
+replaced the uncertain frequency by its average, which made the tail too low
+(P99 26% too low in a third case). Assessments made with version 1 **keep their
+figures until you update them**, also when they are edited otherwise, exported
+or imported. Changing the method's inputs makes a new assessment, which uses
+version 2. The web app's *Risks* page, `riskmesh methods` and `GET
+/api/outdated-assessments` list the affected risks with today's and the
+updated figures (the risk's own loss, before drivers and outages). Update them
+one at a time there, with `riskmesh methods --update "<risk>"` or with `POST
+/api/risks/{id}/update-method`. The figures before and after go into the audit
+log. Closed periods and stored runs keep what was reported. Decisions based on
+version 1 figures should be looked at again.
 
 ```json
 {"name": "Ransomware", "business_unit_id": "...", "method": "fair",
@@ -210,9 +230,40 @@ the command line. A new method is a class with the `RiskMethod` interface
 (`riskmesh/domain/methods.py`), registered with `methods.register(...)` or
 shipped in another package through the entry point group `riskmesh.methods`.
 No change to the core is needed. In the Excel workbook the Risks sheet has
-*Method* and *Method inputs (JSON)*. The web app's risk form shows the
-quantitative fields only for now. A risk with a method gets its distributions
-from the method, so edit its inputs rather than the distributions.
+*Method*, *Method inputs (JSON)* and *Control adjustments (JSON)*.
+
+**Changes to a risk with a method.** The method derives the frequency and the
+loss from its inputs each time the risk is stored, so:
+
+- **Implementing a control** adds its effect as an adjustment on top of the
+  method's figures after controls. There is one per control, each with its
+  name, factors and date. The web app shows them in the risk form, where they
+  can be removed but not changed.
+- **A new assessment** (changed inputs, or another method) needs a decision
+  when the risk has adjustments, because it may already take the controls into
+  account. Send `method_adjustments` with those that still apply on top of it,
+  or `{}` for none. A merge import that changes the assessment but keeps the
+  adjustments is refused; `replace=true` takes the file as it is. Updating to
+  a new version of the method keeps them.
+- **Other changes to the estimates** are refused with an explanation instead
+  of being lost. That includes applying a calibration, which still shows what
+  the data suggests. Change the inputs, or change the method to `quantitative`,
+  which keeps the figures and makes them editable. The web and desktop forms
+  show a method's estimates without letting you edit them.
+- A control's effect on the loss is also refused, for every kind of risk, when
+  the loss distribution cannot be scaled. It used to be ignored.
+
+**Effects lost before this version.** Implementing a control on such a risk
+used to mark it as implemented while its effect was lost, so the risk after
+controls could be too high. The audit log shows exactly where: the effect was
+built in, but no estimate changed. The web app's *Risks* page, `riskmesh
+lost-effects` and `GET /api/lost-control-effects` list the controls that are
+still implemented, linked to the risk and have an effect. Decide each one:
+add the control's current effect (`--add "<control>" "<risk>"`), or record
+that the assessment already includes it (`--included`). Nothing changes until
+then, and closed periods and stored runs keep what was reported. Lost
+calibrations and edits made in a form are not listed. Nor is data that was
+imported without its audit log: check those risks by hand.
 
 ### Two calculation engines
 
