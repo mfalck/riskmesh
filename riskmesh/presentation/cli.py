@@ -419,8 +419,9 @@ def _users(args, svc: RiskService) -> int:
                                getattr(args, "email", None))
         print(f"Created {user.role} '{user.username}'.")
     elif cmd == "password":
-        svc.set_password(_user_by_name(svc, args.username).id, _ask_password())
-        print("Password changed; existing logins of this user were ended.")
+        left = svc.set_password(_user_by_name(svc, args.username).id, _ask_password(), args.revoke_tokens)
+        print("Password changed; existing logins of this user were ended."
+              + (f" {left} API token(s) still work; use --revoke-tokens to end them too." if left else ""))
     elif cmd == "role":
         print(f"'{svc.update_user(_user_by_name(svc, args.username).id, role=args.role).username}' is now {args.role}.")
     elif cmd in ("deactivate", "activate"):
@@ -637,6 +638,7 @@ def build_parser() -> argparse.ArgumentParser:
     cu.add_argument("--email")
     pw = usr_sub.add_parser("password", help="set a user's password (asks for it)")
     pw.add_argument("username")
+    pw.add_argument("--revoke-tokens", action="store_true", help="also end the user's API tokens")
     rl = usr_sub.add_parser("role", help="change a user's role")
     rl.add_argument("username")
     rl.add_argument("role", choices=["viewer", "editor", "admin"])
@@ -645,7 +647,7 @@ def build_parser() -> argparse.ArgumentParser:
     tk = usr_sub.add_parser("token", help="create an API token for scripts (shown once)")
     tk.add_argument("username")
     tk.add_argument("--name", default="script")
-    tk.add_argument("--days", type=int, help="expires after this many days (default: never)")
+    tk.add_argument("--days", type=int, default=365, help="expires after this many days (default: 365; 0 = never)")
 
     cfg = sub.add_parser("config", help="create or show the configuration file")
     cfg_sub = cfg.add_subparsers(dest="config_command", required=True)
@@ -722,8 +724,22 @@ def main(argv=None) -> int:
             print("Error: several workers need the sql or neo4j backend (json/memory are one process).",
                   file=sys.stderr)
             return 1
-        uvicorn.run("riskmesh.presentation.api:create_app", factory=True, workers=args.workers,
-                    host=args.host or settings.api_host, port=args.port or settings.api_port, reload=args.reload)
+        host = args.host or settings.api_host
+        if settings.auth_mode == "none" and host not in ("127.0.0.1", "localhost", "::1"):
+            print("WARNING: login is off (auth.mode = none) and the API can be reached from other computers"
+                  + (" by anyone with the API key." if settings.api_key else ": anyone can read and change everything."),
+                  file=sys.stderr)
+        import shutil
+        import tempfile
+
+        from .attempts import PATH_VARIABLE
+        folder = tempfile.mkdtemp(prefix="riskmesh-")  # only this user can open it
+        os.environ[PATH_VARIABLE] = os.path.join(folder, "attempts.db")  # all workers count together
+        try:
+            uvicorn.run("riskmesh.presentation.api:create_app", factory=True, workers=args.workers,
+                        host=host, port=args.port or settings.api_port, reload=args.reload)
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
         return 0
 
     args.engine = getattr(args, "engine", None) or settings.engine

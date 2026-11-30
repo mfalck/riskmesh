@@ -73,8 +73,11 @@ class UserAdmin(ServiceCore):
             raise ValidationError("Username: 2-100 characters, letters, digits and . _ @ - only.")
         if user.role not in ROLES:
             raise ValidationError(f"role must be one of {', '.join(ROLES)}.")
-        for other in self.repo.list(User, username=user.username):
-            if other.id != user.id:
+        # a new name may not differ from another only in capital letters. Users that already do are kept
+        new = self.repo.get(User, user.id) is None
+        for other in self.repo.list(User):
+            if other.id != user.id and (other.username == user.username
+                                        or (new and other.username.casefold() == user.username.casefold())):
                 raise ConflictError(f"The username '{user.username}' is taken.")
 
     def _active_admins(self) -> List[User]:
@@ -121,7 +124,11 @@ class UserAdmin(ServiceCore):
             self._revoke_all(user.id)
         return user
 
-    def set_password(self, user_id: str, password: str) -> None:
+    def set_password(self, user_id: str, password: str, revoke_api_tokens: bool = False) -> int:
+        """
+        Ends the user's sessions. API tokens are for scripts and go on working unless revoke_api_tokens is
+        set (do that when someone else may have had access). Returns how many API tokens still work.
+        """
         user = self.get_user(user_id)
         if user.auth_source != "local":
             raise ValidationError("This user signs in with single sign-on and has no RiskMesh password.")
@@ -129,7 +136,11 @@ class UserAdmin(ServiceCore):
         before = User.from_dict(user.to_dict())
         user.password_hash = hash_password(password)
         self._save(user, "UPDATE", before, details=f"{user.username}: password changed")
-        self._revoke_all(user.id, keep_api=True)  # log out existing sessions
+        self._revoke_all(user.id, keep_api=not revoke_api_tokens)
+        now = _now()
+        return sum(1 for t in self.repo.list(ApiToken, user_id=user.id)
+                   if t.token_type == "api" and not t.revoked
+                   and not (t.expires_at and datetime.fromisoformat(t.expires_at) < now))
 
     def delete_user(self, user_id: str) -> None:
         user = self.get_user(user_id)
@@ -152,7 +163,8 @@ class UserAdmin(ServiceCore):
             return self.update_user(user.id, **changes) if changes else user
         base = re.sub(r"[^A-Za-z0-9._@\-]", "", username or "") or "user"
         name, n = base, 1
-        while self.repo.list(User, username=name):
+        taken = {u.username.casefold() for u in self.repo.list(User)}
+        while name.casefold() in taken:
             n += 1
             name = f"{base}{n}"
         return self.create_user(name, role, display_name=display_name, email=email, auth_source="oidc",
@@ -230,6 +242,8 @@ class UserAdmin(ServiceCore):
             if not record.revoked and not (keep_api and record.token_type == "api"):
                 record.revoked = True
                 self.repo.save(record)
+                if record.token_type == "api":
+                    self._audit("TOKEN", record.kind, record.id, f"API token '{record.name}' revoked")
 
     def user_view(self, user: User) -> Dict[str, Any]:
         """A user as shown to clients (never the password hash)."""

@@ -7,6 +7,7 @@ split out of RiskService; either way this is the only place that writes.
 """
 
 import copy
+import threading
 import typing
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -38,6 +39,15 @@ class AuditContext:
 # One service is shared by all requests, and a request can wait (e.g. for an upload) while others run.
 # Each request therefore has its own context; without one (CLI, desktop) the service's own is used.
 _request_context: ContextVar[Optional[AuditContext]] = ContextVar("riskmesh_request_context", default=None)
+
+
+class _WriteState(threading.local):
+    """
+    The write a thread is in. Each thread has its own: a shared depth would let one thread's write join
+    another's transaction, and a shared chain head could give two audit entries the same number.
+    """
+    depth = 0
+    head: Optional[Tuple[int, str]] = None  # (seq, hash) of the latest audit entry; only valid during a write
 
 
 @contextmanager
@@ -73,8 +83,23 @@ class ServiceCore:
         # Recorded in the audit log outside requests (CLI, desktop); see AuditContext.
         self._own_context = AuditContext(actor, source)
         self._last_audit_ts: Optional[datetime] = None
-        self._head: Optional[Tuple[int, str]] = None  # (seq, hash) of the latest audit entry
-        self._tx_depth = 0
+        self._state = _WriteState()
+
+    @property
+    def _tx_depth(self) -> int:
+        return self._state.depth
+
+    @_tx_depth.setter
+    def _tx_depth(self, value: int) -> None:
+        self._state.depth = value
+
+    @property
+    def _head(self) -> Optional[Tuple[int, str]]:
+        return self._state.head
+
+    @_head.setter
+    def _head(self, value: Optional[Tuple[int, str]]) -> None:
+        self._state.head = value
 
     def _audit_context(self) -> AuditContext:
         return _request_context.get() or self._own_context
@@ -129,9 +154,11 @@ class ServiceCore:
         return entity
 
     def _chain_head(self) -> Tuple[int, str]:
-        if self._head is None:
-            last = self.repo.latest(AuditEntry, "seq")
-            self._head = (last.seq, last.hash) if last else (0, audit.GENESIS)
+        if self._head is not None and self._tx_depth:
+            return self._head
+        # outside a write, another thread or process may have added entries since
+        last = self.repo.latest(AuditEntry, "seq")
+        self._head = (last.seq, last.hash) if last else (0, audit.GENESIS)
         return self._head
 
     def _audit(self, action: str, entity_type: str, entity_id: Optional[str], details: Optional[str] = None,

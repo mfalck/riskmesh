@@ -62,6 +62,7 @@ database = ""
 host = "127.0.0.1"
 port = 8000
 api_key_env = "RISKMESH_API_KEY"    # if that variable is set, requests need header X-API-Key
+# docs = true                       # show /docs and /openapi.json without login (default: only when auth.mode = "none")
 cors_origins = []                   # e.g. ["https://riskmesh.lovable.app", "http://localhost:8080"]
 
 [analysis]
@@ -147,6 +148,7 @@ class Settings:
     api_port: int = 8000
     api_key: Optional[str] = None
     cors_origins: List[str] = field(default_factory=list)
+    api_docs: Optional[bool] = None    # None: only when login is off
     engine: str = "analytic"
     n_trials: int = 50_000
     seed: Optional[int] = 42
@@ -213,6 +215,11 @@ class Settings:
     @property
     def local_login(self) -> bool:
         return self.auth_mode in ("local", "local+oidc")
+
+    @property
+    def show_docs(self) -> bool:
+        """/docs also loads scripts from another site, so it is off by default when there is a login."""
+        return self.auth_mode == "none" if self.api_docs is None else self.api_docs
 
     @property
     def oidc_login(self) -> bool:
@@ -336,6 +343,8 @@ def load_settings(path: Optional[str] = None) -> Settings:
         s.api_port = int(api.get("port", s.api_port))
         s.api_key = api.get("api_key") or (_env(api["api_key_env"]) if api.get("api_key_env") else None)
         s.cors_origins = list(api.get("cors_origins", s.cors_origins))
+        if "docs" in api:
+            s.api_docs = bool(api["docs"])
         s.engine = analysis.get("engine", s.engine)
         s.n_trials = int(analysis.get("n_trials", s.n_trials))
         s.seed = analysis.get("seed", s.seed)

@@ -33,6 +33,8 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 import numpy as np
 from scipy import stats
 
+from .errors import ValidationError
+
 Z90 = stats.norm.ppf(0.9)  # ~1.2816
 DEFAULT_PERCENTILES = (50, 80, 90, 95, 99)
 ENGINE_VERSION = "monte_carlo-2"  # bump when results change, so stored runs are not reused
@@ -740,6 +742,27 @@ def _stable_key(text: str) -> int:
     return int.from_bytes(hashlib.sha256(text.encode()).digest()[:4], "little")
 
 
+MAX_RISK_EVENTS = 20_000_000    # simulated events of one risk (they are in memory at the same time)
+MAX_EVENTS = 300_000_000        # simulated events of all risks
+MAX_CELLS = 100_000_000         # simulated years times risks
+
+
+def check_simulation_size(risks: Dict[str, Dict[str, Any]], n_trials: int, residual: bool) -> None:
+    """Refuses a simulation that would take too much memory or time, before anything is simulated."""
+    total = 0.0
+    for risk in risks.values():
+        freq = (residual and risk.get("residual_frequency")) or risk["frequency"]
+        validate_frequency(freq)
+        events = n_trials * float(freq["p"] if freq["type"] == "bernoulli" else freq["rate"])
+        if events > MAX_RISK_EVENTS:
+            raise ValidationError(f"The risk '{risk.get('name')}' has too many events for {n_trials:,} trials. "
+                                  "Use fewer trials.")
+        total += events
+    if total > MAX_EVENTS or n_trials * len(risks) > MAX_CELLS:
+        raise ValidationError(f"This simulation is too large ({len(risks)} risks, {n_trials:,} trials). "
+                              "Use fewer trials.")
+
+
 def run_simulation(risks: Dict[str, Dict[str, Any]],
                    business_units: Dict[str, Dict[str, Any]],
                    n_trials: int = 10_000, seed: Optional[int] = None,
@@ -757,6 +780,7 @@ def run_simulation(risks: Dict[str, Dict[str, Any]],
     """
     if n_trials <= 0:
         raise ValueError("n_trials must be positive")
+    check_simulation_size(risks, n_trials, residual)
     shared_rng = np.random.default_rng(seed)
     severities, info = term_index(risks, residual)
     losses = {}

@@ -1,6 +1,7 @@
 """One place that turns Settings into a ready RiskService (used by the CLI, API and GUI)."""
 
 import getpass
+import threading
 from typing import Any, Dict, List, Optional
 
 from .config import Settings
@@ -47,6 +48,7 @@ class Workspaces:
         self.actor = actor
         self.source = source
         self._services: Dict[str, RiskService] = {}
+        self._lock = threading.Lock()  # each workspace is only opened once
         if first is not None:
             self._services[settings.workspace] = first
 
@@ -72,7 +74,11 @@ class Workspaces:
         if svc is None:
             if wid not in self:
                 raise NotFoundError(f"Unknown workspace {wid!r}")
-            svc = self._services[wid] = make_service(self.settings_for(wid), actor=self.actor, source=self.source)
+            with self._lock:
+                svc = self._services.get(wid)
+                if svc is None:
+                    svc = self._services[wid] = make_service(self.settings_for(wid), actor=self.actor,
+                                                             source=self.source)
         return svc
 
     def close(self) -> None:

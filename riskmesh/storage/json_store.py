@@ -31,11 +31,13 @@ class MemoryRepository(Repository):
         return self._data[cls.kind]
 
     def get(self, cls: Type[E], entity_id: str) -> Optional[E]:
-        row = self._table(cls).get(entity_id)
-        return cls.from_dict(row) if row else None
+        with self._lock:  # never what another thread has not finished (it may be rolled back)
+            row = self._table(cls).get(entity_id)
+            return cls.from_dict(row) if row else None
 
     def list(self, cls: Type[E], **filters: Any) -> List[E]:
-        items = [cls.from_dict(row) for row in list(self._table(cls).values())]
+        with self._lock:
+            items = [cls.from_dict(row) for row in self._table(cls).values()]
         return [e for e in items if matches(e, filters)]
 
     def save(self, entity: Entity) -> None:

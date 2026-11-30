@@ -970,19 +970,27 @@ class RiskService(UserAdmin, AnchorAdmin, Reporting, ThirdParty, Portfolio, Inci
                     run = self.label_run(run.id, label)
                 return {**run.report, "run": self.run_meta(run, cached=True, fingerprint=fingerprint)}
 
-        started = datetime.now(timezone.utc)
-        if mode == "compare":
-            report = self.compare_inherent_residual(n_trials, seed if seed is not None else 42, unit_id, engine)
-        else:
-            report = self.simulation_report(n_trials, seed, residual, unit_id, engine)
-        duration = (datetime.now(timezone.utc) - started).total_seconds() * 1000
-
-        run = self._store_run(fingerprint, mode, engine, params, report, round(duration, 1), label)
-        return {**report, "run": self.run_meta(run, cached=False, fingerprint=fingerprint)}
+        for _ in range(3):
+            started = datetime.now(timezone.utc)
+            if mode == "compare":
+                report = self.compare_inherent_residual(n_trials, seed if seed is not None else 42, unit_id, engine)
+            else:
+                report = self.simulation_report(n_trials, seed, residual, unit_id, engine)
+            duration = (datetime.now(timezone.utc) - started).total_seconds() * 1000
+            new = self._store_run(fingerprint, mode, engine, params, report, round(duration, 1), label)
+            if new is not None:
+                return {**report, "run": self.run_meta(new, cached=False, fingerprint=fingerprint)}
+            fingerprint = self.analysis_fingerprint(params)
+        raise ConflictError("The data was changed while the analysis was running. Run it again.")
 
     def _store_run(self, fingerprint: str, mode: str, engine: str, params: Dict[str, Any],
-                   report: Dict[str, Any], duration_ms: float, label: Optional[str]) -> AnalysisRun:
-        """Writes the run (under the write lock; the calculation itself ran outside it)."""
+                   report: Dict[str, Any], duration_ms: float, label: Optional[str]) -> Optional[AnalysisRun]:
+        """
+        Writes the run (under the write lock; the calculation itself ran outside it). Returns None if
+        the data has changed since: the report would be stored, and reused, for data it does not fit.
+        """
+        if self.analysis_fingerprint(params) != fingerprint:
+            return None
         head_seq, head_hash = self._chain_head()
         last = self.repo.latest(AnalysisRun, "number")
         run = AnalysisRun(number=(last.number if last else 0) + 1, fingerprint=fingerprint,
