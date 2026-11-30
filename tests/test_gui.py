@@ -6,6 +6,7 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 QtWidgets = pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
+from PySide6.QtCore import QEvent  # noqa: E402
 
 from riskmesh.config import Settings  # noqa: E402
 from riskmesh.services.demo import seed_demo  # noqa: E402
@@ -298,3 +299,81 @@ def test_drivers_page_what_if_and_dialogs(window):
     e = window.svc.list_driver_effects(driver_id=d.id)[0]
     v = DriverEffectDialog(window.svc, e).values()
     assert (v["risk_id"], v["frequency_sensitivity"]) == (e.risk_id, e.frequency_sensitivity)
+
+
+def test_dialogs_are_freed_when_they_are_no_longer_used(app):
+    """
+    A signal connected to a lambda that uses the dialog keeps the dialog alive: Qt owns the lambda,
+    so even the garbage collector cannot free it. Without a parent it then lived until Python shut
+    down, where deleting it sometimes crashed the process after all tests had passed.
+    """
+    import gc
+    import inspect
+    import weakref
+
+    from riskmesh.gui import dialogs
+    from riskmesh.services import RiskService
+    from riskmesh.storage import MemoryRepository
+    svc = RiskService(MemoryRepository())
+    seed_demo(svc)
+    classes = [c for _, c in inspect.getmembers(dialogs, inspect.isclass)
+               if issubclass(c, QtWidgets.QDialog) and c.__module__ == dialogs.__name__ and c is not dialogs.BaseDialog]
+    assert len(classes) > 10
+    kept = []
+    for cls in classes:
+        dialog = cls(svc)
+        ref = weakref.ref(dialog)
+        del dialog
+        gc.collect()
+        if ref() is not None:
+            kept.append(cls.__name__)
+            ref().deleteLater()  # while the application is alive, so a failure here is not a crash as well
+    app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert kept == []
+
+
+def test_changing_the_tab_does_not_look_up_the_old_selection(window, monkeypatch):
+    """The table still had the supplier's key when the Services tab asked for that service."""
+    errors = []
+    monkeypatch.setattr("sys.excepthook", lambda *e: errors.append(e[1]))  # where PySide reports errors in slots
+    page = window.pages[window.PAGES.index("Third parties")]
+    page.refresh()
+    for tab in ("Services", "Customers", "Suppliers"):
+        page.table.selectRow(0)
+        assert page.exposure.toPlainText()
+        page.kind.setCurrentText(tab)
+        assert page.table.selected_key() is None and not page.exposure.toPlainText()
+    page.table.selectRow(0)  # the first row can be selected again and shows its own exposure
+    assert page.exposure.toPlainText().startswith("If ")
+    key = page.table.selected_key()
+    page.refresh()           # the same tab keeps its selection, e.g. after an edit
+    assert page.table.selected_key() == key
+    assert errors == []
+
+
+def test_dialog_controls_still_work(app):
+    from riskmesh.gui.dialogs import AppetiteDialog, RiskDialog
+    from riskmesh.services import RiskService
+    from riskmesh.storage import MemoryRepository
+    svc = RiskService(MemoryRepository())
+    seed_demo(svc)
+    d = AppetiteDialog(svc)
+    buttons = {b.text(): b for b in d.findChildren(QtWidgets.QPushButton)}
+    rows = d.points.rowCount()
+    buttons["Add point"].click()
+    assert d.points.rowCount() == rows + 1
+    d.points.setCurrentCell(0, 0)
+    buttons["Remove selected"].click()
+    assert d.points.rowCount() == rows
+
+    d = RiskDialog(svc)
+    for on in (True, False):
+        d.has_outage.setChecked(on)
+        assert d.outage.isEnabled() is on and d.res_outage.isEnabled() is on
+        d.has_residual.setChecked(on)
+        assert d.residual_box.isHidden() is not on and ("Residual" in d.preview.text()) is on
+    changes = []
+    d.impact.changed.connect(lambda: changes.append(1))
+    d.impact.kind.setCurrentIndex(d.impact.kind.findData("pert"))
+    assert d.impact.pages.currentIndex() == d.impact.kind.currentIndex() and changes
+    assert d.values()["impact"]["dist"] == "pert"

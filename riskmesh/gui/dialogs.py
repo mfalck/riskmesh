@@ -1,4 +1,10 @@
-"""Edit dialogs. They only collect values; the service validates and saves."""
+"""
+Edit dialogs. They only collect values; the service validates and saves.
+
+Connect signals to methods, not to lambdas that use `self`: Qt keeps the lambda, and the lambda
+keeps the dialog, so it is never freed (a method does not keep its object alive). A dialog
+without a parent then lives until Python shuts down, where deleting it can crash the process.
+"""
 
 from typing import Any, Dict, Optional
 
@@ -244,13 +250,11 @@ class RiskDialog(BaseDialog):
             self.res_outage.set_spec(risk.residual_outage_hours or risk.outage_hours)
         for editor in (self.outage, self.res_outage):
             editor.setEnabled(self.has_outage.isChecked())
-        self.has_outage.toggled.connect(lambda on: (self.outage.setEnabled(on), self.res_outage.setEnabled(on),
-                                                    self._update_preview()))
+        self.has_outage.toggled.connect(self._outage_toggled)
         for editor in (self.outage, self.res_outage):
             editor.changed.connect(self._update_preview)
         self.residual_box.setVisible(self.has_residual.isChecked())
-        self.has_residual.toggled.connect(lambda on: (self.residual_box.setVisible(on), self._update_preview(),
-                                                      self.adjustSize()))
+        self.has_residual.toggled.connect(self._residual_toggled)
         for editor in (self.freq, self.impact, self.res_freq, self.res_impact):
             editor.changed.connect(self._update_preview)
         self._update_preview()
@@ -258,6 +262,16 @@ class RiskDialog(BaseDialog):
             for widget in (inherent, self.has_residual, self.residual_box):
                 widget.setEnabled(False)
         self.finish()
+
+    def _outage_toggled(self, on: bool) -> None:
+        self.outage.setEnabled(on)
+        self.res_outage.setEnabled(on)
+        self._update_preview()
+
+    def _residual_toggled(self, on: bool) -> None:
+        self.residual_box.setVisible(on)
+        self._update_preview()
+        self.adjustSize()
 
     def _score_text(self, label: str, freq: Dict[str, Any], impact: Dict[str, Any]) -> str:
         try:
@@ -629,8 +643,8 @@ class AppetiteDialog(BaseDialog):
         for p in (a.points if a else [{"loss": 1_000_000, "probability": 0.1}, {"loss": 10_000_000, "probability": 0.01}]):
             self._add_point(p["loss"], p["probability"] * 100)
         add, remove = QPushButton("Add point"), QPushButton("Remove selected")
-        add.clicked.connect(lambda: self._add_point(None, None))
-        remove.clicked.connect(lambda: self.points.removeRow(self.points.currentRow()))
+        add.clicked.connect(self._add_empty_point)
+        remove.clicked.connect(self._remove_point)
         buttons = QHBoxLayout()
         buttons.addWidget(add)
         buttons.addWidget(remove)
@@ -647,6 +661,12 @@ class AppetiteDialog(BaseDialog):
                          ("Tolerance", box), ("Statement", self.statement)):
             self.form.addRow(label, w)
         self.finish()
+
+    def _add_empty_point(self) -> None:
+        self._add_point(None, None)
+
+    def _remove_point(self) -> None:
+        self.points.removeRow(self.points.currentRow())
 
     def _add_point(self, loss, percent) -> None:
         r = self.points.rowCount()

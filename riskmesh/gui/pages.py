@@ -5,7 +5,7 @@ import json
 from typing import Any, Callable, Dict, Optional
 
 from PySide6.QtCharts import QChart, QChartView, QLineSeries, QLogValueAxis, QValueAxis
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtGui import QColor, QFontDatabase, QPainter, QPen
 from PySide6.QtWidgets import (
     QComboBox,
@@ -828,6 +828,7 @@ class ThirdPartyPage(Page):
         self.table = Table(["Name"])
         self.table.doubleClicked.connect(lambda *_: self.edit())
         self.table.itemSelectionChanged.connect(self.show_exposure)
+        self.filled_tab = self._tab()  # what the rows (and the selected key) in the table are
         split.addWidget(self.table)
         bottom = QWidget()
         bl = QHBoxLayout(bottom)
@@ -880,10 +881,17 @@ class ThirdPartyPage(Page):
                      "" if c.notification_hours is None else f"{c.notification_hours:g} h",
                      "yes" if c.audit_rights else "no", "yes" if c.exit_support else "no"] for c in customers]
             keys, numeric = [c.id for c in customers], [4, 5]
+        # Changing the rows and columns also changes the selection. Until the table is filled, its keys
+        # belong to the tab before, so nothing may look them up.
+        blocker = QSignalBlocker(self.table)
+        if tab != self.filled_tab:
+            self.table.setCurrentCell(-1, -1)
         self.table.setColumnCount(len(headers))
         self.table.setHorizontalHeaderLabels(headers)
         self.table.numeric = set(numeric)
         self.table.fill(rows, keys=keys)
+        self.filled_tab = tab
+        blocker.unblock()
         self.findings.fill([[f["finding"], f["name"], f["entity_type"], f["severity"]] for f in o["findings"]],
                            colors={(i, 3): SEVERITY_COLORS[f["severity"]] for i, f in enumerate(o["findings"])})
         self.exposure.clear()

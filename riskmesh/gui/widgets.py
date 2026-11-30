@@ -317,7 +317,11 @@ class ImpactEditor(QWidget):
             self.pages.addWidget(page)
         layout.addWidget(self.pages)
         self.custom: Optional[Dict[str, Any]] = None
-        self.kind.currentIndexChanged.connect(lambda i: (self.pages.setCurrentIndex(i), self.changed.emit()))
+        self.kind.currentIndexChanged.connect(self._kind_changed)
+
+    def _kind_changed(self, index: int) -> None:
+        self.pages.setCurrentIndex(index)
+        self.changed.emit()
 
     def set_spec(self, spec: Dict[str, Any]) -> None:
         key = spec.get("dist")
