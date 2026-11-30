@@ -367,7 +367,9 @@ def build_parser() -> argparse.ArgumentParser:
     sigp = sub.add_parser("significance", help="NIS2: how often a single incident would be significant")
     sigp.add_argument("--loss", type=float, help="threshold per incident (default: from the configuration)")
     sigp.add_argument("--hours", type=float, help="also count outages longer than this")
-    sub.add_parser("methods", help="the assessment methods available (ISO 27005, FAIR, plugins) and their inputs")
+    metp = sub.add_parser("methods", help="the assessment methods available (ISO 27005, FAIR, plugins), and "
+                                          "assessments made with a version that was corrected since")
+    metp.add_argument("--update", metavar="RISK", help="recalculate this risk with the current version of its method")
     sub.add_parser("incidents", help="open incidents and the reporting / notification deadlines they start")
     sub.add_parser("objectives", help="objectives, the risks that threaten them and the risk to each")
     scp = sub.add_parser("scenarios", help="named what-if cases compared with today")
@@ -907,6 +909,14 @@ def run(args, svc: RiskService) -> int:
               f"{tot['prob_at_least_one']:.1%} chance of at least one.")
     elif args.command == "methods":
         from ..domain import methods as m_
+        if args.update:
+            hit = _find(svc.list_risks(), args.update)
+            if hit is None:
+                print(f"Error: no risk called {args.update!r}", file=sys.stderr)
+                return 1
+            svc.update_assessment_method(hit.id)
+            print(f"{hit.name} now uses the current version of its method (recorded in the audit log).")
+            return 0
         print("quantitative  Frequency and loss distributions, entered directly")
         for m in m_.all_methods():
             print(f"\n{m.key:<13} {m.label} (version {m.version})\n              {m.description}")
@@ -916,6 +926,19 @@ def run(args, svc: RiskService) -> int:
         for r in svc.list_risks():
             counts[r.method] = counts.get(r.method, 0) + 1
         print("\nRisks by method: " + ", ".join(f"{k} {v}" for k, v in sorted(counts.items())))
+        outdated = svc.outdated_assessments()
+        if outdated:
+            print(f"\n{len(outdated)} assessments use a version that was corrected since. Their figures are "
+                  "unchanged until you update them.")
+            print(f"{'Risk (annual loss, before drivers and outages)':<48}{'Expected':>14} ->{'updated':>14}"
+                  f"{'P99':>15} ->{'updated':>14}")
+            for o_ in outdated:
+                for what, label in (("inherent", o_["name"]), ("residual", "  after controls")):
+                    if o_[what]:
+                        a_, b_ = o_[what]["now"], o_[what]["updated"]
+                        print(f"{label[:47]:<48}{money(a_['mean'])} ->{money(b_['mean'])} {money(a_['p99'])} ->"
+                              f"{money(b_['p99'])}")
+            print('Update one with: riskmesh methods --update "<risk>"')
     elif args.command == "incidents":
         o = svc.incident_overview()
         if not o["open"]:

@@ -28,7 +28,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import numpy as np
 
-from .risk_model import build_impact_distribution, sample_impact
+from .risk_model import build_impact_distribution, impact_upper, sample_impact, severity_grid
 
 QUANTILE_POINTS = 20_000   # duration discretised by this many equally likely points
 DURATION_EPS = 1e-6        # extreme duration tail collapsed onto this quantile (like the analytic engine)
@@ -109,8 +109,7 @@ class Severity:
     def impact_cap(self, eps: float) -> float:
         if not self.impact:
             return 0.0
-        dist = self._impact_dist()
-        return float(self.impact["value"]) if dist is None else float(dist.ppf(1 - eps))
+        return impact_upper(self.impact, eps)
 
     def consequence_mean(self, terms: Optional[List[Dict[str, Any]]] = None) -> float:
         if not self.terms:
@@ -144,20 +143,11 @@ class Severity:
 
     def pmf(self, h: float, n: int, eps: float) -> np.ndarray:
         """Probabilities of the event loss on 0, h, ..., (n-1)h."""
-        base = np.zeros(n)
-        if not self.impact:
-            base[0] = 1.0
+        if self.impact:
+            base = severity_grid(self.impact, h, n, eps)
         else:
-            dist = self._impact_dist()
-            if dist is None:
-                base[min(int(round(float(self.impact["value"]) / h)), n - 1)] = 1.0
-            else:
-                x_cap = float(dist.ppf(1 - eps))
-                k_max = min(n - 1, max(1, int(np.ceil(x_cap / h))))
-                cdf = dist.cdf((np.arange(k_max + 1) + 0.5) * h)
-                base[0] = cdf[0]
-                base[1:k_max + 1] = np.diff(cdf)
-                base[k_max] += 1.0 - cdf[-1]
+            base = np.zeros(n)
+            base[0] = 1.0
         if not self.terms:
             return base
         values, prob = self.consequence_points()

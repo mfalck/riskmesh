@@ -199,6 +199,7 @@ class RiskOut(_Out):
     method: str = "quantitative"
     method_inputs: Dict[str, Any] = {}
     method_summary: Optional[str] = None
+    method_outdated: Optional[str] = None
 
 
 # -- Controls ---------------------------------------------------------------

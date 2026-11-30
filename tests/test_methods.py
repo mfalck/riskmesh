@@ -34,7 +34,7 @@ def test_fair_keeps_the_expected_values(svc):
     eal = svc.risk_scores(r)["inherent"]["expected_annual_loss"]
     assert eal == pytest.approx(lef * mean_loss, rel=0.01)
     assert r.residual_frequency["rate"] == pytest.approx(lef / 0.03 * 0.01 * 0.03 / ((0.01 + 0.12 + 0.1) / 6), rel=1e-3)
-    assert r.method_inputs["method_version"] == "1"
+    assert r.method_inputs["method_version"] == "2"
     assert "LEF" in methods.get("fair").summary(r.method_inputs)
 
 

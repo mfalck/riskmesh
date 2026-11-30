@@ -231,7 +231,8 @@ class RiskService(UserAdmin, AnchorAdmin, Reporting, ThirdParty, Portfolio, Inci
                     inputs = m.validate(e.method_inputs or {})
                 except ValueError as ex:
                     raise ValidationError(f"Risk '{e.name}': {ex}") from ex
-                e.method_inputs = {**inputs, "method_version": m.version}
+                # a method that keeps earlier versions returns the version the assessment was made with
+                e.method_inputs = {"method_version": m.version, **inputs}
                 for f, spec in m.to_specs(inputs, self.scoring).items():
                     setattr(e, f, spec)
             else:
@@ -428,6 +429,7 @@ class RiskService(UserAdmin, AnchorAdmin, Reporting, ThirdParty, Portfolio, Inci
                     impact: Optional[Dict[str, Any]] = None, **optional: Any) -> Risk:
         """Optional: description, category, asset_ids, owner_id, residual_frequency, residual_impact,
         service_ids, supplier_ids; or method + method_inputs instead of frequency/impact."""
+        self._use_current_method(optional.get("method"), optional)
         return self._create(Risk, name=name, business_unit_id=unit_id, frequency=frequency, impact=impact,
                             **optional)
 
@@ -443,7 +445,83 @@ class RiskService(UserAdmin, AnchorAdmin, Reporting, ThirdParty, Portfolio, Inci
         return sorted(risks, key=lambda r: r.name)
 
     def update_risk(self, risk_id: str, **changes: Any) -> Risk:
+        if "method" in changes or "method_inputs" in changes:
+            self._use_current_method(changes.get("method"), changes, self.get_risk(risk_id))
         return self._update(Risk, risk_id, changes)
+
+    @staticmethod
+    def _use_current_method(method: Optional[str], data: Dict[str, Any], stored: Optional[Risk] = None) -> None:
+        """
+        New assessments, and stored ones whose inputs are changed, use the current version of a
+        method. Saving anything else on a risk leaves the version (and so the figures) alone.
+        """
+        key = method or (stored.method if stored else None)
+        inputs = data.get("method_inputs")
+        if not key or key == methods.QUANTITATIVE or not isinstance(inputs, dict):
+            return
+        try:
+            m = methods.get(key)
+            if not m.outdated(inputs) and not (stored and stored.method == key and m.outdated(stored.method_inputs)):
+                return
+            if stored is not None and stored.method == key and m.outdated(stored.method_inputs):
+                same = m.validate({**inputs, "method_version": stored.method_inputs.get("method_version")})
+                if same == m.validate(stored.method_inputs):
+                    data["method_inputs"] = dict(stored.method_inputs)
+                    return
+        except ValueError:
+            pass  # _validate reports what is wrong
+        data["method_inputs"] = {k: v for k, v in inputs.items() if k != "method_version"}
+
+    def outdated_assessments(self) -> List[Dict[str, Any]]:
+        """
+        Risks assessed with an earlier version of a method whose figures have since been
+        corrected, with the figures as they are and as the current version gives them. Each is
+        the risk's own annual loss, before drivers and outages. Nothing is changed.
+        """
+        out = []
+        for risk in self.list_risks():
+            if not risk.method or risk.method == methods.QUANTITATIVE:
+                continue
+            try:
+                m = methods.get(risk.method)
+                why = m.outdated(risk.method_inputs)
+                if not why:
+                    continue
+                inputs = m.validate({k: v for k, v in risk.method_inputs.items() if k != "method_version"})
+                new = m.to_specs(inputs, self.scoring)
+            except ValueError:  # e.g. a plugin that is not installed
+                continue
+            now = {f: getattr(risk, f) for f in new}
+            row: Dict[str, Any] = {"id": risk.id, "name": risk.name, "business_unit_id": risk.business_unit_id,
+                                   "method": risk.method, "version": risk.method_inputs.get("method_version"),
+                                   "current_version": m.version, "reason": why, "residual": None}
+            row["inherent"] = {"now": self._own_figures(now, ""), "updated": self._own_figures(new, "")}
+            if new.get("residual_frequency") or new.get("residual_impact"):
+                row["residual"] = {"now": self._own_figures(now, "residual_"),
+                                   "updated": self._own_figures(new, "residual_")}
+            out.append(row)
+        return out
+
+    @staticmethod
+    def _own_figures(specs: Dict[str, Any], prefix: str) -> Dict[str, float]:
+        freq = specs.get(prefix + "frequency") or specs["frequency"]
+        impact = specs.get(prefix + "impact") or specs["impact"]
+        stats = analytic.aggregate([(freq, impact)], analytic.RISK_POINTS).statistics()
+        return {f: stats[f] for f in ("mean", "p50", "p80", "p90", "p99")}
+
+    def update_assessment_method(self, risk_id: str) -> Risk:
+        """Recalculates one risk with the current version of its method; recorded with the old and new figures."""
+        row = next((r for r in self.outdated_assessments() if r["id"] == risk_id), None)
+        if row is None:
+            self.get_risk(risk_id)
+            raise ValidationError("This risk already uses the current version of its method.")
+        part = row["residual"] or row["inherent"]
+        basis = (f"{row['method']} method version {row['version']} -> {row['current_version']}: expected annual loss "
+                 f"{part['now']['mean']:,.0f} -> {part['updated']['mean']:,.0f}, "
+                 f"P99 {part['now']['p99']:,.0f} -> {part['updated']['p99']:,.0f}")
+        inputs = {k: v for k, v in self.get_risk(risk_id).method_inputs.items() if k != "method_version"}
+        with self.context(reason=f"{self.reason} - {basis}" if self.reason else basis):
+            return self._update(Risk, risk_id, {"method_inputs": inputs})
 
     def delete_risk(self, risk_id: str) -> None:
         """Deletes the risk and its events, and unlinks it from controls."""
@@ -469,13 +547,15 @@ class RiskService(UserAdmin, AnchorAdmin, Reporting, ThirdParty, Portfolio, Inci
         """A risk as presented to clients: stored fields + derived scores + linked controls."""
         if controls_by_risk is None:
             controls_by_risk = self._controls_by_risk()
-        summary = None
+        summary = outdated = None
         if risk.method and risk.method != methods.QUANTITATIVE:
             try:
-                summary = methods.get(risk.method).summary(risk.method_inputs)
+                m = methods.get(risk.method)
+                outdated = m.outdated(risk.method_inputs)
+                summary = m.summary(risk.method_inputs)
             except (ValueError, KeyError):
                 summary = None
-        return {**risk.to_dict(), "method_summary": summary, "scores": self.risk_scores(risk, graph),
+        return {**risk.to_dict(), "method_summary": summary, "method_outdated": outdated, "scores": self.risk_scores(risk, graph),
                 "control_ids": controls_by_risk.get(risk.id, [])}
 
     def _controls_by_risk(self) -> Dict[str, List[str]]:
@@ -1058,6 +1138,7 @@ WRITE_METHODS = (
     "create_business_unit", "update_business_unit", "delete_business_unit", "assign_risk_owner",
     "add_delegate", "remove_delegate", "create_asset", "update_asset", "delete_asset",
     "create_person", "update_person", "delete_person", "create_risk", "update_risk", "delete_risk",
+    "update_assessment_method",
     "create_control", "update_control", "delete_control", "create_risk_event", "update_risk_event",
     "delete_risk_event", "create_control_event", "update_control_event", "delete_control_event",
     "import_data", "label_run", "reset_all", "_store_run",

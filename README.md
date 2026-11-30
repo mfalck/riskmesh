@@ -192,9 +192,29 @@ assessment can be read back in its own terms.
   quantified risks.
 - **FAIR** - threat event frequency and vulnerability (three-point
   estimates), loss event frequency = TEF x vulnerability, loss = primary loss
-  + P(secondary) x secondary loss. Becomes a Poisson rate and a PERT with the
-  combined range and expected value. Residual: vulnerability and/or TEF (and
-  primary loss) after controls.
+  + P(secondary) x secondary loss. The TEF and the vulnerability are unknown
+  but taken as constant within a year and independent of each other, so the
+  number of events is a Poisson with an uncertain rate: a negative binomial
+  with the exact mean and variance of TEF x vulnerability. Each event has the
+  primary loss and, with its probability, also the secondary loss, each with
+  its own PERT (`primary_secondary`). Both engines calculate this, and the
+  tests compare them with an independent FAIR simulation. Residual:
+  vulnerability and/or TEF (and primary loss) after controls.
+
+**FAIR version 2.** Version 1 combined the two losses into one PERT. With a
+secondary loss, that often made the expected loss too high: by 21% in one test
+case, and 8 times in another with a rare but large secondary loss. It also
+replaced the uncertain frequency by its average, which made the tail too low
+(P99 26% too low in a third case). Assessments made with version 1 **keep their
+figures until you update them**, also when they are edited otherwise, exported
+or imported. Changing the method's inputs makes a new assessment, which uses
+version 2. The web app's *Risks* page, `riskmesh methods` and `GET
+/api/outdated-assessments` list the affected risks with today's and the
+updated figures (the risk's own loss, before drivers and outages). Update them
+one at a time there, with `riskmesh methods --update "<risk>"` or with `POST
+/api/risks/{id}/update-method`. The figures before and after go into the audit
+log. Closed periods and stored runs keep what was reported. Decisions based on
+version 1 figures should be looked at again.
 
 ```json
 {"name": "Ransomware", "business_unit_id": "...", "method": "fair",

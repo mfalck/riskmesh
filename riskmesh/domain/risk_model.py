@@ -13,6 +13,8 @@ A risk is described by two distributions:
     {"dist": "triangular", "min": ..., "mode": ..., "max": ...}
     {"dist": "uniform", "min": ..., "max": ...}
     {"dist": "fixed", "value": 250_000}
+    {"dist": "primary_secondary", "primary": <spec>, "probability": 0.3, "secondary": <spec>}
+                                         # always the primary loss; sometimes a secondary one on top
     {"dist": "<any scipy.stats name>", "params": {...}}   # e.g. "gamma"
 
 Annual loss for one risk = sum of `impact` over `frequency` events.
@@ -43,12 +45,130 @@ def _require(spec: Dict[str, Any], *keys: str):
         raise ValueError(f"Distribution spec {spec} is missing: {', '.join(missing)}")
 
 
+def _part(dist, spec: Dict[str, Any], name: str, *args):
+    """ppf / cdf / mean of a distribution, where None is a fixed value."""
+    if dist is not None:
+        return getattr(dist, name)(*args)
+    value = float(spec["value"])
+    if name == "cdf":
+        return (np.asarray(args[0], dtype=float) >= value).astype(float)
+    return value
+
+
+class PrimarySecondary:
+    """
+    The loss of one event: the primary loss, and with a given probability also an
+    independent secondary loss. Has the parts of scipy's interface that are used for
+    losses (mean, cdf, ppf, median, rvs). The analytic engine combines the two on its
+    grid instead (see severity_grid), so it does not depend on `cdf`.
+    """
+    POINTS = 2000  # equally likely values of the secondary loss, used by cdf and ppf
+
+    def __init__(self, spec: Dict[str, Any]):
+        _require(spec, "primary", "probability", "secondary")
+        self.primary_spec, self.secondary_spec = spec["primary"], spec["secondary"]
+        for part in (self.primary_spec, self.secondary_spec):
+            if not isinstance(part, dict) or part.get("dist") == "primary_secondary":
+                raise ValueError("primary_secondary needs two ordinary loss distributions")
+        self.probability = float(spec["probability"])
+        if not 0 <= self.probability <= 1:
+            raise ValueError("primary_secondary: the probability must be between 0 and 1")
+        self.primary = build_impact_distribution(self.primary_spec)
+        self.secondary = build_impact_distribution(self.secondary_spec)
+        self._values: Optional[np.ndarray] = None
+
+    def mean(self) -> float:
+        return float(_part(self.primary, self.primary_spec, "mean")
+                     + self.probability * _part(self.secondary, self.secondary_spec, "mean"))
+
+    def cdf(self, x):
+        points = np.atleast_1d(np.asarray(x, dtype=float))
+        if self._values is None:
+            u = (np.arange(self.POINTS) + 0.5) / self.POINTS
+            self._values = np.atleast_1d(_part(self.secondary, self.secondary_spec, "ppf", u))
+        both = np.array([np.mean(_part(self.primary, self.primary_spec, "cdf", v - self._values)) for v in points])
+        out = ((1 - self.probability) * np.asarray(_part(self.primary, self.primary_spec, "cdf", points))
+               + self.probability * both)
+        return out if np.ndim(x) else float(out[0])
+
+    def upper(self, eps: float) -> float:
+        """A loss that is exceeded with a probability of at most about 2 eps."""
+        top = float(_part(self.primary, self.primary_spec, "ppf", 1 - eps))
+        if self.probability > 0:
+            top += max(float(_part(self.secondary, self.secondary_spec, "ppf", 1 - eps)), 0.0)
+        return top
+
+    def ppf(self, q):
+        if np.ndim(q):
+            return np.array([self.ppf(float(v)) for v in np.asarray(q)])
+        if not 0 <= q <= 1:
+            return float("nan")
+        lo = float(_part(self.primary, self.primary_spec, "ppf", min(q, 1e-12)))
+        hi = self.upper(min(max((1 - q) / 4, 1e-12), 0.25))
+        lo = min(lo, hi)
+        for _ in range(100):  # bisection: also right where the distribution jumps
+            mid = (lo + hi) / 2
+            if self.cdf(mid) >= q:
+                hi = mid
+            else:
+                lo = mid
+            if hi - lo <= 1e-9 * max(abs(hi), 1.0):
+                break
+        return float(hi)
+
+    def median(self) -> float:
+        return self.ppf(0.5)
+
+    def rvs(self, size: int, random_state: np.random.Generator) -> np.ndarray:
+        out = sample_impact(self.primary_spec, size, random_state)
+        hit = random_state.random(size) < self.probability
+        out[hit] += sample_impact(self.secondary_spec, int(hit.sum()), random_state)
+        return out
+
+
+def impact_upper(spec: Dict[str, Any], eps: float) -> float:
+    """The loss of one event that is taken as the largest (exceeded with a probability of about eps)."""
+    dist = build_impact_distribution(spec)
+    if isinstance(dist, PrimarySecondary):
+        return dist.upper(eps)
+    return float(_part(dist, spec, "ppf", 1 - eps))
+
+
+def severity_grid(spec: Dict[str, Any], h: float, n: int, eps: float) -> np.ndarray:
+    """
+    Probabilities of the loss of one event on 0, h, ..., (n-1)h: each cell's probability is put
+    on its middle, and the extreme tail (beyond 1 - eps) on that quantile.
+    """
+    pmf = np.zeros(n)
+    dist = build_impact_distribution(spec)
+    if dist is None:
+        pmf[min(int(round(float(spec["value"]) / h)), n - 1)] = 1.0
+        return pmf
+    if isinstance(dist, PrimarySecondary):
+        primary = severity_grid(dist.primary_spec, h, n, eps)
+        if dist.probability == 0:
+            return primary
+        secondary = dist.probability * severity_grid(dist.secondary_spec, h, n, eps)
+        secondary[0] += 1.0 - dist.probability
+        # the caller's grid has room for both (see impact_upper), so the sum does not wrap around
+        return np.clip(np.fft.irfft(np.fft.rfft(primary) * np.fft.rfft(secondary), n=n), 0.0, None)
+    x_cap = float(dist.ppf(1 - eps))
+    k_max = min(n - 1, max(1, int(np.ceil(x_cap / h))))
+    cdf = dist.cdf((np.arange(k_max + 1) + 0.5) * h)  # F at the upper edge of each cell
+    pmf[0] = cdf[0]                                    # includes any negative support
+    pmf[1:k_max + 1] = np.diff(cdf)
+    pmf[k_max] += 1.0 - cdf[-1]                        # extreme tail, so total mass is exactly 1
+    return pmf
+
+
 def build_impact_distribution(spec: Dict[str, Any]):
     """
     Turns an impact spec into a frozen scipy distribution
     (or None for a fixed value, handled by `sample_impact`).
     """
     dist = spec.get("dist")
+    if dist == "primary_secondary":
+        return PrimarySecondary(spec)
     if dist == "lognorm_p10_p90":
         _require(spec, "p10", "p90")
         p10, p90 = float(spec["p10"]), float(spec["p90"])

@@ -78,6 +78,8 @@ def describe_impact(i: Optional[Dict[str, Any]]) -> str:
         return f"{compact(i['min'])} – {compact(i['max'])}"
     if d == "fixed":
         return compact(i["value"])
+    if d == "primary_secondary":
+        return f"{describe_impact(i['primary'])} + {i['probability'] * 100:g}%: {describe_impact(i['secondary'])}"
     return str(d)
 
 

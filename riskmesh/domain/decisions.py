@@ -36,6 +36,9 @@ def scale_frequency(spec: Dict[str, Any], k: float) -> Dict[str, Any]:
 
 def scale_impact(spec: Dict[str, Any], k: float) -> Optional[Dict[str, Any]]:
     """The loss spec times k, or None for a distribution that cannot be scaled this way."""
+    if spec.get("dist") == "primary_secondary":
+        primary, secondary = scale_impact(spec["primary"], k), scale_impact(spec["secondary"], k)
+        return {**spec, "primary": primary, "secondary": secondary} if primary and secondary else None
     keys = SCALE_KEYS.get(str(spec.get("dist")))
     if not keys:
         return None

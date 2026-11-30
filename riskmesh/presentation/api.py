@@ -359,7 +359,8 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
             "control_event_types": m.CONTROL_EVENT_TYPES,
             "control_event_statuses": m.CONTROL_EVENT_STATUSES,
             "frequency_types": ["poisson", "bernoulli"],
-            "impact_distributions": ["lognorm_p10_p90", "pert", "triangular", "uniform", "fixed"],
+            "impact_distributions": ["lognorm_p10_p90", "pert", "triangular", "uniform", "fixed",
+                                     "primary_secondary"],
             "scoring": {"likelihood_bands": svc.scoring.likelihood_bands,
                         "impact_bands": svc.scoring.impact_bands},
         }
@@ -777,6 +778,16 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         return [{"key": "quantitative", "label": "Quantitative (frequency and loss distributions)",
                  "version": "1", "description": "Enter the distributions directly.", "fields": []}] + \
             [x.describe() for x in m_.all_methods()]
+
+    @api.get("/outdated-assessments", tags=["risks"])
+    async def outdated_assessments():
+        """Risks calculated with a method version that was corrected since, with the old and new figures."""
+        return svc.outdated_assessments()
+
+    @api.post("/risks/{risk_id}/update-method", response_model=s.RiskOut, tags=["risks"])
+    async def update_assessment_method(risk_id: str):
+        """Recalculates one risk with the current version of its method."""
+        return svc.risk_view(svc.update_assessment_method(risk_id))
 
     @api.get("/significance", tags=["analysis"])
     async def significance(residual: bool = True, loss: Optional[float] = None, hours: Optional[float] = None):
