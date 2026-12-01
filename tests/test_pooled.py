@@ -96,7 +96,7 @@ def test_a_value_that_was_not_kept_is_never_guessed():
     for block in range(10):
         pool.add(np.sort(np.random.default_rng(block).normal(0 if block < 5 else 100, 1, 10_000)))
     for p in (90, 99):
-        with pytest.raises(pooled.PoolError, match=f"P{p}"):
+        with pytest.raises(pooled.PoolError, match=f"P{p} cannot be calculated"):
             pool.percentile(p)
 
 

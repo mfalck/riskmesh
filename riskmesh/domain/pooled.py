@@ -43,12 +43,14 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 from scipy import stats
 
+from .errors import ConflictError
+
 LEVEL = 0.999              # of the intervals of a figure, at all looks together
 K = 7.0                    # see above
 DEPENDENT = 2.5            # brackets are this much wider for sums of correlated risks
 
 
-class PoolError(RuntimeError):
+class PoolError(ConflictError):
     """A rank outside what was kept: the percentile is unknown (and is never guessed)."""
 
 
@@ -153,7 +155,8 @@ class _Bracket:
         all_ = all_ or self.together()
         upto = all_.below + np.cumsum(all_.counts)
         if not (len(upto) and all_.below < rank <= int(upto[-1])):
-            raise PoolError(f"rank {rank} of P{self.percent} is not among the years that were kept")
+            raise PoolError(f"P{self.percent} cannot be calculated: rank {rank} is not among the years that were kept. "
+                            "Nothing was stored. This is an error in the calculation; please report it.")
         return float(all_.values[int(np.searchsorted(upto, rank))])
 
     def over(self, value: float) -> Tuple[int, float]:

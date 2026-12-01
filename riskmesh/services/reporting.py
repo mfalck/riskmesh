@@ -34,7 +34,7 @@ FACT_METRICS = ("risk_count", "high_risk_count", "eal_inherent", "eal_residual",
                 "events", "actual_loss")
 
 
-# figures that are simulated in closing-1; a change of method changes them
+# figures that are simulated by the closing methods; a change of method changes them
 SIMULATED_METRICS = ("p50", "p90", "p99", "tvar99", "p99_inherent")
 
 # figures that can be added up, so closed periods can be shown on today's organisation
@@ -434,7 +434,7 @@ class Reporting(ServiceCore):
 
     @staticmethod
     def _method_of(run: Optional[AnalysisRun]) -> Optional[str]:
-        """closing-1, or for earlier periods the version of the analytic engine (None: the run is not stored)."""
+        """The closing method, or for earlier periods the version of the analytic engine (None: the run is not stored)."""
         if run is None:
             return None
         return run.params.get("method") if run.engine == "closing" else run.params.get("engine_version") or run.engine
@@ -557,9 +557,11 @@ class Reporting(ServiceCore):
         """
         Risk-by-risk comparison of two closed periods, with the bridge and heat-map moves.
 
-        If they were closed with different methods, the change in P99 of the total, units and risks
-        is split (`p99_split`): `risk` is the change according to the analytic engine, which can
-        calculate both periods in the same way, and `method` is the rest.
+        If one was closed with the analytic engine and the other with a closing method, the change
+        in P99 of the total, units and risks is split (`p99_split`): `risk` is the change according
+        to the analytic engine, which can calculate both periods in the same way, and `method` is
+        the rest. Between two closing methods it is None: both have the correlations and the
+        drivers' variation, so the rest would also contain real changes in those.
         """
         pa, pb = self.get_period(a), self.get_period(b)
         for p in (pa, pb):
@@ -568,6 +570,7 @@ class Reporting(ServiceCore):
         run_a, run_b = self._period_run(pa), self._period_run(pb)
         methods = [self._method_of(r) for r in (run_a, run_b)]
         changed = methods[0] != methods[1]
+        closings = all(r is not None and r.engine == "closing" for r in (run_a, run_b))
         accepted = [self._accepted_in(r, p) for r, p in ((run_a, pa), (run_b, pb))]
         fa = {(f.level, f.entity_id): f for f in self.repo.list(PeriodFact, period_key=pa.key)}
         fb = {(f.level, f.entity_id): f for f in self.repo.list(PeriodFact, period_key=pb.key)}
@@ -591,7 +594,7 @@ class Reporting(ServiceCore):
                         "b": _certainty(run_b, accepted[1], y, "p99") if y is not None else None}
                 if changed and level != "category":
                     row["p99_split"] = None
-                    if x is not None and y is not None:
+                    if x is not None and y is not None and not closings:
                         ex, ey = _analytic_p99(run_a, x), _analytic_p99(run_b, y)
                         if ex is not None and ey is not None and x.p99 is not None and y.p99 is not None:
                             row["p99_split"] = {"risk": ey - ex, "method": (y.p99 - ey) - (x.p99 - ex)}
@@ -612,7 +615,12 @@ class Reporting(ServiceCore):
         engines = {r.params.get("engine_version") if r.engine == "analytic" else r.params.get("analytic_version")
                    for r in (run_a, run_b) if r is not None}
         note = None
-        if changed:
+        if changed and closings:
+            note = ("The periods were closed with different closing methods, which can change P50-P99 and TVaR. The "
+                    "percentiles of closing-1 are averages of blocks of years, so at a jump in the losses, or "
+                    "where the curve is flat, the difference can be large. Both methods include the correlations "
+                    "and the drivers, so the change of method cannot be separated from the change in the risk.")
+        elif changed:
             note = ("The periods were closed with different methods, which changes P50-P99 and TVaR. P99 is split "
                     "into the change in the risk and the change of method.")
             if "closing-1" in methods:

@@ -502,7 +502,7 @@ SIGNS = {"accepted": "accepted as uncertain, an average", "jump_at_zero": "next 
 
 
 def _sign(p: Dict[str, Any]) -> str:
-    figure = str(p.get("figure", "")).upper()
+    figure = str(p.get("figure", "")).replace("_inherent", "").upper()
     if p["sign"] == "mean":
         text = f"mean {p['error']:+.1%}"
     elif p["sign"] == "zero":
@@ -515,7 +515,7 @@ def _sign(p: Dict[str, Any]) -> str:
         text = f"{figure} {p['value']:,.0f}: the analytic engine gave {p['analytic']:,.0f}"
     else:
         text = f"{figure} {p['value']:,.0f}: {SIGNS[p['sign']]}"
-    return text + (" (before controls)" if p["basis"] == "inherent" and p.get("figure") != "p99_inherent" else "")
+    return text + (" (before controls)" if p["basis"] == "inherent" else "")
 
 
 def _period_accuracy(svc: RiskService) -> None:

@@ -689,11 +689,8 @@ def test_closing_1_periods_stay_readable_and_comparable(demo):
     assert rows == {"p50": None, "p90": None, "p99": True, "tvar99": None, "p99_inherent": None}
     assert demo.trend("p90")[0]["interval"] is None
     c = demo.compare_periods("2026-10", "2026-11")
-    assert c["method"]["changed"] and "averages across a jump" in c["method"]["note"]
-    assert "cannot be separated" not in c["method"]["note"]
-    for row in (c["total"], *c["units"], *c["risks"]):  # the same data and analytic engine
-        assert row["p99_split"]["risk"] == pytest.approx(0, abs=1e-6)
-        assert row["p99_split"]["method"] == pytest.approx(row["p99"]["change"], abs=1e-6)
+    assert c["method"]["changed"] and "averages of blocks" in c["method"]["note"]
+    assert all(row["p99_split"] is None for row in (c["total"], *c["units"], *c["risks"]))
     assert c["total"]["p99_uncertain"]["a"] is True
     from riskmesh.services.closing import describe_uncertain
     assert describe_uncertain(OLD_UNCERTAIN) == "P99 of Total after controls: 440,200 +/- 70,887 (16.1%)"
@@ -704,6 +701,19 @@ def test_closing_1_periods_stay_readable_and_comparable(demo):
     assert [f.to_dict() for f in demo.period_facts("2026-10")] == facts and demo.verify_audit()["ok"]
     assert demo.repo.get(AnalysisRun, run.id).to_dict() == stored
     assert demo.get_period("2026-10").to_dict() == period
+
+
+def test_a_stronger_correlation_is_not_shown_as_a_change_of_method(svc):
+    unit = svc.create_business_unit("IT")
+    a, b = (svc.create_risk(unit.id, n, frequency={"type": "poisson", "rate": 1},
+                            impact={"dist": "lognorm_p10_p90", "p10": 1e5, "p90": 1e6}) for n in "AB")
+    make_closing_1(svc, "2026-10")
+    svc.create_correlation(a.id, b.id, 0.9)  # the analytic engine cannot see this
+    svc.close_period("2026-11")
+    c = svc.compare_periods("2026-10", "2026-11")
+    assert c["total"]["p99"]["change"] > 0 and c["total"]["p99_split"] is None
+    assert "cannot be separated from the change in the risk" in c["method"]["note"]
+    assert svc.compare_periods("2026-11", "2026-10")["total"]["p99_split"] is None
 
 
 def test_the_accuracy_report_finds_the_signs_in_closing_1(svc, capsys):
