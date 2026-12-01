@@ -334,7 +334,13 @@ def test_customer_reports_do_not_hide_the_error():
 def make_old(svc, change):
     """Makes the stored run look like one from the earlier engine."""
     run = svc.repo.list(AnalysisRun)[0]
-    run.params["engine_version"] = "analytic-2"
+    run.engine, run.params = "analytic", {"mode": "compare", "engine": "analytic", "engine_version": "analytic-2"}
+    for side in ("inherent", "residual"):  # its mean was the sum on the grid, not a simulation
+        for figures, fact in ((run.report[side]["total"], svc.period_facts(level="total")[0]),
+                              (run.report[side]["risks"][0], svc.period_facts(level="risk")[0]),
+                              (run.report[side]["business_units"][0]["rolled_up"],
+                               svc.period_facts(level="unit")[0])):
+            figures.update(mean=fact.eal_residual if side == "residual" else fact.eal_inherent, grid_step=0.1)
     for side in ("inherent", "residual"):
         change(run.report[side])
     svc.repo.save(run)

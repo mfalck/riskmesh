@@ -522,7 +522,7 @@ class AnalysisRun(Entity):
     number: int                      # 1, 2, 3, ... for referring to runs ("run #17")
     fingerprint: str
     mode: str                        # "single" or "compare" (inherent vs residual)
-    engine: str                      # "analytic" or "monte_carlo"
+    engine: str                      # "analytic", "monte_carlo" or "closing"
     params: Dict[str, Any]           # n_trials, seed, residual, unit_id, engine version
     report: Dict[str, Any]
     created_by: str = "system"
@@ -589,6 +589,25 @@ class AuditAnchor(Entity):
 
 
 PERIOD_TYPES = ("month", "quarter", "year")
+
+
+@dataclass
+class ClosingJob(Entity):
+    """
+    The calculation behind the next closing (there is only one). It keeps two processes from
+    doing the same work, and shows how far it is. Not a figure and not audited: the result is an
+    AnalysisRun. `token` is the process that does the work; it changes when the job is taken over.
+    """
+    kind: ClassVar[str] = "closing_job"
+    token: str
+    status: str                          # running | done | failed
+    started_by: str
+    started_at: str
+    seen_at: str                         # last sign of life
+    done: int = 0                        # blocks simulated
+    step: Optional[str] = None           # what is being done
+    run_id: Optional[str] = None
+    details: Optional[str] = None        # why it failed
 
 
 @dataclass
@@ -753,7 +772,7 @@ DATA_TYPES = (Person, OrgDimension, OrgNode, BusinessUnit, Asset, Supplier, Serv
               OrgEvent)
 # Vulnerability is derived from the archived scans (ImportFile), so it is not a data type of its own
 ENTITY_TYPES = DATA_TYPES + (AuditEntry, AnalysisRun, User, ApiToken, AuditAnchor, ReportingPeriod, PeriodFact,
-                             Vulnerability, NumberSeries)
+                             Vulnerability, NumberSeries, ClosingJob)
 # entities whose stored state verify_audit() compares with the audit trail
 VERIFIED_TYPES = DATA_TYPES + (User, ReportingPeriod)
 

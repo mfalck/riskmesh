@@ -1,11 +1,11 @@
 """
 Period close and reporting (mixed into RiskService).
 
-Closing a period freezes its figures: the analysis is run (and stored as a
-named run), a flat fact table is written for the total, every business unit
-(including sub-units), every category and every risk, the facts' SHA-256 is
-recorded in the audit trail, and - if configured - the audit chain is
-anchored. Reports (trend, comparison) only read these frozen facts, so they
+Closing a period freezes its figures. They come from a run that was prepared
+with the fixed method (see services/closing.py). A flat fact table is written
+for the total, every business unit (including sub-units), every category and
+every risk, the facts' SHA-256 is recorded in the audit trail, and - if
+configured - the audit chain is anchored. Reports (trend, comparison) only read these frozen facts, so they
 always show what was reported, however the data changes afterwards.
 
 The bridge explains the change in expected annual loss (after controls)
@@ -93,9 +93,13 @@ class Reporting(ServiceCore):
         def control_effectiveness(self) -> Optional[float]: ...
         def create_anchor(self, reason: Optional[str] = None) -> AuditAnchor: ...
         def list_risk_views(self, **filters: Any) -> List[Dict[str, Any]]: ...
-        def run_analysis(self, mode: str = "compare", engine: str = "analytic", n_trials: int = 10_000,
-                         seed: Optional[int] = 42, residual: bool = True, unit_id: Optional[str] = None,
-                         use_cache: bool = True, label: Optional[str] = None) -> Dict[str, Any]: ...
+        def label_run(self, run_id: str, label: Optional[str]) -> AnalysisRun: ...
+        def closing_run(self) -> Optional[AnalysisRun]: ...
+        def prepare_closing(self, stop: Any = None, report_progress: Any = None) -> AnalysisRun: ...
+        def _check_accepted(self, run: AnalysisRun, accept: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]: ...
+        def _record_accepted(self, run: AnalysisRun, period: ReportingPeriod, accepted: Dict[str, Any]) -> None: ...
+        @staticmethod
+        def _parse_open_period(key: str, existing: List[ReportingPeriod]) -> Any: ...
 
 
     # -- periods -------------------------------------------------------------------
@@ -110,19 +114,41 @@ class Reporting(ServiceCore):
             raise NotFoundError(f"Period {normalised} has not been closed.")
         return found[0]
 
-    def close_period(self, key: str, note: Optional[str] = None) -> ReportingPeriod:
-        """Freezes the figures of a period. Closing again needs reopen_period() first."""
-        key, ptype, start, end = parse_period(key)
-        existing = self.repo.list(ReportingPeriod, key=key)
-        if existing and existing[0].status == "closed":
-            raise ConflictError(f"Period {key} is already closed (reopen it first to close it again).")
-        result = self.run_analysis(mode="compare", engine="analytic", label=f"Period {key}")
-        facts = self._build_facts(key, start, end, result)
-        period = self._store_period(existing[0] if existing else None, key, ptype, start, end, result["run"]["id"],
-                                    facts, note)
+    def close_period(self, key: str, note: Optional[str] = None, accept: Optional[Dict[str, Any]] = None,
+                     prepare: bool = True) -> ReportingPeriod:
+        """
+        Freezes the figures of a period. Closing again needs reopen_period() first.
+
+        With prepare=True the figures are calculated first if that has not been done (it can take
+        minutes). With prepare=False they must have been: see prepare_closing() and closing_status().
+        `accept` is {"run_id", "figures", "reason"}: exactly the uncertain figures of that run.
+        """
+        self._parse_open_period(key, self._periods_like(key))  # before a long calculation
+        if prepare:
+            self.prepare_closing()
+        period = self._close_prepared(key, note, accept)
         if self.anchoring_enabled() and self.anchor_on_period_close:
-            anchor = self.create_anchor(reason=f"period {key} closed")
+            anchor = self.create_anchor(reason=f"period {period.key} closed")
             period = self._set_period_anchor(period.id, anchor.id)
+        return period
+
+    def _periods_like(self, key: str) -> List[ReportingPeriod]:
+        return self.repo.list(ReportingPeriod, key=parse_period(key)[0])
+
+    def _close_prepared(self, key: str, note: Optional[str], accept: Optional[Dict[str, Any]]) -> ReportingPeriod:
+        """One write: the data is checked against the run, and the figures frozen, under the same lock."""
+        existing = self._periods_like(key)
+        key, ptype, start, end = self._parse_open_period(key, existing)
+        run = self.closing_run()
+        if run is None:
+            raise ConflictError("The figures have not been prepared, or something has changed since (data, method "
+                                "or package versions). Prepare the closing first.")
+        accepted = self._check_accepted(run, accept)
+        run = self.label_run(run.id, f"Period {key}")
+        facts = self._build_facts(key, start, end, run.report)
+        period = self._store_period(existing[0] if existing else None, key, ptype, start, end, run.id, facts, note)
+        if accepted:
+            self._record_accepted(run, period, accepted)
         return period
 
     def _store_period(self, existing, key, ptype, start, end, run_id, facts, note) -> ReportingPeriod:
@@ -194,7 +220,8 @@ class Reporting(ServiceCore):
             if period.status != "closed":
                 continue
             run = self.repo.get(AnalysisRun, period.run_id) if period.run_id else None
-            if run is not None and run.params.get("engine_version") == analytic.ENGINE_VERSION:
+            if run is not None and (run.engine != "analytic"  # later: closing-1 was never affected
+                                    or run.params.get("engine_version") == analytic.ENGINE_VERSION):
                 continue
             row: Dict[str, Any] = {"period": period.key, "run_id": period.run_id,
                                    "run_number": run.number if run else None,
@@ -407,4 +434,4 @@ def facts_to_csv(facts: List[PeriodFact]) -> str:
     return "\ufeff" + buf.getvalue()
 
 
-REPORTING_WRITE_METHODS = ("_store_period", "_set_period_anchor", "reopen_period")
+REPORTING_WRITE_METHODS = ("_close_prepared", "_store_period", "_set_period_anchor", "reopen_period")

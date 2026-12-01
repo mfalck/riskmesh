@@ -45,6 +45,7 @@ from ..domain.models import (
     User,
 )
 from .anchors import ANCHOR_WRITE_METHODS, AnchorAdmin
+from .closing import CLOSING_WRITE_METHODS, Closing
 from .core import ScoringScale, _is_optional, _now, _package_version  # noqa: F401
 from .customer_report import CustomerReport
 from .decisions import DECISION_WRITE_METHODS, Decisions
@@ -69,7 +70,7 @@ EXPORT_VERSION = "3.0"
 CONTROL_TEST_SCORE = {"PASSED": 1.0, "PARTIAL": 0.5, "FAILED": 0.0}
 
 
-class RiskService(UserAdmin, AnchorAdmin, Reporting, ThirdParty, Portfolio, Incidents, DoraExtract, Evidence,
+class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfolio, Incidents, DoraExtract, Evidence,
                   Objectives, Decisions, Drivers,
                   Scenarios, CustomerReport, Significance, ExcelExchange, KrisFindings,
                   Organisation):
@@ -1052,6 +1053,8 @@ class RiskService(UserAdmin, AnchorAdmin, Reporting, ThirdParty, Portfolio, Inci
             return {"run": meta, "reproducible": None,
                     "message": "The data has changed since this run, so it cannot be recalculated from the "
                                "current data. The stored report is still what was reported at the time."}
+        if run.engine == "closing":
+            return self._reproduce_closing(run, meta)
         p = run.params
         if p["mode"] == "compare":
             fresh = self.compare_inherent_residual(p.get("n_trials", 10_000), p.get("seed") or 42,
@@ -1319,7 +1322,8 @@ WRITE_METHODS = (
     "create_control", "update_control", "delete_control", "create_risk_event", "update_risk_event",
     "delete_risk_event", "create_control_event", "update_control_event", "delete_control_event",
     "import_data", "label_run", "reset_all", "_store_run",
-) + (USER_WRITE_METHODS + ANCHOR_WRITE_METHODS + REPORTING_WRITE_METHODS + THIRD_PARTY_WRITE_METHODS
+) + (USER_WRITE_METHODS + ANCHOR_WRITE_METHODS + REPORTING_WRITE_METHODS + CLOSING_WRITE_METHODS
+     + THIRD_PARTY_WRITE_METHODS
      + PORTFOLIO_WRITE_METHODS + INCIDENT_WRITE_METHODS
      + EVIDENCE_WRITE_METHODS + OBJECTIVE_WRITE_METHODS
      + DECISION_WRITE_METHODS + DRIVER_WRITE_METHODS

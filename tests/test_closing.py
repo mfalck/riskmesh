@@ -11,6 +11,8 @@ from riskmesh.services import RiskService
 from riskmesh.services.demo import seed_demo
 from riskmesh.storage import MemoryRepository
 
+REAL_CLOSING = True  # see conftest.py
+
 LOGNORMAL = {"dist": "lognorm_p10_p90", "p10": 1e4, "p90": 1e6}
 TERM = {"key": "service:s", "kind": "service", "id": "s", "name": "S", "per_hour": 100.0, "grace": 0.0, "cap": None}
 
