@@ -410,14 +410,15 @@ def test_closing_a_period_calculates_in_the_background(app, window, monkeypatch)
     page.close_period()  # returns at once
     wait_until(app, entered.is_set)
     page.close_period()  # a second click does nothing
-    wait_until(app, lambda: "blocks" in page.progress.labelText())
+    wait_until(app, lambda: "blocks" in page.background.progress.labelText())
     assert window.svc.closing_status()["state"] == "running" and window.svc.list_periods() == []
     go.set()
-    wait_until(app, lambda: page.work is None)
-    assert shown == ["2026-11 closed; figures frozen."] and page.periods.rowCount() == 1 and page.progress is None
+    wait_until(app, lambda: page.background.work is None)
+    assert shown == ["2026-11 closed; figures frozen."] and page.periods.rowCount() == 1 and page.background.progress is None
 
     # uncertain figures: Cancel closes nothing, a reason that is too short neither
     monkeypatch.setattr(closing, "simulate", real)
+    monkeypatch.setattr(closing, "MUST_ACCEPT", (("residual", "total", "p99"),))
     monkeypatch.setattr(closing, "TARGET", 1e-6)
     answers = [("", False), ("short", True), ("Accepted by the risk committee", True)]
 
@@ -429,10 +430,11 @@ def test_closing_a_period_calculates_in_the_background(app, window, monkeypatch)
     for closed in (1, 1, 2):
         page.key.setText("2026-10")
         page.close_period()
-        wait_until(app, lambda: page.work is None)
+        wait_until(app, lambda: page.background.work is None)
         assert len(window.svc.list_periods()) == closed
     assert "P99 of Total after controls" in questions[0] and "Give a reason" in shown[-2]
-    assert {page.periods.item(r, 5).text() for r in range(2)} == {"closing-1", "closing-1, uncertain P99"}
+    texts = [page.periods.item(r, 5).text() for r in range(2)]
+    assert all(t.startswith("closing-2") for t in texts) and sum("figures accepted" in t for t in texts) == 1
     page.a.setCurrentText("2026-10")
     page.b.setCurrentText("2026-11")
     page.compare()
@@ -453,16 +455,42 @@ def test_stopping_and_closing_the_window_end_the_calculation(app, monkeypatch):
         page = w.pages[w.PAGES.index("Reports")]
         page.key.setText("2026-11")
         page.close_period()
-        wait_until(app, lambda page=page: page.how_far[0] > 2)
+        wait_until(app, lambda page=page: page.background.how_far[0] > 2)
         try:
             if how == "stop":
-                page.progress.findChild(QtWidgets.QPushButton).click()
-                wait_until(app, lambda page=page: page.work is None)
+                page.background.progress.findChild(QtWidgets.QPushButton).click()
+                wait_until(app, lambda page=page: page.background.work is None)
         finally:
             w.close()  # also ends the calculation
-        assert page.work is None and page.progress is None
+        assert page.background.work is None and page.background.progress is None
         assert not [t for t in threading.enumerate() if t.name.startswith("riskmesh-closing")]
         job = w.svc.repo.list(ClosingJob)[0]
         assert job.status == "failed" and "stopped" in job.details and w.svc.list_periods() == []
         w.deleteLater()
         app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def test_recalculating_a_closing_run_in_the_desktop_app(app, window, monkeypatch):
+    """In the background, and only for administrators; ordinary runs are for everyone, as before."""
+    shown = []
+    monkeypatch.setattr(QtWidgets.QMessageBox, "information", lambda *a, **k: shown.append(a[2]))
+    monkeypatch.setattr(QtWidgets.QMessageBox, "warning", lambda *a, **k: shown.append(a[2]))
+    closing_run = window.svc.prepare_closing().id
+    ordinary = window.svc.run_analysis(mode="single", engine="analytic")["run"]["id"]
+    page = window.pages[window.PAGES.index("Analysis")]
+    selected = [closing_run]
+    monkeypatch.setattr(page.history, "selected_key", lambda: selected[0])
+    page.is_admin = False
+    page.reproduce_selected()
+    assert "Only an administrator" in shown[-1] and page.background.work is None
+    selected[0] = ordinary
+    page.reproduce_selected()
+    assert "exactly the stored result" in shown[-1]
+    selected[0] = "deleted"
+    page.reproduce_selected()
+    assert "not found" in shown[-1]
+    page.is_admin, selected[0] = True, closing_run
+    page.reproduce_selected()
+    assert page.background.work is not None  # it returned at once
+    wait_until(app, lambda: page.background.work is None)
+    assert "exactly the stored result" in shown[-1] and len(shown) == 4

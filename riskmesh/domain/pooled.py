@@ -20,6 +20,11 @@ losses: with independent years it contains the true percentile with a probabilit
 LEVEL, also with atoms, at a jump and where the curve is flat. Next to a jump it simply reaches
 across it. A percentile of 0 has the interval [0, 0] only when that many years really are 0.
 
+Several looks. A closing looks at its figures after each stage, and stops when they are certain
+enough. With a separate chance of 0.1% to miss at each of three looks, that would be up to 0.28% in
+all at a jump. So the chance is divided by the number of stages (Bonferroni): all the
+intervals of a figure, at all the looks, are right together with a probability of at least LEVEL.
+
 Correlations. The step that correlates risks reorders the years of a block (see dependence.py), so
 the years of a *sum* of correlated risks are not independent of each other. The share of years
 below an amount can then vary more than the binomial distribution says: twice its variance for P50
@@ -38,7 +43,7 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 from scipy import stats
 
-LEVEL = 0.999              # of an interval
+LEVEL = 0.999              # of the intervals of a figure, at all looks together
 K = 7.0                    # see above
 DEPENDENT = 2.5            # brackets are this much wider for sums of correlated risks
 
@@ -214,6 +219,7 @@ class Pool:
 
     def __init__(self, percentiles: Sequence[int], stages: Sequence[int], dependent: bool = False):
         self.stages = tuple(stages)
+        self.level = 1 - (1 - LEVEL) / len(self.stages)  # of the interval at each look
         self.dependent = dependent
         self.brackets = {p: _Bracket(p, dependent) for p in percentiles}
         self.blocks = 0
@@ -232,9 +238,9 @@ class Pool:
 
     def _width(self) -> float:
         """In standard errors with the present number of years (see the top of the module)."""
-        z = float(stats.norm.ppf((1 + LEVEL) / 2))
+        z = float(stats.norm.ppf((1 + self.level) / 2))
         if self.dependent:  # the limits come from a t-distribution
-            z = max(z, float(stats.t.ppf((1 + LEVEL) / 2, max(min(self.stages) - 1, 4))))
+            z = max(z, float(stats.t.ppf((1 + self.level) / 2, max(min(self.stages) - 1, 4))))
         left = [self.blocks / stage for stage in self.stages if stage >= self.blocks] or [1.0]
         width = max(K * math.sqrt(1 - share) + z * math.sqrt(share) for share in left)
         return width * (DEPENDENT if self.dependent else 1.0)
@@ -244,13 +250,13 @@ class Pool:
 
     def interval(self, percent: int) -> Tuple[Optional[float], Optional[float]]:
         """The limits; None if one is unknown (e.g. because there are too few years)."""
-        r, s = interval_ranks(percent, self.years, LEVEL)
+        r, s = interval_ranks(percent, self.years, self.level)
         bracket = self.brackets[percent]
         together = bracket.together()
         low = bracket.value(r, together) if r >= 1 else None
         high = bracket.value(s, together) if s <= self.years else None
         if self.dependent:
-            low2, high2 = bracket.by_blocks(LEVEL)
+            low2, high2 = bracket.by_blocks(self.level)
             low, high = _wider(low, low2, min), _wider(high, high2, max)
         return low, high
 
@@ -277,7 +283,7 @@ def exact(ordered: np.ndarray, percentiles: Sequence[int]) -> Dict[int, float]:
     return {p: float(ordered[rank_of(p, len(ordered)) - 1]) for p in percentiles}
 
 
-def t_limits(middle: float, per_block: List[float]) -> Tuple[Optional[float], Optional[float]]:
+def t_limits(middle: float, per_block: List[float], level: float) -> Tuple[Optional[float], Optional[float]]:
     """
     An approximate interval for an average-like figure (TVaR) from its spread between the blocks.
     Unlike the others it assumes that the blocks are about normally distributed.
@@ -285,5 +291,5 @@ def t_limits(middle: float, per_block: List[float]) -> Tuple[Optional[float], Op
     n = len(per_block)
     if n < 2:
         return None, None
-    half = float(stats.t.ppf((1 + LEVEL) / 2, n - 1)) * float(np.std(per_block, ddof=1)) / n ** 0.5
+    half = float(stats.t.ppf((1 + level) / 2, n - 1)) * float(np.std(per_block, ddof=1)) / n ** 0.5
     return middle - half, middle + half

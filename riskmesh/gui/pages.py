@@ -2,12 +2,11 @@
 
 import functools
 import json
-import threading
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future
 from typing import Any, Callable, Dict, Optional
 
 from PySide6.QtCharts import QChart, QChartView, QLineSeries, QLogValueAxis, QValueAxis
-from PySide6.QtCore import QSignalBlocker, Qt, QTimer
+from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtGui import QColor, QFontDatabase, QPainter, QPen
 from PySide6.QtWidgets import (
     QComboBox,
@@ -20,7 +19,6 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPlainTextEdit,
-    QProgressDialog,
     QPushButton,
     QSpinBox,
     QSplitter,
@@ -51,6 +49,7 @@ from .dialogs import (
 )
 from .widgets import (
     LEVEL_COLORS,
+    Background,
     Card,
     Table,
     compact,
@@ -70,7 +69,9 @@ class Page(QWidget):
         self.svc = svc
         self.on_change = on_change  # tell the window that data changed (refreshes all pages)
         self.layout_ = QVBoxLayout(self)
-        self.can_edit = True        # set by the window from the signed-in user's role
+        self.can_edit = True        # both set by the window from the signed-in user's role
+        self.is_admin = True
+        self.background = Background(self)  # for the heavy calculations of closings
         self.edit_buttons: list = []
 
     def refresh(self) -> None:
@@ -604,10 +605,31 @@ class AnalysisPage(Page):
 
     def reproduce_selected(self) -> None:
         rid = self.history.selected_key()
-        if rid:
+        if not rid:
+            return
+        found = guarded(self, lambda: (self.svc.is_closing_run(rid),))
+        if found is None:
+            return
+        if not found[0]:
             result = guarded(self, lambda: self.svc.reproduce_run(rid))
             if result:
                 QMessageBox.information(self, "Recalculate", result["message"])
+        elif not self.is_admin:
+            QMessageBox.warning(self, "Recalculate", "Only an administrator can recalculate a closing run: "
+                                "it is as heavy as preparing a closing.")
+        else:
+            self.background.start("Recalculate", functools.partial(self.svc.reproduce_closing_run, rid),
+                                  self._reproduced)
+
+    def _reproduced(self, work: Future[Any]) -> None:
+        try:
+            result = work.result()
+        except PreparationStopped:
+            return
+        except (DomainError, ValueError, OSError) as e:
+            show_error(self, e)
+            return
+        QMessageBox.information(self, "Recalculate", result["message"])
 
 
 # ---------------------------------------------------------------------------
@@ -674,14 +696,6 @@ class ReportsPage(Page):
         super().__init__(svc, on_change)
         self.admin_buttons: list = []
         self.closing_key = ""  # while the figures are calculated (see close_period)
-        self.work: Optional[Future[Any]] = None
-        self.worker: Optional[ThreadPoolExecutor] = None
-        self.stopped: Optional[threading.Event] = None
-        self.progress: Optional[QProgressDialog] = None
-        self.how_far = (0, "")
-        self.poll = QTimer(self)
-        self.poll.setInterval(200)
-        self.poll.timeout.connect(self._check_work)
         self.layout_.addWidget(heading("Reports"))
         self.layout_.addWidget(QLabel("Closing a period freezes its figures; reports always show what was reported. "
                                       "Periods: 2026-11 (month), 2026-Q4 (quarter), 2026 (year)."))
@@ -738,14 +752,21 @@ class ReportsPage(Page):
         periods = self.svc.list_periods()
         totals = {f.period_key: f for f in self.svc.period_facts(level="total")}
         details = self.svc.period_details()
-        method = {k: (d["method"] or "unknown") + (", uncertain P99" if d["accepted"] else "")
-                  for k, d in details.items()}
+        method = {}
+        for k, d in details.items():
+            notes = [d["method"] or "unknown", "uncertain figures accepted" if d["accepted"] else "",
+                     f"{d['uncertain_count']} uncertain figures" if d["uncertain_count"] else
+                     "uncertainty not known" if d["uncertain_count"] is None else ""]
+            method[k] = ", ".join(n for n in notes if n)
+        p99 = {r["period"]: {True: " (uncertain)", False: "", None: " (not known how certain)"}[r["uncertain"]]
+               for r in self.svc.trend("p99")}
         self.periods.fill([[p.key, p.status, (p.closed_at or "")[:10], p.closed_by or "",
                             money(totals[p.key].eal_residual) if p.key in totals else "–", method.get(p.key, ""),
                             "yes" if p.anchor_id else "", p.note or ""] for p in periods],
                           keys=[p.key for p in periods])
         closed = sorted((p for p in periods if p.status == "closed"), key=lambda p: p.end)
-        self.trend.fill([[p.key, money(totals[p.key].eal_residual), money(totals[p.key].p99),
+        self.trend.fill([[p.key, money(totals[p.key].eal_residual),
+                          money(totals[p.key].p99) + p99.get(p.key, ""),
                           totals[p.key].risk_count, money(totals[p.key].actual_loss), method[p.key]]
                          for p in closed])
         for r, p in enumerate(periods):  # the reasons
@@ -777,8 +798,11 @@ class ReportsPage(Page):
         note = c["method"]["note"] or ""
         if split:
             note += f" Total P99: {money(split['risk'])} from the risk, {money(split['method'])} from the method."
-        if any(c["total"]["p99_uncertain"].values()):
-            note += " The total P99 of at least one of the periods is uncertain (accepted when it was closed)."
+        certain = c["total"]["p99_uncertain"]
+        for side in ("a", "b"):
+            if certain[side] is not False:
+                note += f" The total P99 of {c[side]} is uncertain." if certain[side] else \
+                    f" It is not known how certain the total P99 of {c[side]} is."
         self.method_note.setText(note)
 
         def hm(v):
@@ -794,43 +818,13 @@ class ReportsPage(Page):
         key = self.key.text().strip()
         if not key:
             return
-        if self.work is not None or not guarded(self, lambda: (self.svc.check_period_can_close(key), True)[1]):
+        if self.background.work is not None or \
+                not guarded(self, lambda: (self.svc.check_period_can_close(key), True)[1]):
             return
-        # The calculation can take minutes, so it runs in a thread. The dialog blocks the window
-        # meanwhile: a change of the data would make the calculation useless.
         self.closing_key = key
-        self.stopped = threading.Event()
-        self.how_far = (0, "Starting")
-        self.progress = QProgressDialog("Calculating the figures…", "Stop", 0, 0, self)
-        self.progress.setWindowTitle(f"Close {key}")
-        self.progress.setWindowModality(Qt.WindowModal)
-        self.progress.setMinimumDuration(0)
-        self.progress.canceled.connect(self._stop_clicked)
-        self.worker = ThreadPoolExecutor(1, thread_name_prefix="riskmesh-closing")
-        self.work = self.worker.submit(self.svc.prepare_closing, self.stopped.is_set, self._report_progress)
-        self.progress.show()
-        self.poll.start()
+        self.background.start(f"Close {key}", self.svc.prepare_closing, self._prepared)
 
-    def _report_progress(self, done: int, what: str) -> None:
-        """Called in the thread, where nothing of Qt may be used: the timer shows it."""
-        self.how_far = (done, what.capitalize())
-
-    def _stop_clicked(self) -> None:
-        if self.stopped is not None:
-            self.stopped.set()
-
-    def _check_work(self) -> None:
-        if self.work is None or self.progress is None:
-            return
-        done, what = self.how_far
-        if not self.work.done():
-            if self.stopped is not None and self.stopped.is_set():
-                self.progress.setLabelText("Stopping after this block…")
-                self.progress.show()  # Stop hides the dialog, but the calculation is not over yet
-            else:
-                self.progress.setLabelText(f"{what}: {done} blocks. Nothing is closed meanwhile.")
-            return
-        work = self._end_work()
+    def _prepared(self, work: Future[Any]) -> None:
         try:
             work.result()
         except PreparationStopped:
@@ -839,24 +833,6 @@ class ReportsPage(Page):
             show_error(self, e)
             return
         self._close_prepared(self.closing_key)
-
-    def _end_work(self) -> Future[Any]:
-        """Removes everything that belongs to the calculation, and returns it."""
-        assert self.work is not None and self.worker is not None and self.progress is not None
-        work = self.work
-        self.poll.stop()
-        self.worker.shutdown()
-        self.progress.canceled.disconnect(self._stop_clicked)
-        self.progress.close()
-        self.progress.deleteLater()
-        self.work = self.worker = self.progress = self.stopped = None
-        return work
-
-    def stop_work(self) -> None:
-        """Before the window closes: the calculation uses its storage, so it must be over."""
-        if self.stopped is not None:
-            self.stopped.set()
-            self._end_work()
 
     def _close_prepared(self, key: str, accept: Optional[Dict[str, Any]] = None) -> None:
         note = self.note.text().strip() or None
@@ -880,7 +856,7 @@ class ReportsPage(Page):
         figures = "\n".join(describe_uncertain(f) for f in e.figures)
         reason, ok = QInputDialog.getMultiLineText(
             self, f"Close {key} with uncertain figures?",
-            "These figures could not be calculated accurately enough (amount +/- one standard error):\n\n"
+            "These figures are too uncertain to close a period with, unless they are accepted:\n\n"
             f"{figures}\n\nTo accept exactly these figures, give a reason. It is recorded in the audit log. "
             "Otherwise press Cancel; nothing is closed.")
         if not ok:

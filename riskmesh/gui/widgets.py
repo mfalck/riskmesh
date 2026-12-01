@@ -1,10 +1,12 @@
 """Shared helpers for the desktop GUI: formatting, tables, error handling, distribution editors."""
 
 import re
+import threading
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -16,6 +18,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QMessageBox,
+    QProgressDialog,
     QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
@@ -94,6 +97,89 @@ def busy():
         yield
     finally:
         QApplication.restoreOverrideCursor()
+
+
+class Background(QObject):
+    """
+    One long closing calculation of a page. It runs in a thread, so the window is not frozen, but a
+    dialog (with Stop) blocks the window: a change of the data would make the calculation useless.
+    Connect to methods only, never to lambdas that use self (see dialogs.py).
+    """
+
+    def __init__(self, page: QWidget):
+        super().__init__(page)
+        self.page = page
+        self.work: Optional[Future[Any]] = None
+        self.worker: Optional[ThreadPoolExecutor] = None
+        self.stopped: Optional[threading.Event] = None
+        self.progress: Optional[QProgressDialog] = None
+        self.finished: Optional[Callable[[Future[Any]], None]] = None
+        self.how_far = (0, "")
+        self.poll = QTimer(self)
+        self.poll.setInterval(200)
+        self.poll.timeout.connect(self._check)
+
+    def start(self, title_text: str, calculate: Callable[[Callable[[], bool], Callable[[int, str], None]], Any],
+              finished: Callable[[Future[Any]], None]) -> None:
+        """
+        Runs calculate(stop, report_progress) and gives its future to `finished`. Does nothing
+        if a calculation is already running.
+        """
+        if self.work is not None:
+            return
+        self.finished = finished
+        self.stopped = threading.Event()
+        self.how_far = (0, "Starting")
+        self.progress = QProgressDialog("Calculating…", "Stop", 0, 0, self.page)
+        self.progress.setWindowTitle(title_text)
+        self.progress.setWindowModality(Qt.WindowModal)
+        self.progress.setMinimumDuration(0)
+        self.progress.canceled.connect(self._stop_clicked)
+        self.worker = ThreadPoolExecutor(1, thread_name_prefix="riskmesh-closing")
+        self.work = self.worker.submit(calculate, self.stopped.is_set, self._report_progress)
+        self.progress.show()
+        self.poll.start()
+
+    def _report_progress(self, done: int, what: str) -> None:
+        """Called in the thread, where nothing of Qt may be used: the timer shows it."""
+        self.how_far = (done, what.capitalize())
+
+    def _stop_clicked(self) -> None:
+        if self.stopped is not None:
+            self.stopped.set()
+
+    def _check(self) -> None:
+        if self.work is None or self.progress is None:
+            return
+        if self.work.done():
+            finished = self.finished
+            work = self._end()
+            if finished is not None:
+                finished(work)
+        elif self.stopped is not None and self.stopped.is_set():
+            self.progress.setLabelText("Stopping…")
+            self.progress.show()  # Stop hides the dialog, but the calculation is not over yet
+        else:
+            done, what = self.how_far
+            self.progress.setLabelText(f"{what}: {done} blocks. Nothing is closed meanwhile.")
+
+    def _end(self) -> Future[Any]:
+        """Waits for the thread, removes everything that belongs to the calculation, and returns it."""
+        assert self.work is not None and self.worker is not None and self.progress is not None
+        work = self.work
+        self.poll.stop()
+        self.worker.shutdown()
+        self.progress.canceled.disconnect(self._stop_clicked)
+        self.progress.close()
+        self.progress.deleteLater()
+        self.work = self.worker = self.progress = self.stopped = self.finished = None
+        return work
+
+    def stop(self) -> None:
+        """Before the window closes: the calculation uses its storage, so it must be over."""
+        if self.stopped is not None:
+            self.stopped.set()
+            self._end()
 
 
 def guarded(parent: QWidget, fn: Callable[[], Any]) -> Any:

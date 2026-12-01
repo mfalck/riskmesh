@@ -19,7 +19,7 @@ from collections import defaultdict
 from datetime import date, datetime, timezone
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence
 
-from ..domain import analytic, audit
+from ..domain import analytic, audit, closing
 from ..domain.errors import ConflictError, NotFoundError, ValidationError
 from ..domain.models import AnalysisRun, BusinessUnit, Control, PeriodFact, ReportingPeriod, Risk, RiskEvent
 from ..domain.periods import parse_period
@@ -70,9 +70,25 @@ def _run_figures(report: Dict[str, Any], fact: PeriodFact) -> Optional[Dict[str,
     return None
 
 
-def _figure_id(basis: str, fact: PeriodFact) -> str:
-    """The id of a P99 among a run's uncertain figures."""
-    return ":".join([basis, fact.level, *([fact.entity_id] if fact.level == "unit" and fact.entity_id else []), "p99"])
+# the figure of a run behind each simulated field of a fact: (basis, figure)
+CERTAINTY = {"p50": ("residual", "p50"), "p90": ("residual", "p90"), "p99": ("residual", "p99"),
+             "tvar99": ("residual", "tvar99"), "p99_inherent": ("inherent", "p99")}
+
+
+def _certainty(run: Optional[AnalysisRun], accepted: List[Dict[str, Any]], fact: PeriodFact,
+               field: str) -> Optional[bool]:
+    """
+    Whether a simulated figure in a closed period is uncertain. None: not known. closing-1 checked
+    only some P99 figures, and in a way that could miss a jump, so only what was accepted as
+    uncertain is known there. The analytic engine (earlier) has no such check.
+    """
+    if run is None or run.engine != "closing" or fact.level == "category":
+        return None
+    basis, figure = CERTAINTY[field]
+    if run.params.get("method") == "closing-1":
+        return True if closing.figure_id(basis, fact.level, fact.entity_id, figure) in _ids(accepted) else None
+    figures = _run_figures(run.report[basis], fact)
+    return None if figures is None else figure in figures["uncertain"]
 
 
 def _analytic_p99(run: Optional[AnalysisRun], fact: PeriodFact) -> Optional[float]:
@@ -103,6 +119,49 @@ def _signs_of_error(stats: Dict[str, Any], exact_mean: float, figures: Sequence[
         elif value and step > analytic.TOLERANCE * abs(value):
             out.append({"sign": "step", "figure": name, "error": step / abs(value)})
     return out
+
+
+def _signs_in_closing_1(run: AnalysisRun, fact: PeriodFact, accepted: List[str]) -> List[Dict[str, Any]]:
+    """
+    What a closing-1 run shows about figures that are averages of percentiles of blocks.
+    * accepted: it was accepted as uncertain, so it is such an average near a jump or a flat part.
+    * blocks: the blocks differed by more than 1% of the figure (one standard error).
+    * jump_at_zero: the share of years without a loss is within 4 standard errors of the
+      percentile, so it is at the jump from 0 to the smallest loss (also if all blocks agreed).
+    * analytic: less than half or more than twice the analytic figure. Correlations and
+      drivers can also cause this, but not for the percentiles of a single risk without drivers.
+    """
+    out: List[Dict[str, Any]] = []
+    kept = run.report["closing"]["control"]["analytic"]
+    for field, (basis, figure) in CERTAINTY.items():
+        stats = _run_figures(run.report.get(basis) or {}, fact)
+        if stats is None:
+            continue
+        value, error = stats[figure], (stats.get("standard_error") or {}).get(figure) or 0.0
+        found: List[Dict[str, Any]] = []
+        if closing.figure_id(basis, fact.level, fact.entity_id, figure) in accepted:
+            found.append({"sign": "accepted"})
+        if error > closing.TARGET * abs(value) and figure != "tvar99":
+            found.append({"sign": "blocks", "error": error / abs(value) if value else None})
+        if figure != "tvar99":
+            q = int(figure[1:]) / 100
+            near = 4 * (q * (1 - q) / run.report[basis]["n_trials"]) ** 0.5
+            if abs((1 - stats["prob_any_loss"]) - q) <= near:
+                found.append({"sign": "jump_at_zero"})
+        level = {"total": "total", "unit": "units", "risk": "risks"}[fact.level]
+        other = kept[basis][level] if fact.level == "total" else kept[basis][level].get(fact.entity_id)
+        if other and figure in other and figure != "tvar99" and not (
+                0.5 * other[figure] <= value <= 2 * other[figure]):
+            found.append({"sign": "analytic", "analytic": other[figure]})
+        out += [{"basis": basis, "figure": field, "value": value, **f} for f in found]
+    return out
+
+
+CLOSING_1_UNDECIDED = (
+    "Not stored, so it cannot be decided: what the percentiles of all the years together would have been, jumps "
+    "other than the one at 0 where all blocks happened to agree, and whether TVaR counted too much of a "
+    "loss that occurs often. No signs is therefore not a guarantee. The frozen figures are kept as they are: "
+    "reopening the period would delete them, and closing again uses today's data.")
 
 
 def _avg(values: List[float]) -> Optional[float]:
@@ -235,9 +294,15 @@ class Reporting(ServiceCore):
 
     def period_accuracy(self) -> List[Dict[str, Any]]:
         """
-        Closed figures that may be inaccurate: before analytic-3 the engine used one grid per
+        Closed figures that may be inaccurate. Only reads, and there are two kinds (`kind`).
+
+        "closing-1": its percentiles were averages of the percentiles of blocks, which is wrong
+        at jumps and where the curve is flat (see _signs_in_closing_1). `undecided` says what
+        the stored data cannot show.
+
+        "grid": before analytic-3 the engine used one grid per
         risk or sum, and could round away (or up) losses that were small compared with its step.
-        Only reads: compares each period's frozen figures with the run they came from. The
+        Compares each period's frozen figures with the run they came from. The
         expected loss in a period comes from a formula instead of a grid, so if the run's own
         mean is different, the percentiles next to it are off as well. A step that is large
         compared with a percentile shows the same. One row per closed period calculated that way.
@@ -249,11 +314,16 @@ class Reporting(ServiceCore):
         for period in self.list_periods():
             if period.status != "closed":
                 continue
-            run = self.repo.get(AnalysisRun, period.run_id) if period.run_id else None
-            if run is not None and (run.engine != "analytic"  # later: closing-1 was never affected
+            run = self._period_run(period)
+            if run is not None and run.engine == "closing":
+                if run.params.get("method") == "closing-1":
+                    out.append(self._closing_1_accuracy(period, run))
+                continue
+            if run is not None and (run.engine != "analytic"
                                     or run.params.get("engine_version") == analytic.ENGINE_VERSION):
                 continue
-            row: Dict[str, Any] = {"period": period.key, "run_id": period.run_id,
+            row: Dict[str, Any] = {"kind": "grid", "period": period.key, "run_id": period.run_id,
+                                   "undecided": None,
                                    "run_number": run.number if run else None,
                                    "engine_version": run.params.get("engine_version") if run else None,
                                    "run_found": run is not None, "affected": [],
@@ -273,6 +343,19 @@ class Reporting(ServiceCore):
                                             "problems": problems})
             out.append(row)
         return out
+
+    def _closing_1_accuracy(self, period: ReportingPeriod, run: AnalysisRun) -> Dict[str, Any]:
+        accepted = _ids(self._accepted_in(run, period))
+        affected = []
+        facts = [f for f in self.period_facts(period.key) if f.level != "category"]
+        for fact in sorted(facts, key=lambda f: ("total", "unit", "risk").index(f.level)):
+            problems = _signs_in_closing_1(run, fact, accepted)
+            if problems:
+                affected.append({"level": fact.level, "entity_id": fact.entity_id, "name": fact.name,
+                                 "problems": problems})
+        return {"kind": "closing-1", "period": period.key, "run_id": run.id, "run_number": run.number,
+                "engine_version": "closing-1", "run_found": True, "affected": affected, "outages": False,
+                "undecided": CLOSING_1_UNDECIDED}
 
     # -- building the fact table ---------------------------------------------------------
 
@@ -366,15 +449,40 @@ class Reporting(ServiceCore):
 
     def period_details(self) -> Dict[str, Dict[str, Any]]:
         """
-        For each closed period, its `method` and the uncertain figures that were `accepted` (with
-        the reason, by whom and when). Read from its run: the frozen figures have no such fields.
+        For each closed period, its `method`, the uncertain figures that were `accepted` (with the
+        reason, by whom and when), and `uncertain_count`: how many figures of its total, units and
+        risks are uncertain (None: not known with its method). Read from its run: the frozen
+        figures have no such fields.
         """
-        out = {}
+        out: Dict[str, Dict[str, Any]] = {}
         for p in self.repo.list(ReportingPeriod):
             if p.status == "closed":
                 run = self._period_run(p)
-                out[p.key] = {"method": self._method_of(run), "accepted": self._accepted_in(run, p)}
+                method = self._method_of(run)
+                count = None
+                if run is not None and run.engine == "closing" and method != "closing-1":
+                    frozen = set(CERTAINTY.values())
+                    count = sum(1 for u in closing.all_uncertain(run.report) if (u["basis"], u["figure"]) in frozen)
+                out[p.key] = {"method": method, "accepted": self._accepted_in(run, p), "uncertain_count": count}
         return out
+
+    def facts_certainty(self, facts: List[PeriodFact]) -> List[Dict[str, Optional[bool]]]:
+        """For each fact: {simulated field: uncertain (True, False, or None: not known)}."""
+        periods = {p.key: p for p in self.repo.list(ReportingPeriod) if p.status == "closed"}
+        known: Dict[str, Any] = {}
+        out = []
+        for f in facts:
+            if f.period_key not in known:
+                period = periods.get(f.period_key)
+                run = self._period_run(period) if period else None
+                known[f.period_key] = run, self._accepted_in(run, period) if period else []
+            run, accepted = known[f.period_key]
+            out.append({field: _certainty(run, accepted, f, field) for field in CERTAINTY})
+        return out
+
+    def facts_with_certainty(self, key: Optional[str] = None, level: Optional[str] = None) -> List[Dict[str, Any]]:
+        facts = self.period_facts(key, level)
+        return [{**f.to_dict(), "uncertain": c} for f, c in zip(facts, self.facts_certainty(facts))]
 
     # -- reports ---------------------------------------------------------------------------------
 
@@ -409,12 +517,14 @@ class Reporting(ServiceCore):
         for f in sorted(rows, key=lambda f: f.period_end):
             row: Dict[str, Any] = {"period": f.period_key, "period_end": f.period_end, "value": getattr(f, metric),
                                    "method": details[f.period_key]["method"]}
-            run = runs.get(f.period_key)
-            if run is not None and run.engine == "closing":
-                basis, figure = ("inherent", "p99") if metric == "p99_inherent" else ("residual", metric)
-                figures = _run_figures(run.report[basis], f) or {}
-                row["standard_error"] = figures.get("standard_error", {}).get(figure)
-                row["uncertain"] = figure == "p99" and _figure_id(basis, f) in _ids(details[f.period_key]["accepted"])
+            if metric in SIMULATED_METRICS:
+                run = runs.get(f.period_key)
+                row["uncertain"] = _certainty(run, details[f.period_key]["accepted"], f, metric)
+                row["interval"] = None
+                if run is not None and run.engine == "closing":
+                    basis, figure = CERTAINTY[metric]
+                    figures = _run_figures(run.report[basis], f) or {}
+                    row["interval"] = figures.get("interval", {}).get(figure)
             out.append(row)
         return out
 
@@ -458,7 +568,7 @@ class Reporting(ServiceCore):
         run_a, run_b = self._period_run(pa), self._period_run(pb)
         methods = [self._method_of(r) for r in (run_a, run_b)]
         changed = methods[0] != methods[1]
-        uncertain = [_ids(self._accepted_in(r, p)) for r, p in ((run_a, pa), (run_b, pb))]
+        accepted = [self._accepted_in(r, p) for r, p in ((run_a, pa), (run_b, pb))]
         fa = {(f.level, f.entity_id): f for f in self.repo.list(PeriodFact, period_key=pa.key)}
         fb = {(f.level, f.entity_id): f for f in self.repo.list(PeriodFact, period_key=pb.key)}
 
@@ -475,9 +585,10 @@ class Reporting(ServiceCore):
                     va, vb = getattr(x, m) if x else None, getattr(y, m) if y else None
                     row[m] = {"a": va, "b": vb, "change": (vb or 0) - (va or 0) if va is not None or vb is not None
                               else None}
-                if level in ("total", "unit"):
-                    row["p99_uncertain"] = {s: f is not None and _figure_id("residual", f) in ids
-                                            for s, f, ids in (("a", x, uncertain[0]), ("b", y, uncertain[1]))}
+                if level != "category":  # true, false, or null: not known (or not in the period)
+                    row["p99_uncertain"] = {
+                        "a": _certainty(run_a, accepted[0], x, "p99") if x is not None else None,
+                        "b": _certainty(run_b, accepted[1], y, "p99") if y is not None else None}
                 if changed and level != "category":
                     row["p99_split"] = None
                     if x is not None and y is not None:
@@ -504,6 +615,9 @@ class Reporting(ServiceCore):
         if changed:
             note = ("The periods were closed with different methods, which changes P50-P99 and TVaR. P99 is split "
                     "into the change in the risk and the change of method.")
+            if "closing-1" in methods:
+                note += (" The percentiles of closing-1 could be averages across a jump, which is then part of the "
+                         "change of method.")
             if None in (run_a, run_b):
                 note += " The run of one of them is not stored, so this cannot be done here."
             elif len(engines) > 1:
@@ -524,10 +638,12 @@ class Reporting(ServiceCore):
         }
 
 
-def facts_to_csv(facts: List[PeriodFact], details: Optional[Dict[str, Dict[str, Any]]] = None) -> str:
+def facts_to_csv(facts: List[PeriodFact], details: Optional[Dict[str, Dict[str, Any]]] = None,
+                 certainty: Optional[List[Dict[str, Optional[bool]]]] = None) -> str:
     """
     All facts as CSV (UTF-8 with BOM, so Excel shows æøå correctly). With the details of the
-    periods (see period_details), also the method and which P99 figures are uncertain.
+    periods and the certainty of the facts (see period_details and facts_certainty), also the
+    method and which figures are uncertain: true, false, or empty when it is not known.
     """
     import csv
     import io
@@ -536,13 +652,12 @@ def facts_to_csv(facts: List[PeriodFact], details: Optional[Dict[str, Dict[str, 
     columns = [c for c in PeriodFact.field_names() if c not in ("id", "created_at", "updated_at")]
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\r\n")
-    writer.writerow([*columns, *(["method", "p99_uncertain", "p99_inherent_uncertain"] if details is not None else [])])
-    for f in facts:
+    extra = details is not None and certainty is not None
+    writer.writerow([*columns, *(["method", *(f"{field}_uncertain" for field in CERTAINTY)] if extra else [])])
+    for n, f in enumerate(facts):
         row = [getattr(f, c) for c in columns]
-        if details is not None:
-            mine = details.get(f.period_key) or {"method": None, "accepted": []}
-            ids = _ids(mine["accepted"]) if f.level in ("total", "unit") else []
-            row += [mine["method"], *(_figure_id(basis, f) in ids for basis in ("residual", "inherent"))]
+        if details is not None and certainty is not None:
+            row += [details.get(f.period_key, {}).get("method"), *certainty[n].values()]
         writer.writerow([csv_value(v) for v in row])
     return "\ufeff" + buf.getvalue()
 

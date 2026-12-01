@@ -594,9 +594,11 @@ PERIOD_TYPES = ("month", "quarter", "year")
 @dataclass
 class ClosingJob(Entity):
     """
-    The calculation behind the next closing (there is only one). It keeps two processes from
-    doing the same work, and shows how far it is. Not a figure and not audited: the result is an
-    AnalysisRun. `token` is the process that does the work; it changes when the job is taken over.
+    The heavy calculation of a closing: its preparation, or the reproduction of a closing run.
+    There is only one job, so only one is calculated at a time, and it shows how far it is. Not a
+    figure and not audited: the result of a preparation is an AnalysisRun, and that of a
+    reproduction is kept only here. `token` is the process that does the work; it changes when
+    the job is taken over.
     """
     kind: ClassVar[str] = "closing_job"
     token: str
@@ -606,8 +608,10 @@ class ClosingJob(Entity):
     seen_at: str                         # last sign of life
     done: int = 0                        # blocks simulated
     step: Optional[str] = None           # what is being done
-    run_id: Optional[str] = None
-    details: Optional[str] = None        # why it failed
+    run_id: Optional[str] = None         # the run that was made, or that is reproduced
+    details: Optional[str] = None        # why it failed, or the result of a reproduction
+    purpose: str = "prepare"             # prepare | reproduce
+    reproducible: Optional[bool] = None  # the result of a reproduction (None: it cannot be said)
 
 
 @dataclass

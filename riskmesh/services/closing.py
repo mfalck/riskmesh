@@ -2,16 +2,22 @@
 Closing a period in two steps (mixed into RiskService).
 
 1. Prepare: calculates the figures with the fixed method (see domain/closing.py), which can take
-   minutes, and stores them as a run. It changes no period and holds no lock while calculating.
-   A job in the storage makes sure only one process prepares at a time; everyone can see how far
-   it is. A job that has not been heard from for a while (its process was stopped) can be taken
-   over, and then the old one can no longer store anything.
+   minutes or longer, and stores them as a run. It changes no period and holds no lock while
+   calculating.
 2. Close: quick. Under the write lock, the current data, method and package versions must be
    exactly those of a prepared run, and the figures are frozen under that same lock.
 
-A P99 that could not be calculated accurately enough stops the closing, unless exactly those
-figures of exactly that run are accepted with a reason. That is recorded with the run and in the
-audit log. A disagreement between the two engines can never be accepted: there is no run then.
+A closing run can also be reproduced: calculated again and compared. That is just as heavy. A job
+in the storage makes sure that only one such calculation, of either kind, is done at a time by all
+processes that use this storage. Everyone can see how far it is, and it can be stopped during a
+block. A job that has not been heard from for a while (its process was stopped) can be taken over,
+and then the old one can no longer store anything. A reproduction changes no period and no
+report: its result is kept in the job.
+
+Some uncertain figures (see MUST_ACCEPT in domain/closing.py) stop the closing, unless exactly
+those figures of exactly that run are accepted with a reason. That is recorded with the run and in
+the audit log. A disagreement between the two engines can never be accepted: there is no run then.
+The other uncertain figures are marked wherever they are shown.
 """
 
 import copy
@@ -19,7 +25,7 @@ import time
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 
-from ..domain import analytic, audit, closing, risk_model
+from ..domain import analytic, audit, closing, pooled, risk_model
 from ..domain.errors import ConflictError, ValidationError
 from ..domain.models import AnalysisRun, ClosingJob, ReportingPeriod, Risk, new_id
 from ..domain.periods import parse_period
@@ -27,7 +33,7 @@ from .core import ServiceCore, _now, _package_version
 
 JOB_ID = "closing"
 STALE_SECONDS = 900    # no sign of life for this long: the job can be taken over
-BEAT_SECONDS = 2.0     # how often a job reports at most
+BEAT_SECONDS = 2.0     # how often a job reports at most (it can do so many times during a block)
 
 
 class PreparationStopped(ConflictError):
@@ -49,9 +55,12 @@ class UncertainFigures(ConflictError):
 
 def describe_uncertain(f: Dict[str, Any]) -> str:
     when = "before" if f["basis"] == "inherent" else "after"
-    share = f" ({f['relative_error']:.1%})" if f.get("relative_error") is not None else ""
-    return (f"{f['figure'].upper()} of {f['name']} {when} controls: {f['value']:,.0f} "
-            f"+/- {f['standard_error']:,.0f}{share}")
+    text = f"{f['figure'].upper()} of {f['name']} {when} controls: {f['value']:,.0f} "
+    if "standard_error" in f:  # accepted in a period closed with closing-1
+        share = f" ({f['relative_error']:.1%})" if f.get("relative_error") is not None else ""
+        return f"{text}+/- {f['standard_error']:,.0f}{share}"
+    low, high = ("unknown" if v is None else f"{v:,.0f}" for v in (f["low"], f["high"]))
+    return f"{text}(99.9% interval: {low} to {high})"
 
 
 class Closing(ServiceCore):
@@ -74,13 +83,18 @@ class Closing(ServiceCore):
         return {"mode": "compare", "engine": "closing", "unit_id": None, "method": closing.METHOD,
                 "block_years": closing.BLOCK_YEARS, "stages": list(closing.STAGES), "target": closing.TARGET,
                 "control_blocks": closing.CONTROL_BLOCKS, "control_level": closing.CONTROL_LEVEL,
+                "tvar_target": closing.TVAR_TARGET, "tvar_largest": closing.TVAR_LARGEST,
+                "interval_level": pooled.LEVEL, "must_accept": [list(m) for m in closing.MUST_ACCEPT],
+                "piece_events": risk_model.PIECE_EVENTS,
                 "monte_carlo_version": risk_model.ENGINE_VERSION, "analytic_version": analytic.ENGINE_VERSION,
                 "package_version": _package_version(), "versions": closing.versions()}
 
     def closing_run(self) -> Optional[AnalysisRun]:
         """The prepared run that fits the data, the method and the versions as they are now."""
         fingerprint = self.analysis_fingerprint(self.closing_params())
-        runs = [r for r in self.repo.list(AnalysisRun, fingerprint=fingerprint) if r.engine == "closing"]
+        # the method is part of the fingerprint, so this can never be a run of an earlier method
+        runs = [r for r in self.repo.list(AnalysisRun, fingerprint=fingerprint)
+                if r.engine == "closing" and r.params.get("method") == closing.METHOD]
         return max(runs, key=lambda r: r.number) if runs else None
 
     def calculate_closing(self, progress: Optional[closing.Progress] = None) -> Dict[str, Any]:
@@ -96,7 +110,8 @@ class Closing(ServiceCore):
                         report_progress: Optional[Callable[[int, str], None]] = None) -> AnalysisRun:
         """
         Returns the run that fits the current data, and calculates it first if there is none.
-        `stop` is asked after each block; `report_progress` gets the blocks done and what is being done.
+        `stop` is asked many times during each block; `report_progress` gets the number of blocks
+        that are done and what is being done, at least every second or so.
         """
         token = self.begin_closing()
         if token is None:
@@ -111,8 +126,18 @@ class Closing(ServiceCore):
         if self.closing_run() is not None:
             return None
         token = new_id()
-        self._start_closing_job(token)
+        self._start_closing_job(token, "prepare", None)
         return token
+
+    def refuse_if_closing_is_busy(self) -> None:
+        """Raises ConflictError if a preparation or a reproduction is being calculated."""
+        job = self._job()
+        if job is not None and self._job_is_alive(job):
+            what = "The closing is already being prepared" if job.purpose == "prepare" \
+                else "A closing run is being recalculated"
+            raise ConflictError(f"{what} (started by {job.started_by} at "
+                                f"{job.started_at[:16].replace('T', ' ')} UTC). Only one such calculation "
+                                "is done at a time: try again when it is finished.")
 
     def abandon_closing_job(self, token: str, error: str) -> None:
         """For a job that was registered but is not going to run."""
@@ -122,7 +147,7 @@ class Closing(ServiceCore):
                         report_progress: Optional[Callable[[int, str], None]] = None) -> AnalysisRun:
         """Does the work of a job registered with begin_closing(); whatever happens, the job is ended."""
         try:
-            self._beat_closing_job(token, 0, "starting")  # it may have waited for a free thread
+            self._beat_closing_job(token, 0, "starting")
             run = self.closing_run()  # another process may just have finished it
             if run is None:
                 run = self._calculate_and_store(token, stop, report_progress)
@@ -138,23 +163,103 @@ class Closing(ServiceCore):
                              report_progress: Optional[Callable[[int, str], None]]) -> AnalysisRun:
         params = self.closing_params()
         fingerprint = self.analysis_fingerprint(params)
-        done, last = 0, time.monotonic()
-
-        def progress(blocks: int, what: str) -> None:
-            nonlocal done, last
-            done += blocks
-            if stop is not None and stop():
-                raise PreparationStopped("The calculation was stopped. Prepare the closing again.")
-            if report_progress is not None:
-                report_progress(done, what)
-            if time.monotonic() - last >= BEAT_SECONDS:
-                last = time.monotonic()
-                self._beat_closing_job(token, done, what)
-
+        progress = self._signs_of_life(token, stop, report_progress)
         started = datetime.now(timezone.utc)
         report = self.calculate_closing(progress)
         duration = (datetime.now(timezone.utc) - started).total_seconds() * 1000
         return self._store_closing_run(token, fingerprint, params, report, round(duration, 1))
+
+    def _signs_of_life(self, token: str, stop: Optional[Callable[[], bool]],
+                       report_progress: Optional[Callable[[int, str], None]]) -> closing.Progress:
+        """Called many times during a block: stops, tells and shows in the job that it is alive."""
+        done, last, told = 0, time.monotonic(), time.monotonic()
+
+        def progress(blocks: int, what: str) -> None:
+            nonlocal done, last, told
+            done += blocks
+            if stop is not None and stop():
+                raise PreparationStopped("The calculation was stopped. Start it again when you need it.")
+            now = time.monotonic()
+            if report_progress is not None and (blocks or now - told >= 1.0):
+                told = now
+                report_progress(done, what)
+            if now - last >= BEAT_SECONDS:
+                last = now
+                self._beat_closing_job(token, done, what)
+
+        return progress
+
+    # -- reproducing a closing run -------------------------------------------------------------------
+
+    def is_closing_run(self, run_id: str) -> bool:
+        """Reproducing one is a heavy calculation, which needs an administrator."""
+        return self._require(AnalysisRun, run_id, "Analysis run").engine == "closing"
+
+    def reproduction_impossible(self, run_id: str) -> Optional[Dict[str, Any]]:
+        """Why a closing run cannot be reproduced now, without calculating anything (None: it can)."""
+        run = self._require(AnalysisRun, run_id, "Analysis run")
+        if self.analysis_fingerprint(run.params) != run.fingerprint:
+            return {"reproducible": None,
+                    "message": "The data has changed since this run, so it cannot be recalculated from the "
+                               "current data. The stored report is still what was reported at the time."}
+        now = self.closing_params()
+        if run.params != now:
+            changed = sorted(k for k in {*run.params, *now} if run.params.get(k) != now.get(k))
+            return {"reproducible": None,
+                    "message": "This run was made with another method or other package versions "
+                               f"({', '.join(changed)}), which can give other figures. The stored report is "
+                               "still what was reported at the time."}
+        return None
+
+    def begin_reproduction(self, run_id: str) -> str:
+        """Registers the job; returns its token."""
+        token = new_id()
+        self._start_closing_job(token, "reproduce", run_id)
+        return token
+
+    def run_reproduction_job(self, token: str, run_id: str, stop: Optional[Callable[[], bool]] = None,
+                             report_progress: Optional[Callable[[int, str], None]] = None) -> Dict[str, Any]:
+        """Does the work; whatever happens, the job is ended. Nothing else is changed."""
+        try:
+            self._beat_closing_job(token, 0, "starting")
+            result = self.reproduction_impossible(run_id)
+            if result is None:
+                fresh = audit.sha256(self.calculate_closing(self._signs_of_life(token, stop, report_progress)))
+                # only if it is still about the same data
+                result = self.reproduction_impossible(run_id)
+            if result is None:
+                stored = copy.deepcopy(self._require(AnalysisRun, run_id, "Analysis run").report)
+                stored["closing"].pop("accepted", None)  # added when a period was closed; not a result
+                same = fresh == audit.sha256(stored)
+                result = {"reproducible": same,
+                          "message": "Recalculation gives exactly the stored result." if same else
+                                     "Recalculation differs from the stored result."}
+            self._end_closing_job(token, run_id, None, result["reproducible"], result["message"])
+            return result
+        except BaseException as e:
+            self._end_closing_job(token, run_id, str(e) or type(e).__name__)
+            raise
+
+    def reproduce_closing_run(self, run_id: str, stop: Optional[Callable[[], bool]] = None,
+                              report_progress: Optional[Callable[[int, str], None]] = None) -> Dict[str, Any]:
+        """Calculates a closing run again and compares. Takes as long as preparing a closing."""
+        result = self.reproduction_impossible(run_id)
+        if result is None:
+            result = self.run_reproduction_job(self.begin_reproduction(run_id), run_id, stop, report_progress)
+        return result
+
+    def reproduction_status(self, run_id: str) -> Dict[str, Any]:
+        """
+        The latest reproduction of a closing run: `state` is running, done, failed, interrupted or
+        none (there was none, or another calculation has been started since).
+        """
+        self._require(AnalysisRun, run_id, "Analysis run")
+        job = self._job()
+        if job is None or job.purpose != "reproduce" or job.run_id != run_id:
+            return {"state": "none", "reproducible": None, "message": None, "job": None}
+        state = job.status if job.status != "running" else "running" if self._job_is_alive(job) else "interrupted"
+        return {"state": state, "reproducible": job.reproducible,
+                "message": job.details if state in ("done", "failed") else None, "job": self._job_view(job)}
 
     # -- the job (each of these is one write, see WRITE_METHODS) ------------------------------------
 
@@ -168,18 +273,16 @@ class Closing(ServiceCore):
         seen = datetime.fromisoformat(job.seen_at)
         return (datetime.now(timezone.utc) - seen).total_seconds() < STALE_SECONDS
 
-    def _start_closing_job(self, token: str) -> None:
-        job = self._job()
-        if job is not None and self._job_is_alive(job):
-            raise ConflictError(f"The closing is already being prepared (started by {job.started_by} at "
-                                f"{job.started_at[:16].replace('T', ' ')} UTC).")
+    def _start_closing_job(self, token: str, purpose: str, run_id: Optional[str]) -> None:
+        self.refuse_if_closing_is_busy()
         self.repo.save(ClosingJob(id=JOB_ID, token=token, status="running", started_by=self.actor,
-                                  started_at=_now(), seen_at=_now()))
+                                  started_at=_now(), seen_at=_now(), purpose=purpose, run_id=run_id))
 
     def _own_job(self, token: str) -> ClosingJob:
         job = self._job()
         if job is None or job.token != token or job.status != "running":
-            raise ConflictError("Another process has taken over the preparation of the closing.")
+            raise ConflictError("Another process has taken over, because this one had not been heard from for a "
+                                "while. Nothing was stored.")
         return job
 
     def _beat_closing_job(self, token: str, done: int, what: str) -> None:
@@ -187,13 +290,15 @@ class Closing(ServiceCore):
         job.seen_at, job.done, job.step = _now(), done, what
         self.repo.save(job)
 
-    def _end_closing_job(self, token: str, run_id: Optional[str], error: Optional[str]) -> None:
+    def _end_closing_job(self, token: str, run_id: Optional[str], error: Optional[str],
+                         reproducible: Optional[bool] = None, message: Optional[str] = None) -> None:
         """Does nothing if another process has taken over, or the job was already ended."""
         job = self._job()
         if job is None or job.token != token or job.status != "running":
             return
         job.status, job.seen_at = "failed" if error else "done", _now()
-        job.run_id, job.details = run_id, error[:2000] if error else None
+        job.run_id, job.details = run_id, error[:2000] if error else message
+        job.reproducible = reproducible
         self.repo.save(job)
 
     def _store_closing_run(self, token: str, fingerprint: str, params: Dict[str, Any], report: Dict[str, Any],
@@ -208,26 +313,37 @@ class Closing(ServiceCore):
     def closing_status(self) -> Dict[str, Any]:
         """
         Whether a period can be closed now. `state` is ready (there is a run that fits the current
-        data), running, failed, interrupted (its process was stopped) or missing.
+        data), running, failed, interrupted (its process was stopped) or missing. `busy` is true
+        while any heavy closing calculation is running, also a reproduction (see `job`).
+        `uncertain` are the figures that must be accepted. `also_uncertain` are the others: how
+        many, and the first 50 (the report has them all).
         """
         run, job = self.closing_run(), self._job()
         out: Dict[str, Any] = {"state": "missing", "method": closing.METHOD, "run": None, "uncertain": [],
-                               "job": None}
+                               "also_uncertain": {"count": 0, "figures": []}, "busy": False, "job": None}
         if job is not None:
-            out["job"] = {"started_by": job.started_by, "started_at": job.started_at, "seen_at": job.seen_at,
-                          "done": job.done, "step": job.step,
-                          "least": 2 * (closing.CONTROL_BLOCKS + closing.STAGES[0]),
-                          "most": 2 * (closing.CONTROL_BLOCKS + closing.STAGES[-1]),
-                          "error": job.details if job.status == "failed" else None}
+            out["job"], out["busy"] = self._job_view(job), self._job_is_alive(job)
         if run is not None:
-            out.update(state="ready", uncertain=run.report["closing"]["uncertain"],
+            must = run.report["closing"]["uncertain"]
+            known = {u["id"] for u in must}
+            others = [u for u in closing.all_uncertain(run.report) if u["id"] not in known]
+            out.update(state="ready", uncertain=must, also_uncertain={"count": len(others), "figures": others[:50]},
                        run={"id": run.id, "number": run.number, "created_at": run.created_at,
                             "created_by": run.created_by, "blocks": run.report["closing"]["blocks"]})
-        elif job is not None and job.status == "running":
-            out["state"] = "running" if self._job_is_alive(job) else "interrupted"
-        elif job is not None and job.status == "failed":
-            out["state"] = "failed"
+        elif job is not None and job.purpose == "prepare":
+            if job.status == "running":
+                out["state"] = "running" if self._job_is_alive(job) else "interrupted"
+            elif job.status == "failed":
+                out["state"] = "failed"
         return out
+
+    @staticmethod
+    def _job_view(job: ClosingJob) -> Dict[str, Any]:
+        return {"purpose": job.purpose, "started_by": job.started_by, "started_at": job.started_at,
+                "seen_at": job.seen_at, "done": job.done, "step": job.step,
+                "least": 2 * (closing.CONTROL_BLOCKS + closing.STAGES[0]),
+                "most": 2 * (closing.CONTROL_BLOCKS + closing.STAGES[-1]),
+                "error": job.details if job.status == "failed" else None}
 
     # -- closing --------------------------------------------------------------------------------
 
@@ -257,22 +373,6 @@ class Closing(ServiceCore):
                     f"uncertain figures accepted for period {period.key} (run #{run.number}): {shown}. "
                     f"Reason: {accepted['reason']}",
                     changes={"accepted": [None, [f["id"] for f in accepted["figures"]]]})
-
-    def _reproduce_closing(self, run: AnalysisRun, meta: Dict[str, Any]) -> Dict[str, Any]:
-        """Calculates a closing run again, if this is the same method with the same versions."""
-        now = self.closing_params()
-        if run.params != now:
-            changed = sorted(k for k in {*run.params, *now} if run.params.get(k) != now.get(k))
-            return {"run": meta, "reproducible": None,
-                    "message": "This run was made with another method or other package versions "
-                               f"({', '.join(changed)}), which can give other figures. The stored report is "
-                               "still what was reported at the time."}
-        stored = copy.deepcopy(run.report)
-        stored["closing"].pop("accepted", None)  # added when a period was closed; not a result
-        same = audit.sha256(self.calculate_closing()) == audit.sha256(stored)
-        return {"run": meta, "reproducible": same,
-                "message": "Recalculation gives exactly the stored result." if same else
-                           "Recalculation differs from the stored result."}
 
     @staticmethod
     def _parse_open_period(key: str, existing: List[ReportingPeriod]):

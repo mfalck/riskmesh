@@ -28,7 +28,7 @@ import hashlib
 import json
 import math
 from functools import lru_cache
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 from scipy import stats
@@ -712,23 +712,22 @@ MAX_EVENTS = 300_000_000        # simulated events of all risks
 MAX_CELLS = 100_000_000         # simulated years times risks
 
 
-def _expected_count(freq: Dict[str, Any], n_trials: int) -> float:
+def expected_count(freq: Dict[str, Any], n_trials: int) -> float:
+    """The expected number of events in this many years."""
     return n_trials * float(freq["p"] if freq["type"] == "bernoulli" else freq["rate"])
 
 
-def check_simulation_size(risks: Dict[str, Dict[str, Any]], n_trials: int, residual: bool,
-                          split: bool = False) -> None:
+def check_simulation_size(risks: Dict[str, Dict[str, Any]], n_trials: int, residual: bool) -> None:
     """
     Refuses a simulation that would take too much memory or time, before anything is simulated.
-    With `split`, a risk with many events is simulated a few years at a time, so only the
-    limits for all risks together apply.
+    (Closing a period has its own limits and simulates in another way, see closing.py.)
     """
     total = 0.0
     for risk in risks.values():
         freq = (residual and risk.get("residual_frequency")) or risk["frequency"]
         validate_frequency(freq)
-        events = _expected_count(freq, n_trials)
-        if events > MAX_RISK_EVENTS and not split:
+        events = expected_count(freq, n_trials)
+        if events > MAX_RISK_EVENTS:
             raise ValidationError(f"The risk '{risk.get('name')}' has too many events for {n_trials:,} trials. "
                                   "Use fewer trials.")
         total += events
@@ -748,46 +747,41 @@ def _simulate_years(frequency: Dict[str, Any], impact: Dict[str, Any], severity,
     return simulate_annual_loss(frequency, impact, n, rng), {}
 
 
-def _simulate_split(frequency: Dict[str, Any], impact: Dict[str, Any], severity, n: int, rng: np.random.Generator,
-                    multipliers: Optional[Tuple[np.ndarray, np.ndarray]], pieces: int):
-    """The same, a few years at a time: the events of all years would take too much memory."""
-    losses = np.zeros(n)
-    parts: Dict[str, np.ndarray] = {}
-    edges = np.linspace(0, n, min(pieces, n) + 1).astype(int)
-    for a, b in zip(edges[:-1], edges[1:]):
-        here = (multipliers[0][a:b], multipliers[1][a:b]) if multipliers is not None else None
-        losses[a:b], some = _simulate_years(frequency, impact, severity, int(b - a), rng, here)
-        for key, values in some.items():  # a piece without events has none
-            parts.setdefault(key, np.zeros(n))[a:b] = values
-    return losses, parts
+PIECE_EVENTS = 5_000_000   # events simulated at a time when the years are split
 
 
-def run_simulation(risks: Dict[str, Dict[str, Any]],
-                   business_units: Dict[str, Dict[str, Any]],
-                   n_trials: int = 10_000, seed: Optional[int] = None,
-                   residual: bool = True,
-                   correlations: Optional[List[Tuple[str, str, float]]] = None,
-                   split: bool = False) -> SimulationResult:
+def _pieces(events: float, n: int, frequency_multiplier: Optional[np.ndarray]) -> np.ndarray:
     """
-    Simulates every risk on its own; with `correlations` (risk a, risk b,
-    coefficient) the annual losses are then reordered across trials so that
-    bad years coincide as given (see dependence.py). Pairs naming a risk that
-    is not in `risks` are ignored.
-
-    With residual=True a risk's `residual_frequency` / `residual_impact`
-    (after controls) is used when present, otherwise the inherent
-    `frequency` / `impact`.
-
-    With split=True, risks above MAX_RISK_EVENTS are simulated a few years at a
-    time instead of being refused. The others get exactly the same losses.
+    Limits of the pieces of the years, each with about PIECE_EVENTS expected events. The
+    drivers' bad years have more events, so pieces with such years have fewer years.
     """
-    if n_trials <= 0:
-        raise ValueError("n_trials must be positive")
-    check_simulation_size(risks, n_trials, residual, split)
+    pieces = math.ceil(events / PIECE_EVENTS)
+    if frequency_multiplier is None:
+        return np.unique(np.linspace(0, n, min(pieces, n) + 1).astype(int))
+    expected = np.cumsum(frequency_multiplier) * (events / n)
+    limits = np.arange(1, math.ceil(float(expected[-1]) / PIECE_EVENTS)) * PIECE_EVENTS
+    return np.unique(np.concatenate([[0], np.searchsorted(expected, limits), [n]]))
+
+
+def simulate_each(risks: Dict[str, Dict[str, Any]], n_trials: int, seed: Optional[int], residual: bool,
+                  correlations: Optional[Sequence[Tuple[str, str, float]]],
+                  use: Callable[[str, np.ndarray, Dict[str, np.ndarray]], None],
+                  split: bool = False, tick: Optional[Callable[[], None]] = None) -> Optional[Dict[str, Any]]:
+    """
+    Simulates one risk at a time and gives its annual losses to `use` (risk id, losses, {term key:
+    losses}), which need not keep them. Risks with correlations come last, because their years are
+    reordered together. Returns what was done about the correlations (None without any).
+
+    With `split`, risks with more than PIECE_EVENTS events are simulated some years at a time, so
+    the events take no more memory. The others get the same losses either way. `tick` is called
+    after each piece and each risk, and can raise an exception to stop.
+    """
     shared_rng = np.random.default_rng(seed)
-    severities, info = term_index(risks, residual)
-    losses = {}
-    parts_by_risk: Dict[str, Dict[str, np.ndarray]] = {}
+    severities, _ = term_index(risks, residual)
+    pairs = [(a, b, float(r)) for a, b, r in correlations or [] if a in risks and b in risks and a != b]
+    correlated = {rid for a, b, _ in pairs for rid in (a, b)}
+    waiting: Dict[str, np.ndarray] = {}
+    waiting_parts: Dict[str, Dict[str, np.ndarray]] = {}
     shocks: Dict[str, np.ndarray] = {}   # one standard normal per driver and simulated year
     for risk in risks.values():
         for link in risk.get("drivers") or []:
@@ -805,27 +799,70 @@ def run_simulation(risks: Dict[str, Dict[str, Any]],
                if seed is not None else shared_rng)
         links = [link for link in risk.get("drivers") or [] if link["id"] in shocks]
         multipliers = driver_multipliers(links, shocks, n_trials) if links else None
-        events = _expected_count(freq, n_trials)
-        if events > MAX_RISK_EVENTS:  # only with split. A quarter: the number of events varies between the years
-            losses[risk_id], parts = _simulate_split(freq, imp, severities[risk_id], n_trials, rng, multipliers,
-                                                     math.ceil(4 * events / MAX_RISK_EVENTS))
+        events = expected_count(freq, n_trials)
+        if split and events > PIECE_EVENTS:
+            losses = np.zeros(n_trials)
+            parts: Dict[str, np.ndarray] = {}
+            edges = _pieces(events, n_trials, multipliers[0] if multipliers else None)
+            for a, b in zip(edges[:-1], edges[1:]):
+                here = (multipliers[0][a:b], multipliers[1][a:b]) if multipliers is not None else None
+                losses[a:b], some = _simulate_years(freq, imp, severities[risk_id], int(b - a), rng, here)
+                for key, values in some.items():  # a piece without events has none
+                    parts.setdefault(key, np.zeros(n_trials))[a:b] = values
+                if tick:
+                    tick()
         else:
-            losses[risk_id], parts = _simulate_years(freq, imp, severities[risk_id], n_trials, rng, multipliers)
-        if parts:
-            parts_by_risk[risk_id] = parts
-    correlation = None
-    pairs = [(a, b, float(r)) for a, b, r in correlations or [] if a in risks and b in risks and a != b]
-    if pairs:
-        from . import dependence
-        rng = np.random.default_rng([seed, _stable_key("correlation")]) if seed is not None else shared_rng
-        perms, adjusted = dependence.reorder(losses, pairs, rng)
-        for rid, perm in perms.items():
-            losses[rid] = losses[rid][perm]
-            if rid in parts_by_risk:
-                parts_by_risk[rid] = {k: v[perm] for k, v in parts_by_risk[rid].items()}
-        correlation = {"applied": True, "adjusted": adjusted, "pairs": dependence.achieved(losses, pairs)}
+            losses, parts = _simulate_years(freq, imp, severities[risk_id], n_trials, rng, multipliers)
+        if risk_id in correlated:
+            waiting[risk_id], waiting_parts[risk_id] = losses, parts
+        else:
+            use(risk_id, losses, parts)
+        if tick:
+            tick()
+    if not pairs:
+        return None
+    from . import dependence
+    rng = np.random.default_rng([seed, _stable_key("correlation")]) if seed is not None else shared_rng
+    perms, adjusted = dependence.reorder(waiting, pairs, rng)
+    for rid, perm in perms.items():
+        waiting[rid] = waiting[rid][perm]
+        waiting_parts[rid] = {k: v[perm] for k, v in waiting_parts[rid].items()}
+    done = {"applied": True, "adjusted": adjusted, "pairs": dependence.achieved(waiting, pairs)}
+    for rid in list(waiting):
+        use(rid, waiting.pop(rid), waiting_parts.pop(rid))
+        if tick:
+            tick()
+    return done
+
+
+def run_simulation(risks: Dict[str, Dict[str, Any]],
+                   business_units: Dict[str, Dict[str, Any]],
+                   n_trials: int = 10_000, seed: Optional[int] = None,
+                   residual: bool = True,
+                   correlations: Optional[List[Tuple[str, str, float]]] = None) -> SimulationResult:
+    """
+    Simulates every risk on its own; with `correlations` (risk a, risk b,
+    coefficient) the annual losses are then reordered across trials so that
+    bad years coincide as given (see dependence.py). Pairs naming a risk that
+    is not in `risks` are ignored.
+
+    With residual=True a risk's `residual_frequency` / `residual_impact`
+    (after controls) is used when present, otherwise the inherent
+    `frequency` / `impact`.
+    """
+    if n_trials <= 0:
+        raise ValueError("n_trials must be positive")
+    check_simulation_size(risks, n_trials, residual)
+    _, info = term_index(risks, residual)
+    found: Dict[str, Tuple[np.ndarray, Dict[str, np.ndarray]]] = {}
+
+    def keep(risk_id: str, losses: np.ndarray, parts: Dict[str, np.ndarray]) -> None:
+        found[risk_id] = losses, parts
+
+    correlation = simulate_each(risks, n_trials, seed, residual, correlations, keep)
+    losses = {risk_id: found[risk_id][0] for risk_id in risks}  # in the order of the risks, so sums are always the same
     terms: Dict[str, np.ndarray] = {}
-    for parts in parts_by_risk.values():
-        for key, v in parts.items():
+    for risk_id in risks:
+        for key, v in found[risk_id][1].items():
             terms[key] = terms.get(key, 0) + v
     return SimulationResult(n_trials, seed, losses, risks, business_units, terms, info, correlation)

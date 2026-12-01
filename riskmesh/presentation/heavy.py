@@ -4,9 +4,12 @@ Runs heavy calculations in a few threads, so that they do not stop all other req
 Only for endpoints that read data (an analysis may store its own run). Endpoints that change data
 stay on the event loop, where they run one at a time, exactly as before.
 
-The exception is the preparation of a closing (see `start`), which goes on after its request. It
-writes nothing but its own job and its run. Each of those is an ordinary write of the service:
-one transaction under the write lock, with a state per thread (see _WriteState).
+The exception is the heavy calculation of a closing (see `start`): its preparation, or the
+reproduction of a closing run. It goes on after its request, and writes nothing but its own job and
+(a preparation) its run. Each of those is an ordinary write of the service: one transaction under
+the write lock, with a state per thread (see _WriteState). It has a thread of its own, so other
+analyses always have theirs. It never waits for that thread: a job that waits gives no signs of
+life, and could be taken over before it has begun.
 """
 
 import asyncio
@@ -15,7 +18,7 @@ import functools
 import inspect
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, Tuple
 
 from fastapi import HTTPException
 
@@ -25,8 +28,13 @@ MAX_WAITING_PER_USER = 15  # so one user cannot take every place (a page can ask
 
 class HeavyWork:
 
-    def __init__(self, user: Callable[[], str], threads: int):
-        """`threads`: how many calculations run at the same time, per worker process."""
+    def __init__(self, user: Callable[[], str], threads: int, places: int = MAX_WAITING,
+                 full: str = "Too many calculations are running. Try again in a moment."):
+        """
+        `threads`: how many calculations run at the same time, per worker process. `places`: how
+        many can be running or waiting; more are refused with the text `full`.
+        """
+        self._places, self._full = places, full
         self._user = user
         self._pool = ThreadPoolExecutor(threads, thread_name_prefix="riskmesh-calc")
         self._lock = threading.Lock()
@@ -35,9 +43,9 @@ class HeavyWork:
     def _enter(self, user: str) -> None:
         with self._lock:
             mine = self._active.get(user, 0)
-            if mine >= MAX_WAITING_PER_USER or sum(self._active.values()) >= MAX_WAITING:
-                raise HTTPException(503, "Too many calculations are running. Try again in a moment.",
-                                    headers={"Retry-After": "10"})
+            if mine >= MAX_WAITING_PER_USER or \
+                    sum(self._active.values()) >= min(self._places, MAX_WAITING):
+                raise HTTPException(503, self._full, headers={"Retry-After": "10"})
             self._active[user] = mine + 1
 
     def _leave(self, user: str) -> None:
@@ -58,17 +66,28 @@ class HeavyWork:
         future.add_done_callback(lambda _: self._leave(user))
         return future
 
-    def start(self, fn: Callable[[], Any], never_ran: Optional[Callable[[], Any]] = None) -> None:
+    def start(self, begin: Callable[[], Tuple[Callable[[], Any], Callable[[], Any]]]) -> None:
         """
-        Starts fn and does not wait for it, so it must store its own result and errors. `never_ran`
-        is called if it is cancelled before it starts, because the server is stopping.
+        Starts work and does not wait for it, so it must store its own result and errors.
+
+        There is a place for it before `begin` is called, so what that registers is never left
+        behind because there was none. It returns the work, and what to call if the work is never
+        begun because the server is stopping.
         """
         user = self._user()
         self._enter(user)
+        try:
+            work, never_ran = begin()
+        except BaseException:
+            self._leave(user)
+            raise
         context = contextvars.copy_context()
-        future = self._submit(fn, user)
-        if never_ran is not None:
-            future.add_done_callback(lambda f: context.run(never_ran) if f.cancelled() else None)
+        try:
+            future = self._submit(work, user)  # leaves by itself if this fails
+        except BaseException:
+            never_ran()
+            raise
+        future.add_done_callback(lambda f: context.run(never_ran) if f.cancelled() else None)
 
     def __call__(self, fn: Callable[..., Any]) -> Callable[..., Any]:
         """Makes an ordinary function an endpoint that runs in the pool (put it directly above the function)."""

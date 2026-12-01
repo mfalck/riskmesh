@@ -54,7 +54,7 @@ def test_the_figures_are_those_of_all_years_together(kind, blocks, dependent):
         # the definition itself: the smallest loss x with F(x) >= q (in whole numbers of years)
         assert value in x and 100 * np.count_nonzero(x <= value) >= p * len(x)
         assert 100 * np.count_nonzero(x < value) < p * len(x)
-        r, s = pooled.interval_ranks(p, len(x), pooled.LEVEL)
+        r, s = pooled.interval_ranks(p, len(x), pool.level)
         binomial = (x[r - 1] if r >= 1 else None, x[s - 1] if s <= len(x) else None)
         low, high = pool.interval(p)
         if not dependent:
@@ -212,7 +212,7 @@ def test_too_few_years_give_no_limit():
     pool.add(np.sort(np.random.default_rng(1).random(100)))
     low, high = pool.interval(99)
     assert low is not None and high is None
-    assert pooled.t_limits(1.0, [1.0]) == (None, None)
+    assert pooled.t_limits(1.0, [1.0], 0.99) == (None, None)
 
 
 # -- years that are not independent: correlations and drivers -----------------------------------------------
@@ -302,3 +302,25 @@ def test_tvar_counts_only_its_part_of_an_atom():
     assert pool.percentile(99) == 1_000
     assert pool.tvar(99) == pytest.approx(0.4 * 1e6 + 0.6 * 1_000)
     assert pooled.block_tvar(x, 99) == pytest.approx(pool.tvar(99))
+
+
+# -- looking several times -------------------------------------------------------------------------------------
+
+def test_the_intervals_of_all_looks_hold_together():
+    """
+    At a jump (P90 with a chance of exactly 10%), the exact distribution of the years without a loss
+    after 1, 2 and 5 million years: how often the interval misses at any of the looks. With the
+    full 0.1% at each look it was 0.28%.
+    """
+    rng, n = np.random.default_rng(1), 1_000_000
+    zeros, years, missed, once = np.zeros(n), 0, np.zeros(n, bool), 0.0
+    level = pooled.Pool((90,), STAGES).level
+    for more in (10, 10, 30):
+        zeros += rng.binomial(more * 100_000, 0.9, n)
+        years += more * 100_000
+        r, s = pooled.interval_ranks(90, years, level)
+        now = (zeros < r) | (zeros >= s)
+        missed |= now
+        once = max(once, now.mean())
+    assert once < missed.mean() <= 0.001 + 4 * np.sqrt(0.001 / n)
+    assert missed.mean() > 0.0007  # and not much wider than needed

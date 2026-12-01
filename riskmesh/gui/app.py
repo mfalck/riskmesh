@@ -250,6 +250,7 @@ class MainWindow(QMainWindow):
         can_edit = self.role in ("editor", "admin")
         for page in self.pages:
             page.can_edit = can_edit
+            page.is_admin = self.role == "admin"
             for b in page.edit_buttons:
                 b.setEnabled(can_edit)
         for action in self.admin_actions:
@@ -292,8 +293,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         for page in self.pages:
-            if isinstance(page, ReportsPage):
-                page.stop_work()
+            page.background.stop()
         self.svc.repo.close()
         super().closeEvent(event)
 

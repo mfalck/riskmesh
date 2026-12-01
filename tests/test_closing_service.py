@@ -19,6 +19,7 @@ from riskmesh.services.demo import seed_demo
 from riskmesh.storage import JsonRepository, MemoryRepository
 from riskmesh.storage.sql_store import SqlRepository
 
+REQUIRED = closing.MUST_ACCEPT  # the released ones: conftest.py turns them off for the quick method
 REASON = "Accepted by the risk committee on 1 December"
 
 
@@ -151,7 +152,7 @@ def test_data_that_changes_meanwhile_gives_no_run(demo, monkeypatch):
         demo.prepare_closing()
     assert runs(demo) == [] and "data was changed" in demo.closing_status()["job"]["error"]
     monkeypatch.undo()
-    for name, value in (("BLOCK_YEARS", 2_000), ("STAGES", (3,)), ("TARGET", 100.0), ("CONTROL_BLOCKS", 2)):
+    for name, value in (("BLOCK_YEARS", 2_000), ("STAGES", (3,)), ("MUST_ACCEPT", ()), ("CONTROL_BLOCKS", 2)):
         monkeypatch.setattr(closing, name, value)
     assert demo.prepare_closing() and demo.closing_status()["state"] == "ready"
 
@@ -168,7 +169,7 @@ def test_a_stopped_process_can_be_taken_over_and_stores_nothing_afterwards(demo,
         demo.repo.save(job)
         assert demo.closing_status()["state"] == "interrupted"
         taken_over.append(True)
-        demo._start_closing_job("another process")
+        demo._start_closing_job("another process", "prepare", None)
 
     during(monkeypatch, silence_and_take_over)
     with pytest.raises(ConflictError, match="taken over"):
@@ -252,6 +253,7 @@ def test_two_processes_on_one_database(tmp_path, monkeypatch):
 
 @pytest.fixture
 def uncertain(demo, monkeypatch):
+    monkeypatch.setattr(closing, "MUST_ACCEPT", REQUIRED)
     monkeypatch.setattr(closing, "TARGET", 1e-6)
     run = demo.prepare_closing()
     figures = [u["id"] for u in run.report["closing"]["uncertain"]]
@@ -262,7 +264,7 @@ def uncertain(demo, monkeypatch):
 def test_uncertain_figures_stop_the_closing(uncertain):
     svc, run, figures = uncertain
     assert [u["id"] for u in svc.closing_status()["uncertain"]] == figures
-    with pytest.raises(UncertainFigures, match=r"P99 of Total before controls: .* \+/- ") as e:
+    with pytest.raises(UncertainFigures, match=r"P99 of Total before controls: .*\(99\.9% interval: ") as e:
         svc.close_period("2026-11")
     assert e.value.run_id == run.id and [f["id"] for f in e.value.figures] == figures
     assert svc.list_periods() == [] and svc.period_facts() == []
@@ -291,7 +293,7 @@ def test_what_was_accepted_is_recorded(uncertain):
     stored = svc.repo.get(AnalysisRun, period.run_id)
     (accepted,) = stored.report["closing"]["accepted"]
     assert (accepted["period"], accepted["by"], accepted["reason"]) == ("2026-11", "ada", REASON)
-    assert [f["id"] for f in accepted["figures"]] == figures and accepted["figures"][0]["standard_error"] > 0
+    assert [f["id"] for f in accepted["figures"]] == figures and accepted["figures"][0]["high"] > 0
     entry = next(e for e in svc.list_audit(limit=10) if e.action == "ACCEPT")
     assert entry.user_id == "ada" and REASON in entry.details and "P99 of Total" in entry.details
     assert svc.verify_audit()["ok"]
@@ -316,7 +318,7 @@ def test_closing_runs_in_the_register(demo, monkeypatch):
     run = demo.prepare_closing()
     assert demo.list_runs()[0]["engine"] == "closing" and not demo.list_runs()[0]["stale"]
     report = demo.get_run(run.id)
-    assert report["closing"]["control"]["checks"] and report["residual"]["total"]["standard_error"]["p99"] > 0
+    assert report["closing"]["control"]["checks"] and report["residual"]["total"]["interval"]["p99"][1] > 0
     assert demo.reproduce_run(run.id)["reproducible"] is True
     monkeypatch.setattr(risk_model, "ENGINE_VERSION", "monte_carlo-test")
     result = demo.reproduce_run(run.id)
@@ -396,6 +398,7 @@ def test_the_api_shows_errors_and_uncertain_figures(monkeypatch):
         assert c.post("/api/periods/2026-11/prepare").status_code == 202
         assert "do not agree" in wait_for(c, "failed")["job"]["error"]
         monkeypatch.setattr(closing.analytic, "analyse", real)
+        monkeypatch.setattr(closing, "MUST_ACCEPT", REQUIRED)
         monkeypatch.setattr(closing, "TARGET", 1e-6)
         c.post("/api/periods/2026-11/prepare")
         status = wait_for(c, "ready")
@@ -434,7 +437,7 @@ def test_only_administrators_prepare_and_close():
 def test_stopping_the_server_stops_the_calculation(monkeypatch):
     svc, app = api()
     entered = threading.Event()
-    real = closing.risk_model.run_simulation
+    real = closing.risk_model.simulate_each
 
     def slow(*args, **kw):
         entered.set()
@@ -442,7 +445,7 @@ def test_stopping_the_server_stops_the_calculation(monkeypatch):
         return real(*args, **kw)
 
     monkeypatch.setattr(closing, "STAGES", (1_000,))  # minutes of work
-    monkeypatch.setattr(closing.risk_model, "run_simulation", slow)
+    monkeypatch.setattr(closing.risk_model, "simulate_each", slow)
     started = time.monotonic()
     with TestClient(app) as c:
         c.post("/api/periods/2026-11/prepare")
@@ -458,7 +461,7 @@ def test_a_preparation_that_gets_no_place_does_not_block_the_next(monkeypatch):
         with monkeypatch.context() as busy:
             busy.setattr(heavy, "MAX_WAITING", 0)
             assert c.post("/api/periods/2026-11/prepare").status_code == 503
-        assert svc.repo.get(ClosingJob, JOB_ID).status == "failed"
+        assert svc.repo.get(ClosingJob, JOB_ID) is None  # not even registered
         assert c.post("/api/periods/2026-11/prepare").status_code == 202
         wait_for(c, "ready")
 
@@ -482,6 +485,7 @@ def test_the_command_line(tmp_path, capsys, monkeypatch):
     code, out, err = run("close", "2026-10")
     assert code == 0 and "Closed 2026-10" in out and "can take minutes" not in err
 
+    monkeypatch.setattr(closing, "MUST_ACCEPT", REQUIRED)
     monkeypatch.setattr(closing, "TARGET", 1e-6)
     code, out, err = run("close", "2026-11")
     assert code == 1 and "P99 of Total after controls" in out and "--accept 2" in out
@@ -492,10 +496,10 @@ def test_the_command_line(tmp_path, capsys, monkeypatch):
     code, out, _ = run("close", "2026-11", "--accept", "2", "--reason", REASON)
     assert code == 0 and "Closed 2026-11" in out
     out = run("list")[1]
-    assert out.count("[closing-1]") == 2 and out.count("UNCERTAIN FIGURES ACCEPTED") == 1 and REASON in out
+    assert out.count("[closing-2]") == 2 and out.count("UNCERTAIN FIGURES ACCEPTED") == 1 and REASON in out
     assert "(uncertain)" in run("compare", "2026-10", "2026-11")[1]
     out = run("trend", "--metric", "p99")[1]
-    assert "+/-" in out and out.count("UNCERTAIN") == 1
+    assert "99.9%:" in out and out.count("UNCERTAIN") >= 1
     assert run("close", "2026-11")[0] == 1
 
 
@@ -525,7 +529,7 @@ def test_old_periods_are_untouched_and_the_change_of_method_is_separated(demo):
 
     demo.close_period("2026-11")                      # the same data: only the method changes
     c = demo.compare_periods("2026-10", "2026-11")
-    assert (c["method"]["a"], c["method"]["b"], c["method"]["changed"]) == (version, "closing-1", True)
+    assert (c["method"]["a"], c["method"]["b"], c["method"]["changed"]) == (version, "closing-2", True)
     assert "cannot be separated" not in c["method"]["note"]
     for row in (c["total"], *c["units"], *c["risks"]):
         assert row["p99_split"]["risk"] == pytest.approx(0, abs=1e-6)
@@ -543,7 +547,7 @@ def test_old_periods_are_untouched_and_the_change_of_method_is_separated(demo):
     assert backwards["method"] == pytest.approx(-total["p99_split"]["method"])
 
     same = demo.compare_periods("2026-11", "2026-12")
-    assert same["method"] == {"a": "closing-1", "b": "closing-1", "changed": False, "note": None}
+    assert same["method"] == {"a": "closing-2", "b": "closing-2", "changed": False, "note": None}
     assert "p99_split" not in same["total"]
 
     assert [f.to_dict() for f in demo.period_facts("2026-10")] == before
@@ -564,7 +568,8 @@ def test_a_missing_run_is_no_problem(demo):
     demo.repo.delete(AnalysisRun, demo.get_period("2026-11").run_id)
     c = demo.compare_periods("2026-10", "2026-11")
     assert c["method"]["b"] is None and "not stored" in c["method"]["note"] and c["total"]["p99_split"] is None
-    assert [r["method"] for r in demo.trend("p99")] == ["closing-1", None]
+    assert [r["method"] for r in demo.trend("p99")] == ["closing-2", None]
+    assert demo.trend("p99")[1]["uncertain"] is None
 
 
 def test_uncertain_figures_are_marked_everywhere(uncertain):
@@ -575,24 +580,39 @@ def test_uncertain_figures_are_marked_everywhere(uncertain):
         svc.close_period("2026-11", accept={"run_id": run.id, "figures": figures, "reason": REASON})
     details = svc.period_details()
     assert details["2026-10"]["accepted"] == [] and details["2026-11"]["accepted"][0]["by"] == "ada"
-    for metric in ("p99", "p99_inherent"):
+    for metric in ("p50", "p90", "p99", "tvar99", "p99_inherent"):
         old, new = svc.trend(metric)
-        assert "standard_error" not in old and new["standard_error"] > 0 and new["uncertain"] is True
-    assert svc.trend("p90")[1]["uncertain"] is False and svc.trend("p90")[1]["standard_error"] > 0
-    assert "standard_error" not in svc.trend("eal_residual")[1]
-    assert svc.trend("eal_residual")[1]["method"] == "closing-1"
+        assert old["interval"] is None and old["uncertain"] is None  # not known: never shown as certain
+        low, high = new["interval"]  # None: unknown, with so few years
+        assert (low is None or low <= new["value"]) and (high is None or new["value"] <= high)
+    assert svc.trend("p99")[1]["uncertain"] is svc.trend("p99_inherent")[1]["uncertain"] is True
+    assert "uncertain" not in svc.trend("eal_residual")[1]
+    assert svc.trend("eal_residual")[1]["method"] == "closing-2"
     c = svc.compare_periods("2026-10", "2026-11")
-    assert c["total"]["p99_uncertain"] == {"a": False, "b": True}
-    rows = [line.split(",") for line in facts_to_csv(svc.period_facts(), details).lstrip("\ufeff").split("\r\n")]
+    assert c["total"]["p99_uncertain"] == {"a": None, "b": True}
+    assert all(set(r["p99_uncertain"]) == {"a", "b"} for r in (*c["units"], *c["risks"]))
+    facts = svc.period_facts()
+    rows = [line.split(",") for line in
+            facts_to_csv(facts, details, svc.facts_certainty(facts)).lstrip("\ufeff").split("\r\n")]
     level, period = rows[0].index("level"), rows[0].index("period_key")
-    assert rows[0][-3:] == ["method", "p99_uncertain", "p99_inherent_uncertain"]
-    marked = {(r[period], r[level], r[-2].lower()) for r in rows[1:] if len(r) > 3}
-    assert ("2026-11", "total", "true") in marked and ("2026-10", "total", "false") in marked
-    assert ("2026-11", "risk", "true") not in marked and ("2026-11", "category", "true") not in marked
+    assert rows[0][-6:] == ["method", "p50_uncertain", "p90_uncertain", "p99_uncertain", "tvar99_uncertain",
+                            "p99_inherent_uncertain"]
+    marked = {(r[period], r[level], r[-3].lower()) for r in rows[1:] if len(r) > 3}
+    assert ("2026-11", "total", "true") in marked and ("2026-10", "total", "") in marked
+    assert ("2026-11", "category", "") in marked and ("2026-11", "category", "true") not in marked
+    assert any(m[:2] == ("2026-11", "risk") and m[2] in ("true", "false") for m in marked)
     with TestClient(create_app(svc, Settings(backend="memory"))) as client:
         period = next(p for p in client.get("/api/periods").json() if p["key"] == "2026-11")
-        assert period["method"] == "closing-1" and period["accepted"][0]["reason"] == REASON
-        assert "p99_uncertain" in client.get("/api/reports/facts.csv").text
+        assert period["method"] == "closing-2" and period["accepted"][0]["reason"] == REASON
+        assert period["uncertain_count"] > 0
+        assert "tvar99_uncertain" in client.get("/api/reports/facts.csv").text
+        (total,) = client.get("/api/periods/2026-11/facts?level=total").json()
+        assert total["uncertain"]["p99"] is True and set(total["uncertain"]) == {
+            "p50", "p90", "p99", "tvar99", "p99_inherent"}
+        old = client.get("/api/periods/2026-10/facts?level=total").json()[0]
+        assert set(old["uncertain"].values()) == {None}
+        status = client.get("/api/periods/2026-12/preparation").json()
+        assert status["also_uncertain"]["count"] >= len(status["also_uncertain"]["figures"]) and status["busy"] is False
 
 
 def test_closed_again_without_uncertain_figures_is_not_marked(uncertain, monkeypatch):
@@ -600,7 +620,7 @@ def test_closed_again_without_uncertain_figures_is_not_marked(uncertain, monkeyp
     svc.close_period("2026-11", accept={"run_id": run.id, "figures": figures, "reason": REASON})
     svc.reopen_period("2026-11")
     assert svc.period_details() == {}
-    monkeypatch.setattr(closing, "TARGET", 100.0)
+    monkeypatch.setattr(closing, "MUST_ACCEPT", ())
     svc.close_period("2026-11")
     assert svc.period_details()["2026-11"]["accepted"] == []
 
@@ -615,3 +635,357 @@ def test_the_reporting_view_has_the_engine(tmp_path):
         rows = conn.execute(text("SELECT period, engine FROM v_periods ORDER BY period")).all()
     assert [tuple(r) for r in rows] == [("2026-10", "analytic"), ("2026-11", "closing")]
     svc.repo.close()
+
+
+# -- periods closed with closing-1 ---------------------------------------------------------------------------------
+
+def make_closing_1(svc, key, figures=None, accepted=None):
+    """
+    Closes a period and makes it and its run look as closing-1 stored them: no intervals, and a
+    standard error for every figure. `figures` changes the figures of the total ({basis: {...}}).
+    """
+    period = svc.close_period(key)
+    run = svc.repo.get(AnalysisRun, period.run_id)
+    run.params = {k: v for k, v in run.params.items() if k not in (
+        "tvar_target", "tvar_largest", "interval_level", "must_accept", "piece_events")}
+    run.params["method"] = run.report["closing"]["method"] = "closing-1"
+    run.fingerprint = svc.analysis_fingerprint(run.params)
+    for basis in ("inherent", "residual"):
+        r = run.report[basis]
+        for x in [r["total"], *r["risks"], *(u[k] for u in r["business_units"] for k in ("own", "rolled_up"))]:
+            del x["interval"], x["uncertain"]
+            x["standard_error"] = dict.fromkeys(("mean", "p50", "p80", "p90", "p95", "p99", "tvar99", "prob_any_loss"), 0.0)
+        r["total"].update((figures or {}).get(basis, {}))
+    if accepted:
+        run.report["closing"]["uncertain"] = accepted
+        run.report["closing"]["accepted"] = [{"period": key, "figures": accepted, "reason": REASON, "by": "ada", "at": "x"}]
+    svc.repo.save(run)
+    return run
+
+
+OLD_UNCERTAIN = {"id": "residual:total:p99", "basis": "residual", "level": "total", "entity_id": None, "name": "Total",
+                 "figure": "p99", "value": 440_200.0, "standard_error": 70_887.0, "relative_error": 0.161}
+
+
+def test_closing_1_runs_are_never_used_for_a_closing(demo):
+    old = make_closing_1(demo, "2026-10")
+    assert demo.closing_run() is None and demo.closing_status()["state"] == "missing"
+    with pytest.raises(ConflictError, match="Prepare the closing first"):
+        demo.close_period("2026-11", prepare=False)
+    new = demo.prepare_closing()
+    assert new.id != old.id and new.params["method"] == "closing-2" and old.params["method"] == "closing-1"
+
+
+def test_closing_1_periods_stay_readable_and_comparable(demo):
+    run = make_closing_1(demo, "2026-10", accepted=[OLD_UNCERTAIN])
+    facts = [f.to_dict() for f in demo.period_facts("2026-10")]
+    stored, period = demo.repo.get(AnalysisRun, run.id).to_dict(), demo.get_period("2026-10").to_dict()
+    demo.close_period("2026-11")
+
+    details = demo.period_details()["2026-10"]
+    assert details["method"] == "closing-1" and details["uncertain_count"] is None
+    rows = {m: demo.trend(m)[0]["uncertain"] for m in ("p50", "p90", "p99", "tvar99", "p99_inherent")}
+    # only what was accepted is known: nothing else may look certain
+    assert rows == {"p50": None, "p90": None, "p99": True, "tvar99": None, "p99_inherent": None}
+    assert demo.trend("p90")[0]["interval"] is None
+    c = demo.compare_periods("2026-10", "2026-11")
+    assert c["method"]["changed"] and "averages across a jump" in c["method"]["note"]
+    assert "cannot be separated" not in c["method"]["note"]
+    for row in (c["total"], *c["units"], *c["risks"]):  # the same data and analytic engine
+        assert row["p99_split"]["risk"] == pytest.approx(0, abs=1e-6)
+        assert row["p99_split"]["method"] == pytest.approx(row["p99"]["change"], abs=1e-6)
+    assert c["total"]["p99_uncertain"]["a"] is True
+    from riskmesh.services.closing import describe_uncertain
+    assert describe_uncertain(OLD_UNCERTAIN) == "P99 of Total after controls: 440,200 +/- 70,887 (16.1%)"
+    assert demo.get_run(run.id)["closing"]["method"] == "closing-1"
+    result = demo.reproduce_run(run.id)
+    assert result["reproducible"] is None and "method" in result["message"]
+
+    assert [f.to_dict() for f in demo.period_facts("2026-10")] == facts and demo.verify_audit()["ok"]
+    assert demo.repo.get(AnalysisRun, run.id).to_dict() == stored
+    assert demo.get_period("2026-10").to_dict() == period
+
+
+def test_the_accuracy_report_finds_the_signs_in_closing_1(svc, capsys):
+    unit = svc.create_business_unit("IT")
+    svc.create_risk(unit.id, "R", frequency={"type": "bernoulli", "p": 0.4}, impact={"dist": "fixed", "value": 1e6})
+    n = closing.STAGES[0] * closing.BLOCK_YEARS
+    run = make_closing_1(svc, "2026-10", accepted=[OLD_UNCERTAIN], figures={"residual": {
+        "p90": 500_000.0, "prob_any_loss": 0.5 + 1 / n,
+        "standard_error": {"p90": 166_667.0, "p50": 0.0}}})
+    before = run.to_dict()
+    facts = [f.to_dict() for f in svc.period_facts()]
+    (row,) = svc.period_accuracy()
+    assert (row["kind"], row["engine_version"], row["run_found"]) == ("closing-1", "closing-1", True)
+    total = next(a for a in row["affected"] if a["level"] == "total")
+    signs = {(p["figure"], p["sign"]) for p in total["problems"] if p["basis"] == "residual"}
+    # the blocks of P90 differ; P50 is at the jump although its blocks agreed; P99 was accepted
+    assert {("p90", "blocks"), ("p50", "jump_at_zero"), ("p99", "accepted")} <= signs
+    assert "Not stored" in row["undecided"] and "would delete them" in row["undecided"]
+    assert svc.repo.get(AnalysisRun, run.id).to_dict() == before
+    assert [f.to_dict() for f in svc.period_facts()] == facts and svc.verify_audit()["ok"]
+
+    from riskmesh.presentation.cli import _period_accuracy
+    _period_accuracy(svc)
+    out = capsys.readouterr().out
+    assert "P90 500,000: the blocks differ (33.3%)" in out and "Do not reopen a period" in out
+    assert "next to the jump from 0" in out and "not a guarantee" in out
+
+
+def test_periods_closed_with_closing_2_are_not_in_the_accuracy_report(demo):
+    demo.close_period("2026-11")
+    assert demo.period_accuracy() == []
+
+
+# -- reproducing a closing run -------------------------------------------------------------------------------------------
+
+def test_a_reproduction_changes_nothing_and_its_result_is_kept_in_the_job(demo):
+    run = demo.prepare_closing()
+    demo.close_period("2026-11")
+    before = demo.repo.get(AnalysisRun, run.id).to_dict()
+    entries = len(demo.repo.list(AuditEntry))
+    assert demo.reproduction_status(run.id)["state"] == "none"
+    assert demo.reproduce_run(run.id)["reproducible"] is True
+    status = demo.reproduction_status(run.id)
+    assert (status["state"], status["reproducible"], status["job"]["purpose"]) == ("done", True, "reproduce")
+    assert "exactly the stored result" in status["message"]
+    assert demo.repo.get(AnalysisRun, run.id).to_dict() == before and len(demo.repo.list(AnalysisRun)) == 1
+    assert len(demo.repo.list(AuditEntry)) == entries
+    assert demo.closing_status()["state"] == "ready"  # still about the prepared run
+
+    changed = demo.repo.get(AnalysisRun, run.id)
+    changed.report["residual"]["total"]["p99"] += 1
+    demo.repo.save(changed)
+    assert demo.reproduce_run(run.id)["reproducible"] is False
+
+
+def test_a_preparation_and_a_reproduction_exclude_each_other(demo, monkeypatch):
+    run = demo.prepare_closing()
+    tried = []
+
+    def others():
+        for other in (lambda: demo.reproduce_run(run.id), lambda: demo.begin_reproduction(run.id),
+                      demo.refuse_if_closing_is_busy, lambda: demo._start_closing_job("t", "prepare", None)):
+            with pytest.raises(ConflictError, match=r"being recalculated.*try again"):
+                other()
+        status = demo.closing_status()
+        tried.append((status["state"], status["busy"], demo.reproduction_status(run.id)["state"]))
+
+    during(monkeypatch, others)
+    assert demo.reproduce_run(run.id)["reproducible"] is True
+    assert tried == [("ready", True, "running")] and demo.closing_status()["busy"] is False
+
+
+@pytest.mark.parametrize("how", ["changed", "stopped", "failed"])
+def test_a_reproduction_that_cannot_finish_leaves_no_lock(demo, monkeypatch, how):
+    run = demo.prepare_closing()
+    before = demo.repo.get(AnalysisRun, run.id).to_dict()
+    if how == "changed":  # meanwhile: then the comparison would mean nothing
+        during(monkeypatch, lambda: change(demo))
+        result = demo.reproduce_run(run.id)
+        assert result["reproducible"] is None and "data has changed" in result["message"]
+    else:
+        stop = (lambda: True) if how == "stopped" else None
+        if how == "failed":
+            during(monkeypatch, lambda: (_ for _ in ()).throw(RuntimeError("no memory")))
+        with pytest.raises((PreparationStopped, RuntimeError)):
+            demo.reproduce_closing_run(run.id, stop)
+        assert demo.reproduction_status(run.id)["state"] == "failed"
+    assert demo.closing_status()["busy"] is False and demo.repo.get(AnalysisRun, run.id).to_dict() == before
+    demo.refuse_if_closing_is_busy()
+
+
+def test_a_reproduction_can_be_taken_over(demo, monkeypatch):
+    run = demo.prepare_closing()
+
+    def take_over():
+        job = demo.repo.get(ClosingJob, JOB_ID)
+        job.seen_at = (datetime.now(timezone.utc) - timedelta(seconds=STALE_SECONDS + 1)).isoformat()
+        demo.repo.save(job)
+        assert demo.reproduction_status(run.id)["state"] == "interrupted"
+        demo._start_closing_job("another process", "prepare", None)
+
+    during(monkeypatch, take_over)
+    demo.reproduce_run(run.id)  # its result is not kept: the job belongs to another process
+    job = demo.repo.get(ClosingJob, JOB_ID)
+    assert (job.token, job.status, job.purpose) == ("another process", "running", "prepare")
+
+
+def test_it_is_alive_and_can_be_stopped_during_a_block(demo, monkeypatch):
+    """Not only between blocks: a block of a busy portfolio takes minutes."""
+    from riskmesh.services import closing as service
+    monkeypatch.setattr(service, "BEAT_SECONDS", 0.0)
+    beats, asked = [], []
+    real = demo._beat_closing_job
+    monkeypatch.setattr(demo, "_beat_closing_job", lambda *a: (beats.append(a[1:]), real(*a)))
+
+    def stop():
+        asked.append(len(beats))
+        return len(asked) > 30
+
+    with pytest.raises(PreparationStopped):
+        demo.prepare_closing(stop=stop)
+    assert len(beats) >= 29 and {done for done, _ in beats} <= {0, 1}
+
+
+# -- reproducing over the API ----------------------------------------------------------------------------------------------
+
+PASSWORD = "correct horse battery"
+
+
+def with_users(**settings):
+    svc = RiskService(MemoryRepository())
+    seed_demo(svc)
+    run = svc.prepare_closing()
+    tokens = {r: svc.issue_token(svc.create_user(r, r, PASSWORD).id)[0] for r in ("viewer", "editor", "admin")}
+    app = create_app(svc, Settings(backend="memory", auth_mode="local", **settings))
+    return svc, app, run, {r: {"Authorization": f"Bearer {t}"} for r, t in tokens.items()}
+
+
+def blocked(monkeypatch):
+    real, entered, go = closing.simulate, threading.Event(), threading.Event()
+
+    def slow(*args, **kw):
+        entered.set()
+        assert go.wait(60)
+        return real(*args, **kw)
+
+    monkeypatch.setattr(closing, "simulate", slow)
+    return entered, go
+
+
+def test_only_administrators_reproduce_closing_runs():
+    svc, app, run, headers = with_users()
+    ordinary = svc.run_analysis(mode="single", engine="analytic")["run"]["id"]
+    with TestClient(app) as c:
+        for role in ("viewer", "editor"):
+            for path in (f"/api/runs/{run.id}/reproduce", f"//api/runs/{run.id}/reproduce",
+                         f"/api/runs/{run.id}/reproduce?engine=analytic"):
+                assert c.post(path, headers=headers[role]).status_code in (403, 404)
+            assert c.post(f"/api/runs/{run.id}/reproduce", headers=headers[role]).status_code == 403
+            assert c.post(f"/api/runs/{ordinary}/reproduce", headers=headers[role]).json()["reproducible"] is True
+        assert c.post(f"/api/runs/{run.id}/reproduce").status_code == 401
+        assert svc.repo.get(ClosingJob, JOB_ID).purpose == "prepare"  # nothing was started or registered
+        assert c.post("/api/runs/none/reproduce", headers=headers["viewer"]).status_code == 404
+        r = c.post(f"/api/runs/{run.id}/reproduce", headers=headers["admin"])
+        assert r.status_code == 202 and r.json()["state"] in ("running", "done")
+        for _ in range(600):
+            status = c.get(f"/api/runs/{run.id}/reproduction", headers=headers["viewer"]).json()
+            if status["state"] == "done":
+                break
+            time.sleep(0.05)
+        assert status["reproducible"] is True and status["job"]["started_by"] == "admin"
+        change(svc)
+        r = c.post(f"/api/runs/{run.id}/reproduce", headers=headers["admin"])
+        assert r.status_code == 200 and "data has changed" in r.json()["message"]
+
+
+def test_the_role_is_checked_behind_a_path_prefix_too():
+    from fastapi import FastAPI
+    svc, app, run, headers = with_users()
+    outer = FastAPI()
+    outer.mount("/risk", app)
+    c = TestClient(outer)
+    assert c.post(f"/risk/api/runs/{run.id}/reproduce", headers=headers["viewer"]).status_code == 403
+    c = TestClient(app, root_path="/risk")
+    assert c.post(f"/api/runs/{run.id}/reproduce", headers=headers["editor"]).status_code == 403
+    assert svc.repo.get(ClosingJob, JOB_ID).purpose == "prepare"
+
+
+def test_one_heavy_calculation_and_the_others_still_have_their_threads(monkeypatch):
+    svc, app, run, headers = with_users()
+    with TestClient(app) as c:
+        entered, go = blocked(monkeypatch)
+        try:
+            assert c.post(f"/api/runs/{run.id}/reproduce", headers=headers["admin"]).status_code == 202
+            assert entered.wait(60)
+            for path in (f"/api/runs/{run.id}/reproduce",):
+                r = c.post(path, headers=headers["admin"])
+                assert r.status_code == 409 and "Only one such calculation" in r.json()["detail"]
+            # both analysis threads are free for others, several times over
+            for n in range(4):
+                started = time.monotonic()
+                r = c.post("/api/simulations", json={"engine": "monte_carlo", "n_trials": 1_000 + n, "seed": 1},
+                           headers=headers["editor"])
+                assert r.status_code == 200 and time.monotonic() - started < 10
+            assert not go.is_set()
+        finally:
+            go.set()
+
+
+def test_two_workspaces_do_not_both_calculate(tmp_path, monkeypatch):
+    cfg = tmp_path / "riskmesh.toml"
+    cfg.write_text('[storage]\nbackend = "sql"\nsql_url = "sqlite:///one.db"\n\n'
+                   '[workspaces.second]\ntitle = "Second"\nsql_url = "sqlite:///two.db"\n', encoding="utf-8")
+    from riskmesh.config import load_settings
+    app = create_app(settings=load_settings(str(cfg)))
+    spaces = app.state.workspaces
+    second = "second"
+    assert spaces.default != second
+    for wid in (spaces.default, second):
+        seed_demo(spaces.service(wid))
+    with TestClient(app) as c:
+        entered, go = blocked(monkeypatch)
+        other = {"X-Workspace": second}
+        try:
+            assert c.post("/api/periods/2026-11/prepare").status_code == 202
+            assert entered.wait(60)
+            r = c.post("/api/periods/2026-11/prepare", headers=other)
+            assert r.status_code == 503 and "another workspace" in r.json()["detail"] and r.headers["Retry-After"]
+            # nothing was registered there, so nothing is left behind
+            assert c.get("/api/periods/2026-11/preparation", headers=other).json()["job"] is None
+        finally:
+            go.set()
+        wait_for(c, "ready")
+        for _ in range(100):  # the place is free just after the job has ended
+            r = c.post("/api/periods/2026-11/prepare", headers=other)
+            if r.status_code == 202:
+                break
+            time.sleep(0.05)
+        assert r.status_code == 202
+        wait_for(c, "ready", headers=other)
+
+
+def test_stopping_the_server_stops_a_reproduction_during_a_block(monkeypatch):
+    svc, app, run, headers = with_users()
+    entered = threading.Event()
+    real = closing.risk_model._simulate_years
+
+    def slow(*args, **kw):
+        entered.set()
+        time.sleep(0.3)
+        return real(*args, **kw)
+
+    monkeypatch.setattr(closing.risk_model, "_simulate_years", slow)  # about 40 s in all
+    started = time.monotonic()
+    with TestClient(app) as c:
+        c.post(f"/api/runs/{run.id}/reproduce", headers=headers["admin"])
+        assert entered.wait(60)
+    assert time.monotonic() - started < 10
+    job = svc.repo.get(ClosingJob, JOB_ID)
+    assert (job.status, job.purpose, job.done) == ("failed", "reproduce", 0) and "stopped" in job.details
+
+
+def test_heavy_work_reserves_its_place_before_anything_is_registered():
+    from fastapi import HTTPException
+
+    from riskmesh.presentation.heavy import HeavyWork
+    heavy, go, log = HeavyWork(lambda: "ada", 1, places=1, full="busy"), threading.Event(), []
+    heavy.start(lambda: (lambda: go.wait(30), lambda: log.append("never ran")))
+    with pytest.raises(HTTPException, match="busy"):
+        heavy.start(lambda: log.append("registered"))
+    go.set()
+    deadline = time.monotonic() + 10
+    while heavy._active and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+    def broken():
+        raise RuntimeError("cannot be registered")
+
+    with pytest.raises(RuntimeError):
+        heavy.start(broken)
+    assert log == [] and not heavy._active  # the place is free again
+    heavy.close()
+    with pytest.raises(RuntimeError):  # no new work after that: what was registered is ended
+        heavy.start(lambda: (lambda: None, lambda: log.append("never ran")))
+    assert log == ["never ran"] and not heavy._active

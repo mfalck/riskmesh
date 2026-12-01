@@ -1048,13 +1048,14 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
         stored report. Only meaningful while the run is not stale.
         """
         run = self._require(AnalysisRun, run_id, "Analysis run")
+        if run.engine == "closing":  # a heavy calculation, see services/closing.py
+            result = self.reproduce_closing_run(run_id)
+            return {"run": self.run_meta(run), **result}
         meta = self.run_meta(run)
         if meta["stale"]:
             return {"run": meta, "reproducible": None,
                     "message": "The data has changed since this run, so it cannot be recalculated from the "
                                "current data. The stored report is still what was reported at the time."}
-        if run.engine == "closing":
-            return self._reproduce_closing(run, meta)
         p = run.params
         if p["mode"] == "compare":
             fresh = self.compare_inherent_residual(p.get("n_trials", 10_000), p.get("seed") or 42,

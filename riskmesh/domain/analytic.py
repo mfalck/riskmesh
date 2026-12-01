@@ -89,16 +89,22 @@ def analyse(risks: Dict[str, Dict[str, Any]], business_units: Dict[str, Dict[str
             residual: bool = True,
             percentiles: Iterable[float] = DEFAULT_PERCENTILES,
             appetites: Optional[List[Dict[str, Any]]] = None,
-            correlated: int = 0, objectives: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+            correlated: int = 0, objectives: Optional[List[Dict[str, Any]]] = None,
+            tick: Optional[Callable[[], None]] = None) -> Dict[str, Any]:
     """
     Same report structure as the Monte Carlo SimulationResult.report(),
     plus `engine` and grid information. The analytic engine adds up
     independent risks; `correlated` (the number of correlation pairs among
-    these risks) is only reported, as a warning that Monte Carlo is needed.
+    these risks) is only reported, as a warning that Monte Carlo is needed. `tick`
+    is called after each risk and each sum, and can raise an exception to stop.
     """
     percentiles = tuple(percentiles)
     specs = {rid: _specs(r, residual) for rid, r in risks.items()}
-    losses = {rid: _named(f"the annual loss of '{r['name']}'", annual_loss, specs[rid]) for rid, r in risks.items()}
+    losses = {}
+    for rid, r in risks.items():
+        losses[rid] = _named(f"the annual loss of '{r['name']}'", annual_loss, specs[rid])
+        if tick:
+            tick()
 
     per_risk = []
     standalone_p99 = 0.0
@@ -116,6 +122,8 @@ def analyse(risks: Dict[str, Dict[str, Any]], business_units: Dict[str, Dict[str
         key = frozenset(risk_ids)
         if key not in cache:
             cache[key] = _named(f"the sum of {len(key)} risks", add_up, [losses[rid] for rid in sorted(key)])
+            if tick:
+                tick()
         return cache[key]
 
     by_unit: Dict[Optional[str], List[str]] = {}
