@@ -211,10 +211,12 @@ def test_other_metrics():
 
 def test_manual_kri_readings(svc):
     kri = svc.create_kri("Phishing click rate", unit="%", green=3, red=10)
-    svc.create_kri_reading(kri.id, d(40), 12)
-    svc.create_kri_reading(kri.id, d(1), 4)
-    row = svc.kri_overview(months=1)["kris"][0]
-    assert (row["value"], row["status"], row["change"]) == (4, "amber", -8)
+    svc.create_kri_reading(kri.id, "2026-10-20", 12)
+    svc.create_kri_reading(kri.id, "2026-11-30", 4)
+    # the change is since the last month end: on the 1st, that is the day before
+    for day, change in (("2026-11-30", -8), ("2026-12-01", 0)):
+        row = svc.kri_overview(day, months=1)["kris"][0]
+        assert (row["value"], row["status"], row["change"]) == (4, "amber", change)
     computed = svc.create_kri("Open critical", "open_vulnerabilities")
     with pytest.raises(ValidationError, match="readings are for manual"):
         svc.create_kri_reading(computed.id, d(1), 1)
