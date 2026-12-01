@@ -85,8 +85,8 @@ class _Part:
     def __init__(self) -> None:
         self.years = 0
         self.below = 0             # years below the bracket
-        self.values = np.zeros(0)
-        self.counts = np.zeros(0, dtype=np.int32)
+        self.values: np.ndarray = np.zeros(0)
+        self.counts: np.ndarray = np.zeros(0, dtype=np.int32)
 
     def at_most(self, amounts: np.ndarray) -> np.ndarray:
         """How many of the years are at most each amount (amounts in the bracket)."""
