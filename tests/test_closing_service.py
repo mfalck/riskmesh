@@ -196,11 +196,17 @@ def test_a_failed_or_stopped_calculation_can_be_started_again_at_once(demo, monk
 
 def test_it_stops_when_asked_to_and_reports_how_far_it_is(demo):
     steps = []
+
+    def report(n, what):  # on a slow machine, there are also signs of life without a new block
+        if n > (steps[-1][0] if steps else 0):
+            steps.append((n, what))
+
     with pytest.raises(PreparationStopped):
-        demo.prepare_closing(stop=lambda: len(steps) >= 3, report_progress=lambda n, what: steps.append((n, what)))
+        demo.prepare_closing(stop=lambda: len(steps) >= 3, report_progress=report)
     assert steps == [(n, "checking against the analytic engine") for n in (1, 2, 3)]
-    assert demo.prepare_closing(report_progress=lambda n, what: steps.append((n, what)))
-    assert steps[-1] == (2 * (2 + 3), "simulating")
+    steps.clear()
+    assert demo.prepare_closing(report_progress=report)
+    assert [n for n, _ in steps] == list(range(1, 2 * (2 + 3) + 1)) and steps[-1][1] == "simulating"
 
 
 def test_disagreeing_engines_stop_everything(demo, monkeypatch):
@@ -805,7 +811,11 @@ def test_a_reproduction_that_cannot_finish_leaves_no_lock(demo, monkeypatch, how
     demo.refuse_if_closing_is_busy()
 
 
-def test_a_reproduction_can_be_taken_over(demo, monkeypatch):
+@pytest.mark.parametrize("beat_seconds", [0.0, 1e9])
+def test_a_reproduction_can_be_taken_over(demo, monkeypatch, beat_seconds):
+    """The first process stops at its next sign of life, or finishes if there are none left."""
+    from riskmesh.services import closing as service
+    monkeypatch.setattr(service, "BEAT_SECONDS", beat_seconds)
     run = demo.prepare_closing()
 
     def take_over():
@@ -816,7 +826,11 @@ def test_a_reproduction_can_be_taken_over(demo, monkeypatch):
         demo._start_closing_job("another process", "prepare", None)
 
     during(monkeypatch, take_over)
-    demo.reproduce_run(run.id)  # its result is not kept: the job belongs to another process
+    if beat_seconds == 0.0:
+        with pytest.raises(ConflictError, match="taken over"):
+            demo.reproduce_run(run.id)
+    else:
+        demo.reproduce_run(run.id)  # its result is not kept: the job belongs to another process
     job = demo.repo.get(ClosingJob, JOB_ID)
     assert (job.token, job.status, job.purpose) == ("another process", "running", "prepare")
 
