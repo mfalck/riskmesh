@@ -452,8 +452,8 @@ def _expected_events(freq: Dict[str, Any]) -> float:
     return float(freq["p"] if freq["type"] == "bernoulli" else freq["rate"])
 
 
-def _log_pgf(freq: Dict[str, Any], minus: np.ndarray) -> np.ndarray:
-    """log E[z^N] as a function of 1 - z (Poisson and negbin)."""
+def _log_pgf(freq: Dict[str, Any], minus: Any) -> Any:
+    """log E[z^N] as a function of 1 - z, a number or an array (Poisson and negbin)."""
     if freq["type"] == "poisson":
         return -float(freq["rate"]) * minus
     k = float(freq["shape"])
@@ -560,7 +560,9 @@ def compound(freq: Dict[str, Any], parts: Sequence[Part]) -> LossDistribution:
     if len(parts) == 1 and len(parts[0].x) == 1:          # exact
         count, p = _count_points(freq)
         x = count * parts[0].x[0]
-        return LossDistribution(*((x, p) if x[-1] >= x[0] else (x[::-1], p[::-1])), mean, var, none)
+        if x[-1] < x[0]:  # a fixed gain
+            x, p = x[::-1], p[::-1]
+        return LossDistribution(x, p, mean, var, none)
     if events > MAX_EVENTS:
         raise AccuracyError(f"more than {MAX_EVENTS:,.0f} events a year; give it as a yearly loss instead")
 
@@ -610,7 +612,7 @@ def compound(freq: Dict[str, Any], parts: Sequence[Part]) -> LossDistribution:
     # an event can cost exactly 0; with gains, two can also cancel out, but that only adds to P(loss = 0)
     free = float(np.prod([p.p[p.x == 0].sum() for p in kept]))
     zero = (1.0 - events + events * free if freq["type"] == "bernoulli"
-            else float(np.exp(_log_pgf(freq, np.float64(1.0 - free)))))
+            else float(np.exp(_log_pgf(freq, 1.0 - free))))
     size = events * sum(float(np.dot(np.abs(p.x), p.p)) for p in parts)
     kept_mean = [float(np.dot(p.x, p.p)) for p in kept]
     kept_var = sum(float(np.dot(p.x ** 2, p.p)) - m * m for p, m in zip(kept, kept_mean))
@@ -621,7 +623,7 @@ def compound(freq: Dict[str, Any], parts: Sequence[Part]) -> LossDistribution:
 def _prob_no_event(freq: Dict[str, Any]) -> float:
     if freq["type"] == "bernoulli":
         return 1.0 - float(freq["p"])
-    return float(np.exp(_log_pgf(freq, np.float64(1.0))))
+    return float(np.exp(_log_pgf(freq, 1.0)))
 
 
 # =========================================================================
