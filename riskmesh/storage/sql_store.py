@@ -121,7 +121,8 @@ _FIGURES = ("risk_count, high_risk_count, eal_inherent, eal_residual, p50, p90, 
             "score_inherent, score_residual, controls, events, actual_loss")
 VIEWS = {
     "v_periods": "SELECT key AS period, period_type, start AS period_start, \"end\" AS period_end, status, "
-                 "closed_at, closed_by, note, run_id, anchor_id FROM reporting_periods",
+                 "closed_at, closed_by, note, run_id, anchor_id, (SELECT r.engine FROM analysis_runs r "
+                 "WHERE r.id = reporting_periods.run_id) AS engine FROM reporting_periods",
     "v_period_total": f"SELECT period_key AS period, period_end, {_FIGURES}, control_effectiveness "
                       "FROM period_facts WHERE level = 'total'",
     "v_period_unit": f"SELECT period_key AS period, period_end, entity_id AS unit_id, name AS unit, "

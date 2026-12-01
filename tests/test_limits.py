@@ -209,14 +209,21 @@ def test_the_queue_is_limited_in_total_and_per_user(monkeypatch):
 
 
 def test_endpoints_that_change_data_stay_on_the_event_loop():
-    """Only reading (and storing a run) may run in threads; see heavy.py."""
+    """
+    Only reading (and storing a run) may run in threads; see heavy.py. The one job that goes on
+    after its request is the preparation of a closing, which writes only its own job and its run.
+    """
     import inspect
     import re
 
     from riskmesh.presentation import api
     source = inspect.getsource(api.create_app)
     in_threads = re.findall(r"@(?:api|app)\.(\w+)\(\"([^\"]+)\"[^\n]*\n(?:    @needs[^\n]*\n)?    @(?:analysis|figures)\n", source)
-    assert len(in_threads) == 34
+    assert len(in_threads) == 35
+    assert re.findall(r"(?:analysis|figures)[.]start[(].*", source) == [
+        "analysis.start(lambda: _prepare(target, token),"]
+    assert re.findall(r"target[.]([a-z_]+)[(]", source) == [
+        "abandon_closing_job", "abandon_closing_job", "run_closing_job"]
     assert {path for method, path in in_threads if method != "get"} == {
         "/simulations", "/simulations/compare", "/runs/{run_id}/reproduce", "/drivers/what-if", "/scenarios/try"}
 

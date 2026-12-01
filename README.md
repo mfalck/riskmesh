@@ -1051,9 +1051,11 @@ page.
 
 ## Periods and reporting
 
-Closing a period freezes its figures:
+Closing a period freezes its figures. They are calculated first, which can take
+minutes; then the period is closed:
 
 ```powershell
+py -m riskmesh period prepare         # optional: calculate now, close later
 py -m riskmesh period close 2026-Q4 --note "Q4 risk assessment"   # also 2026-11 or 2026
 py -m riskmesh period compare 2026-Q3 2026-Q4
 py -m riskmesh period trend --metric p99
@@ -1061,13 +1063,82 @@ py -m riskmesh period export facts.csv
 py -m riskmesh period accuracy        # closed figures that may be inaccurate (read-only)
 ```
 
-Closing runs the analysis (stored as run "Period 2026-Q4"), writes a flat
-**fact table** for the total, every business unit (incl. sub-units), every
-category and every risk - expected loss with and without controls, P50/P90/
-P99/TVaR, 1-5 scores, number of controls, recorded events and actual losses in
-the period - records the facts' SHA-256 in the audit trail (so `verify`
-detects later edits) and anchors the chain if configured. Reopening (admin)
-removes the facts and is recorded too.
+Closing writes a flat **fact table** for the total, every business unit (incl.
+sub-units), every category and every risk - expected loss with and without
+controls, P50/P90/P99/TVaR, 1-5 scores, number of controls, recorded events and
+actual losses in the period - records the facts' SHA-256 in the audit trail (so
+`verify` detects later edits) and anchors the chain if configured. The figures
+come from a stored run ("Period 2026-Q4"). Reopening (admin) removes the facts
+and is recorded too.
+
+### How closed figures are calculated (`closing-1`)
+
+Nobody chooses an engine, the number of years or the random numbers for a
+closing. The method is fixed, and every period shows which one was used.
+
+* **Monte Carlo gives P50-P99 and TVaR**, with the correlations between risks
+  and the drivers' year-to-year variation. The analytic engine, used before,
+  cannot apply them: on the demo its P99 is about 7% lower. Expected losses and
+  scores are calculated as before.
+* **Uncertainty.** The years are simulated in blocks of 100,000. A figure is the
+  average of the blocks, and how much they differ shows its standard error. A
+  second measure makes sure that a P99 next to a jump in the losses does not
+  look certain by chance. There are 1 million years before and 1 million after
+  controls. If P99 of the total or a unit has a standard error above 1% of the
+  amount, there are 2 and at most 5 million of each. The random numbers are the
+  same in every period, so a risk that has not changed has the same events.
+* **The two engines must agree.** A separate simulation without correlations
+  and driver variation is compared with the analytic engine: P50, P90 and P99 of
+  the total and every unit, before and after controls. If they disagree, the
+  period cannot be closed, and nobody can override that. While the analytic
+  engine is as accurate as it promises, at most 1 closing in 10,000 is stopped
+  by chance. The comparison does not find everything. It cannot see errors in
+  the correlations, the driver variation or TVaR (they have their own reference
+  tests), errors in both engines, or small errors. On the demo it found figures
+  that were 5% too low; for P99, or where the curve is flat, an error of 5% can
+  be missed. Errors of 13-15% were found in all tests.
+* **Uncertain figures.** Some P99 figures cannot be calculated within 1%, even
+  with 5 million years, for example with a chance of about 1% of a very large
+  loss. The closing then stops and shows them. An administrator can accept
+  exactly those figures, of exactly that calculation, with a reason. It is kept
+  with the run and in the audit log, and they are marked as uncertain in
+  comparisons, trends and exports. Each period needs its own acceptance.
+* **Prepare, then close.** Preparing runs in the background, changes no period
+  and lets others work. Only one preparation runs at a time. One whose process
+  was stopped can be started again after 15 minutes without a sign of life, and
+  at once if it was stopped normally. Closing is quick. It needs a calculation
+  that fits the data, method and package versions (RiskMesh, Python, numpy and
+  scipy) as they are at that moment. Otherwise it must be prepared again. One
+  preparation can be used for several periods while nothing changes.
+* **Limits.** At most 300 million simulated events and 1,000 risks in a block
+  of 100,000 years, so about 3,000 events a year in all. Risks and units that the
+  analytic engine cannot calculate cannot be closed either. The closing stops
+  with an explanation.
+
+The calculation takes a few seconds on the demo. For 200 risks it was estimated
+at 1.5 to 4 minutes, plus the analytic figures; drivers, outages and busy risks
+take longer.
+
+```powershell
+py -m riskmesh period close 2026-Q4 --accept 12 --reason "Accepted by the risk committee on 1 December"
+```
+
+(`12` is the number of the run whose uncertain figures are accepted.) In the API,
+`POST /api/periods/{key}/prepare` starts the calculation and answers at once,
+`GET /api/periods/{key}/preparation` shows how far it is and any uncertain
+figures, and `POST /api/periods/{key}/close` closes the period. **This is a
+change for API clients:** closing without a calculation that fits gives 409
+instead of calculating. To accept uncertain figures, send
+`{"accept": {"run_id": ..., "figures": [...], "reason": ...}}`.
+
+**Earlier periods are not changed.** Comparing a period closed with the analytic
+engine with one closed with `closing-1` splits the change in P99 of the total,
+units and risks in two: the change in the **risk** (both periods by the analytic
+engine) and the change of **method**. Each closing keeps its analytic figures for
+this. If the earlier period was closed with an older version of that engine, the
+first part also contains errors that were corrected since, and they cannot be
+separated. Trends, the list of periods and the CSV show the method of each
+period. In the `v_periods` view, `engine` is `analytic` or `closing`.
 
 The comparison of two periods explains the change in expected annual loss
 after controls as a **bridge**: new risks, removed risks, changed estimates
@@ -1102,6 +1173,7 @@ browser. Main endpoints (all under `/api`, full list at `/docs`, which is off wh
 | Audit log | `GET /api/audit-log` |
 | Assets, persons | `/api/assets`, `/api/persons` |
 | Advanced analytics | `POST /api/simulations`, `POST /api/simulations/compare` |
+| Closing a period | `POST /api/periods/{key}/prepare`, `GET /api/periods/{key}/preparation`, `POST /api/periods/{key}/close` |
 | Import/Export, Excel upload | `GET /api/export`, `POST /api/import?replace=false` |
 | Form values | `GET /api/meta` |
 

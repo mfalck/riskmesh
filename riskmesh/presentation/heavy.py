@@ -3,6 +3,10 @@ Runs heavy calculations in a few threads, so that they do not stop all other req
 
 Only for endpoints that read data (an analysis may store its own run). Endpoints that change data
 stay on the event loop, where they run one at a time, exactly as before.
+
+The exception is the preparation of a closing (see `start`), which goes on after its request. It
+writes nothing but its own job and its run. Each of those is an ordinary write of the service:
+one transaction under the write lock, with a state per thread (see _WriteState).
 """
 
 import asyncio

@@ -1174,7 +1174,9 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
 
     @api.get("/periods", tags=["reports"])
     async def list_periods():
-        return [p.to_dict() for p in svc.list_periods()]
+        """With the method of each closed period, and the uncertain figures accepted in it."""
+        details = svc.period_details()
+        return [{**p.to_dict(), **details.get(p.key, {"method": None, "accepted": []})} for p in svc.list_periods()]
 
     @api.post("/periods/{key}/prepare", status_code=202, tags=["reports"])
     @needs("admin")
@@ -1237,7 +1239,7 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     async def facts_csv():
         """All frozen period figures as CSV (for Excel / Power BI)."""
         from ..services.reporting import facts_to_csv
-        return Response(facts_to_csv(svc.period_facts()), media_type="text/csv; charset=utf-8",
+        return Response(facts_to_csv(svc.period_facts(), svc.period_details()), media_type="text/csv; charset=utf-8",
                         headers={"Content-Disposition": 'attachment; filename="riskmesh-period-facts.csv"'})
 
     @api.get("/reports/trend", tags=["reports"])

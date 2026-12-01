@@ -404,11 +404,16 @@ def _period(args, svc: RiskService) -> int:
     elif cmd == "reopen":
         print(f"Reopened {svc.reopen_period(args.key).key}")
     elif cmd == "list":
+        details = svc.period_details()
         for p in svc.list_periods():
+            d = details.get(p.key, {"method": None, "accepted": []})
             total = svc.period_facts(p.key, "total")
             eal = money(total[0].eal_residual or 0.0).strip() if total else "–"
             print(f"{p.key:<9} {p.status:<7} {(p.closed_at or '')[:10]}  {p.closed_by or '':<12} expected loss {eal}"
-                  + (f"  ({p.note})" if p.note else ""))
+                  + (f"  [{d['method']}]" if d["method"] else "")
+                  + ("  UNCERTAIN FIGURES ACCEPTED" if d["accepted"] else "") + (f"  ({p.note})" if p.note else ""))
+            for a in d["accepted"]:
+                print(f"          by {a['by']}: {a['reason']}")
     elif cmd == "compare":
         c = svc.compare_periods(args.a, args.b)
         b = c["bridge"]
@@ -417,17 +422,28 @@ def _period(args, svc: RiskService) -> int:
                            ("+/- changed estimates", "changed_estimates"), ("+/- controls", "controls"),
                            ("End", "end")):
             print(f"  {label:<24}{money(b[key])}")
+        p99, split = c["total"]["p99"], c["total"].get("p99_split")
+        marks = {s: " (uncertain)" if c["total"]["p99_uncertain"][s] else "" for s in ("a", "b")}
+        print(f"\nTotal P99 {c['a']} ({c['method']['a']}) -> {c['b']} ({c['method']['b']}): "
+              f"{money(p99['a'] or 0).strip()}{marks['a']} -> {money(p99['b'] or 0).strip()}{marks['b']}")
+        if split:
+            print(f"  change in the risk     {money(split['risk'])}\n  change of method       {money(split['method'])}")
+        if c["method"]["note"]:
+            print(f"  {c['method']['note']}")
         print(f"\n{'Risk':<30}{'Status':<10}{c['a']:>14}{c['b']:>14}{'Change':>14}")
         for r in c["risks"]:
             e = r["eal_residual"]
             print(f"{r['name'][:29]:<30}{r['status']:<10}{money(e['a'] or 0)}{money(e['b'] or 0)}{money(e['change'])}")
     elif cmd == "trend":
         for row in svc.trend(args.metric, args.level, args.entity):
-            print(f"{row['period']:<9} {money(row['value']) if row['value'] is not None else '–'}")
+            print(f"{row['period']:<9} {money(row['value']) if row['value'] is not None else '–'}"
+                  + (f"  +/- {row['standard_error']:,.0f}" if row.get("standard_error") is not None else "")
+                  + (f"  [{row['method']}]" if row.get("method") else "")
+                  + ("  UNCERTAIN" if row.get("uncertain") else ""))
     elif cmd == "export":
         from ..services.reporting import facts_to_csv
         with open(args.file, "w", encoding="utf-8", newline="") as f:
-            f.write(facts_to_csv(svc.period_facts()))
+            f.write(facts_to_csv(svc.period_facts(), svc.period_details()))
         print(f"Period facts written to {args.file}")
     elif cmd == "accuracy":
         _period_accuracy(svc)

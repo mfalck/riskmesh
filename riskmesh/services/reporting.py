@@ -34,6 +34,9 @@ FACT_METRICS = ("risk_count", "high_risk_count", "eal_inherent", "eal_residual",
                 "events", "actual_loss")
 
 
+# figures that are simulated in closing-1; a change of method changes them
+SIMULATED_METRICS = ("p50", "p90", "p99", "tvar99", "p99_inherent")
+
 # figures that can be added up, so closed periods can be shown on today's organisation
 ADDITIVE_METRICS = ("risk_count", "high_risk_count", "eal_inherent", "eal_residual", "events", "actual_loss")
 
@@ -44,6 +47,10 @@ def _facts_hash(facts: List[PeriodFact]) -> str:
         for k in ("id", "created_at", "updated_at"):
             r.pop(k, None)
     return audit.sha256(rows)
+
+
+def _ids(accepted: List[Dict[str, Any]]) -> List[str]:
+    return [f["id"] for a in accepted for f in a["figures"]]
 
 
 def _fact(fact: Optional[PeriodFact]) -> PeriodFact:
@@ -61,6 +68,25 @@ def _run_figures(report: Dict[str, Any], fact: PeriodFact) -> Optional[Dict[str,
     if fact.level == "risk":
         return next((r for r in report.get("risks", []) if r["id"] == fact.entity_id), None)
     return None
+
+
+def _figure_id(basis: str, fact: PeriodFact) -> str:
+    """The id of a P99 among a run's uncertain figures."""
+    return ":".join([basis, fact.level, *([fact.entity_id] if fact.level == "unit" and fact.entity_id else []), "p99"])
+
+
+def _analytic_p99(run: Optional[AnalysisRun], fact: PeriodFact) -> Optional[float]:
+    """P99 after controls from the analytic engine: the figure itself before closing-1, later from its control."""
+    if run is None:
+        return None
+    if run.engine == "analytic":
+        return fact.p99
+    if run.engine != "closing":
+        return None
+    kept = run.report["closing"]["control"]["analytic"]["residual"]
+    figures = (kept["total"] if fact.level == "total" else kept["units"].get(fact.entity_id) if fact.level == "unit"
+               else kept["risks"].get(fact.entity_id) if fact.level == "risk" else None)
+    return figures["p99"] if figures else None
 
 
 def _signs_of_error(stats: Dict[str, Any], exact_mean: float, figures: Sequence[str]) -> List[Dict[str, Any]]:
@@ -318,6 +344,38 @@ class Reporting(ServiceCore):
             f.created_at = f.updated_at = now
         return facts
 
+    # -- the method a period was closed with ---------------------------------------------------------
+
+    def _period_run(self, period: ReportingPeriod) -> Optional[AnalysisRun]:
+        return self.repo.get(AnalysisRun, period.run_id) if period.run_id else None
+
+    @staticmethod
+    def _method_of(run: Optional[AnalysisRun]) -> Optional[str]:
+        """closing-1, or for earlier periods the version of the analytic engine (None: the run is not stored)."""
+        if run is None:
+            return None
+        return run.params.get("method") if run.engine == "closing" else run.params.get("engine_version") or run.engine
+
+    @staticmethod
+    def _accepted_in(run: Optional[AnalysisRun], period: ReportingPeriod) -> List[Dict[str, Any]]:
+        """What was accepted when the period was (last) closed."""
+        if run is None or run.engine != "closing" or not run.report["closing"]["uncertain"]:
+            return []
+        mine = [a for a in run.report["closing"].get("accepted", []) if a["period"] == period.key]
+        return mine[-1:]
+
+    def period_details(self) -> Dict[str, Dict[str, Any]]:
+        """
+        For each closed period, its `method` and the uncertain figures that were `accepted` (with
+        the reason, by whom and when). Read from its run: the frozen figures have no such fields.
+        """
+        out = {}
+        for p in self.repo.list(ReportingPeriod):
+            if p.status == "closed":
+                run = self._period_run(p)
+                out[p.key] = {"method": self._method_of(run), "accepted": self._accepted_in(run, p)}
+        return out
+
     # -- reports ---------------------------------------------------------------------------------
 
     def trend(self, metric: str = "eal_residual", level: str = "total",
@@ -345,8 +403,20 @@ class Reporting(ServiceCore):
             raise ValidationError("Give entity_id for unit, category or risk trends.")
         if structure == "current":
             return self._trend_on_current(metric, str(entity_id), closed)
-        return [{"period": f.period_key, "period_end": f.period_end, "value": getattr(f, metric)}
-                for f in sorted(rows, key=lambda f: f.period_end)]
+        details = self.period_details()
+        runs = {k: self._period_run(p) for k, p in closed.items()} if metric in SIMULATED_METRICS else {}
+        out = []
+        for f in sorted(rows, key=lambda f: f.period_end):
+            row: Dict[str, Any] = {"period": f.period_key, "period_end": f.period_end, "value": getattr(f, metric),
+                                   "method": details[f.period_key]["method"]}
+            run = runs.get(f.period_key)
+            if run is not None and run.engine == "closing":
+                basis, figure = ("inherent", "p99") if metric == "p99_inherent" else ("residual", metric)
+                figures = _run_figures(run.report[basis], f) or {}
+                row["standard_error"] = figures.get("standard_error", {}).get(figure)
+                row["uncertain"] = figure == "p99" and _figure_id(basis, f) in _ids(details[f.period_key]["accepted"])
+            out.append(row)
+        return out
 
     def _trend_on_current(self, metric: str, unit_id: str, closed: Dict[str, ReportingPeriod]) -> List[Dict[str, Any]]:
         unit = self._require(BusinessUnit, unit_id, "Business unit")
@@ -374,11 +444,21 @@ class Reporting(ServiceCore):
         return out
 
     def compare_periods(self, a: str, b: str) -> Dict[str, Any]:
-        """Risk-by-risk comparison of two closed periods, with the bridge and heat-map moves."""
+        """
+        Risk-by-risk comparison of two closed periods, with the bridge and heat-map moves.
+
+        If they were closed with different methods, the change in P99 of the total, units and risks
+        is split (`p99_split`): `risk` is the change according to the analytic engine, which can
+        calculate both periods in the same way, and `method` is the rest.
+        """
         pa, pb = self.get_period(a), self.get_period(b)
         for p in (pa, pb):
             if p.status != "closed":
                 raise ConflictError(f"Period {p.key} is not closed.")
+        run_a, run_b = self._period_run(pa), self._period_run(pb)
+        methods = [self._method_of(r) for r in (run_a, run_b)]
+        changed = methods[0] != methods[1]
+        uncertain = [_ids(self._accepted_in(r, p)) for r, p in ((run_a, pa), (run_b, pb))]
         fa = {(f.level, f.entity_id): f for f in self.repo.list(PeriodFact, period_key=pa.key)}
         fb = {(f.level, f.entity_id): f for f in self.repo.list(PeriodFact, period_key=pb.key)}
 
@@ -395,6 +475,15 @@ class Reporting(ServiceCore):
                     va, vb = getattr(x, m) if x else None, getattr(y, m) if y else None
                     row[m] = {"a": va, "b": vb, "change": (vb or 0) - (va or 0) if va is not None or vb is not None
                               else None}
+                if level in ("total", "unit"):
+                    row["p99_uncertain"] = {s: f is not None and _figure_id("residual", f) in ids
+                                            for s, f, ids in (("a", x, uncertain[0]), ("b", y, uncertain[1]))}
+                if changed and level != "category":
+                    row["p99_split"] = None
+                    if x is not None and y is not None:
+                        ex, ey = _analytic_p99(run_a, x), _analytic_p99(run_b, y)
+                        if ex is not None and ey is not None and x.p99 is not None and y.p99 is not None:
+                            row["p99_split"] = {"risk": ey - ex, "method": (y.p99 - ey) - (x.p99 - ex)}
                 if level == "risk":
                     row["heatmap"] = {"a": [x.likelihood_residual, x.impact_residual] if x else None,
                                       "b": [y.likelihood_residual, y.impact_residual] if y else None}
@@ -409,8 +498,20 @@ class Reporting(ServiceCore):
         control_effect = sum((r["eal_inherent"]["b"] - r["eal_residual"]["b"])
                              - (r["eal_inherent"]["a"] - r["eal_residual"]["a"]) for r in common)
         ta, tb = fa[("total", None)], fb[("total", None)]
+        engines = {r.params.get("engine_version") if r.engine == "analytic" else r.params.get("analytic_version")
+                   for r in (run_a, run_b) if r is not None}
+        note = None
+        if changed:
+            note = ("The periods were closed with different methods, which changes P50-P99 and TVaR. P99 is split "
+                    "into the change in the risk and the change of method.")
+            if None in (run_a, run_b):
+                note += " The run of one of them is not stored, so this cannot be done here."
+            elif len(engines) > 1:
+                note += (" They used different versions of the analytic engine, so its corrections are part of "
+                         "the change in the risk as well. They cannot be separated.")
         return {
             "a": pa.key, "b": pb.key,
+            "method": {"a": methods[0], "b": methods[1], "changed": changed, "note": note},
             "total": diff_rows("total")[0],
             "bridge": {k: v + 0.0 for k, v in (  # + 0.0 turns -0.0 into 0.0
                 ("start", ta.eal_residual or 0.0), ("new_risks", new), ("removed_risks", -removed),
@@ -423,8 +524,11 @@ class Reporting(ServiceCore):
         }
 
 
-def facts_to_csv(facts: List[PeriodFact]) -> str:
-    """All facts as CSV (UTF-8 with BOM, so Excel shows æøå correctly)."""
+def facts_to_csv(facts: List[PeriodFact], details: Optional[Dict[str, Dict[str, Any]]] = None) -> str:
+    """
+    All facts as CSV (UTF-8 with BOM, so Excel shows æøå correctly). With the details of the
+    periods (see period_details), also the method and which P99 figures are uncertain.
+    """
     import csv
     import io
 
@@ -432,9 +536,14 @@ def facts_to_csv(facts: List[PeriodFact]) -> str:
     columns = [c for c in PeriodFact.field_names() if c not in ("id", "created_at", "updated_at")]
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\r\n")
-    writer.writerow(columns)
+    writer.writerow([*columns, *(["method", "p99_uncertain", "p99_inherent_uncertain"] if details is not None else [])])
     for f in facts:
-        writer.writerow([csv_value(getattr(f, c)) for c in columns])
+        row = [getattr(f, c) for c in columns]
+        if details is not None:
+            mine = details.get(f.period_key) or {"method": None, "accepted": []}
+            ids = _ids(mine["accepted"]) if f.level in ("total", "unit") else []
+            row += [mine["method"], *(_figure_id(basis, f) in ids for basis in ("residual", "inherent"))]
+        writer.writerow([csv_value(v) for v in row])
     return "\ufeff" + buf.getvalue()
 
 

@@ -491,4 +491,127 @@ def test_the_command_line(tmp_path, capsys, monkeypatch):
     assert "2026-11" not in run("list")[1]
     code, out, _ = run("close", "2026-11", "--accept", "2", "--reason", REASON)
     assert code == 0 and "Closed 2026-11" in out
+    out = run("list")[1]
+    assert out.count("[closing-1]") == 2 and out.count("UNCERTAIN FIGURES ACCEPTED") == 1 and REASON in out
+    assert "(uncertain)" in run("compare", "2026-10", "2026-11")[1]
+    out = run("trend", "--metric", "p99")[1]
+    assert "+/-" in out and out.count("UNCERTAIN") == 1
     assert run("close", "2026-11")[0] == 1
+
+
+# -- the method in reports ------------------------------------------------------------------------------------------
+
+def close_the_old_way(svc, key, version=None, factor=1.0):
+    """As before closing-1: frozen figures from a run of the analytic engine (`factor`: its error)."""
+    from riskmesh.domain import analytic
+    from riskmesh.domain.periods import parse_period
+    result = svc.run_analysis(mode="compare", engine="analytic", use_cache=False)
+    run = svc.repo.get(AnalysisRun, result["run"]["id"])
+    if version:
+        run.params["engine_version"] = version
+    for figures in [run.report["residual"]["total"], *run.report["residual"]["risks"],
+                    *[u["rolled_up"] for u in run.report["residual"]["business_units"]]]:
+        figures["p99"] *= factor
+    svc.repo.save(run)
+    period_key, kind, start, end = parse_period(key)
+    svc._store_period(None, period_key, kind, start, end, run.id, svc._build_facts(period_key, start, end, run.report), None)
+    return version or analytic.ENGINE_VERSION
+
+
+def test_old_periods_are_untouched_and_the_change_of_method_is_separated(demo):
+    version = close_the_old_way(demo, "2026-10")
+    before = [f.to_dict() for f in demo.period_facts("2026-10")]
+    stored = demo.get_period("2026-10").to_dict()
+
+    demo.close_period("2026-11")                      # the same data: only the method changes
+    c = demo.compare_periods("2026-10", "2026-11")
+    assert (c["method"]["a"], c["method"]["b"], c["method"]["changed"]) == (version, "closing-1", True)
+    assert "cannot be separated" not in c["method"]["note"]
+    for row in (c["total"], *c["units"], *c["risks"]):
+        assert row["p99_split"]["risk"] == pytest.approx(0, abs=1e-6)
+        assert row["p99_split"]["method"] == pytest.approx(row["p99"]["change"], abs=1e-6)
+    assert all("p99_split" not in row for row in c["categories"])
+
+    risk = next(r for r in demo.list_risks() if r.name == "Fire at headquarters")
+    demo.update_risk(risk.id, frequency={"type": "bernoulli", "p": 0.5}, residual_frequency={"type": "bernoulli", "p": 0.5})
+    demo.close_period("2026-12")
+    total = demo.compare_periods("2026-10", "2026-12")["total"]
+    assert total["p99_split"]["risk"] > 0
+    assert sum(total["p99_split"].values()) == pytest.approx(total["p99"]["change"])
+    backwards = demo.compare_periods("2026-12", "2026-10")["total"]["p99_split"]
+    assert backwards["risk"] == pytest.approx(-total["p99_split"]["risk"])
+    assert backwards["method"] == pytest.approx(-total["p99_split"]["method"])
+
+    same = demo.compare_periods("2026-11", "2026-12")
+    assert same["method"] == {"a": "closing-1", "b": "closing-1", "changed": False, "note": None}
+    assert "p99_split" not in same["total"]
+
+    assert [f.to_dict() for f in demo.period_facts("2026-10")] == before
+    assert demo.get_period("2026-10").to_dict() == stored and demo.verify_audit()["ok"]
+
+
+def test_errors_corrected_since_are_mentioned(demo):
+    close_the_old_way(demo, "2026-10", "analytic-2", factor=0.9)
+    demo.close_period("2026-11")
+    c = demo.compare_periods("2026-10", "2026-11")
+    assert c["method"]["a"] == "analytic-2" and "cannot be separated" in c["method"]["note"]
+    assert c["total"]["p99_split"]["risk"] > 0  # nothing has changed but the correction
+
+
+def test_a_missing_run_is_no_problem(demo):
+    demo.close_period("2026-10")
+    close_the_old_way(demo, "2026-11")
+    demo.repo.delete(AnalysisRun, demo.get_period("2026-11").run_id)
+    c = demo.compare_periods("2026-10", "2026-11")
+    assert c["method"]["b"] is None and "not stored" in c["method"]["note"] and c["total"]["p99_split"] is None
+    assert [r["method"] for r in demo.trend("p99")] == ["closing-1", None]
+
+
+def test_uncertain_figures_are_marked_everywhere(uncertain):
+    from riskmesh.services.reporting import facts_to_csv
+    svc, run, figures = uncertain
+    close_the_old_way(svc, "2026-10")
+    with svc.context(actor="ada"):
+        svc.close_period("2026-11", accept={"run_id": run.id, "figures": figures, "reason": REASON})
+    details = svc.period_details()
+    assert details["2026-10"]["accepted"] == [] and details["2026-11"]["accepted"][0]["by"] == "ada"
+    for metric in ("p99", "p99_inherent"):
+        old, new = svc.trend(metric)
+        assert "standard_error" not in old and new["standard_error"] > 0 and new["uncertain"] is True
+    assert svc.trend("p90")[1]["uncertain"] is False and svc.trend("p90")[1]["standard_error"] > 0
+    assert "standard_error" not in svc.trend("eal_residual")[1]
+    assert svc.trend("eal_residual")[1]["method"] == "closing-1"
+    c = svc.compare_periods("2026-10", "2026-11")
+    assert c["total"]["p99_uncertain"] == {"a": False, "b": True}
+    rows = [line.split(",") for line in facts_to_csv(svc.period_facts(), details).lstrip("\ufeff").split("\r\n")]
+    level, period = rows[0].index("level"), rows[0].index("period_key")
+    assert rows[0][-3:] == ["method", "p99_uncertain", "p99_inherent_uncertain"]
+    marked = {(r[period], r[level], r[-2].lower()) for r in rows[1:] if len(r) > 3}
+    assert ("2026-11", "total", "true") in marked and ("2026-10", "total", "false") in marked
+    assert ("2026-11", "risk", "true") not in marked and ("2026-11", "category", "true") not in marked
+    with TestClient(create_app(svc, Settings(backend="memory"))) as client:
+        period = next(p for p in client.get("/api/periods").json() if p["key"] == "2026-11")
+        assert period["method"] == "closing-1" and period["accepted"][0]["reason"] == REASON
+        assert "p99_uncertain" in client.get("/api/reports/facts.csv").text
+
+
+def test_closed_again_without_uncertain_figures_is_not_marked(uncertain, monkeypatch):
+    svc, run, figures = uncertain
+    svc.close_period("2026-11", accept={"run_id": run.id, "figures": figures, "reason": REASON})
+    svc.reopen_period("2026-11")
+    assert svc.period_details() == {}
+    monkeypatch.setattr(closing, "TARGET", 100.0)
+    svc.close_period("2026-11")
+    assert svc.period_details()["2026-11"]["accepted"] == []
+
+
+def test_the_reporting_view_has_the_engine(tmp_path):
+    from sqlalchemy import text
+    svc = RiskService(SqlRepository(f"sqlite:///{tmp_path / 'data.db'}"))
+    seed_demo(svc)
+    close_the_old_way(svc, "2026-10")
+    svc.close_period("2026-11")
+    with svc.repo.engine.connect() as conn:
+        rows = conn.execute(text("SELECT period, engine FROM v_periods ORDER BY period")).all()
+    assert [tuple(r) for r in rows] == [("2026-10", "analytic"), ("2026-11", "closing")]
+    svc.repo.close()

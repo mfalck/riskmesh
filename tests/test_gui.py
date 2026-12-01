@@ -432,6 +432,11 @@ def test_closing_a_period_calculates_in_the_background(app, window, monkeypatch)
         wait_until(app, lambda: page.work is None)
         assert len(window.svc.list_periods()) == closed
     assert "P99 of Total after controls" in questions[0] and "Give a reason" in shown[-2]
+    assert {page.periods.item(r, 5).text() for r in range(2)} == {"closing-1", "closing-1, uncertain P99"}
+    page.a.setCurrentText("2026-10")
+    page.b.setCurrentText("2026-11")
+    page.compare()
+    assert "is uncertain" in page.method_note.text()
 
 
 def test_stopping_and_closing_the_window_end_the_calculation(app, monkeypatch):

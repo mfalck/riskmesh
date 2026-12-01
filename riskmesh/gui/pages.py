@@ -704,9 +704,10 @@ class ReportsPage(Page):
         split = QSplitter(Qt.Vertical)
         top = QWidget()
         top_l = QHBoxLayout(top)
-        self.periods = Table(["Period", "Status", "Closed", "By", "Expected loss", "Anchored", "Note"], numeric=[4])
+        self.periods = Table(["Period", "Status", "Closed", "By", "Expected loss", "Method", "Anchored", "Note"],
+                             numeric=[4])
         top_l.addWidget(self.periods, 3)
-        self.trend = Table(["Period", "Expected loss", "P99", "Risks", "Actual losses"], numeric=[1, 2, 3, 4])
+        self.trend = Table(["Period", "Expected loss", "P99", "Risks", "Actual losses", "Method"], numeric=[1, 2, 3, 4])
         top_l.addWidget(self.trend, 2)
         split.addWidget(top)
 
@@ -720,6 +721,10 @@ class ReportsPage(Page):
             cmp_bar.addWidget(w)
         cmp_bar.addStretch()
         cmp_l.addLayout(cmp_bar)
+        self.method_note = QLabel()
+        self.method_note.setWordWrap(True)
+        self.method_note.setStyleSheet("color: #b45309")
+        cmp_l.addWidget(self.method_note)
         row = QHBoxLayout()
         self.bridge = Table(["Bridge (expected loss after controls)", "Amount"], numeric=[1])
         self.changes = Table(["Risk", "Status", "Before", "After", "Change", "Heat map"], numeric=[2, 3, 4])
@@ -732,13 +737,20 @@ class ReportsPage(Page):
     def refresh(self) -> None:
         periods = self.svc.list_periods()
         totals = {f.period_key: f for f in self.svc.period_facts(level="total")}
+        details = self.svc.period_details()
+        method = {k: (d["method"] or "unknown") + (", uncertain P99" if d["accepted"] else "")
+                  for k, d in details.items()}
         self.periods.fill([[p.key, p.status, (p.closed_at or "")[:10], p.closed_by or "",
-                            money(totals[p.key].eal_residual) if p.key in totals else "–",
+                            money(totals[p.key].eal_residual) if p.key in totals else "–", method.get(p.key, ""),
                             "yes" if p.anchor_id else "", p.note or ""] for p in periods],
                           keys=[p.key for p in periods])
         closed = sorted((p for p in periods if p.status == "closed"), key=lambda p: p.end)
         self.trend.fill([[p.key, money(totals[p.key].eal_residual), money(totals[p.key].p99),
-                          totals[p.key].risk_count, money(totals[p.key].actual_loss)] for p in closed])
+                          totals[p.key].risk_count, money(totals[p.key].actual_loss), method[p.key]]
+                         for p in closed])
+        for r, p in enumerate(periods):  # the reasons
+            reasons = "\n".join(f"{a['by']}: {a['reason']}" for a in details.get(p.key, {"accepted": []})["accepted"])
+            self.periods.item(r, 5).setToolTip(reasons)
         for combo, default in ((self.a, -2), (self.b, -1)):
             current = combo.currentText()
             combo.blockSignals(True)
@@ -761,6 +773,13 @@ class ReportsPage(Page):
                           ["− removed risks", money(b["removed_risks"])],
                           ["± changed estimates", money(b["changed_estimates"])],
                           ["± controls", money(b["controls"])], [f"Expected loss {c['b']}", money(b["end"])]])
+        split = c["total"].get("p99_split")
+        note = c["method"]["note"] or ""
+        if split:
+            note += f" Total P99: {money(split['risk'])} from the risk, {money(split['method'])} from the method."
+        if any(c["total"]["p99_uncertain"].values()):
+            note += " The total P99 of at least one of the periods is uncertain (accepted when it was closed)."
+        self.method_note.setText(note)
 
         def hm(v):
             return f"{v[0]}×{v[1]}" if v else "–"
