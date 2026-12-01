@@ -4,7 +4,8 @@ import numpy as np
 import pytest
 from scipy import stats
 
-from riskmesh.domain import closing, risk_model
+from riskmesh.domain import analytic, closing, risk_model
+from riskmesh.domain.compound import AccuracyError
 from riskmesh.domain.errors import ValidationError
 from riskmesh.services import RiskService
 from riskmesh.services.demo import seed_demo
@@ -236,3 +237,139 @@ def test_the_demo_reaches_the_target_with_the_released_method():
                                                 risk_model.term_index({"x": r}, True)[0]["x"]) for r in risks.values())
     assert total["mean"] == pytest.approx(exact, rel=0.02)
     assert reports["residual"]["correlation"]["applied"] and len(reports["residual"]["correlation"]["pairs"]) == 3
+
+
+# -- the control ---------------------------------------------------------------------------------------------
+
+def two_units():
+    units = {"top": {"name": "Top", "parent_id": None}, "sub": {"name": "Sub", "parent_id": "top"},
+             "empty": {"name": "Empty", "parent_id": None}}
+    risks = {"a": risk(poisson(2), LOGNORMAL, "A", "top", residual_frequency=poisson(0.5)),
+             "b": risk(poisson(0.4), {"dist": "pert", "min": 1e4, "mode": 5e4, "max": 1e6}, "B", "sub"),
+             "c": risk({"type": "bernoulli", "p": 0.3}, {"dist": "fixed", "value": 25_000.0}, "C", "sub")}
+    return risks, units
+
+
+def wrong(monkeypatch, factor, where):
+    """Makes one analytic figure wrong."""
+    real = analytic.analyse
+
+    def analyse(risks, units, residual=True, **kw):
+        report = real(risks, units, residual=residual, **kw)
+        where(report, factor, residual)
+        return report
+
+    monkeypatch.setattr(closing.analytic, "analyse", analyse)
+
+
+def test_the_engines_agree_and_the_analytic_figures_are_kept(monkeypatch):
+    monkeypatch.setattr(closing, "CONTROL_BLOCKS", 4)
+    risks, units = two_units()
+    links = [{"id": "d", "sigma": 0.8, "f": 1.5, "i": 1.0}]  # left out of the control
+    found = closing.control({k: {**r, "drivers": links} for k, r in risks.items()}, units)
+    assert found["years"] == 400_000 and len(found["checks"]) == 2 * 4 * 3
+    assert found["level"] == closing.CONTROL_LEVEL / 24
+    exact = analytic.analyse(risks, units, residual=True)
+    assert found["analytic"]["residual"]["total"]["p99"] == exact["total"]["p99"]
+    assert set(found["analytic"]["inherent"]["risks"]) == set(risks)
+    assert found["analytic"]["inherent"]["total"]["p99"] > found["analytic"]["residual"]["total"]["p99"]
+
+
+@pytest.mark.parametrize("figure, factor", [(f, x) for f in ("p50", "p90", "p99") for x in (0.0, 0.87, 1.15)]
+                         + [("p90", 0.95), ("p90", 1.05)])
+def test_a_wrong_figure_stops_the_closing(monkeypatch, figure, factor):
+    """
+    5% is not always found. Here the curve is flat around P50 (5% of the amount is 0.5% of the years,
+    which the analytic engine allows itself), and for P99 it is close to the limit.
+    """
+    risks, units = two_units()
+
+    def change(report, f, residual):
+        if residual:
+            report["total"][figure] *= f
+
+    wrong(monkeypatch, factor, change)
+    with pytest.raises(closing.ControlError, match=f"{figure.upper()} of Total \\(after controls\\)") as e:
+        closing.control(risks, units)
+    assert [(d["basis"], d["level"], d["figure"]) for d in e.value.disagreements] == [("residual", "total", figure)]
+
+
+def test_a_wrong_unit_before_controls_is_found(monkeypatch):
+    monkeypatch.setattr(closing, "CONTROL_BLOCKS", 4)
+    risks, units = two_units()
+
+    def change(report, f, residual):
+        if not residual:
+            next(u for u in report["business_units"] if u["id"] == "sub")["rolled_up"]["p90"] *= f
+
+    wrong(monkeypatch, 0.9, change)
+    with pytest.raises(closing.ControlError, match="P90 of Sub \\(before controls\\)"):
+        closing.control(risks, units)
+
+
+def test_a_closing_is_rarely_stopped_by_chance():
+    """
+    The exact chance of a false alarm, at the worst values the promise allows: summed over all
+    possible numbers of years. For one test it must be at most its level, in every case.
+    """
+    years = 1_000_000
+    for tests in (6, 600):
+        level = closing.CONTROL_LEVEL / tests
+        for percentile in (50, 90, 99):
+            tail = 1 - percentile / 100
+            low, high = tail * 0.99, tail * 1.01
+            chance = 0.0
+            for true, worst in ((low, "above"), (high, "over")):
+                sd = np.sqrt(years * true * (1 - true))
+                # the extreme end of each count (the other end, and the other count, are harmless)
+                ends = ((-9, -4) if worst == "above" else (4, 9))
+                for k in range(int(years * true + ends[0] * sd), int(years * true + ends[1] * sd)):
+                    above, over = (k, 0) if worst == "above" else (years, k)
+                    if closing._disagreement(above, over, years, percentile) < level:
+                        chance += stats.binom.pmf(k, years, true)
+            assert chance <= level * 1.0001
+
+
+def test_a_percentile_on_a_flat_curve_is_not_a_disagreement():
+    """
+    The analytic engine only promises the probability (within 1%) where the curve is flat: with a
+    chance of exactly 1%, 0 and the whole loss are both right for P99. Beyond that it is wrong.
+    """
+    years = 10 ** 6
+    for p, ok in ((0.00995, True), (0.01, True), (0.01005, True), (0.0115, False)):
+        hits = round(p * years)
+        # P99 = 0: every year is at least 0, and the years with the loss are above it
+        assert (closing._disagreement(years, hits, years, 99) > 1e-6) is ok
+    for p, ok in ((0.01005, True), (0.01, True), (0.00995, True), (0.0085, False)):
+        hits = round(p * years)  # P99 = the whole loss: no year is above it
+        assert (closing._disagreement(hits, 0, years, 99) > 1e-6) is ok
+
+
+def test_losses_and_gains_agree(monkeypatch):
+    monkeypatch.setattr(closing, "CONTROL_BLOCKS", 4)
+    risks = {"g": risk(poisson(3), {"dist": "norm", "params": {"loc": 2e4, "scale": 1e5}})}
+    assert all(c["p_value"] > 1e-6 for c in closing.control(risks, UNITS)["checks"])
+
+
+def test_what_the_analytic_engine_cannot_calculate_cannot_be_closed(small):
+    risks = {"t": risk(poisson(3), {"dist": "t", "params": {"df": 2.5, "scale": 1000.0}}, "Currency")}
+    with pytest.raises(AccuracyError, match="'Currency'"):
+        closing.calculate(risks, UNITS, [])
+
+
+def test_everything_for_a_closing(small, monkeypatch):
+    monkeypatch.setattr(closing, "CONTROL_BLOCKS", 2)
+    risks, units = two_units()
+    steps = []
+    out = closing.calculate(risks, units, [("a", "b", 0.5)], lambda n, what: steps.append(what))
+    kept = out["closing"]
+    assert kept["method"] == "closing-1" and set(kept["versions"]) == {"python", "numpy", "scipy"}
+    assert kept["seeds"] == [1, kept["blocks"]] and kept["control_seeds"] == [1_000_001, 1_000_002]
+    assert steps[:4] == ["checking against the analytic engine"] * 4 and len(steps) == 4 + 2 * kept["blocks"]
+    assert out["reduction_in_p99"] == out["inherent"]["total"]["p99"] - out["residual"]["total"]["p99"]
+
+
+def test_a_portfolio_that_is_too_large_stops_before_anything_is_calculated(monkeypatch):
+    monkeypatch.setattr(closing.analytic, "analyse", lambda *a, **k: pytest.fail("it was started"))
+    with pytest.raises(ValidationError, match="too large"):
+        closing.calculate({"r": risk(poisson(5_000), {"dist": "fixed", "value": 1.0})}, UNITS, [])

@@ -17,6 +17,17 @@ reported as uncertain.
 
 Seeds. Block number i always has the seed i, in every period. Each risk has its own random
 numbers (see run_simulation), so a risk that has not changed has the same events.
+
+Control. Without correlations and the drivers' variation the two engines must agree. A separate
+simulation (10 blocks, other seeds) is compared with the analytic engine: P50, P90 and P99 of the
+total and of every unit, before and after controls. For each, the number of simulated years at or
+above the analytic figure is compared with what it should be (an exact binomial test, so nothing
+is assumed about the losses), allowing for the accuracy the analytic engine promises: 0.5% of the
+amount and 1% of the probability. The level is divided by the number of tests. While the engine
+keeps its promise, at most 1 closing in 10,000 is stopped by chance. If they disagree,
+ControlError is raised, and nobody can accept that. The control cannot see errors that are in both
+engines, in the correlations or in the drivers' variation, in TVaR, or small errors. How small depends
+on the losses: usually below 3-5% for P99, and more where the curve is flat.
 """
 
 import platform
@@ -24,13 +35,21 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 import scipy
+from scipy import stats
 
-from . import risk_model
+from . import analytic, risk_model
+from .compound import PROBABILITY_TOLERANCE, TOLERANCE
+from .errors import ConflictError
 
 METHOD = "closing-1"       # bump when the method or anything below changes
 BLOCK_YEARS = 100_000
 STAGES = (10, 20, 50)      # blocks; more are only simulated if a figure is not accurate enough
 TARGET = 0.01              # largest standard error of a P99 that must be accurate, as a share of the amount
+
+CONTROL_BLOCKS = 10
+CONTROL_SEED = 1_000_000   # added to the block number, so the control has other random numbers
+CONTROL_LEVEL = 1e-4       # chance that a closing is stopped although the engines agree
+CONTROL_FIGURES = ("p50", "p90", "p99")
 
 PERCENTILES = (50, 80, 90, 95, 99)
 FIGURES = ("mean", "std", "max", "prob_any_loss", *(f"p{p}" for p in PERCENTILES), "tvar99")
@@ -38,6 +57,19 @@ CURVE_POINTS = 20
 
 Pair = Tuple[str, str, float]
 Progress = Callable[[int, str], None]  # (blocks simulated since the last call, what is being done)
+
+
+class ControlError(ConflictError):
+    """The two engines disagree, so nothing can be closed (HTTP 409)."""
+
+    def __init__(self, disagreements: List[Dict[str, Any]]):
+        self.disagreements = disagreements
+        shown = "; ".join(f"{d['figure'].upper()} of {d['name']} "
+                          f"({'before' if d['basis'] == 'inherent' else 'after'} controls): analytic "
+                          f"{d['analytic']:,.0f}, simulated {d['simulated']:,.0f}" for d in disagreements[:5])
+        more = f" and {len(disagreements) - 5} more" if len(disagreements) > 5 else ""
+        super().__init__(f"The analytic and the Monte Carlo engine do not agree, so the period cannot be closed: "
+                         f"{shown}{more}. This is an error in the calculation; please report it.")
 
 
 def versions() -> Dict[str, str]:
@@ -168,6 +200,88 @@ class Simulation:
                             "value": value, "standard_error": error,
                             "relative_error": error / abs(value) if value else None})
         return out
+
+
+def _disagreement(above: int, over: int, years: int, percentile: float) -> float:
+    """
+    The p-value of an analytic percentile. `above` years were at least the amount minus its
+    tolerance, `over` years more than the amount plus its tolerance. If the engine is as accurate
+    as it promises, the first has at least the probability (1 - q)(1 - tolerance) and the second
+    at most (1 - q)(1 + tolerance).
+    """
+    tail = 1 - percentile / 100
+    too_few = float(stats.binom.cdf(above, years, tail * (1 - PROBABILITY_TOLERANCE)))
+    too_many = float(stats.binom.sf(over - 1, years, tail * (1 + PROBABILITY_TOLERANCE)))
+    return min(1.0, 2 * min(too_few, too_many))
+
+
+def control(risks: Dict[str, Dict[str, Any]], units: Dict[str, Dict[str, Any]],
+            progress: Optional[Progress] = None) -> Dict[str, Any]:
+    """
+    Compares the engines (see above). Raises ControlError if they disagree, and AccuracyError if
+    the analytic engine cannot calculate something. The result also has the analytic figures:
+    they are what a period was closed with before closing-1.
+    """
+    plain = {rid: {**r, "drivers": []} for rid, r in risks.items()}
+    expected = {basis: analytic.analyse(plain, units, residual=residual)
+                for basis, residual in (("inherent", False), ("residual", True))}
+    checks: List[Dict[str, Any]] = []
+    for basis, report in expected.items():
+        for level, entity_id, name, figures in [("total", None, "Total", report["total"])] + [
+                ("unit", u["id"], u["name"], u["rolled_up"]) for u in report["business_units"]]:
+            checks += [{"basis": basis, "level": level, "entity_id": entity_id, "name": name, "figure": f,
+                        "analytic": figures[f], "std": figures["std"] or 0.0, "above": 0, "over": 0, "values": []}
+                       for f in CONTROL_FIGURES]
+    for block in range(1, CONTROL_BLOCKS + 1):
+        for basis in expected:
+            result = risk_model.run_simulation(plain, units, BLOCK_YEARS, seed=CONTROL_SEED + block,
+                                               residual=basis == "residual", split=True)
+            gains = any(float(x.min()) < 0 for x in result.risk_losses.values())
+            losses: Dict[Optional[str], np.ndarray] = {uid: result.unit_losses(uid) for uid in units}
+            losses[None] = result.total_losses()
+            for c in (c for c in checks if c["basis"] == basis):
+                x, value = losses[c["entity_id"]], c["analytic"]
+                # with gains as well as losses, the promise is a share of the amount and the standard deviation
+                slack = TOLERANCE * (abs(value) + (c["std"] if gains else 0.0)) + 1e-9 * max(abs(value), 1e-9)
+                c["above"] += int(np.count_nonzero(x >= value - slack))
+                c["over"] += int(np.count_nonzero(x > value + slack))
+                c["values"].append(float(np.percentile(x, float(c["figure"][1:]))))
+            if progress:
+                progress(1, "checking against the analytic engine")
+    years = CONTROL_BLOCKS * BLOCK_YEARS
+    level = CONTROL_LEVEL / len(checks)
+    for c in checks:
+        c["p_value"] = _disagreement(c.pop("above"), c.pop("over"), years, float(c["figure"][1:]))
+        c["simulated"] = float(np.mean(c.pop("values")))
+        del c["std"]
+    disagreements = [c for c in checks if c["p_value"] < level]
+    if disagreements:
+        raise ControlError(disagreements)
+    return {"years": years, "level": level, "checks": checks, "analytic": {
+        basis: {"total": _kept(report["total"]), "risks": {r["id"]: _kept(r) for r in report["risks"]},
+                "units": {u["id"]: _kept(u["rolled_up"]) for u in report["business_units"]}}
+        for basis, report in expected.items()}}
+
+
+def _kept(figures: Dict[str, Any]) -> Dict[str, float]:
+    return {f: figures[f] for f in ("mean", "p50", "p90", "p99", "tvar99")}
+
+
+def calculate(risks: Dict[str, Dict[str, Any]], units: Dict[str, Dict[str, Any]], correlations: Sequence[Pair],
+              progress: Optional[Progress] = None) -> Dict[str, Any]:
+    """Everything a closing needs. The control comes first: it is the quickest to stop on."""
+    for residual in (False, True):  # before anything is simulated
+        risk_model.check_simulation_size(risks, BLOCK_YEARS, residual, split=True)
+    checked = control(risks, units, progress)
+    reports, uncertain = simulate(risks, units, correlations, progress)
+    inherent, residual_ = reports["inherent"]["total"], reports["residual"]["total"]
+    return {**reports,
+            "reduction_in_expected_loss": inherent["mean"] - residual_["mean"],
+            "reduction_in_p99": inherent["p99"] - residual_["p99"],
+            "closing": {"method": METHOD, "blocks": reports["residual"]["blocks"], "block_years": BLOCK_YEARS,
+                        "seeds": [1, reports["residual"]["blocks"]],
+                        "control_seeds": [CONTROL_SEED + 1, CONTROL_SEED + CONTROL_BLOCKS],
+                        "target": TARGET, "versions": versions(), "control": checked, "uncertain": uncertain}}
 
 
 def simulate(risks: Dict[str, Dict[str, Any]], units: Dict[str, Dict[str, Any]], correlations: Sequence[Pair],
