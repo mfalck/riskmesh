@@ -1,16 +1,22 @@
 """Preparing and closing a period: the run, the job, accepted figures - on every backend."""
 
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from fastapi.testclient import TestClient
 
+from riskmesh.config import Settings
 from riskmesh.domain import closing, risk_model
 from riskmesh.domain.errors import ConflictError, ValidationError
 from riskmesh.domain.models import AnalysisRun, AuditEntry, ClosingJob, PeriodFact
+from riskmesh.presentation.api import create_app
+from riskmesh.presentation.cli import main
 from riskmesh.services import RiskService
 from riskmesh.services.closing import JOB_ID, STALE_SECONDS, PreparationStopped, UncertainFigures
 from riskmesh.services.demo import seed_demo
+from riskmesh.storage import JsonRepository, MemoryRepository
 from riskmesh.storage.sql_store import SqlRepository
 
 REASON = "Accepted by the risk committee on 1 December"
@@ -256,7 +262,7 @@ def uncertain(demo, monkeypatch):
 def test_uncertain_figures_stop_the_closing(uncertain):
     svc, run, figures = uncertain
     assert [u["id"] for u in svc.closing_status()["uncertain"]] == figures
-    with pytest.raises(UncertainFigures, match="P99 of Total before controls: .* \\+/- ") as e:
+    with pytest.raises(UncertainFigures, match=r"P99 of Total before controls: .* \+/- ") as e:
         svc.close_period("2026-11")
     assert e.value.run_id == run.id and [f["id"] for f in e.value.figures] == figures
     assert svc.list_periods() == [] and svc.period_facts() == []
@@ -320,8 +326,169 @@ def test_closing_runs_in_the_register(demo, monkeypatch):
 
 
 def test_the_job_is_in_backups(demo, tmp_path):
-    from riskmesh.storage import MemoryRepository
     run = demo.prepare_closing()
     other = RiskService(MemoryRepository())
     other.restore_data(demo.backup_data())
     assert other.closing_status()["state"] == "ready" and other.closing_run().id == run.id
+
+
+# -- API ------------------------------------------------------------------------------------------------------
+
+def api(auth="none"):
+    svc = RiskService(MemoryRepository())
+    seed_demo(svc)
+    return svc, create_app(svc, Settings(backend="memory", auth_mode=auth))
+
+
+def wait_for(client, *states, **kw):
+    for _ in range(600):
+        status = client.get("/api/periods/2026-11/preparation", **kw).json()
+        if status["state"] in states:
+            return status
+        time.sleep(0.05)
+    raise AssertionError(status)
+
+
+def test_the_api_prepares_in_the_background_and_then_closes(monkeypatch):
+    svc, app = api()
+    real, entered, go = closing.simulate, threading.Event(), threading.Event()
+
+    def slow(*args, **kw):
+        entered.set()
+        assert go.wait(60)
+        return real(*args, **kw)
+
+    monkeypatch.setattr(closing, "simulate", slow)
+    with TestClient(app) as c:
+        try:
+            r = c.post("/api/periods/2026-11/close", json={})
+            assert r.status_code == 409 and "Prepare the closing first" in r.json()["detail"]
+            r = c.post("/api/periods/2026-11/prepare", headers={"X-User-Id": "ada"})
+            assert r.status_code == 202 and r.json()["state"] == "running"  # at once, not only when it has begun
+            assert r.json()["job"]["started_by"] == "ada"
+            assert entered.wait(60)
+            # other requests, also a write, are answered meanwhile, but it is not started twice
+            assert c.post("/api/persons", json={"name": "Bo", "title": "Auditor"}).status_code == 201
+            assert c.post("/api/periods/2026-11/prepare").status_code == 409
+            assert c.post("/api/periods/2026-11/close", json={}).status_code == 409
+        finally:
+            go.set()
+        status = wait_for(c, "ready")
+        assert svc.closing_run().created_by == "ada"
+        assert c.post("/api/periods/2026-12/prepare").json()["run"]["id"] == status["run"]["id"]
+        period = c.post("/api/periods/2026-11/close", json={"note": "board"}).json()
+        assert period["status"] == "closed" and period["run_id"] == status["run"]["id"] and period["note"] == "board"
+        assert c.post("/api/periods/2026-11/prepare").status_code == 409  # already closed
+        assert c.post("/api/periods/never/prepare").status_code == 422
+
+
+def test_the_api_shows_errors_and_uncertain_figures(monkeypatch):
+    svc, app = api()
+    real = closing.analytic.analyse
+
+    def wrong(*args, **kw):
+        report = real(*args, **kw)
+        report["total"]["p50"] *= 3
+        return report
+
+    with TestClient(app) as c:
+        monkeypatch.setattr(closing.analytic, "analyse", wrong)
+        assert c.post("/api/periods/2026-11/prepare").status_code == 202
+        assert "do not agree" in wait_for(c, "failed")["job"]["error"]
+        monkeypatch.setattr(closing.analytic, "analyse", real)
+        monkeypatch.setattr(closing, "TARGET", 1e-6)
+        c.post("/api/periods/2026-11/prepare")
+        status = wait_for(c, "ready")
+        r = c.post("/api/periods/2026-11/close", json={})
+        assert r.status_code == 409 and "P99 of Total" in r.json()["detail"]
+        accept = {"run_id": status["run"]["id"], "figures": [u["id"] for u in status["uncertain"]], "reason": REASON}
+        for bad in ({"reason": "short"}, {"reason": None}, {"figures": None}, {"extra": 1}):
+            assert c.post("/api/periods/2026-11/close", json={"accept": {**accept, **bad}}).status_code == 422
+        assert c.post("/api/periods/2026-11/close", json={"accept": {**accept, "figures": []}}).status_code == 409
+        assert c.post("/api/periods/2026-11/close", json={"accept": accept}, headers={"X-User-Id": "ada"}).json()[
+            "status"] == "closed"
+    assert svc.closing_run().report["closing"]["accepted"][0]["by"] == "ada"
+
+
+def test_only_administrators_prepare_and_close():
+    svc, app = api("local")
+    password = "correct horse battery"
+    for role in ("viewer", "editor", "admin"):
+        svc.create_user(role, role, password)
+    with TestClient(app) as c:
+        def headers(role):
+            token = c.post("/api/auth/login", json={"username": role, "password": password}).json()["token"]
+            return {"Authorization": f"Bearer {token}"}
+
+        assert c.get("/api/periods/2026-11/preparation").status_code == 401
+        for role in ("viewer", "editor"):
+            assert c.post("/api/periods/2026-11/prepare", headers=headers(role)).status_code == 403
+            assert c.post("/api/periods/2026-11/close", json={}, headers=headers(role)).status_code == 403
+            assert c.get("/api/periods/2026-11/preparation", headers=headers(role)).json()["state"] == "missing"
+        admin = headers("admin")
+        assert c.post("/api/periods/2026-11/prepare", headers=admin).status_code == 202
+        wait_for(c, "ready", headers=admin)
+        assert c.post("/api/periods/2026-11/close", json={}, headers=admin).json()["closed_by"] == "admin"
+
+
+def test_stopping_the_server_stops_the_calculation(monkeypatch):
+    svc, app = api()
+    entered = threading.Event()
+    real = closing.risk_model.run_simulation
+
+    def slow(*args, **kw):
+        entered.set()
+        time.sleep(0.2)
+        return real(*args, **kw)
+
+    monkeypatch.setattr(closing, "STAGES", (1_000,))  # minutes of work
+    monkeypatch.setattr(closing.risk_model, "run_simulation", slow)
+    started = time.monotonic()
+    with TestClient(app) as c:
+        c.post("/api/periods/2026-11/prepare")
+        assert entered.wait(60)
+    assert time.monotonic() - started < 30
+    assert svc.repo.get(ClosingJob, JOB_ID).status == "failed" and runs(svc) == []
+
+
+def test_a_preparation_that_gets_no_place_does_not_block_the_next(monkeypatch):
+    from riskmesh.presentation import heavy
+    svc, app = api()
+    with TestClient(app) as c:
+        with monkeypatch.context() as busy:
+            busy.setattr(heavy, "MAX_WAITING", 0)
+            assert c.post("/api/periods/2026-11/prepare").status_code == 503
+        assert svc.repo.get(ClosingJob, JOB_ID).status == "failed"
+        assert c.post("/api/periods/2026-11/prepare").status_code == 202
+        wait_for(c, "ready")
+
+
+# -- command line ------------------------------------------------------------------------------------------------
+
+def test_the_command_line(tmp_path, capsys, monkeypatch):
+    cfg = tmp_path / "riskmesh.toml"
+    cfg.write_text('[storage]\nbackend = "json"\njson_path = "data.json"\n', encoding="utf-8")
+    svc = RiskService(JsonRepository(str(tmp_path / "data.json")))
+    seed_demo(svc)
+    svc.repo.close()
+
+    def run(*args):
+        code = main(["--config", str(cfg), "period", *args])
+        out = capsys.readouterr()
+        return code, out.out, out.err
+
+    code, out, err = run("prepare")
+    assert code == 0 and "Ready: run #1, 6,000 simulated years" in out and "can take minutes" in err
+    code, out, err = run("close", "2026-10")
+    assert code == 0 and "Closed 2026-10" in out and "can take minutes" not in err
+
+    monkeypatch.setattr(closing, "TARGET", 1e-6)
+    code, out, err = run("close", "2026-11")
+    assert code == 1 and "P99 of Total after controls" in out and "--accept 2" in out
+    assert run("close", "2026-11", "--accept", "1", "--reason", REASON)[0] == 1   # another calculation
+    assert run("close", "2026-11", "--reason", REASON)[0] == 1
+    assert run("close", "2026-11", "--accept", "2")[0] == 1                       # no reason
+    assert "2026-11" not in run("list")[1]
+    code, out, _ = run("close", "2026-11", "--accept", "2", "--reason", REASON)
+    assert code == 0 and "Closed 2026-11" in out
+    assert run("close", "2026-11")[0] == 1

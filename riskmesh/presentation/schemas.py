@@ -939,8 +939,15 @@ class UserUpdate(_In):
     active: Optional[bool] = None
 
 
+class AcceptedFigures(_In):
+    run_id: str = Field(..., description="the prepared run whose uncertain figures are accepted")
+    figures: List[str] = Field(..., max_length=2000, description="exactly the ids in `uncertain`")
+    reason: str = Field(..., min_length=10, max_length=1000)
+
+
 class PeriodClose(_In):
     note: Optional[str] = Field(None, max_length=1000)
+    accept: Optional[AcceptedFigures] = None
 
 
 class AnchorCreate(_In):

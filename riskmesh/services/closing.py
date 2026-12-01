@@ -98,12 +98,31 @@ class Closing(ServiceCore):
         Returns the run that fits the current data, and calculates it first if there is none.
         `stop` is asked after each block; `report_progress` gets the blocks done and what is being done.
         """
-        run = self.closing_run()
-        if run is not None:
+        token = self.begin_closing()
+        if token is None:
+            run = self.closing_run()
+            if run is None:
+                raise ConflictError("The data was changed just now. Prepare the closing again.")
             return run
+        return self.run_closing_job(token, stop, report_progress)
+
+    def begin_closing(self) -> Optional[str]:
+        """Registers the job, so everyone can see it; returns its token, or None if a run is ready."""
+        if self.closing_run() is not None:
+            return None
         token = new_id()
         self._start_closing_job(token)
+        return token
+
+    def abandon_closing_job(self, token: str, error: str) -> None:
+        """For a job that was registered but is not going to run."""
+        self._end_closing_job(token, None, error)
+
+    def run_closing_job(self, token: str, stop: Optional[Callable[[], bool]] = None,
+                        report_progress: Optional[Callable[[int, str], None]] = None) -> AnalysisRun:
+        """Does the work of a job registered with begin_closing(); whatever happens, the job is ended."""
         try:
+            self._beat_closing_job(token, 0, "starting")  # it may have waited for a free thread
             run = self.closing_run()  # another process may just have finished it
             if run is None:
                 run = self._calculate_and_store(token, stop, report_progress)

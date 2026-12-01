@@ -123,7 +123,7 @@ class Reporting(ServiceCore):
         minutes). With prepare=False they must have been: see prepare_closing() and closing_status().
         `accept` is {"run_id", "figures", "reason"}: exactly the uncertain figures of that run.
         """
-        self._parse_open_period(key, self._periods_like(key))  # before a long calculation
+        self.check_period_can_close(key)  # before a long calculation
         if prepare:
             self.prepare_closing()
         period = self._close_prepared(key, note, accept)
@@ -131,6 +131,10 @@ class Reporting(ServiceCore):
             anchor = self.create_anchor(reason=f"period {period.key} closed")
             period = self._set_period_anchor(period.id, anchor.id)
         return period
+
+    def check_period_can_close(self, key: str) -> None:
+        """Raises if the key is not a period, or the period is already closed."""
+        self._parse_open_period(key, self._periods_like(key))
 
     def _periods_like(self, key: str) -> List[ReportingPeriod]:
         return self.repo.list(ReportingPeriod, key=parse_period(key)[0])

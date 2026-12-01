@@ -2,10 +2,12 @@
 
 import functools
 import json
+import threading
+from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any, Callable, Dict, Optional
 
 from PySide6.QtCharts import QChart, QChartView, QLineSeries, QLogValueAxis, QValueAxis
-from PySide6.QtCore import QSignalBlocker, Qt
+from PySide6.QtCore import QSignalBlocker, Qt, QTimer
 from PySide6.QtGui import QColor, QFontDatabase, QPainter, QPen
 from PySide6.QtWidgets import (
     QComboBox,
@@ -18,6 +20,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPlainTextEdit,
+    QProgressDialog,
     QPushButton,
     QSpinBox,
     QSplitter,
@@ -27,7 +30,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..domain.errors import DomainError
 from ..services import RiskService
+from ..services.closing import PreparationStopped, UncertainFigures, describe_uncertain
 from .dialogs import (
     AppetiteDialog,
     BenchmarkDialog,
@@ -54,6 +59,7 @@ from .widgets import (
     guarded,
     heading,
     money,
+    show_error,
     title,
 )
 
@@ -667,6 +673,15 @@ class ReportsPage(Page):
     def __init__(self, svc, on_change):
         super().__init__(svc, on_change)
         self.admin_buttons: list = []
+        self.closing_key = ""  # while the figures are calculated (see close_period)
+        self.work: Optional[Future[Any]] = None
+        self.worker: Optional[ThreadPoolExecutor] = None
+        self.stopped: Optional[threading.Event] = None
+        self.progress: Optional[QProgressDialog] = None
+        self.how_far = (0, "")
+        self.poll = QTimer(self)
+        self.poll.setInterval(200)
+        self.poll.timeout.connect(self._check_work)
         self.layout_.addWidget(heading("Reports"))
         self.layout_.addWidget(QLabel("Closing a period freezes its figures; reports always show what was reported. "
                                       "Periods: 2026-11 (month), 2026-Q4 (quarter), 2026 (year)."))
@@ -760,13 +775,98 @@ class ReportsPage(Page):
         key = self.key.text().strip()
         if not key:
             return
-        period = guarded(self, lambda: self.svc.close_period(key, self.note.text().strip() or None))
-        if period:
-            QMessageBox.information(self, "Period closed", f"{period.key} closed; figures frozen"
-                                    + (" and audit chain anchored." if period.anchor_id else "."))
-            self.key.clear()
-            self.note.clear()
-            self.changed()
+        if self.work is not None or not guarded(self, lambda: (self.svc.check_period_can_close(key), True)[1]):
+            return
+        # The calculation can take minutes, so it runs in a thread. The dialog blocks the window
+        # meanwhile: a change of the data would make the calculation useless.
+        self.closing_key = key
+        self.stopped = threading.Event()
+        self.how_far = (0, "Starting")
+        self.progress = QProgressDialog("Calculating the figures…", "Stop", 0, 0, self)
+        self.progress.setWindowTitle(f"Close {key}")
+        self.progress.setWindowModality(Qt.WindowModal)
+        self.progress.setMinimumDuration(0)
+        self.progress.canceled.connect(self._stop_clicked)
+        self.worker = ThreadPoolExecutor(1, thread_name_prefix="riskmesh-closing")
+        self.work = self.worker.submit(self.svc.prepare_closing, self.stopped.is_set, self._report_progress)
+        self.progress.show()
+        self.poll.start()
+
+    def _report_progress(self, done: int, what: str) -> None:
+        """Called in the thread, where nothing of Qt may be used: the timer shows it."""
+        self.how_far = (done, what.capitalize())
+
+    def _stop_clicked(self) -> None:
+        if self.stopped is not None:
+            self.stopped.set()
+
+    def _check_work(self) -> None:
+        if self.work is None or self.progress is None:
+            return
+        done, what = self.how_far
+        if not self.work.done():
+            if self.stopped is not None and self.stopped.is_set():
+                self.progress.setLabelText("Stopping after this block…")
+                self.progress.show()  # Stop hides the dialog, but the calculation is not over yet
+            else:
+                self.progress.setLabelText(f"{what}: {done} blocks. Nothing is closed meanwhile.")
+            return
+        work = self._end_work()
+        try:
+            work.result()
+        except PreparationStopped:
+            return
+        except (DomainError, ValueError, OSError) as e:
+            show_error(self, e)
+            return
+        self._close_prepared(self.closing_key)
+
+    def _end_work(self) -> Future[Any]:
+        """Removes everything that belongs to the calculation, and returns it."""
+        assert self.work is not None and self.worker is not None and self.progress is not None
+        work = self.work
+        self.poll.stop()
+        self.worker.shutdown()
+        self.progress.canceled.disconnect(self._stop_clicked)
+        self.progress.close()
+        self.progress.deleteLater()
+        self.work = self.worker = self.progress = self.stopped = None
+        return work
+
+    def stop_work(self) -> None:
+        """Before the window closes: the calculation uses its storage, so it must be over."""
+        if self.stopped is not None:
+            self.stopped.set()
+            self._end_work()
+
+    def _close_prepared(self, key: str, accept: Optional[Dict[str, Any]] = None) -> None:
+        note = self.note.text().strip() or None
+        try:
+            period = self.svc.close_period(key, note, accept, prepare=False)
+        except UncertainFigures as e:
+            accept = self._ask_to_accept(key, e)
+            if accept is not None:
+                self._close_prepared(key, accept)
+            return
+        except (DomainError, ValueError, OSError) as e:
+            show_error(self, e)
+            return
+        QMessageBox.information(self, "Period closed", f"{period.key} closed; figures frozen"
+                                + (" and audit chain anchored." if period.anchor_id else "."))
+        self.key.clear()
+        self.note.clear()
+        self.changed()
+
+    def _ask_to_accept(self, key: str, e: UncertainFigures) -> Optional[Dict[str, Any]]:
+        figures = "\n".join(describe_uncertain(f) for f in e.figures)
+        reason, ok = QInputDialog.getMultiLineText(
+            self, f"Close {key} with uncertain figures?",
+            "These figures could not be calculated accurately enough (amount +/- one standard error):\n\n"
+            f"{figures}\n\nTo accept exactly these figures, give a reason. It is recorded in the audit log. "
+            "Otherwise press Cancel; nothing is closed.")
+        if not ok:
+            return None
+        return {"run_id": e.run_id, "figures": [f["id"] for f in e.figures], "reason": reason}
 
     def reopen_period(self) -> None:
         key = self.periods.selected_key()

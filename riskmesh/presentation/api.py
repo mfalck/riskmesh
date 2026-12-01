@@ -25,6 +25,7 @@ import json
 import logging
 import os
 import re
+import threading
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from typing import Any, Callable, Dict, List, Optional, TypeVar, cast
@@ -39,7 +40,14 @@ from ..bootstrap import Workspaces
 from ..config import Settings, load_settings
 from ..domain import audit
 from ..domain import models as m
-from ..domain.errors import AuthenticationError, ConflictError, NotFoundError, PermissionDenied, ValidationError
+from ..domain.errors import (
+    AuthenticationError,
+    ConflictError,
+    DomainError,
+    NotFoundError,
+    PermissionDenied,
+    ValidationError,
+)
 from ..domain.models import User
 from ..services import RiskService
 from ..services.core import request_context
@@ -156,9 +164,12 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     # analyses can take long, so the other figures have threads of their own (only for endpoints that read)
     analysis, figures = (HeavyWork(lambda: f"{current_ws.get()}|{svc.actor}", threads) for threads in (2, 4))
 
+    stopping = threading.Event()  # stops a calculation that could otherwise take minutes more
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         yield
+        stopping.set()
         analysis.close()
         figures.close()
         attempts.close()
@@ -1165,11 +1176,53 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     async def list_periods():
         return [p.to_dict() for p in svc.list_periods()]
 
+    @api.post("/periods/{key}/prepare", status_code=202, tags=["reports"])
+    @needs("admin")
+    async def prepare_period(key: str):
+        """
+        Starts calculating the figures for closing a period (admin). Answers at once: follow
+        it with `GET .../preparation`. Does nothing if they are ready. The figures depend on the
+        data, not on the period, so one preparation can be used for several periods.
+        """
+        svc.check_period_can_close(key)
+        token = svc.begin_closing()
+        if token is not None:
+            target = workspaces.service(current_ws.get())  # it goes on after the request
+            try:
+                analysis.start(lambda: _prepare(target, token),
+                               lambda: target.abandon_closing_job(token, "The server was stopped."))
+            except BaseException:
+                target.abandon_closing_job(token, "The server was busy. Try again in a moment.")
+                raise
+        return svc.closing_status()
+
+    def _prepare(target: RiskService, token: str) -> None:
+        try:
+            target.run_closing_job(token, stop=stopping.is_set)
+        except DomainError as e:  # kept in the job, where the status shows it
+            log.info("The closing could not be prepared: %s", e)
+        except Exception:
+            log.exception("Preparing the closing failed")
+
+    @api.get("/periods/{key}/preparation", tags=["reports"])
+    @figures
+    def period_preparation(key: str):
+        """
+        Whether the period can be closed now: `state` is ready, running, failed, interrupted or
+        missing. `uncertain` lists figures that must be accepted.
+        """
+        return svc.closing_status()
+
     @api.post("/periods/{key}/close", tags=["reports"])
     @needs("admin")
     async def close_period(key: str, body: s.PeriodClose):
-        """Freezes the period's figures (admin). Anchors the audit chain if configured."""
-        return svc.close_period(key, body.note).to_dict()
+        """
+        Freezes the period's figures (admin), from a prepared calculation that fits the current
+        data (otherwise 409: prepare it first). Uncertain figures must be accepted, all of them
+        and with a reason (otherwise 409). Anchors the audit chain if configured.
+        """
+        accept = body.accept.model_dump() if body.accept else None
+        return svc.close_period(key, body.note, accept, prepare=False).to_dict()
 
     @api.post("/periods/{key}/reopen", tags=["reports"])
     @needs("admin")

@@ -291,6 +291,9 @@ class MainWindow(QMainWindow):
         QMessageBox.information(self, "Configuration", "<table>" + "".join(lines) + "</table>")
 
     def closeEvent(self, event) -> None:
+        for page in self.pages:
+            if isinstance(page, ReportsPage):
+                page.stop_work()
         self.svc.repo.close()
         super().closeEvent(event)
 

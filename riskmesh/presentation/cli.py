@@ -23,8 +23,11 @@ from typing import Any, Dict, List
 
 from ..bootstrap import make_service
 from ..config import FILE_NAME, load_settings, user_config_dir, write_template
+from ..domain import closing
 from ..domain.errors import DomainError, NotFoundError, ValidationError
+from ..domain.models import AnalysisRun
 from ..services import RiskService
+from ..services.closing import describe_uncertain
 from ..services.demo import seed_demo
 
 
@@ -373,8 +376,30 @@ def _third_party(args, svc: RiskService) -> int:
 
 def _period(args, svc: RiskService) -> int:
     cmd = args.period_command
-    if cmd == "close":
-        p = svc.close_period(args.key, args.note)
+    if cmd == "prepare":
+        run = _prepare_closing(svc)
+        print(f"Ready: run #{run.number}, {run.report['residual']['n_trials']:,} simulated years before and after "
+              "controls; the analytic engine agrees.")
+        _print_uncertain(run)
+    elif cmd == "close":
+        svc.check_period_can_close(args.key)
+        if args.reason and args.accept is None:
+            print("Error: --reason is only used with --accept", file=sys.stderr)
+            return 1
+        run = _prepare_closing(svc)
+        uncertain = run.report["closing"]["uncertain"]
+        accept = None
+        if args.accept is not None:
+            if args.accept != run.number:
+                print(f"Error: run #{args.accept} does not fit the data as it is now; the current one is "
+                      f"#{run.number}. Look at its figures first.", file=sys.stderr)
+                _print_uncertain(run)
+                return 1
+            accept = {"run_id": run.id, "figures": [u["id"] for u in uncertain], "reason": args.reason}
+        elif uncertain:
+            _print_uncertain(run)
+            return 1
+        p = svc.close_period(args.key, args.note, accept, prepare=False)
         print(f"Closed {p.key} ({p.start} – {p.end}); figures frozen" + (", audit chain anchored" if p.anchor_id else ""))
     elif cmd == "reopen":
         print(f"Reopened {svc.reopen_period(args.key).key}")
@@ -407,6 +432,36 @@ def _period(args, svc: RiskService) -> int:
     elif cmd == "accuracy":
         _period_accuracy(svc)
     return 0
+
+
+def _prepare_closing(svc: RiskService) -> AnalysisRun:
+    """Prepares the closing (if needed) and shows how far it is on one line."""
+    shown = False
+
+    def progress(done: int, what: str) -> None:
+        nonlocal shown
+        if sys.stderr.isatty():
+            shown = True
+            print(f"\r{what}: {done} blocks of {closing.BLOCK_YEARS:,} years   ", end="", file=sys.stderr, flush=True)
+
+    if svc.closing_run() is None:
+        print("Calculating the figures. This can take minutes; nothing is closed meanwhile.", file=sys.stderr)
+    try:
+        return svc.prepare_closing(report_progress=progress)
+    finally:
+        if shown:
+            print(file=sys.stderr)
+
+
+def _print_uncertain(run: AnalysisRun) -> None:
+    uncertain = run.report["closing"]["uncertain"]
+    if not uncertain:
+        return
+    print("\nThese figures could not be calculated accurately enough (amount +/- one standard error):")
+    for u in uncertain:
+        print(f"  {describe_uncertain(u)}")
+    print("A period is not closed with them unless an administrator accepts exactly these figures:\n"
+          f'  riskmesh period close <period> --accept {run.number} --reason "<why>"')
 
 
 def _period_accuracy(svc: RiskService) -> None:
@@ -645,6 +700,9 @@ def build_parser() -> argparse.ArgumentParser:
     pc = per_sub.add_parser("close", help="freeze the figures of a period: 2026, 2026-Q4 or 2026-11")
     pc.add_argument("key")
     pc.add_argument("--note")
+    pc.add_argument("--accept", type=int, metavar="RUN", help="accept the uncertain figures of this run number")
+    pc.add_argument("--reason", help="why they are accepted (recorded in the audit log)")
+    per_sub.add_parser("prepare", help="calculate the figures for the next closing (close does it if needed)")
     per_sub.add_parser("reopen", help="unfreeze a closed period").add_argument("key")
     per_sub.add_parser("list", help="closed periods")
     pcmp = per_sub.add_parser("compare", help="compare two closed periods")
