@@ -67,8 +67,10 @@ def test_agrees_with_monte_carlo_on_demo(svc):
     assert correlated["total"]["p99"] > m["total"]["p99"]
     assert correlated["total"]["mean"] == pytest.approx(m["total"]["mean"])
     assert a["engine"] == "analytic" and m["engine"] == "monte_carlo"
+    # the ids, and so the random numbers, differ each time: one simulation is now and then too far off
+    several = [m] + [svc.simulation_report(n_trials=200_000, seed=s, engine="monte_carlo") for s in (4, 5)]
     for key, tol in (("mean", 0.02), ("p50", 0.03), ("p90", 0.03), ("p99", 0.06)):
-        assert a["total"][key] == pytest.approx(m["total"][key], rel=tol), key
+        assert a["total"][key] == pytest.approx(sum(r["total"][key] for r in several) / 3, rel=tol), key
     hq = next(u for u in a["business_units"] if u["name"] == "Headquarters")
     assert hq["rolled_up"]["p99"] == pytest.approx(a["total"]["p99"])
 
