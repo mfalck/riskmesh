@@ -1,21 +1,58 @@
-# Security Policy
+# Security policy
 
-## Supported Versions
+## Supported versions
 
-Use this section to tell people about which versions of your project are
-currently being supported with security updates.
+RiskMesh has not been released yet (version 0.1.0). Until version 1, only the
+newest commit on `main` gets security fixes. When versions are released, this
+table will say which of them are supported.
 
-| Version | Supported          |
-| ------- | ------------------ |
-| 5.1.x   | :white_check_mark: |
-| 5.0.x   | :x:                |
-| 4.0.x   | :white_check_mark: |
-| < 4.0   | :x:                |
+| Version | Supported |
+| --- | --- |
+| `main` | yes |
+| anything older | no |
 
-## Reporting a Vulnerability
+## Reporting a vulnerability
 
-Use this section to tell people how to report a vulnerability.
+Please do not open a public issue, pull request or discussion about a
+vulnerability.
 
-Tell them where to go, how often they can expect to get an update on a
-reported vulnerability, what to expect if the vulnerability is accepted or
-declined, etc.
+Report it privately through GitHub instead: open the repository's **Security**
+tab and choose **Report a vulnerability**. Only the maintainers can see the
+report.
+
+Please include:
+
+- what an attacker can do, and what they need first (an account, a role, access
+  to the network or the server)
+- the commit or version, and how RiskMesh was set up (backend, login mode,
+  Docker or not)
+- the steps to reproduce it, preferably with a small script or request
+
+Use invented data only. Never send real customer data, passwords or keys.
+
+What to expect: RiskMesh is maintained by a small team, so these times are
+goals, not promises. You should hear back within a week. We then confirm whether
+it is a vulnerability, agree on a date for publishing it, and credit you in the
+advisory unless you prefer not to be named. A fix comes with a test that fails
+without it.
+
+## A secure setup
+
+RiskMesh is safe only when it is set up as the README describes:
+
+- **Login is off by default** (`RISKMESH_AUTH_MODE=none`). That mode is for one
+  person on their own machine. A shared server must use `local`, `oidc` or
+  `local+oidc` (see *Users, roles and login*).
+- **Run it as described in *Running a server***: the API is only reachable from
+  the same computer unless `RISKMESH_BIND` says otherwise. Put a
+  TLS-terminating reverse proxy in front of it before it can be reached from
+  the internet.
+- **Keep the packages up to date.** Versions are locked, so take in
+  Dependabot's proposals and run `python tools/lock.py` regularly.
+- **Protect the backups.** They contain password hashes and are not encrypted.
+  Keep encrypted copies somewhere else, and check regularly that they can be
+  restored.
+
+RiskMesh has had no independent security review or penetration test yet. Have
+one done before it holds real customer data or can be reached from the
+internet.
