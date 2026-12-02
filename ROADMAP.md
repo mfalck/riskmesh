@@ -111,6 +111,14 @@ Built in this order:
    - **Out: a readable risk register.** For the whole organisation, a department or chosen risks: a description, owner, controls, inherent and residual expected loss, P50, P80 and P90, and the 1-5 score. It also has the date, the currency, the run and its fingerprint, so the figures can be traced and reproduced. It says that percentiles cannot be added up. It is for reading: figures changed in it are not imported. The person exporting sees what is included, and each export is recorded in the audit trail.
    - **Where reporting tools take over.** RiskMesh does the calculations and delivers finished, traceable figures. Dashboards, layout and combining with other data belong in a reporting tool such as Power BI. RiskMesh supplies it with documented, stable data (the views, CSV and API), also for current figures and not only closed periods. It does not get its own report designer, and reporting tools do not recalculate the risk figures.
 
+6. **Use of reference data**
+   - Today: external figures, the KEV catalogue, scenarios, control areas, overlap and scoring scales can be checked, uploaded and kept as versions. They are not used in any calculation.
+   - **Show it with the risks.** A risk gets a scenario id, because a category would link a figure to too many risks. It then shows its external figures, control area and possible overlaps. Vulnerabilities in the KEV catalogue are marked, and a KRI can count them. An older scale can be shown next to RiskMesh's own. Scenarios can become drafts, which stay outside the analysis until they have been assessed.
+   - **Priors.** A person approves each one for each risk, with the figure and its version, the link (direct or by proxy), the spread, the weight and the reason. Figures before and after are shown first. A mean is never used as a median, and a spread is never made up. Scenarios that were skipped on purpose stay skipped.
+   - The approval asks whether the expert already used the figure, so it does not count twice. The same source used for several risks is not independent evidence.
+   - An approved prior stays on its version until someone approves a newer one. The estimate only changes when someone also applies the suggestion. The audit trail records both.
+   - Overlaps are never merged automatically, and KEV is never used as a frequency.
+
 Smaller items to fit in along the way:
 
 - **Methods, part 2**
@@ -120,7 +128,7 @@ Smaller items to fit in along the way:
 - **Control objectives**: from a provision (NIS2 art. 21, DORA) to a measurable target, its evidence and who is responsible, linked to controls and to the customer contracts that demand it.
 - **Reports**: Word and PowerPoint, and a read-only token for one customer's report.
 - **Desktop application**
-  - A scenarios page.
+  - A scenarios page and a reference data page.
   - Driver fields in the control dialog.
 - **Release**
   - Version tag, CHANGELOG, PyPI package and Docker image.

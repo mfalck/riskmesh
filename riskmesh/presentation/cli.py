@@ -23,6 +23,7 @@ from typing import Any, Dict, List
 
 from ..bootstrap import make_service
 from ..config import FILE_NAME, load_settings, user_config_dir, write_template
+from ..domain import reference
 from ..domain.errors import DomainError, NotFoundError, ValidationError
 from ..services import RiskService
 from ..services.demo import seed_demo
@@ -109,6 +110,31 @@ def _user_by_name(svc: RiskService, username: str):
     if not found:
         raise NotFoundError(f"No user '{username}'.")
     return found[0]
+
+
+def _plain(text: Any) -> str:
+    """Text from a file without control characters, which a terminal could act on."""
+    return "".join(c if c.isprintable() else "?" for c in str(text))
+
+
+def _print_reference(d: Dict[str, Any]) -> None:
+    print(_plain(f"{d['name']}: {d['type_label']}, data from {d['date']}"
+                 + (f", version {d['version']}" if d["version"] else "")))
+    for item in d["summary"]:
+        print(_plain(f"  {item['label']}: {item['value']}"))
+    for title, messages, more in (("ERROR", d["errors"], d["more_errors"]), ("Warning", d["warnings"], d["more_warnings"]),
+                                  ("Note", d["notes"], 0)):
+        for text in messages:
+            print(_plain(f"{title}: {text}"))
+        if more:
+            print(f"{title}: and {more} more")
+    if d["changes"]:
+        before = d["changes"]["compared_with"]
+        print(f"Compared with no. {before['number']} ({before['date']}):")
+        for what in ("added", "removed", "changed"):
+            part = d["changes"][what]
+            names = ", ".join(part["names"][:10]) + (" ..." if part["count"] > 10 else "")
+            print(_plain(f"  {part['count']} {what}" + (f": {names}" if names else "")))
 
 
 def _excel(args, svc: RiskService) -> int:
@@ -561,6 +587,20 @@ def build_parser() -> argparse.ArgumentParser:
     vpl = vp_sub.add_parser("list", help="open vulnerabilities")
     vpl.add_argument("--severity", default="high", help="this severity or worse (default high)")
     vp_sub.add_parser("rebuild", help="read every archived scan again")
+    rdp = sub.add_parser("reference", help="reference data (JSON): check, import as a new version, list, show")
+    rdp_sub = rdp.add_subparsers(dest="reference_command", required=True)
+    for rd_name, rd_help in (("check", "show errors, warnings and changes; nothing is stored"),
+                             ("import", "archive a file without errors; no risk or calculation is changed")):
+        rd = rdp_sub.add_parser(rd_name, help=rd_help)
+        rd.add_argument("file")
+        rd.add_argument("--name", help="what the data is called; the same name again makes a new version "
+                                       "(default: the file name)")
+        rd.add_argument("--date", help="date of the data, when the file does not say (default today)")
+        if rd_name == "import":
+            rd.add_argument("--source", help="where the file comes from")
+    rdp_sub.add_parser("list", help="the reference data and its versions")
+    rds = rdp_sub.add_parser("show", help="one version")
+    rds.add_argument("id")
     fp = sub.add_parser("findings", help="audit, ISAE 3402 and penetration test findings")
     fp_sub = fp.add_subparsers(dest="findings_command", required=True)
     fpi = fp_sub.add_parser("import", help="import a findings list (CSV or .xlsx), archived as received")
@@ -954,6 +994,36 @@ def run(args, svc: RiskService) -> int:
             for vu in vuln_rows[:200]:
                 print(f"{vu.severity:<9}{vu.first_found}  {vu.host[:28]:<29}{vu.title[:60]}")
             print(f"{len(vuln_rows)} open")
+    elif args.command == "reference":
+        if args.reference_command == "list":
+            sets = svc.list_reference_data()
+            for item in sets:
+                print(f"{item['name']} ({item['type_label']})")
+                for rv in item["versions"]:
+                    print(f"  {'*' if rv['current'] else ' '} {rv['date']}  no. {rv['number']}  {rv['rows']:>6} rows  "
+                          f"{_plain(rv['version'] or '-'):<14}{rv['id']}  {_plain(rv['filename'])}")
+            print("* = current version" if sets else "No reference data yet.")
+            return 0
+        if args.reference_command == "show":
+            shown = svc.get_reference_data(args.id)
+        else:
+            if os.path.getsize(args.file) > reference.MAX_BYTES:
+                raise ValidationError(f"The file is larger than {reference.MAX_BYTES // 1_000_000} MB.")
+            with open(args.file, "rb") as in_file:
+                content = in_file.read()
+            shown = svc.preview_reference_data(content, os.path.basename(args.file), args.name, args.date)
+        _print_reference(shown)
+        if args.reference_command == "import":
+            if not shown["can_be_stored"]:
+                print("Not stored.", file=sys.stderr)
+                return 1
+            stored_ref = svc.import_reference_data(content, os.path.basename(args.file), args.name, args.source, args.date,
+                                                   shown["sha256"])
+            print(f"\nStored as no. {stored_ref['number']} with SHA-256 {stored_ref['sha256'][:16]}... "
+                  + ("It is the current version." if stored_ref["current"] else "It is not the current version.")
+                  + " No risk or calculation was changed.")
+        elif shown["errors"]:
+            return 1
     elif args.command == "findings":
         if args.findings_command == "import":
             with open(args.file, "rb") as in_file:

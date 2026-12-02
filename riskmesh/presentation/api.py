@@ -37,7 +37,7 @@ from fastapi.responses import JSONResponse, RedirectResponse, Response
 from .. import __version__
 from ..bootstrap import Workspaces
 from ..config import Settings, load_settings
-from ..domain import audit
+from ..domain import audit, reference
 from ..domain import models as m
 from ..domain.errors import AuthenticationError, ConflictError, NotFoundError, PermissionDenied, ValidationError
 from ..domain.models import User
@@ -177,7 +177,8 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     app.add_middleware(WorkspaceMiddleware, workspaces=workspaces, current=current_ws)
     app.add_middleware(BodyLimitMiddleware, larger={
         "/api/import": MAX_IMPORT_BYTES, "/api/import.xlsx": MAX_UPLOAD_BYTES,
-        "/api/findings/import": MAX_UPLOAD_BYTES, "/api/vulnerabilities/import": MAX_UPLOAD_BYTES})
+        "/api/findings/import": MAX_UPLOAD_BYTES, "/api/vulnerabilities/import": MAX_UPLOAD_BYTES,
+        "/api/reference-data/preview": reference.MAX_BYTES, "/api/reference-data/import": reference.MAX_BYTES})
     if settings.cors_origins:  # added last, so it is outermost: also answers errors and pre-flight requests
         app.add_middleware(
             CORSMiddleware,
@@ -1356,6 +1357,36 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         safe = re.sub(r'[^A-Za-z0-9._ -]', "_", name)
         return Response(data, media_type="application/octet-stream",
                         headers={"Content-Disposition": f'attachment; filename="{safe}"'})
+
+    # -- reference data ------------------------------------------------------------------
+
+    @api.get("/reference-data", tags=["reference data"])
+    @figures
+    def list_reference_data():
+        """Each set of reference data with its versions (the newest data first)."""
+        return svc.list_reference_data()
+
+    @api.post("/reference-data/preview", tags=["reference data"])
+    async def preview_reference_data(request: Request, filename: str = "reference.json", name: Optional[str] = None,
+                                     data_date: Optional[str] = None):
+        """Checks a JSON file (the request body): errors, warnings and what would change. Nothing is stored."""
+        return svc.preview_reference_data(await _upload(request), filename, name, data_date)
+
+    @api.post("/reference-data/import", status_code=201, tags=["reference data"])
+    async def import_reference_data(request: Request, filename: str = "reference.json", name: Optional[str] = None,
+                                    source: Optional[str] = None, data_date: Optional[str] = None,
+                                    sha256: Optional[str] = None):
+        """
+        Archives a JSON file without errors as a new version. It changes no risk or calculation.
+        sha256: from the preview, so that only the file that was checked is stored.
+        """
+        return svc.import_reference_data(await _upload(request), filename, name, source, data_date, sha256)
+
+    @api.get("/reference-data/{file_id}", tags=["reference data"])
+    @figures
+    def get_reference_data(file_id: str):
+        """One version: what it has, what to be aware of, and what changed since the version before it."""
+        return svc.get_reference_data(file_id)
 
     @api.get("/control-failure-rates", tags=["kris"])  # not under /controls/{id}, which is matched first
     async def control_failure_rates(years: float = 3.0):

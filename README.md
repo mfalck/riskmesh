@@ -729,7 +729,8 @@ scans and findings say how things stand. RiskMesh keeps the three together and
 lets them move the analysis.
 
 - **Raw archive.** Every imported file is kept exactly as received: a
-  vulnerability scan or a findings list, with its source, date and SHA-256.
+  vulnerability scan, a findings list or reference data, with its source, date
+  and SHA-256.
   The archive is never changed, and the same file cannot be imported twice.
   The audit log records each import by its fingerprint, not its bytes.
 - **Vulnerability scans.** Import a CSV export from Qualys, Nessus, OpenVAS,
@@ -783,6 +784,56 @@ The web app has a *KRIs & findings* page with the indicators, findings,
 vulnerabilities, control failure rates and the archive (each file can be
 downloaded as it was received). The API is under `/api/kris`, `/api/findings`,
 `/api/vulnerabilities`, `/api/control-failure-rates` and `/api/import-files`.
+
+## Reference data: figures, catalogues and structures
+
+Reference data is JSON files to compare the analysis with. **It is not used in
+any calculation**: storing a file changes no risk, estimate, benchmark, scale
+or appetite. The type follows from the names at the top of the file, not from
+the file name:
+
+| Type | Names | Contains |
+|---|---|---|
+| External figures | `sources`, `reference_classes` | figures per event with their sources, and the scenarios they fit (`mapping`: `direct`, `proxy`, or `skip` with a reason) |
+| CISA KEV | `catalogVersion`, `vulnerabilities` | known exploited vulnerabilities, as published by CISA |
+| Scenarios | `scenarios` | an id, a title and a description of each |
+| Control areas | `areas` | scenarios grouped by area, with ISO/IEC 27001:2022 Annex A references |
+| Scenario overlap | `types`, `groups` | the type of each scenario, and groups that may be the same loss |
+| Scoring scale | `likelihood`, `consequence`, `levels` | thresholds, and a level for each score |
+
+`tests/test_reference.py` has a small, invented example of each.
+
+- **Checked first.** You see errors, warnings and what changed before anything
+  is stored. A file with errors is refused, for example when a source or class
+  is unknown, a scenario is in two areas, a score has no level, the KEV count
+  does not match, a name is used twice in the same object, or a converted
+  amount does not fit the file's exchange rate. Only exactly the file that was
+  checked is stored when its SHA-256 from the check is given, as the web app
+  and the command line do. The figures are not checked against their sources.
+- **Versions.** Files are kept in the raw archive as received. The same type
+  and name makes a new version; earlier ones are never changed. The current
+  version has the newest data, not the latest upload. KEV and external figures
+  can state the date themselves. For the others, give it with the upload
+  (otherwise it is today). A wrong date cannot be edited later.
+- **What it cannot be used for.** A figure that is only a mean needs a chosen
+  and explained spread before it can be a prior. KEV says which
+  vulnerabilities are exploited somewhere, not how often you are hit.
+  A scale does not change the one in `[scoring]`, which also turns ISO 27005
+  assessments into amounts.
+- **Access.** Editors upload, and everyone who can read the workspace can see
+  and download the files. Keep a customer's files in that customer's
+  workspace. They are in JSON exports and database backups, but not in Excel
+  exports or in the customer's report or workbook.
+
+```
+riskmesh reference check figures.json --name "External figures"
+riskmesh reference import figures.json --name "External figures" --source "Our analyst"
+riskmesh reference list
+riskmesh reference show <id>
+```
+
+API: `/api/reference-data` (`/preview`, `/import` and `/{id}`). The web app has
+a *Reference data* page. The desktop application does not have one yet.
 
 ## Incidents: the reporting clock
 
@@ -1192,7 +1243,7 @@ be reached from the same computer unless `RISKMESH_BIND` says otherwise.
 they do not stop other requests. At most 40 in each group (15 per user) can run or
 wait; more get HTTP 503. A simulation can have up to 20 million events per risk,
 300 million in all, and 100 million years times risks. Requests can be up to 2 MB,
-uploaded files 20 MB and a JSON import 200 MB. A workbook can be up to 100 MB
+uploaded files 20 MB (reference data 5 MB) and a JSON import 200 MB. A workbook can be up to 100 MB
 unpacked, with 100,000 rows and 300 columns per sheet, and a CSV file 200,000 rows.
 The structure of a workbook is also checked, without loading it into memory first.
 Imports and other changes still run one at a time in each worker, so a large import

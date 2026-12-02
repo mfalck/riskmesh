@@ -27,7 +27,7 @@ ORG_EVENT_TYPES = ("REGISTERED", "CREATED", "RENAMED", "MOVED", "CHANGED", "SPLI
 SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")  # most severe first
 FINDING_SOURCES = ("AUDIT", "ISAE3402", "PENTEST", "INTERNAL", "SUPPLIER", "OTHER")
 FINDING_STATUSES = ("OPEN", "IN_PROGRESS", "CLOSED", "ACCEPTED")
-IMPORT_KINDS = ("vulnerability_scan", "findings")
+IMPORT_KINDS = ("vulnerability_scan", "findings", "reference_data")
 KRI_METRICS = ("patched_within_days", "open_vulnerability_age", "open_vulnerabilities", "open_findings",
                "overdue_findings", "finding_recurrence", "manual")
 
@@ -648,11 +648,12 @@ class PeriodFact(Entity):
 class ImportFile(Entity):
     """
     One imported file exactly as it was received (raw archive): a vulnerability
-    scan or a findings list, with where it came from and its SHA-256. Never
-    changed after the import; what was read from it can always be rebuilt.
+    scan, a findings list or reference data, with where it came from and its
+    SHA-256. Never changed after the import; what was read from it can always
+    be rebuilt.
     """
     kind: ClassVar[str] = "import_file"
-    file_kind: str                       # vulnerability_scan | findings
+    file_kind: str                       # vulnerability_scan | findings | reference_data
     filename: str
     sha256: str
     size: int

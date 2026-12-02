@@ -57,6 +57,7 @@ from .kris import KRI_WRITE_METHODS, KrisFindings
 from .objectives import OBJECTIVE_WRITE_METHODS, Objectives
 from .organisation import ORGANISATION_WRITE_METHODS, Organisation
 from .portfolio import PORTFOLIO_WRITE_METHODS, Portfolio
+from .reference import REFERENCE_WRITE_METHODS, ReferenceData
 from .reporting import REPORTING_WRITE_METHODS, Reporting
 from .scenarios import SCENARIO_WRITE_METHODS, Scenarios
 from .significance import Significance
@@ -72,7 +73,7 @@ CONTROL_TEST_SCORE = {"PASSED": 1.0, "PARTIAL": 0.5, "FAILED": 0.0}
 class RiskService(UserAdmin, AnchorAdmin, Reporting, ThirdParty, Portfolio, Incidents, DoraExtract, Evidence,
                   Objectives, Decisions, Drivers,
                   Scenarios, CustomerReport, Significance, ExcelExchange, KrisFindings,
-                  Organisation):
+                  ReferenceData, Organisation):
 
     def reset_all(self) -> None:
         """
@@ -1323,7 +1324,8 @@ WRITE_METHODS = (
      + PORTFOLIO_WRITE_METHODS + INCIDENT_WRITE_METHODS
      + EVIDENCE_WRITE_METHODS + OBJECTIVE_WRITE_METHODS
      + DECISION_WRITE_METHODS + DRIVER_WRITE_METHODS
-     + SCENARIO_WRITE_METHODS + KRI_WRITE_METHODS + ORGANISATION_WRITE_METHODS)
+     + SCENARIO_WRITE_METHODS + KRI_WRITE_METHODS + REFERENCE_WRITE_METHODS
+     + ORGANISATION_WRITE_METHODS)
 
 
 def _write(method):

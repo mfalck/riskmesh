@@ -216,7 +216,7 @@ def test_endpoints_that_change_data_stay_on_the_event_loop():
     from riskmesh.presentation import api
     source = inspect.getsource(api.create_app)
     in_threads = re.findall(r"@(?:api|app)\.(\w+)\(\"([^\"]+)\"[^\n]*\n(?:    @needs[^\n]*\n)?    @(?:analysis|figures)\n", source)
-    assert len(in_threads) == 34
+    assert len(in_threads) == 36
     assert {path for method, path in in_threads if method != "get"} == {
         "/simulations", "/simulations/compare", "/runs/{run_id}/reproduce", "/drivers/what-if", "/scenarios/try"}
 

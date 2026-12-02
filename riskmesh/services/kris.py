@@ -55,6 +55,8 @@ class KrisFindings(ServiceCore):
     if TYPE_CHECKING:  # members of other service areas this one uses
         def update_control(self, control_id: str, **changes: Any) -> Control: ...
         def update_driver(self, driver_id: str, **changes: Any) -> Driver: ...
+        @staticmethod
+        def _reference_error(f: ImportFile) -> Optional[str]: ...
         def _open_unit(self, unit_id: str) -> BusinessUnit: ...
         def current_unit_id(self, unit_id: Optional[str]) -> Optional[str]: ...
 
@@ -163,7 +165,7 @@ class KrisFindings(ServiceCore):
         for f in files:
             stored = self.repo.get(ImportFile, f.id)
             if stored is None:
-                error = self._archive_error(f)
+                error = self._archive_error(f) or self._reference_error(f)
                 if error:
                     raise ValidationError(f"The archived file '{f.filename}' cannot be imported: {error}.")
                 continue
