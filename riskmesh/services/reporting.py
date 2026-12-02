@@ -421,11 +421,10 @@ class Reporting(ServiceCore):
             return None
         return {"kind": "driver", "period": period.key, "run_id": run.id, "run_number": run.number,
                 "engine_version": run.params.get("method"), "run_found": True, "affected": affected,
-                "outages": False, "decided": not changed,
-                "undecided": DRIVER_UNDECIDED + ("" if not changed else
-                                                 " The drivers or their effects have changed since the period was "
-                                                 "closed, so the risks listed are those with a varying driver "
-                                                 "today; which had one then cannot be decided.")}
+                "outages": False, "decided": not changed, "undecided": DRIVER_UNDECIDED,
+                "note": None if not changed else ("The drivers or their effects have changed since the period was "
+                                                  "closed, so the risks listed are those with a varying driver "
+                                                  "today; which had one then cannot be decided.")}
 
     # -- building the fact table ---------------------------------------------------------
 

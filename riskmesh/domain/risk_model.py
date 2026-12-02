@@ -833,7 +833,8 @@ def simulate_each(risks: Dict[str, Dict[str, Any]], n_trials: int, seed: Optiona
             return None
         log_f, log_i = (np.log(m) for m in driver_multipliers(links, shocks, n_trials))
         key = log_f + log_i
-        return key if np.ptp(key) > 0 else log_f  # a driver that only changes how the loss is split
+        # a driver that only changes how the loss is split: frequency up and loss per event down
+        return key if np.ptp(key) > dependence.FLAT else log_f
 
     perms, adjusted = dependence.reorder(waiting, pairs, rng, key_of)
     for rid, perm in perms.items():

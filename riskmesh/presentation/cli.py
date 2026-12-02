@@ -548,6 +548,8 @@ def _period_accuracy(svc: RiskService) -> None:
                 print(f"\n{row['period']} (run #{row['run_number']}, {row['engine_version']}): "
                       + (found if row["affected"] else
                          "no correlated risk has a varying driver today, but the drivers have changed since"))
+                if row.get("note"):
+                    print(f"  {row['note']}")
             else:
                 print(f"\n{row['period']} (run #{row['run_number']}, {row['engine_version']}): "
                       + (f"{len(row['affected'])} with signs of error" if row["affected"] else "no signs of error"))

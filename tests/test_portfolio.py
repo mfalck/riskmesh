@@ -111,6 +111,22 @@ def test_the_dependence_of_two_driven_risks_survives_correlations_with_others(un
     assert corr(both, "a", "c") > corr(alone, "a", "c") + 0.2  # and the correlations are there on top
 
 
+def test_a_driver_that_does_not_change_the_expected_loss_is_kept_too():
+    """Frequency up and loss per event down: the expected loss is the same, so the years are sorted by frequency."""
+    units = {"u": {"name": "U"}}
+    risks = _driven(2.5, "ab", f=1.0)
+    risks["a"]["drivers"] = [{**risks["a"]["drivers"][0], "f": 1.0, "i": -1.0}]
+    risks["c"] = {**risks["b"], "name": "c", "drivers": []}
+    alone, both = [], []
+    for seed in range(4):
+        sums = [run_simulation(risks, units, 100_000, seed=seed, correlations=pairs).risk_losses
+                for pairs in ([], [("a", "c", 0.0)])]
+        alone.append(np.percentile(sums[0]["a"] + sums[0]["b"], 99))
+        both.append(np.percentile(sums[1]["a"] + sums[1]["b"], 99))
+    # with rounding noise as the key, this was 3.6% higher: the frequency's dependence was lost
+    assert np.mean(both) == pytest.approx(np.mean(alone), rel=0.012)
+
+
 def test_without_drivers_a_correlation_works_as_before():
     """Risks without a varying driver are reordered among all the years, as before closing-3."""
     units = {"u": {"name": "U"}}
