@@ -259,9 +259,11 @@ def cookie(**changes):
 
 @pytest.mark.parametrize("value", [
     None, "", "junk", "e30=", cookie(extra=1), cookie(nonce=None), cookie(nonce=""), cookie(created="x"),
-    cookie(created=float("nan")), cookie(created=time.time() - 601), cookie(created=time.time() + 600),
+    cookie(created=float("nan")), lambda: cookie(created=time.time() - 601), lambda: cookie(created=time.time() + 600),
     cookie(state=""), cookie(state="other"), base64.urlsafe_b64encode(b"[1]").decode(), "æ"])
 def test_a_cookie_that_cannot_be_used(value):
+    # the times are taken when the test runs: a long suite runs it more than 10 minutes after collecting it
+    value = value() if callable(value) else value
     with pytest.raises(AuthenticationError):
         oidc.PendingLogin.from_cookie(value, "s" * 20)
     with pytest.raises(AuthenticationError):
