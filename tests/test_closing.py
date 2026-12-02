@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from scipy import stats
 
-from riskmesh.domain import analytic, closing, pooled, risk_model
+from riskmesh.domain import analytic, closing, dependence, pooled, risk_model
 from riskmesh.domain.compound import AccuracyError
 from riskmesh.domain.errors import ValidationError
 from riskmesh.services import RiskService
@@ -63,7 +63,7 @@ def test_other_simulations_give_exactly_the_same_losses_as_before():
     each = {}
     risk_model.simulate_each(risks, 500, 11, True, None, lambda k, x, parts: each.update({k: x}), split=True)
     assert all(np.array_equal(each[k], want[k]) for k in risks)
-    assert risk_model.ENGINE_VERSION == "monte_carlo-2"
+    assert risk_model.ENGINE_VERSION == "monte_carlo-3"
 
 
 def simulate_split(risks, years, seed, correlations=None, tick=None):
@@ -191,9 +191,10 @@ def test_the_method_is_fixed_and_repeatable(small):
 def test_the_released_method():
     """Changing any of this changes the figures of every period: it needs a new METHOD."""
     assert (closing.METHOD, closing.BLOCK_YEARS, closing.STAGES, closing.TARGET) == \
-        ("closing-2", 100_000, (10, 20, 50), 0.01)
+        ("closing-3", 100_000, (10, 20, 50), 0.01)
     assert (closing.TVAR_TARGET, closing.TVAR_LARGEST, pooled.LEVEL, pooled.K) == (0.1, 0.05, 0.999, 7.0)
     assert (closing.CONTROL_BLOCKS, closing.CONTROL_LEVEL, risk_model.PIECE_EVENTS) == (10, 1e-4, 5_000_000)
+    assert (dependence.STRATUM_YEARS, dependence.STRATUM_WIDTH) == (1_000, 0.02)
     assert set(closing.MUST_ACCEPT) == {(b, lv, "p99") for b in ("inherent", "residual") for lv in ("total", "unit")} \
         | {("residual", "total", "p50"), ("residual", "total", "p90")}
 
@@ -548,7 +549,7 @@ def test_everything_for_a_closing(small, monkeypatch):
     steps = []
     out = closing.calculate(risks, units, [("a", "b", 0.5)], lambda n, what: steps.extend([what] * n))
     kept = out["closing"]
-    assert kept["method"] == "closing-2" and set(kept["versions"]) == {"python", "numpy", "scipy"}
+    assert kept["method"] == "closing-3" and set(kept["versions"]) == {"python", "numpy", "scipy"}
     assert kept["seeds"] == [1, kept["blocks"]] and kept["control_seeds"] == [1_000_001, 1_000_002]
     assert steps == ["checking against the analytic engine"] * 4 + ["simulating"] * (2 * kept["blocks"])
     assert out["reduction_in_p99"] == out["inherent"]["total"]["p99"] - out["residual"]["total"]["p99"]

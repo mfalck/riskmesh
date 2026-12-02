@@ -505,6 +505,8 @@ def _sign(p: Dict[str, Any]) -> str:
     figure = str(p.get("figure", "")).replace("_inherent", "").upper()
     if p["sign"] == "mean":
         text = f"mean {p['error']:+.1%}"
+    elif p["sign"] == "driver_and_correlation":
+        return "correlated, with the varying driver(s) " + ", ".join(p["drivers"])
     elif p["sign"] == "zero":
         text = f"{figure} rounded to 0"
     elif p["sign"] == "step":
@@ -521,7 +523,8 @@ def _sign(p: Dict[str, Any]) -> str:
 def _period_accuracy(svc: RiskService) -> None:
     rows = svc.period_accuracy()
     if not rows:
-        print("No closed periods were calculated with closing-1 or an earlier version of the analytic engine.")
+        print("No closed periods were calculated with closing-1, with closing-2 and correlated risks with a varying "
+              "driver, or with an earlier version of the analytic engine.")
         return
     print("This only reads, and nothing is changed. Do not reopen a period because of it: that deletes its frozen "
           "figures, and closing it again uses today's data.")
@@ -529,7 +532,9 @@ def _period_accuracy(svc: RiskService) -> None:
             ("grid", "P50-P99 and TVaR of these periods come from an earlier version of the analytic engine. Expected "
                      "losses and scores are only affected for risks with outage consequences."),
             ("closing-1", "P50-P99 and TVaR of these periods come from closing-1. At a jump or where the curve is "
-                          "flat, its percentiles can be averages of two different amounts.")):
+                          "flat, its percentiles can be averages of two different amounts."),
+            ("driver", "In these periods, risks with a varying driver were also correlated with other risks. "
+                       "Percentiles of sums with them may be too low.")):
         mine = [r for r in rows if r["kind"] == kind]
         if mine:
             print(f"\n{text}")
@@ -537,8 +542,15 @@ def _period_accuracy(svc: RiskService) -> None:
             if not row["run_found"]:
                 print(f"\n{row['period']}: its run is not stored, so this cannot be checked.")
                 continue
-            print(f"\n{row['period']} (run #{row['run_number']}, {row['engine_version']}): "
-                  + (f"{len(row['affected'])} with signs of error" if row["affected"] else "no signs of error"))
+            if kind == "driver":
+                found = (f"{len(row['affected'])} correlated risk(s) with a varying driver"
+                         + ("" if row["decided"] else " today"))
+                print(f"\n{row['period']} (run #{row['run_number']}, {row['engine_version']}): "
+                      + (found if row["affected"] else
+                         "no correlated risk has a varying driver today, but the drivers have changed since"))
+            else:
+                print(f"\n{row['period']} (run #{row['run_number']}, {row['engine_version']}): "
+                      + (f"{len(row['affected'])} with signs of error" if row["affected"] else "no signs of error"))
             if row["outages"]:
                 print("  Has outage consequences: check these risks' expected loss and 1-5 scores too "
                       "(not visible here).")
@@ -769,8 +781,8 @@ def build_parser() -> argparse.ArgumentParser:
     ptr.add_argument("--level", default="total", choices=["total", "unit", "category", "risk"])
     ptr.add_argument("--entity", help="unit id, category or risk id")
     per_sub.add_parser("export", help="all period facts as CSV").add_argument("file")
-    per_sub.add_parser("accuracy", help="closed figures that may be inaccurate (calculated before analytic-3); "
-                                        "only shows them")
+    per_sub.add_parser("accuracy", help="closed figures that may be inaccurate (before analytic-3, closing-1, "
+                                        "or drivers with correlations before closing-3); only shows them")
 
     usr = sub.add_parser("users", help="manage users who log in to the API / web app")
     usr_sub = usr.add_subparsers(dest="users_command", required=True)

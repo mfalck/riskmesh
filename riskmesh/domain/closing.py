@@ -1,5 +1,5 @@
 """
-How the figures of a reporting period are calculated when it is closed (`closing-2`).
+How the figures of a reporting period are calculated when it is closed (`closing-3`).
 
 P50-P99 and TVaR come from Monte Carlo, with the correlations between risks and the drivers'
 year-to-year variation, which the analytic engine cannot apply. The method is fixed: nobody
@@ -63,7 +63,7 @@ from . import analytic, pooled, risk_model
 from .compound import PROBABILITY_TOLERANCE, TOLERANCE
 from .errors import ConflictError, ValidationError
 
-METHOD = "closing-2"       # bump when the method or anything below changes
+METHOD = "closing-3"       # bump when the method or anything below changes
 BLOCK_YEARS = 100_000
 STAGES = (10, 20, 50)      # blocks; more are only simulated if a figure that must be accepted is uncertain
 TARGET = 0.01              # largest standard error of a percentile, as a share of the amount
@@ -356,7 +356,7 @@ def describe(basis: str, level: str, entity_id: Optional[str], name: str, figure
 
 
 def all_uncertain(report: Dict[str, Any]) -> Iterator[Dict[str, Any]]:
-    """Every uncertain figure of the total, units and risks in a stored closing-2 report."""
+    """Every uncertain figure of the total, units and risks in a stored report of closing-2 or later."""
     for basis in ("residual", "inherent"):
         r = report[basis]
         for level, entity_id, name, figures in [

@@ -1,6 +1,6 @@
 """
-The three errors that were found in closing-1. These tests only use what also existed then, so
-they can be run on that code (5f07665), where each of them fails because of the error itself.
+The errors that were found in closing-1 and closing-2. These tests only use what also existed then, so
+they can be run on that code (5f07665, and 09f8e62 for the driver), where each fails because of the error itself.
 """
 
 import pytest
@@ -51,6 +51,23 @@ def test_a_portfolio_with_10000_events_a_year_is_not_refused():
     svc = one_risk({"type": "poisson", "rate": 10_000}, {"dist": "lognorm_p10_p90", "p10": 100, "p90": 2000})
     with pytest.raises(Started):
         svc.calculate_closing(progress)
+
+
+def test_a_weak_correlation_does_not_remove_a_shared_driver():
+    """Ten risks with one strong driver: a chain of 0.01 lowered P99 of the total by 47% (closing-1, closing-2)."""
+    def total(correlated):
+        svc = RiskService(MemoryRepository())
+        unit = svc.create_business_unit("IT")
+        driver = svc.create_driver("Common cause", uncertainty=2.5)
+        risks = [svc.create_risk(unit.id, f"R{n}", frequency={"type": "poisson", "rate": 2},
+                                 impact={"dist": "lognorm_p10_p90", "p10": 2e4, "p90": 2e5}) for n in range(10)]
+        for r in risks:
+            svc.create_driver_effect(driver.id, r.id, frequency_sensitivity=1.0)
+        for a, b in zip(risks, risks[1:]) if correlated else []:
+            svc.create_correlation(a.id, b.id, 0.01)
+        return svc.calculate_closing()["residual"]["total"]["p99"]
+
+    assert total(True) == pytest.approx(total(False), rel=0.03)
 
 
 def test_a_viewer_cannot_recalculate_a_closing():

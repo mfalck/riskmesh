@@ -222,6 +222,7 @@ UNITS = {"u": {"name": "U", "parent_id": None}}
 
 
 def simulated_coverage(risks, correlations, true, monkeypatch, level=0.90, repetitions=400, years=1_000, blocks=6):
+    """The share of the repetitions whose interval contains the true value."""
     monkeypatch.setattr(pooled, "LEVEL", level)
     hits = dict.fromkeys(true, 0)
     for repetition in range(repetitions):
@@ -272,6 +273,33 @@ def test_intervals_with_a_shared_driver(monkeypatch):
     true = {p: float(k[np.searchsorted(cdf, p / 100)]) for p in (50, 80, 90, 99)}
     for p, share in simulated_coverage(risks, [], true, monkeypatch).items():
         assert share >= 0.90 - 4 * np.sqrt(0.09 / 400), (p, share)
+
+
+@pytest.mark.parametrize("rho", [-0.5, 0.5])
+def test_intervals_with_a_shared_driver_and_a_correlation(rho, monkeypatch):
+    """
+    One loss a year for each of two risks, lognormal, both scaled by the same driver, and correlated
+    on top of it. Then the two logarithms are exactly bivariate normal, so the sum is known.
+    """
+    sigma, s, mu = 0.6, (np.log(1e6) - np.log(1e4)) / (2 * stats.norm.ppf(0.9)), np.log(1e5)
+    link = [{"id": "d", "sigma": sigma, "f": 0.0, "i": 1.0}]
+    sure = {"type": "bernoulli", "p": 1.0}
+    risks = {k: {"name": k, "business_unit_id": "u", "frequency": sure, "impact": LOGNORMAL, "drivers": link}
+             for k in "ab"}
+    m, v, c = mu - sigma ** 2 / 2, sigma ** 2 + s ** 2, sigma ** 2 + rho * s ** 2
+    a = np.linspace(m - 9 * np.sqrt(v), m + 9 * np.sqrt(v), 20_001)
+    weight = stats.norm.pdf(a, m, np.sqrt(v))
+
+    def cdf(t):
+        rest = np.log(np.clip(t - np.exp(a), 1e-300, None))
+        inside = np.where(np.exp(a) < t, stats.norm.cdf(rest, m + c / v * (a - m), np.sqrt(v - c * c / v)), 0.0)
+        return float(np.trapezoid(weight * inside, a) if hasattr(np, "trapezoid") else np.trapz(weight * inside, a))
+
+    true = {p: optimize.brentq(lambda t, p=p: cdf(t) - p / 100, 1e2, 1e10, rtol=1e-10) for p in (50, 90, 99)}
+    # a correlation acts within strata of years with almost the same driver: it needs many years
+    shares = simulated_coverage(risks, [("a", "b", rho)], true, monkeypatch, repetitions=200, years=50_000, blocks=4)
+    for p, share in shares.items():
+        assert share >= 0.90 - 4 * np.sqrt(0.09 / 200), (p, share)
 
 
 # -- the same definition as the analytic engine ---------------------------------------------------------------

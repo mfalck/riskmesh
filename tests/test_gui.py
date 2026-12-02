@@ -434,7 +434,7 @@ def test_closing_a_period_calculates_in_the_background(app, window, monkeypatch)
         assert len(window.svc.list_periods()) == closed
     assert "P99 of Total after controls" in questions[0] and "Give a reason" in shown[-2]
     texts = [page.periods.item(r, 5).text() for r in range(2)]
-    assert all(t.startswith("closing-2") for t in texts) and sum("figures accepted" in t for t in texts) == 1
+    assert all(t.startswith("closing-3") for t in texts) and sum("figures accepted" in t for t in texts) == 1
     page.a.setCurrentText("2026-10")
     page.b.setCurrentText("2026-11")
     page.compare()

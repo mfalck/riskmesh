@@ -37,7 +37,9 @@ from .errors import ValidationError
 
 Z90 = stats.norm.ppf(0.9)  # ~1.2816
 DEFAULT_PERCENTILES = (50, 80, 90, 95, 99)
-ENGINE_VERSION = "monte_carlo-2"  # bump when results change, so stored runs are not reused
+ENGINE_VERSION = "monte_carlo-3"  # bump when results change, so stored runs are not reused
+# monte_carlo-3: correlations act on top of the drivers (see dependence.py); before, they removed what a shared
+# varying driver gave
 
 
 # =========================================================================
@@ -770,7 +772,8 @@ def simulate_each(risks: Dict[str, Dict[str, Any]], n_trials: int, seed: Optiona
     """
     Simulates one risk at a time and gives its annual losses to `use` (risk id, losses, {term key:
     losses}), which need not keep them. Risks with correlations come last, because their years are
-    reordered together. Returns what was done about the correlations (None without any).
+    reordered together, among years with (almost) the same driver shocks (see dependence.py).
+    Returns what was done about the correlations (None without any).
 
     With `split`, risks with more than PIECE_EVENTS events are simulated some years at a time, so
     the events take no more memory. The others get the same losses either way. `tick` is called
@@ -823,7 +826,16 @@ def simulate_each(risks: Dict[str, Dict[str, Any]], n_trials: int, seed: Optiona
         return None
     from . import dependence
     rng = np.random.default_rng([seed, _stable_key("correlation")]) if seed is not None else shared_rng
-    perms, adjusted = dependence.reorder(waiting, pairs, rng)
+    def key_of(risk_id: str) -> Optional[np.ndarray]:
+        """The risk's yearly multiplier of its expected loss, from its varying drivers."""
+        links = [link for link in risks[risk_id].get("drivers") or [] if link["id"] in shocks]
+        if not links:
+            return None
+        log_f, log_i = (np.log(m) for m in driver_multipliers(links, shocks, n_trials))
+        key = log_f + log_i
+        return key if np.ptp(key) > 0 else log_f  # a driver that only changes how the loss is split
+
+    perms, adjusted = dependence.reorder(waiting, pairs, rng, key_of)
     for rid, perm in perms.items():
         waiting[rid] = waiting[rid][perm]
         waiting_parts[rid] = {k: v[perm] for k, v in waiting_parts[rid].items()}
@@ -843,7 +855,7 @@ def run_simulation(risks: Dict[str, Dict[str, Any]],
     """
     Simulates every risk on its own; with `correlations` (risk a, risk b,
     coefficient) the annual losses are then reordered across trials so that
-    bad years coincide as given (see dependence.py). Pairs naming a risk that
+    bad years coincide as given, on top of the drivers (see dependence.py). Pairs naming a risk that
     is not in `risks` are ignored.
 
     With residual=True a risk's `residual_frequency` / `residual_impact`

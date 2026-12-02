@@ -502,7 +502,7 @@ def test_the_command_line(tmp_path, capsys, monkeypatch):
     code, out, _ = run("close", "2026-11", "--accept", "2", "--reason", REASON)
     assert code == 0 and "Closed 2026-11" in out
     out = run("list")[1]
-    assert out.count("[closing-2]") == 2 and out.count("UNCERTAIN FIGURES ACCEPTED") == 1 and REASON in out
+    assert out.count("[closing-3]") == 2 and out.count("UNCERTAIN FIGURES ACCEPTED") == 1 and REASON in out
     assert "(uncertain)" in run("compare", "2026-10", "2026-11")[1]
     out = run("trend", "--metric", "p99")[1]
     assert "99.9%:" in out and out.count("UNCERTAIN") >= 1
@@ -535,7 +535,7 @@ def test_old_periods_are_untouched_and_the_change_of_method_is_separated(demo):
 
     demo.close_period("2026-11")                      # the same data: only the method changes
     c = demo.compare_periods("2026-10", "2026-11")
-    assert (c["method"]["a"], c["method"]["b"], c["method"]["changed"]) == (version, "closing-2", True)
+    assert (c["method"]["a"], c["method"]["b"], c["method"]["changed"]) == (version, "closing-3", True)
     assert "cannot be separated" not in c["method"]["note"]
     for row in (c["total"], *c["units"], *c["risks"]):
         assert row["p99_split"]["risk"] == pytest.approx(0, abs=1e-6)
@@ -553,7 +553,7 @@ def test_old_periods_are_untouched_and_the_change_of_method_is_separated(demo):
     assert backwards["method"] == pytest.approx(-total["p99_split"]["method"])
 
     same = demo.compare_periods("2026-11", "2026-12")
-    assert same["method"] == {"a": "closing-2", "b": "closing-2", "changed": False, "note": None}
+    assert same["method"] == {"a": "closing-3", "b": "closing-3", "changed": False, "note": None}
     assert "p99_split" not in same["total"]
 
     assert [f.to_dict() for f in demo.period_facts("2026-10")] == before
@@ -574,7 +574,7 @@ def test_a_missing_run_is_no_problem(demo):
     demo.repo.delete(AnalysisRun, demo.get_period("2026-11").run_id)
     c = demo.compare_periods("2026-10", "2026-11")
     assert c["method"]["b"] is None and "not stored" in c["method"]["note"] and c["total"]["p99_split"] is None
-    assert [r["method"] for r in demo.trend("p99")] == ["closing-2", None]
+    assert [r["method"] for r in demo.trend("p99")] == ["closing-3", None]
     assert demo.trend("p99")[1]["uncertain"] is None
 
 
@@ -593,7 +593,7 @@ def test_uncertain_figures_are_marked_everywhere(uncertain):
         assert (low is None or low <= new["value"]) and (high is None or new["value"] <= high)
     assert svc.trend("p99")[1]["uncertain"] is svc.trend("p99_inherent")[1]["uncertain"] is True
     assert "uncertain" not in svc.trend("eal_residual")[1]
-    assert svc.trend("eal_residual")[1]["method"] == "closing-2"
+    assert svc.trend("eal_residual")[1]["method"] == "closing-3"
     c = svc.compare_periods("2026-10", "2026-11")
     assert c["total"]["p99_uncertain"] == {"a": None, "b": True}
     assert all(set(r["p99_uncertain"]) == {"a", "b"} for r in (*c["units"], *c["risks"]))
@@ -609,7 +609,7 @@ def test_uncertain_figures_are_marked_everywhere(uncertain):
     assert any(m[:2] == ("2026-11", "risk") and m[2] in ("true", "false") for m in marked)
     with TestClient(create_app(svc, Settings(backend="memory"))) as client:
         period = next(p for p in client.get("/api/periods").json() if p["key"] == "2026-11")
-        assert period["method"] == "closing-2" and period["accepted"][0]["reason"] == REASON
+        assert period["method"] == "closing-3" and period["accepted"][0]["reason"] == REASON
         assert period["uncertain_count"] > 0
         assert "tvar99_uncertain" in client.get("/api/reports/facts.csv").text
         (total,) = client.get("/api/periods/2026-11/facts?level=total").json()
@@ -679,7 +679,7 @@ def test_closing_1_runs_are_never_used_for_a_closing(demo):
     with pytest.raises(ConflictError, match="Prepare the closing first"):
         demo.close_period("2026-11", prepare=False)
     new = demo.prepare_closing()
-    assert new.id != old.id and new.params["method"] == "closing-2" and old.params["method"] == "closing-1"
+    assert new.id != old.id and new.params["method"] == "closing-3" and old.params["method"] == "closing-1"
 
 
 def test_closing_1_periods_stay_readable_and_comparable(demo):
@@ -748,9 +748,77 @@ def test_the_accuracy_report_finds_the_signs_in_closing_1(svc, capsys):
     assert "next to the jump from 0" in out and "not a guarantee" in out
 
 
-def test_periods_closed_with_closing_2_are_not_in_the_accuracy_report(demo):
+def test_periods_closed_with_closing_3_are_not_in_the_accuracy_report(demo):
     demo.close_period("2026-11")
     assert demo.period_accuracy() == []
+
+
+def driven_pair(svc):
+    """Two risks of one varying driver, correlated, and a third without a driver."""
+    unit = svc.create_business_unit("IT")
+    driver = svc.create_driver("Hygiene", uncertainty=2.0)
+    a, b, c = (svc.create_risk(unit.id, n, frequency={"type": "poisson", "rate": 1},
+                               impact={"dist": "lognorm_p10_p90", "p10": 1e5, "p90": 1e6}) for n in "ABC")
+    for r in (a, b):
+        svc.create_driver_effect(driver.id, r.id, frequency_sensitivity=1.0)
+    svc.create_correlation(a.id, c.id, 0.3)
+    return driver, a, b, c
+
+
+def as_closing_2(svc, key):
+    """Closes a period and makes its run look as closing-2 stored it (its figures are not changed)."""
+    period = svc.close_period(key)
+    run = svc.repo.get(AnalysisRun, period.run_id)
+    run.params["method"] = run.report["closing"]["method"] = "closing-2"
+    run.params["monte_carlo_version"] = "monte_carlo-2"
+    run.fingerprint = svc.analysis_fingerprint(run.params)
+    svc.repo.save(run)
+    return run
+
+
+def test_the_accuracy_report_lists_closing_2_periods_with_drivers_and_correlations(svc, capsys):
+    driver, a, b, c = driven_pair(svc)
+    run = as_closing_2(svc, "2026-10")
+    before, facts = run.to_dict(), [f.to_dict() for f in svc.period_facts()]
+    (row,) = svc.period_accuracy()
+    assert (row["kind"], row["engine_version"], row["decided"]) == ("driver", "closing-2", True)
+    assert [x["name"] for x in row["affected"]] == ["A"]  # B is not correlated, C has no driver
+    alone = svc.create_driver("Only C", uncertainty=3.0)
+    svc.create_driver_effect(alone.id, c.id, frequency_sensitivity=1.0)
+    assert [x["name"] for x in svc.period_accuracy()[0]["affected"]] == ["A"]  # C's driver drives nothing else
+    assert row["affected"][0]["problems"][0]["drivers"] == ["Hygiene"]
+    assert "may be too low" in row["undecided"] and "would delete them" in row["undecided"]
+
+    from riskmesh.presentation.cli import _period_accuracy
+    _period_accuracy(svc)
+    out = capsys.readouterr().out
+    assert "1 correlated risk(s) with a varying driver" in out and "Do not reopen a period" in out
+    assert "correlated, with the varying driver(s) Hygiene" in out
+
+    svc.update_driver(driver.id, uncertainty=1.5)  # changed since: then it cannot be decided
+    (row,) = svc.period_accuracy()
+    assert row["decided"] is False and "cannot be decided" in row["undecided"]
+    assert svc.repo.get(AnalysisRun, run.id).to_dict() == before
+    assert [f.to_dict() for f in svc.period_facts()] == facts and svc.verify_audit()["ok"]
+
+
+def test_closing_2_periods_without_drivers_on_correlated_risks_are_not_listed(svc):
+    driver, a, b, c = driven_pair(svc)
+    svc.delete_correlation(svc.list_correlations()[0].id)
+    d = svc.create_risk(c.business_unit_id, "D", frequency={"type": "poisson", "rate": 1},
+                        impact={"dist": "fixed", "value": 1e5})
+    svc.create_correlation(c.id, d.id, 0.3)  # neither C nor D has a driver
+    as_closing_2(svc, "2026-10")
+    assert svc.period_accuracy() == []
+
+
+def test_a_comparison_with_closing_2_says_what_it_did_with_drivers(svc):
+    driven_pair(svc)
+    as_closing_2(svc, "2026-10")
+    svc.close_period("2026-11")
+    c = svc.compare_periods("2026-10", "2026-11")
+    assert c["method"]["changed"] and "removed the dependence that a shared varying driver gives" in c["method"]["note"]
+    assert "averages of blocks" not in c["method"]["note"] and c["total"]["p99_split"] is None
 
 
 # -- reproducing a closing run -------------------------------------------------------------------------------------------

@@ -21,7 +21,18 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence
 
 from ..domain import analytic, audit, closing
 from ..domain.errors import ConflictError, NotFoundError, ValidationError
-from ..domain.models import AnalysisRun, BusinessUnit, Control, PeriodFact, ReportingPeriod, Risk, RiskEvent
+from ..domain.models import (
+    AnalysisRun,
+    AuditEntry,
+    BusinessUnit,
+    Control,
+    Driver,
+    DriverEffect,
+    PeriodFact,
+    ReportingPeriod,
+    Risk,
+    RiskEvent,
+)
 from ..domain.periods import parse_period
 from .core import ServiceCore
 
@@ -164,6 +175,17 @@ CLOSING_1_UNDECIDED = (
     "reopening the period would delete them, and closing again uses today's data.")
 
 
+DRIVER_METHODS = ("closing-1", "closing-2")  # closing methods that reordered all the years together
+
+DRIVER_UNDECIDED = (
+    "Before closing-3, correlating a risk reordered its years across all the years, which removed the "
+    "dependence its varying drivers gave with the other risks of the same drivers. So P50-P99 and TVaR of "
+    "sums that contain such a risk together with other risks of the same driver - the total, and units "
+    "with both - may be too low; by how much cannot be decided from what was stored. Each risk's own "
+    "figures and all expected losses are not affected. The frozen figures are kept as they are: reopening "
+    "the period would delete them, and closing again uses today's data.")
+
+
 def _avg(values: List[float]) -> Optional[float]:
     return sum(values) / len(values) if values else None
 
@@ -300,6 +322,10 @@ class Reporting(ServiceCore):
         at jumps and where the curve is flat (see _signs_in_closing_1). `undecided` says what
         the stored data cannot show.
 
+        "driver": closed with closing-1 or closing-2, and correlated risks also had a varying
+        driver. Their correlation removed the dependence the driver gave (see dependence.py), so
+        the percentiles of sums with them may be too low. See _driver_accuracy.
+
         "grid": before analytic-3 the engine used one grid per
         risk or sum, and could round away (or up) losses that were small compared with its step.
         Compares each period's frozen figures with the run they came from. The
@@ -318,6 +344,10 @@ class Reporting(ServiceCore):
             if run is not None and run.engine == "closing":
                 if run.params.get("method") == "closing-1":
                     out.append(self._closing_1_accuracy(period, run))
+                if run.params.get("method") in DRIVER_METHODS:
+                    driven = self._driver_accuracy(period, run)
+                    if driven is not None:
+                        out.append(driven)
                 continue
             if run is not None and (run.engine != "analytic"
                                     or run.params.get("engine_version") == analytic.ENGINE_VERSION):
@@ -356,6 +386,46 @@ class Reporting(ServiceCore):
         return {"kind": "closing-1", "period": period.key, "run_id": run.id, "run_number": run.number,
                 "engine_version": "closing-1", "run_found": True, "affected": affected, "outages": False,
                 "undecided": CLOSING_1_UNDECIDED}
+
+    def _driver_accuracy(self, period: ReportingPeriod, run: AnalysisRun) -> Optional[Dict[str, Any]]:
+        """
+        A closing run whose correlated risks (stored in the run) had a varying driver. The drivers
+        are not stored in the run, so today's are used, if they have not changed since the run was
+        made (the audit log shows that). Otherwise it cannot be decided: `decided` is False and
+        `affected` lists the correlated risks that have a varying driver today. Only drivers of
+        more than one risk count: alone, a risk has no dependence through it to lose. None: no
+        correlations, or none of the correlated risks had such a driver.
+        """
+        correlated = {p[k] for basis in ("inherent", "residual")
+                      for p in ((run.report.get(basis) or {}).get("correlation") or {}).get("pairs", [])
+                      for k in ("risk_a_id", "risk_b_id")}
+        if not correlated:
+            return None
+        varying = {d.id: d for d in self.repo.list(Driver) if float(d.uncertainty or 1.0) > 1.0}
+        drives: Dict[str, List[str]] = defaultdict(list)
+        for e in self.repo.list(DriverEffect):
+            if e.driver_id in varying and (e.frequency_sensitivity or e.impact_sensitivity):
+                drives[e.driver_id].append(e.risk_id)
+        drivers: Dict[str, List[str]] = defaultdict(list)
+        for d, risks in drives.items():
+            for rid in risks if len(set(risks)) > 1 else []:
+                drivers[rid].append(d)
+        changed = any(e.seq > run.audit_seq and e.entity_type in (Driver.kind, DriverEffect.kind)
+                      for e in self.repo.list(AuditEntry))
+        names = {r.id: r.name for r in self.repo.list(Risk)}
+        affected = [{"level": "risk", "entity_id": rid, "name": names.get(rid),
+                     "problems": [{"sign": "driver_and_correlation", "basis": "residual",
+                                   "drivers": sorted(varying[d].name for d in drivers[rid])}]}
+                    for rid in sorted(correlated, key=lambda r: names.get(r) or r) if drivers.get(rid)]
+        if not affected and not changed:
+            return None
+        return {"kind": "driver", "period": period.key, "run_id": run.id, "run_number": run.number,
+                "engine_version": run.params.get("method"), "run_found": True, "affected": affected,
+                "outages": False, "decided": not changed,
+                "undecided": DRIVER_UNDECIDED + ("" if not changed else
+                                                 " The drivers or their effects have changed since the period was "
+                                                 "closed, so the risks listed are those with a varying driver "
+                                                 "today; which had one then cannot be decided.")}
 
     # -- building the fact table ---------------------------------------------------------
 
@@ -615,17 +685,25 @@ class Reporting(ServiceCore):
         engines = {r.params.get("engine_version") if r.engine == "analytic" else r.params.get("analytic_version")
                    for r in (run_a, run_b) if r is not None}
         note = None
+        old_drivers = (" Before closing-3, a correlation removed the dependence that a shared varying driver gives, "
+                       "so where correlated risks had such a driver, sums came out too low (see period accuracy).")
         if changed and closings:
-            note = ("The periods were closed with different closing methods, which can change P50-P99 and TVaR. The "
-                    "percentiles of closing-1 are averages of blocks of years, so at a jump in the losses, or "
-                    "where the curve is flat, the difference can be large. Both methods include the correlations "
-                    "and the drivers, so the change of method cannot be separated from the change in the risk.")
+            note = "The periods were closed with different closing methods, which can change P50-P99 and TVaR."
+            if "closing-1" in methods:
+                note += (" The percentiles of closing-1 are averages of blocks of years, so at a jump in the losses, "
+                         "or where the curve is flat, the difference can be large.")
+            if DRIVER_METHODS[0] in methods or DRIVER_METHODS[1] in methods:
+                note += old_drivers
+            note += (" Both methods include the correlations and the drivers, so the change of method cannot be "
+                     "separated from the change in the risk.")
         elif changed:
             note = ("The periods were closed with different methods, which changes P50-P99 and TVaR. P99 is split "
                     "into the change in the risk and the change of method.")
             if "closing-1" in methods:
                 note += (" The percentiles of closing-1 could be averages across a jump, which is then part of the "
                          "change of method.")
+            if DRIVER_METHODS[0] in methods or DRIVER_METHODS[1] in methods:
+                note += old_drivers + " That is then part of the change of method."
             if None in (run_a, run_b):
                 note += " The run of one of them is not stored, so this cannot be done here."
             elif len(engines) > 1:
