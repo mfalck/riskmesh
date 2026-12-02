@@ -2,6 +2,7 @@
 
 import functools
 import json
+from concurrent.futures import Future
 from typing import Any, Callable, Dict, Optional
 
 from PySide6.QtCharts import QChart, QChartView, QLineSeries, QLogValueAxis, QValueAxis
@@ -27,7 +28,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..domain.errors import DomainError
 from ..services import RiskService
+from ..services.closing import PreparationStopped, UncertainFigures, describe_uncertain
 from .dialogs import (
     AppetiteDialog,
     BenchmarkDialog,
@@ -46,6 +49,7 @@ from .dialogs import (
 )
 from .widgets import (
     LEVEL_COLORS,
+    Background,
     Card,
     Table,
     compact,
@@ -54,6 +58,7 @@ from .widgets import (
     guarded,
     heading,
     money,
+    show_error,
     title,
 )
 
@@ -64,7 +69,9 @@ class Page(QWidget):
         self.svc = svc
         self.on_change = on_change  # tell the window that data changed (refreshes all pages)
         self.layout_ = QVBoxLayout(self)
-        self.can_edit = True        # set by the window from the signed-in user's role
+        self.can_edit = True        # both set by the window from the signed-in user's role
+        self.is_admin = True
+        self.background = Background(self)  # for the heavy calculations of closings
         self.edit_buttons: list = []
 
     def refresh(self) -> None:
@@ -598,10 +605,31 @@ class AnalysisPage(Page):
 
     def reproduce_selected(self) -> None:
         rid = self.history.selected_key()
-        if rid:
+        if not rid:
+            return
+        found = guarded(self, lambda: (self.svc.is_closing_run(rid),))
+        if found is None:
+            return
+        if not found[0]:
             result = guarded(self, lambda: self.svc.reproduce_run(rid))
             if result:
                 QMessageBox.information(self, "Recalculate", result["message"])
+        elif not self.is_admin:
+            QMessageBox.warning(self, "Recalculate", "Only an administrator can recalculate a closing run: "
+                                "it is as heavy as preparing a closing.")
+        else:
+            self.background.start("Recalculate", functools.partial(self.svc.reproduce_closing_run, rid),
+                                  self._reproduced)
+
+    def _reproduced(self, work: Future[Any]) -> None:
+        try:
+            result = work.result()
+        except PreparationStopped:
+            return
+        except (DomainError, ValueError, OSError) as e:
+            show_error(self, e)
+            return
+        QMessageBox.information(self, "Recalculate", result["message"])
 
 
 # ---------------------------------------------------------------------------
@@ -667,6 +695,7 @@ class ReportsPage(Page):
     def __init__(self, svc, on_change):
         super().__init__(svc, on_change)
         self.admin_buttons: list = []
+        self.closing_key = ""  # while the figures are calculated (see close_period)
         self.layout_.addWidget(heading("Reports"))
         self.layout_.addWidget(QLabel("Closing a period freezes its figures; reports always show what was reported. "
                                       "Periods: 2026-11 (month), 2026-Q4 (quarter), 2026 (year)."))
@@ -689,9 +718,10 @@ class ReportsPage(Page):
         split = QSplitter(Qt.Vertical)
         top = QWidget()
         top_l = QHBoxLayout(top)
-        self.periods = Table(["Period", "Status", "Closed", "By", "Expected loss", "Anchored", "Note"], numeric=[4])
+        self.periods = Table(["Period", "Status", "Closed", "By", "Expected loss", "Method", "Anchored", "Note"],
+                             numeric=[4])
         top_l.addWidget(self.periods, 3)
-        self.trend = Table(["Period", "Expected loss", "P99", "Risks", "Actual losses"], numeric=[1, 2, 3, 4])
+        self.trend = Table(["Period", "Expected loss", "P99", "Risks", "Actual losses", "Method"], numeric=[1, 2, 3, 4])
         top_l.addWidget(self.trend, 2)
         split.addWidget(top)
 
@@ -705,6 +735,10 @@ class ReportsPage(Page):
             cmp_bar.addWidget(w)
         cmp_bar.addStretch()
         cmp_l.addLayout(cmp_bar)
+        self.method_note = QLabel()
+        self.method_note.setWordWrap(True)
+        self.method_note.setStyleSheet("color: #b45309")
+        cmp_l.addWidget(self.method_note)
         row = QHBoxLayout()
         self.bridge = Table(["Bridge (expected loss after controls)", "Amount"], numeric=[1])
         self.changes = Table(["Risk", "Status", "Before", "After", "Change", "Heat map"], numeric=[2, 3, 4])
@@ -717,13 +751,27 @@ class ReportsPage(Page):
     def refresh(self) -> None:
         periods = self.svc.list_periods()
         totals = {f.period_key: f for f in self.svc.period_facts(level="total")}
+        details = self.svc.period_details()
+        method = {}
+        for k, d in details.items():
+            notes = [d["method"] or "unknown", "uncertain figures accepted" if d["accepted"] else "",
+                     f"{d['uncertain_count']} uncertain figures" if d["uncertain_count"] else
+                     "uncertainty not known" if d["uncertain_count"] is None else ""]
+            method[k] = ", ".join(n for n in notes if n)
+        p99 = {r["period"]: {True: " (uncertain)", False: "", None: " (not known how certain)"}[r["uncertain"]]
+               for r in self.svc.trend("p99")}
         self.periods.fill([[p.key, p.status, (p.closed_at or "")[:10], p.closed_by or "",
-                            money(totals[p.key].eal_residual) if p.key in totals else "–",
+                            money(totals[p.key].eal_residual) if p.key in totals else "–", method.get(p.key, ""),
                             "yes" if p.anchor_id else "", p.note or ""] for p in periods],
                           keys=[p.key for p in periods])
         closed = sorted((p for p in periods if p.status == "closed"), key=lambda p: p.end)
-        self.trend.fill([[p.key, money(totals[p.key].eal_residual), money(totals[p.key].p99),
-                          totals[p.key].risk_count, money(totals[p.key].actual_loss)] for p in closed])
+        self.trend.fill([[p.key, money(totals[p.key].eal_residual),
+                          money(totals[p.key].p99) + p99.get(p.key, ""),
+                          totals[p.key].risk_count, money(totals[p.key].actual_loss), method[p.key]]
+                         for p in closed])
+        for r, p in enumerate(periods):  # the reasons
+            reasons = "\n".join(f"{a['by']}: {a['reason']}" for a in details.get(p.key, {"accepted": []})["accepted"])
+            self.periods.item(r, 5).setToolTip(reasons)
         for combo, default in ((self.a, -2), (self.b, -1)):
             current = combo.currentText()
             combo.blockSignals(True)
@@ -746,6 +794,16 @@ class ReportsPage(Page):
                           ["− removed risks", money(b["removed_risks"])],
                           ["± changed estimates", money(b["changed_estimates"])],
                           ["± controls", money(b["controls"])], [f"Expected loss {c['b']}", money(b["end"])]])
+        split = c["total"].get("p99_split")
+        note = c["method"]["note"] or ""
+        if split:
+            note += f" Total P99: {money(split['risk'])} from the risk, {money(split['method'])} from the method."
+        certain = c["total"]["p99_uncertain"]
+        for side in ("a", "b"):
+            if certain[side] is not False:
+                note += f" The total P99 of {c[side]} is uncertain." if certain[side] else \
+                    f" It is not known how certain the total P99 of {c[side]} is."
+        self.method_note.setText(note)
 
         def hm(v):
             return f"{v[0]}×{v[1]}" if v else "–"
@@ -760,13 +818,50 @@ class ReportsPage(Page):
         key = self.key.text().strip()
         if not key:
             return
-        period = guarded(self, lambda: self.svc.close_period(key, self.note.text().strip() or None))
-        if period:
-            QMessageBox.information(self, "Period closed", f"{period.key} closed; figures frozen"
-                                    + (" and audit chain anchored." if period.anchor_id else "."))
-            self.key.clear()
-            self.note.clear()
-            self.changed()
+        if self.background.work is not None or \
+                not guarded(self, lambda: (self.svc.check_period_can_close(key), True)[1]):
+            return
+        self.closing_key = key
+        self.background.start(f"Close {key}", self.svc.prepare_closing, self._prepared)
+
+    def _prepared(self, work: Future[Any]) -> None:
+        try:
+            work.result()
+        except PreparationStopped:
+            return
+        except (DomainError, ValueError, OSError) as e:
+            show_error(self, e)
+            return
+        self._close_prepared(self.closing_key)
+
+    def _close_prepared(self, key: str, accept: Optional[Dict[str, Any]] = None) -> None:
+        note = self.note.text().strip() or None
+        try:
+            period = self.svc.close_period(key, note, accept, prepare=False)
+        except UncertainFigures as e:
+            accept = self._ask_to_accept(key, e)
+            if accept is not None:
+                self._close_prepared(key, accept)
+            return
+        except (DomainError, ValueError, OSError) as e:
+            show_error(self, e)
+            return
+        QMessageBox.information(self, "Period closed", f"{period.key} closed; figures frozen"
+                                + (" and audit chain anchored." if period.anchor_id else "."))
+        self.key.clear()
+        self.note.clear()
+        self.changed()
+
+    def _ask_to_accept(self, key: str, e: UncertainFigures) -> Optional[Dict[str, Any]]:
+        figures = "\n".join(describe_uncertain(f) for f in e.figures)
+        reason, ok = QInputDialog.getMultiLineText(
+            self, f"Close {key} with uncertain figures?",
+            "These figures are too uncertain to close a period with, unless they are accepted:\n\n"
+            f"{figures}\n\nTo accept exactly these figures, give a reason. It is recorded in the audit log. "
+            "Otherwise press Cancel; nothing is closed.")
+        if not ok:
+            return None
+        return {"run_id": e.run_id, "figures": [f["id"] for f in e.figures], "reason": reason}
 
     def reopen_period(self) -> None:
         key = self.periods.selected_key()

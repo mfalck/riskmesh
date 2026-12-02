@@ -320,8 +320,9 @@ always recalculated. Closed periods and stored runs keep what was reported:
 `riskmesh period accuracy` lists the closed figures that show signs of the
 error, and the periods with outage consequences, whose expected losses and
 scores cannot be checked this way. It changes nothing, and no signs is not a
-guarantee. Whether to reopen and close a period again is your decision; note that closing again uses today's
-data. Decisions based on affected figures should be looked at again.
+guarantee. Do not reopen a period to correct it: reopening deletes the frozen
+figures, and closing again uses today's data. Keep what was reported, note what
+is wrong with it, and look again at decisions based on affected figures.
 
 ### Stored results and the run register
 
@@ -337,6 +338,8 @@ Each run records who made it, when, the package version and the audit chain
 head at that moment; creating and naming runs are entries in the audit trail.
 A run that is not stale can be recalculated to show the result is identical.
 Monte Carlo without a seed is not repeatable and therefore never reused.
+Recalculating the run of a closing is as heavy as preparing one, so in the API
+and the desktop app it needs an administrator (see *Prepare, then close* below).
 
 ```powershell
 py -m riskmesh simulate --compare --label "Board meeting 2026-12-01"
@@ -575,6 +578,8 @@ weaker, 2 stronger).
   each driven risk by it. It is normalised so the expected annual loss stays the
   estimate, while the tail gets heavier for a reason you can name. The
   analytic engine applies the levels only and says so (`report.drivers`).
+  A correlation between two risks comes on top of their drivers (see
+  *Correlation*).
 
 `GET /api/drivers/overview` lists every driver with the risks it drives and a
 tornado: the total expected loss and P99 with each driver 20% better and 20%
@@ -966,19 +971,54 @@ from -0.99 to 0.99, `rationale`) says how strongly their bad years tend to
 coincide (0.1-0.3 weak, 0.3-0.6 moderate, above 0.6 strong; negative means
 one tends to be good when the other is bad).
 
-The Monte Carlo engine simulates every risk on its own as before and then
-reorders the simulated years (Iman & Conover, a Gaussian copula on ranks), so
+**A correlation comes on top of the drivers.** Risks of the same varying
+driver (see *Drivers*) already have bad years together. A correlation adds
+dependence to that, between the risks' own bad luck; it never removes what the
+drivers give, and a coefficient of 0 leaves the risks as with their drivers
+alone.
+
+The Monte Carlo engine simulates every risk on its own as before, with its
+drivers' shock in each year, and then reorders the simulated years of the
+correlated risks (Iman & Conover, a Gaussian copula on ranks). A risk with a
+varying driver is only reordered among years in which its driver multiplier is
+almost the same (at most 1,000 years that differ by at most 2%), so
 
 - each risk keeps exactly its own distribution and expected loss,
-- risks that are in no correlation are not touched,
-- the total gets a heavier tail: on the demo P99 rises from about 5.8m to 6.9m
-  when all risks are chained with 0.8.
+- each loss stays in a year with almost the same driver shock, so the
+  dependence of the drivers is kept, and a risk's frequency and loss per
+  event, which its drivers move together, stay together,
+- risks that are in no correlation are not touched, and risks without a
+  varying driver are reordered as before (among all the years),
+- the total gets a heavier tail.
+
+How close this comes: with a coefficient of 0 the total of driven risks agrees
+with the drivers alone within the simulation's own noise. Against an
+independent calculation of exactly this meaning (chains, a full matrix with a
+negative coefficient, several drivers, frequency and loss sensitivities,
+Bernoulli and negative binomial risks), P50-P99 of the total agreed within the
+noise of 1 million years (0.1-0.2%), and TVaR within 0.4%. A correlation can
+only act among the years of a stratum, so with few years it is weaker than its
+coefficient: with 10,000 years percentiles of a correlated pair were about 1%
+off, with 1,000 years several percent. In a driver's most extreme years
+(roughly the worst 0.1-1%) the strata are small and a correlation adds less:
+with a weak driver and 0.3 between ten risks, TVaR came out 0.4% too low.
+
+**Before `monte_carlo-3` and `closing-3`** the years of a correlated risk were
+reordered among all the years. That removed the dependence a shared varying
+driver gives, even with a coefficient of 0.01: with ten risks of one strong
+driver (a factor 2.5 in a bad year) and 0.01 between neighbours, P99 of the
+total came out 47% too low. Ordinary Monte Carlo analyses had this since
+drivers came in, and periods closed with `closing-1` or `closing-2` too (see
+*Periods closed with `closing-1` or `closing-2`*). Only sums were affected, not
+each risk's own figures or any expected loss, and only where a correlated risk
+had a varying driver. In the demo, four risks have both.
 
 Pairwise estimates do not always fit together (A~B and B~C strong, A~C strongly
 negative); then the nearest consistent set is used and the report says
 `"adjusted": true`. The report's `correlation.pairs` also shows the correlation
-of the simulated annual losses (`achieved`). It is lower than the coefficient
-when a risk has many loss-free years, since those zeros tie.
+of the simulated annual losses (`achieved`), drivers included. It is lower than
+the coefficient when a risk has many loss-free years, since those zeros tie,
+and higher when the two risks share a driver.
 
 The analytic engine adds up independent risks. With correlations set it still
 calculates, but the report carries
@@ -1102,9 +1142,11 @@ page.
 
 ## Periods and reporting
 
-Closing a period freezes its figures:
+Closing a period freezes its figures. They are calculated first, which can take
+minutes; then the period is closed:
 
 ```powershell
+py -m riskmesh period prepare         # optional: calculate now, close later
 py -m riskmesh period close 2026-Q4 --note "Q4 risk assessment"   # also 2026-11 or 2026
 py -m riskmesh period compare 2026-Q3 2026-Q4
 py -m riskmesh period trend --metric p99
@@ -1112,13 +1154,183 @@ py -m riskmesh period export facts.csv
 py -m riskmesh period accuracy        # closed figures that may be inaccurate (read-only)
 ```
 
-Closing runs the analysis (stored as run "Period 2026-Q4"), writes a flat
-**fact table** for the total, every business unit (incl. sub-units), every
-category and every risk - expected loss with and without controls, P50/P90/
-P99/TVaR, 1-5 scores, number of controls, recorded events and actual losses in
-the period - records the facts' SHA-256 in the audit trail (so `verify`
-detects later edits) and anchors the chain if configured. Reopening (admin)
-removes the facts and is recorded too.
+Closing writes a flat **fact table** for the total, every business unit (incl.
+sub-units), every category and every risk - expected loss with and without
+controls, P50/P90/P99/TVaR, 1-5 scores, number of controls, recorded events and
+actual losses in the period - records the facts' SHA-256 in the audit trail (so
+`verify` detects later edits) and anchors the chain if configured. The figures
+come from a stored run ("Period 2026-Q4"). Reopening (admin) removes the facts
+and is recorded too.
+
+### How closed figures are calculated (`closing-3`)
+
+Nobody chooses an engine, the number of years or the random numbers for a
+closing. The method is fixed, and every period shows which one was used.
+
+* **Monte Carlo gives P50-P99 and TVaR**, with the correlations between risks
+  and the drivers' year-to-year variation; the correlations come on top of the
+  drivers (see *Correlation*). The analytic engine, used before `closing-1`,
+  cannot apply them: on the demo its P99 is about 8% lower.
+  Expected losses and scores are calculated as before.
+* **All years count together.** The years are simulated in blocks of 100,000:
+  1 million years before and 1 million after controls, and then 2 and at most 5
+  million of each while a figure that must be accepted (see below) is uncertain.
+  P90 is the smallest simulated loss that at least 90% of all the years do not
+  exceed; the same goes for the other percentiles. It is always a loss that was
+  simulated, never a value between two. The analytic engine uses the same
+  definition. It is exact for the simulated years: only the years around each
+  percentile are kept, but if one were outside them, the calculation would stop
+  instead of guessing. TVaR is the mean of exactly the worst 1% of the years.
+  The mean, standard deviation, maximum and exceedance curve are also those of
+  all the years. The random numbers are the same in every period, so a risk that
+  has not changed has the same events.
+* **Uncertainty of every figure.** P50, P80, P90, P95 and P99 have a 99.9%
+  interval, for the total, each unit and each risk, before and after controls. It
+  comes from the ranks of the years and assumes nothing about the losses, so it
+  also holds where the losses jump: with a 10% chance of losing exactly 1
+  million, P90 is 0 or 1 million by chance, and its interval is 0 to 1 million.
+  The level covers all the times a closing looks at the figures. Reordering
+  correlated risks makes the years of their sum depend on each other, so there
+  the interval is the wider of that one and one from the differences between the
+  blocks, which is approximate. A limit can be unknown. TVaR has an approximate
+  interval from the blocks; its upper limit can be above the largest possible
+  loss. The intervals are only about the simulation, not about whether the
+  estimates are right, and each holds on its own: among thousands of figures, a
+  few will miss.
+* **When a figure is uncertain.** A percentile is uncertain if a limit is
+  unknown, or more than about 3.6% from it (where the curve is smooth, this is a
+  standard error of 1%). A percentile of 0 is only certain if the interval is
+  exactly 0 to 0. TVaR is uncertain if a limit is more than 10% away, or if the
+  largest year alone is more than 5% of the sum of the worst 1%.
+* **Which uncertain figures stop a closing.** P99 of the total and every unit,
+  before and after controls, and P50 and P90 of the total after controls. An
+  administrator can accept exactly those figures, of exactly that calculation,
+  with a reason. It is kept with the run and in the audit log, and each period
+  needs its own acceptance. All other uncertain figures are only marked,
+  because they are common: an ordinary risk with a chance of exactly 10% always
+  has an uncertain P90. More years do not help close to a jump.
+* **Where uncertainty is shown.** Comparisons mark an uncertain P99, trends and
+  the CSV every simulated figure of the period, and the list of periods the
+  number of uncertain figures. The desktop app, the command line and the API
+  show them too. For periods closed with the analytic engine or `closing-1` it
+  is *not known*, except for figures that were accepted as uncertain. The SQL
+  views (`v_period_...`) have the figures without their uncertainty, so use
+  the CSV when it matters.
+* **The two engines must agree.** A separate simulation without correlations
+  and driver variation is compared with the analytic engine: P50, P90 and P99 of
+  the total and every unit, before and after controls. If they disagree, the
+  period cannot be closed, and nobody can override that. While the analytic
+  engine is as accurate as it promises, at most 1 closing in 10,000 is stopped
+  by chance. The comparison does not find everything. It cannot see errors in
+  the correlations, the driver variation or TVaR (they have their own reference
+  tests), errors in both engines, or small errors. On the demo it found figures
+  that were 5% too low; for P99, or where the curve is flat, an error of 5% can
+  be missed. Errors of 13-15% were found in all tests.
+* **Prepare, then close.** Preparing runs in the background, changes no period
+  and lets others work. Only one heavy closing calculation, a preparation or a
+  recalculation of a closing's run, runs at a time: one for each storage, and
+  one for each API server, whatever the number of workspaces. Another one is
+  refused (409 or 503) instead of waiting in a queue. Servers with different
+  storages do not know about each other. The calculation can be stopped within a
+  block and stops with the server. One whose process was killed can be started
+  again after 15 minutes without a sign of life. Closing is quick. It needs a
+  calculation that fits the data, method and package versions (RiskMesh,
+  Python, numpy and scipy) as they are at that moment. Otherwise it must be
+  prepared again. One preparation can be used for several periods while nothing
+  changes. Recalculating a closing's run needs an administrator in the API and
+  the desktop app, and changes no period or run. Its result is shown until
+  the next preparation or recalculation. The command line has no such check of
+  its own: whoever can run it against the storage can do it.
+* **Limits.** At most 20,000 expected events a year in all and 1,000 risks, both
+  before and after controls. Busy risks are simulated some years at a time, so
+  they take time but not memory. Above a limit, the message says what can be
+  done, such as describing the busiest risks by their loss in a whole year. Risks
+  and units that the analytic engine cannot calculate cannot be closed either.
+  The closing stops with an explanation.
+
+**Time and memory.** Measured on a desktop PC (Intel i7-10700KF, 8 cores). Other
+tests ran beside some of these, so treat the times as a guide. Memory is the
+peak of the whole process, measured by Windows; a server needs its other memory
+too. *Every stage* is with a test portfolio made so that some P99s stay uncertain.
+
+| Portfolio | Years before and after controls (each) | Time | Memory |
+|---|---|---|---|
+| 200 risks | 1 million | 1.5 minutes | 0.5 GB |
+| 200 risks, every stage | 5 million | 5 minutes | 0.6 GB |
+| 1,000 risks | 1 million | 7 minutes | 1.2 GB |
+| 1,000 risks, every stage | 5 million | 24 minutes | 1.4 GB |
+| 1 risk, 2,900 events a year | 1 million | 5 minutes | 0.2 GB |
+| 1 risk, 10,000 events a year | 1 million | 18 minutes | 0.2 GB |
+| 1 risk, 20,000 events a year | 1 million | 35 minutes | 0.2 GB |
+| 3 risks, 19,990 events a year, with a driver and a correlation | 1 million | 37 minutes | 0.3 GB |
+
+The table was measured with `closing-2`. With `closing-3`, the 200 risks took
+85 seconds, and 90 seconds when the 20 correlated risks also had drivers
+(`closing-2`: 85 seconds), with the same memory.
+
+A portfolio near 20,000 events a year that needs every stage was not measured.
+It simulates five times as many years, so expect up to about 3 hours. Nor was one
+near both limits. The longest time without a sign of life was 7.4 seconds, with
+1,000 risks.
+
+```powershell
+py -m riskmesh period close 2026-Q4 --accept 12 --reason "Accepted by the risk committee on 1 December"
+```
+
+(`12` is the number of the run whose uncertain figures are accepted.) In the API,
+`POST /api/periods/{key}/prepare` starts the calculation and answers at once,
+`GET /api/periods/{key}/preparation` shows how far it is, the figures that must
+be accepted (`uncertain`, with the limits `low` and `high`, which can be null)
+and the other uncertain ones (`also_uncertain`). `POST /api/periods/{key}/close`
+closes the period. **This is a change for API clients:** closing without a
+calculation that fits gives 409 instead of calculating. To accept uncertain
+figures, send `{"accept": {"run_id": ..., "figures": [...], "reason": ...}}`.
+
+`POST /api/runs/{id}/reproduce` of a **closing's** run is also new for clients.
+It needs an administrator (403), starts in the background and answers 202; `GET
+/api/runs/{id}/reproduction` shows how far it is and the result. If the run
+cannot be recalculated, for example because the data has changed, it answers 200
+with the reason at once. Other runs work as before.
+
+**Earlier periods are not changed.** Comparing a period closed with the analytic
+engine with one closed with `closing-1`, `closing-2` or `closing-3` splits the change in P99
+of the total, units and risks in two: the change in the **risk** (both periods by
+the analytic engine) and the change of **method**. Each of these closings keeps
+its analytic figures for this. If the earlier period was closed with an older
+version of that engine, the first part also contains errors that were corrected
+since, and they cannot be separated. Trends, the list of periods and the CSV
+show the method of each period. In the `v_periods` view, `engine` is `analytic`
+or `closing`.
+
+**Periods closed with `closing-1`.** It used the average of the blocks'
+percentiles. Where the curve is smooth that makes little difference. At a jump,
+or where the curve is flat, the figure could be an amount that cannot occur: with
+a 10% chance of losing exactly 1 million, P90 became for example 500,000,
+somewhere between 0 and 1 million. Only P99 of the total and units was checked,
+so P50, P80 and P90, and every figure of single risks, were never marked as
+uncertain. Its TVaR was also an average of blocks. Periods closed with it keep
+their figures. `riskmesh period accuracy` lists them with the signs that can
+still be seen, and what cannot be decided from what was stored. It only reads,
+and no signs is not a guarantee. Do not reopen these periods to correct them
+(see *Figures from before `analytic-3`*). A comparison of two closing methods
+does not split the change in P99: both include the correlations and the
+drivers, so real changes in those would look like a change of method.
+
+**Periods closed with `closing-1` or `closing-2` with correlations and
+drivers.** Both reordered a correlated risk among all the years, which removed
+the dependence that its varying drivers gave with the other risks of those
+drivers (see *Correlation*). Where a correlated risk had a varying driver, P50-P99
+and TVaR of the total, and of units that contain it with other risks of the
+same driver, may be too low; each risk's own figures and all expected losses
+are not affected. On the demo it made no difference that could be seen: on
+the same data, P99 of the total after controls was 6.64 million with both
+`closing-2` and `closing-3`. With ten risks of one strong driver and weak
+correlations between them it was 47% too low. The run does not store the
+drivers. `riskmesh period accuracy` lists these
+periods with the correlated risks that have a varying driver; if the drivers
+have changed since the period was closed (the audit log shows it), it says
+that this cannot be decided. It only reads. Do not reopen these periods to
+correct them. A comparison with such a period says so in its note.
 
 The comparison of two periods explains the change in expected annual loss
 after controls as a **bridge**: new risks, removed risks, changed estimates
@@ -1128,7 +1340,8 @@ risk-by-risk table and heat-map moves. The web app has a *Reports* page
 
 **Power BI / Excel.** With the SQL backend these read-only views are always
 up to date: `v_periods`, `v_period_total`, `v_period_unit`,
-`v_period_category`, `v_period_risk`. Connect Power BI to the database with a
+`v_period_category`, `v_period_risk`. They do not show which figures are
+uncertain; the CSV does. Connect Power BI to the database with a
 read-only user, or use the CSV from `GET /api/reports/facts.csv` /
 `riskmesh period export`.
 
@@ -1153,6 +1366,8 @@ browser. Main endpoints (all under `/api`, full list at `/docs`, which is off wh
 | Audit log | `GET /api/audit-log` |
 | Assets, persons | `/api/assets`, `/api/persons` |
 | Advanced analytics | `POST /api/simulations`, `POST /api/simulations/compare` |
+| Closing a period | `POST /api/periods/{key}/prepare`, `GET /api/periods/{key}/preparation`, `POST /api/periods/{key}/close` |
+| Recalculating a closing's run (administrators) | `POST /api/runs/{id}/reproduce`, `GET /api/runs/{id}/reproduction` |
 | Import/Export, Excel upload | `GET /api/export`, `POST /api/import?replace=false` |
 | Form values | `GET /api/meta` |
 

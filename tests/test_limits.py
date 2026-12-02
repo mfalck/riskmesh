@@ -209,16 +209,26 @@ def test_the_queue_is_limited_in_total_and_per_user(monkeypatch):
 
 
 def test_endpoints_that_change_data_stay_on_the_event_loop():
-    """Only reading (and storing a run) may run in threads; see heavy.py."""
+    """
+    Only reading (and storing a run) may run in threads; see heavy.py. The one job that goes on
+    after its request is the heavy calculation of a closing, which writes only its own job and
+    (a preparation) its run. It has a thread of its own.
+    """
     import inspect
     import re
 
     from riskmesh.presentation import api
     source = inspect.getsource(api.create_app)
     in_threads = re.findall(r"@(?:api|app)\.(\w+)\(\"([^\"]+)\"[^\n]*\n(?:    @needs[^\n]*\n)?    @(?:analysis|figures)\n", source)
-    assert len(in_threads) == 36
+    assert len(in_threads) == 36  # 34, and the two reading endpoints of reference data
+    assert re.findall(r"@(?:analysis|figures)[^(]*def (_[a-z_]+)[(]", source) == ["_reproduce_ordinary"]
+    assert re.findall(r"(?:analysis|figures|closings)[.]start[(].*", source) == [
+        "closings.start(lambda: _job(target, target.begin_reproduction(run_id),",
+        "closings.start(lambda: _job(target, target.begin_closing(),"]
+    assert set(re.findall(r"target[.]([a-z_]+)[(]", source)) == {
+        "begin_reproduction", "run_reproduction_job", "begin_closing", "run_closing_job", "abandon_closing_job"}
     assert {path for method, path in in_threads if method != "get"} == {
-        "/simulations", "/simulations/compare", "/runs/{run_id}/reproduce", "/drivers/what-if", "/scenarios/try"}
+        "/simulations", "/simulations/compare", "/drivers/what-if", "/scenarios/try"}
 
 
 # -- the size of a simulation ----------------------------------------------------------------------------

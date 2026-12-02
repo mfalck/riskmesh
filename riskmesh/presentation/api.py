@@ -25,6 +25,7 @@ import json
 import logging
 import os
 import re
+import threading
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from typing import Any, Callable, Dict, List, Optional, TypeVar, cast
@@ -39,7 +40,14 @@ from ..bootstrap import Workspaces
 from ..config import Settings, load_settings
 from ..domain import audit, reference
 from ..domain import models as m
-from ..domain.errors import AuthenticationError, ConflictError, NotFoundError, PermissionDenied, ValidationError
+from ..domain.errors import (
+    AuthenticationError,
+    ConflictError,
+    DomainError,
+    NotFoundError,
+    PermissionDenied,
+    ValidationError,
+)
 from ..domain.models import User
 from ..services import RiskService
 from ..services.core import request_context
@@ -155,10 +163,19 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
 
     # analyses can take long, so the other figures have threads of their own (only for endpoints that read)
     analysis, figures = (HeavyWork(lambda: f"{current_ws.get()}|{svc.actor}", threads) for threads in (2, 4))
+    # preparing and reproducing closings takes minutes or more: one at a time in this process (for all
+    # workspaces), and never in the threads that others' analyses need
+    closings = HeavyWork(lambda: f"{current_ws.get()}|{svc.actor}", 1, places=1, full=(
+        "This server is already preparing a closing or recalculating a closing run (perhaps in another "
+        "workspace). It does one at a time: try again when it is finished."))
+
+    stopping = threading.Event()  # stops a calculation that could otherwise take minutes more
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         yield
+        stopping.set()
+        closings.close()
         analysis.close()
         figures.close()
         attempts.close()
@@ -1153,24 +1170,103 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     async def label_run(run_id: str, body: s.RunLabel):
         return svc.run_meta(svc.label_run(run_id, body.label))
 
+    @analysis
+    def _reproduce_ordinary(run_id: str):
+        return svc.reproduce_run(run_id)
+
     @api.post("/runs/{run_id}/reproduce", tags=["analysis"])
     @needs("viewer")
-    @analysis
-    def reproduce_run(run_id: str):
-        """Recalculates the run and checks that the result is identical."""
-        return svc.reproduce_run(run_id)
+    async def reproduce_run(run_id: str, request: Request):
+        """
+        Recalculates the run and checks that the result is identical. A closing run (engine
+        "closing") is as heavy as preparing a closing, so it needs an administrator and is
+        calculated in the background: the answer is 202, and `GET .../reproduction` has the
+        result. If it cannot be recalculated, the answer says why at once (200).
+        """
+        # decided by the stored run, not by the URL or what the client says
+        if not svc.is_closing_run(run_id):
+            return await _reproduce_ordinary(run_id)
+        if auth_on:
+            svc.require_role(getattr(request.state, "user", None), "admin")
+        impossible = svc.reproduction_impossible(run_id)
+        if impossible is not None:
+            return impossible
+        svc.refuse_if_closing_is_busy()
+        target = workspaces.service(current_ws.get())
+        closings.start(lambda: _job(target, target.begin_reproduction(run_id),
+                                    lambda token: target.run_reproduction_job(token, run_id, stopping.is_set)))
+        return JSONResponse(status_code=202, content=svc.reproduction_status(run_id))
+
+    @api.get("/runs/{run_id}/reproduction", tags=["analysis"])
+    async def reproduction(run_id: str):
+        """
+        The latest reproduction of a closing run: `state` is running, done, failed, interrupted or
+        none. It is kept only until the next preparation or reproduction.
+        """
+        return svc.reproduction_status(run_id)
 
     # -- periods and reports ------------------------------------------------
 
     @api.get("/periods", tags=["reports"])
     async def list_periods():
-        return [p.to_dict() for p in svc.list_periods()]
+        """
+        With the method of each closed period, the uncertain figures accepted in it, and how many
+        of its figures are uncertain (null: not known, because of its method).
+        """
+        details = svc.period_details()
+        none = {"method": None, "accepted": [], "uncertain_count": None}
+        return [{**p.to_dict(), **details.get(p.key, none)} for p in svc.list_periods()]
+
+    @api.post("/periods/{key}/prepare", status_code=202, tags=["reports"])
+    @needs("admin")
+    async def prepare_period(key: str):
+        """
+        Starts calculating the figures for closing a period (admin). Answers at once: follow
+        it with `GET .../preparation`. Does nothing if they are ready. The figures depend on the
+        data, not on the period, so one preparation can be used for several periods.
+        """
+        svc.check_period_can_close(key)
+        if svc.closing_run() is None:
+            svc.refuse_if_closing_is_busy()
+            target = workspaces.service(current_ws.get())  # it goes on after the request
+            closings.start(lambda: _job(target, target.begin_closing(),
+                                        lambda token: target.run_closing_job(token, stopping.is_set)))
+        return svc.closing_status()
+
+    def _job(target: RiskService, token: Optional[str], run: Callable[[str], Any]):
+        """The work of a registered job, and what to do if it is never begun (see HeavyWork.start)."""
+        if token is None:  # another process has just finished it
+            return (lambda: None), (lambda: None)
+
+        def work() -> None:
+            try:
+                run(token)
+            except DomainError as e:  # kept in the job, where the status shows it
+                log.info("The closing calculation ended: %s", e)
+            except Exception:
+                log.exception("The closing calculation failed")
+        return work, lambda: target.abandon_closing_job(token, "The server was stopped.")
+
+    @api.get("/periods/{key}/preparation", tags=["reports"])
+    @figures
+    def period_preparation(key: str):
+        """
+        Whether the period can be closed now: `state` is ready, running, failed, interrupted or
+        missing. `uncertain` lists figures that must be accepted, `also_uncertain` the others, and
+        `busy` is true while a closing calculation of any kind is running.
+        """
+        return svc.closing_status()
 
     @api.post("/periods/{key}/close", tags=["reports"])
     @needs("admin")
     async def close_period(key: str, body: s.PeriodClose):
-        """Freezes the period's figures (admin). Anchors the audit chain if configured."""
-        return svc.close_period(key, body.note).to_dict()
+        """
+        Freezes the period's figures (admin), from a prepared calculation that fits the current
+        data (otherwise 409: prepare it first). Uncertain figures must be accepted, all of them
+        and with a reason (otherwise 409). Anchors the audit chain if configured.
+        """
+        accept = body.accept.model_dump() if body.accept else None
+        return svc.close_period(key, body.note, accept, prepare=False).to_dict()
 
     @api.post("/periods/{key}/reopen", tags=["reports"])
     @needs("admin")
@@ -1179,13 +1275,15 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
 
     @api.get("/periods/{key}/facts", tags=["reports"])
     async def period_facts(key: str, level: Optional[str] = None):
-        return [f.to_dict() for f in svc.period_facts(key, level)]
+        """Each with `uncertain`: for each simulated figure true, false or null (not known)."""
+        return svc.facts_with_certainty(key, level)
 
     @api.get("/reports/facts.csv", tags=["reports"])
     async def facts_csv():
         """All frozen period figures as CSV (for Excel / Power BI)."""
         from ..services.reporting import facts_to_csv
-        return Response(facts_to_csv(svc.period_facts()), media_type="text/csv; charset=utf-8",
+        facts = svc.period_facts()
+        return Response(facts_to_csv(facts, svc.period_details(), svc.facts_certainty(facts)), media_type="text/csv; charset=utf-8",
                         headers={"Content-Disposition": 'attachment; filename="riskmesh-period-facts.csv"'})
 
     @api.get("/reports/trend", tags=["reports"])

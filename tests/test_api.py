@@ -1,5 +1,7 @@
 """REST API on top of an in-memory backend."""
 
+import time
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -162,6 +164,12 @@ def test_period_endpoints(client):
     client.post("/api/risks", json={"name": "Outage", "business_unit_id": bu["id"],
                                     "frequency": {"type": "poisson", "rate": 1},
                                     "impact": {"dist": "fixed", "value": 100}})
+    assert client.post("/api/periods/2026-Q3/close", json={"note": "Q3"}).status_code == 409  # prepare it first
+    assert client.post("/api/periods/2026-Q3/prepare").status_code == 202
+    for _ in range(600):
+        if client.get("/api/periods/2026-Q3/preparation").json()["state"] == "ready":
+            break
+        time.sleep(0.05)
     assert client.post("/api/periods/2026-Q3/close", json={"note": "Q3"}).status_code == 200
     assert client.post("/api/periods/2026-Q3/close", json={}).status_code == 409
     client.post("/api/periods/2026-Q4/close", json={})

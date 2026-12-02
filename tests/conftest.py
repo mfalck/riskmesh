@@ -19,6 +19,20 @@ from riskmesh.storage import JsonRepository, MemoryRepository
 BACKENDS = ["memory", "json", "sql", "postgres", "neo4j"]
 
 
+@pytest.fixture(autouse=True)
+def quick_closing(request, monkeypatch):
+    """
+    Closing a period simulates at least 4 million years, so most tests use a few thousand instead.
+    That is far too few to be certain of anything, so nothing has to be accepted (tests about
+    accepting set MUST_ACCEPT again). Modules with REAL_CLOSING = True use the released method.
+    """
+    if getattr(request.module, "REAL_CLOSING", False):
+        return
+    from riskmesh.domain import closing
+    for name, value in (("BLOCK_YEARS", 2_000), ("STAGES", (3,)), ("MUST_ACCEPT", ()), ("CONTROL_BLOCKS", 2)):
+        monkeypatch.setattr(closing, name, value)
+
+
 @pytest.fixture(params=BACKENDS)
 def repo(request, tmp_path):
     kind = request.param

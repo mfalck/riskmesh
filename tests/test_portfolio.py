@@ -53,6 +53,74 @@ def test_negative_correlation_and_repeatability():
     assert a.correlation["pairs"][0]["achieved"] < -0.3
 
 
+# -- correlations on top of drivers ------------------------------------------------------------------------
+
+def _driven(uncertainty, names="abcdef", **links):
+    """Poisson risks that all have the same varying driver (sigma from the driver's uncertainty)."""
+    sigma = float(np.log(uncertainty) / 1.2815515655446004)
+    link = [{"id": "d", "sigma": sigma, "f": links.get("f", 1.0), "i": links.get("i", 0.0)}]
+    return {k: {"name": k, "business_unit_id": "u", "frequency": {"type": "poisson", "rate": 2.0},
+                "impact": {"dist": "lognorm_p10_p90", "p10": 2e4, "p90": 2e5}, "drivers": link} for k in names}
+
+
+def _p99(result):
+    return float(np.percentile(result.total_losses(), 99))
+
+
+CHAIN = [(a, b) for a, b in zip("abcde", "bcdef")]
+
+
+@pytest.mark.parametrize("uncertainty", [1.2, 2.5])
+@pytest.mark.parametrize("rho", [0.0, 0.01])
+def test_a_correlation_close_to_0_keeps_what_the_driver_gives(uncertainty, rho):
+    """Before closing-3 a chain of 0.01 lowered P99 by 47% with a strong driver: it removed the driver."""
+    units = {"u": {"name": "U"}}
+    alone = run_simulation(_driven(uncertainty), units, 100_000, seed=3)
+    both = run_simulation(_driven(uncertainty), units, 100_000, seed=3, correlations=[(a, b, rho) for a, b in CHAIN])
+    for rid in "abcdef":  # each risk keeps exactly its own losses
+        assert np.array_equal(np.sort(alone.risk_losses[rid]), np.sort(both.risk_losses[rid]))
+    # within a stratum the years are paired anew, so the figures differ by chance: over 20 seeds the
+    # spread was 0.2% for P50 and P90, 0.5% for P99 and 1.4% for P99.9, with no bias (5 x that is allowed)
+    for p, tol in ((50, 0.01), (90, 0.01), (99, 0.025), (99.9, 0.07)):
+        assert np.percentile(both.total_losses(), p) == pytest.approx(np.percentile(alone.total_losses(), p), rel=tol)
+
+
+@pytest.mark.parametrize("uncertainty", [1.2, 2.5])
+def test_a_positive_correlation_never_lowers_p99_of_a_sum(uncertainty):
+    units = {"u": {"name": "U"}}
+    alone = _p99(run_simulation(_driven(uncertainty), units, 100_000, seed=4))
+    weak = _p99(run_simulation(_driven(uncertainty), units, 100_000, seed=4, correlations=[(a, b, 0.1) for a, b in CHAIN]))
+    strong = _p99(run_simulation(_driven(uncertainty), units, 100_000, seed=4,
+                                 correlations=[(a, b, 0.6) for a, b in CHAIN]))
+    assert alone * 0.995 < weak < strong and strong > alone * 1.02
+
+
+@pytest.mark.parametrize("uncertainty", [1.2, 2.5])
+def test_the_dependence_of_two_driven_risks_survives_correlations_with_others(uncertainty):
+    """a and b share a driver; a is correlated with c and b with d, but a and b are not."""
+    units = {"u": {"name": "U"}}
+    risks = _driven(uncertainty, "abcd", f=1.0, i=0.5)
+    alone = run_simulation(risks, units, 200_000, seed=6)
+    both = run_simulation(risks, units, 200_000, seed=6, correlations=[("a", "c", 0.7), ("b", "d", 0.7)])
+
+    def corr(result, x, y):
+        return np.corrcoef(result.risk_losses[x], result.risk_losses[y])[0, 1]
+
+    assert corr(alone, "a", "b") > 0.02
+    assert corr(both, "a", "b") == pytest.approx(corr(alone, "a", "b"), abs=0.01)
+    assert corr(both, "a", "c") > corr(alone, "a", "c") + 0.2  # and the correlations are there on top
+
+
+def test_without_drivers_a_correlation_works_as_before():
+    """Risks without a varying driver are reordered among all the years, as before closing-3."""
+    units = {"u": {"name": "U"}}
+    plain = _driven(1.0)  # an uncertainty of 1 is no variation
+    for risk in plain.values():
+        risk["drivers"] = []
+    r = run_simulation(plain, units, 50_000, seed=2, correlations=[("a", "b", 0.8)])
+    assert dependence.strata(None, 10) is None and 0.7 < r.correlation["pairs"][0]["achieved"] < 0.85
+
+
 def test_inconsistent_pairs_are_adjusted():
     m, adjusted = dependence.correlation_matrix(["a", "b", "c"], [("a", "b", 0.9), ("b", "c", 0.9), ("a", "c", -0.9)])
     assert adjusted and np.all(np.linalg.eigvalsh(m) > 0) and np.allclose(np.diag(m), 1)

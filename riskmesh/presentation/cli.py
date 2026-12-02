@@ -23,9 +23,11 @@ from typing import Any, Dict, List
 
 from ..bootstrap import make_service
 from ..config import FILE_NAME, load_settings, user_config_dir, write_template
-from ..domain import reference
+from ..domain import closing, reference
 from ..domain.errors import DomainError, NotFoundError, ValidationError
+from ..domain.models import AnalysisRun
 from ..services import RiskService
+from ..services.closing import describe_uncertain
 from ..services.demo import seed_demo
 
 
@@ -399,17 +401,47 @@ def _third_party(args, svc: RiskService) -> int:
 
 def _period(args, svc: RiskService) -> int:
     cmd = args.period_command
-    if cmd == "close":
-        p = svc.close_period(args.key, args.note)
+    if cmd == "prepare":
+        run = _prepare_closing(svc)
+        print(f"Ready: run #{run.number}, {run.report['residual']['n_trials']:,} simulated years before and after "
+              "controls; the analytic engine agrees.")
+        _print_uncertain(run)
+    elif cmd == "close":
+        svc.check_period_can_close(args.key)
+        if args.reason and args.accept is None:
+            print("Error: --reason is only used with --accept", file=sys.stderr)
+            return 1
+        run = _prepare_closing(svc)
+        uncertain = run.report["closing"]["uncertain"]
+        accept = None
+        if args.accept is not None:
+            if args.accept != run.number:
+                print(f"Error: run #{args.accept} does not fit the data as it is now; the current one is "
+                      f"#{run.number}. Look at its figures first.", file=sys.stderr)
+                _print_uncertain(run)
+                return 1
+            accept = {"run_id": run.id, "figures": [u["id"] for u in uncertain], "reason": args.reason}
+        elif uncertain:
+            _print_uncertain(run)
+            return 1
+        p = svc.close_period(args.key, args.note, accept, prepare=False)
         print(f"Closed {p.key} ({p.start} – {p.end}); figures frozen" + (", audit chain anchored" if p.anchor_id else ""))
     elif cmd == "reopen":
         print(f"Reopened {svc.reopen_period(args.key).key}")
     elif cmd == "list":
+        details = svc.period_details()
         for p in svc.list_periods():
+            d = details.get(p.key, {"method": None, "accepted": [], "uncertain_count": None})
             total = svc.period_facts(p.key, "total")
             eal = money(total[0].eal_residual or 0.0).strip() if total else "–"
             print(f"{p.key:<9} {p.status:<7} {(p.closed_at or '')[:10]}  {p.closed_by or '':<12} expected loss {eal}"
+                  + (f"  [{d['method']}]" if d["method"] else "")
+                  + ("  UNCERTAIN FIGURES ACCEPTED" if d["accepted"] else "")
+                  + (f"  {d['uncertain_count']} uncertain figures" if d.get("uncertain_count") else "")
+                  + ("  (uncertainty not known)" if d["method"] and d.get("uncertain_count") is None else "")
                   + (f"  ({p.note})" if p.note else ""))
+            for a in d["accepted"]:
+                print(f"          by {a['by']}: {a['reason']}")
     elif cmd == "compare":
         c = svc.compare_periods(args.a, args.b)
         b = c["bridge"]
@@ -418,49 +450,139 @@ def _period(args, svc: RiskService) -> int:
                            ("+/- changed estimates", "changed_estimates"), ("+/- controls", "controls"),
                            ("End", "end")):
             print(f"  {label:<24}{money(b[key])}")
+        p99, split = c["total"]["p99"], c["total"].get("p99_split")
+        words = {True: " (uncertain)", False: "", None: " (uncertainty not known)"}
+        marks = {s: words[c["total"]["p99_uncertain"][s]] for s in ("a", "b")}
+        print(f"\nTotal P99 {c['a']} ({c['method']['a']}) -> {c['b']} ({c['method']['b']}): "
+              f"{money(p99['a'] or 0).strip()}{marks['a']} -> {money(p99['b'] or 0).strip()}{marks['b']}")
+        if split:
+            print(f"  change in the risk     {money(split['risk'])}\n  change of method       {money(split['method'])}")
+        if c["method"]["note"]:
+            print(f"  {c['method']['note']}")
         print(f"\n{'Risk':<30}{'Status':<10}{c['a']:>14}{c['b']:>14}{'Change':>14}")
         for r in c["risks"]:
             e = r["eal_residual"]
             print(f"{r['name'][:29]:<30}{r['status']:<10}{money(e['a'] or 0)}{money(e['b'] or 0)}{money(e['change'])}")
     elif cmd == "trend":
         for row in svc.trend(args.metric, args.level, args.entity):
-            print(f"{row['period']:<9} {money(row['value']) if row['value'] is not None else '–'}")
+            print(f"{row['period']:<9} {money(row['value']) if row['value'] is not None else '–'}"
+                  + (f"  (99.9%: {_limits(row['interval'])})" if row.get("interval") else "")
+                  + (f"  [{row['method']}]" if row.get("method") else "")
+                  + ("  UNCERTAIN" if row.get("uncertain") else
+                     "  uncertainty not known" if row.get("uncertain", False) is None else ""))
     elif cmd == "export":
         from ..services.reporting import facts_to_csv
         with open(args.file, "w", encoding="utf-8", newline="") as f:
-            f.write(facts_to_csv(svc.period_facts()))
+            facts = svc.period_facts()
+            f.write(facts_to_csv(facts, svc.period_details(), svc.facts_certainty(facts)))
         print(f"Period facts written to {args.file}")
     elif cmd == "accuracy":
         _period_accuracy(svc)
     return 0
 
 
+def _prepare_closing(svc: RiskService) -> AnalysisRun:
+    """Prepares the closing (if needed) and shows how far it is on one line."""
+    shown = False
+
+    def progress(done: int, what: str) -> None:
+        nonlocal shown
+        if sys.stderr.isatty():
+            shown = True
+            print(f"\r{what}: {done} blocks of {closing.BLOCK_YEARS:,} years   ", end="", file=sys.stderr, flush=True)
+
+    if svc.closing_run() is None:
+        print("Calculating the figures. This can take minutes; nothing is closed meanwhile.", file=sys.stderr)
+    try:
+        return svc.prepare_closing(report_progress=progress)
+    finally:
+        if shown:
+            print(file=sys.stderr)
+
+
+def _limits(interval) -> str:
+    return " to ".join("unknown" if v is None else f"{v:,.0f}" for v in interval)
+
+
+def _print_uncertain(run: AnalysisRun) -> None:
+    uncertain = run.report["closing"]["uncertain"]
+    known = {u["id"] for u in uncertain}
+    others = [u for u in closing.all_uncertain(run.report) if u["id"] not in known]
+    if others:
+        print(f"\n{len(others)} other figures are uncertain. They are marked, but do not stop the closing:")
+        for u in others[:10]:
+            print(f"  {describe_uncertain(u)}")
+        if len(others) > 10:
+            print(f"  ... and {len(others) - 10} more")
+    if not uncertain:
+        return
+    print("\nThese figures are too uncertain to close a period with, unless they are accepted:")
+    for u in uncertain:
+        print(f"  {describe_uncertain(u)}")
+    print("An administrator can accept exactly these figures:\n"
+          f'  riskmesh period close <period> --accept {run.number} --reason "<why>"')
+
+
+SIGNS = {"accepted": "accepted as uncertain, an average", "jump_at_zero": "next to the jump from 0"}
+
+
+def _sign(p: Dict[str, Any]) -> str:
+    figure = str(p.get("figure", "")).replace("_inherent", "").upper()
+    if p["sign"] == "mean":
+        text = f"mean {p['error']:+.1%}"
+    elif p["sign"] == "driver_and_correlation":
+        return "correlated, with the varying driver(s) " + ", ".join(p["drivers"])
+    elif p["sign"] == "zero":
+        text = f"{figure} rounded to 0"
+    elif p["sign"] == "step":
+        text = f"{figure} +/-{p['error']:.1%}"
+    elif p["sign"] == "blocks":
+        text = f"{figure} {p['value']:,.0f}: the blocks differ" + (f" ({p['error']:.1%})" if p["error"] else "")
+    elif p["sign"] == "analytic":
+        text = f"{figure} {p['value']:,.0f}: the analytic engine gave {p['analytic']:,.0f}"
+    else:
+        text = f"{figure} {p['value']:,.0f}: {SIGNS[p['sign']]}"
+    return text + (" (before controls)" if p["basis"] == "inherent" else "")
+
+
 def _period_accuracy(svc: RiskService) -> None:
     rows = svc.period_accuracy()
     if not rows:
-        print("No closed periods were calculated with an earlier version of the analytic engine.")
+        print("No closed periods were calculated with closing-1, with closing-2 and correlated risks with a varying "
+              "driver, or with an earlier version of the analytic engine.")
         return
-    print("P50-P99 and TVaR of these periods come from an earlier version of the analytic engine. Expected losses "
-          "and scores are only affected for risks with outage consequences. Nothing is changed.")
-    for row in rows:
-        if not row["run_found"]:
-            print(f"\n{row['period']}: its run is not stored, so this cannot be checked.")
-            continue
-        print(f"\n{row['period']} (run #{row['run_number']}, {row['engine_version']}): "
-              + (f"{len(row['affected'])} with signs of error" if row["affected"] else "no signs of error"))
-        if row["outages"]:
-            print("  Has outage consequences: check these risks' expected loss and 1-5 scores too (not visible here).")
-        for a in row["affected"]:
-            signs = []
-            for p in a["problems"]:
-                if p["sign"] == "mean":
-                    signs.append(f"mean {p['error']:+.1%}")
-                elif p["sign"] == "zero":
-                    signs.append(f"{p['figure'].upper()} rounded to 0")
-                else:
-                    signs.append(f"{p['figure'].upper()} +/-{p['error']:.1%}")
-                signs[-1] += " (before controls)" if p["basis"] == "inherent" else ""
-            print(f"  {a['level']:<6}{(a['name'] or '')[:31]:<32}{', '.join(signs)}")
+    print("This only reads, and nothing is changed. Do not reopen a period because of it: that deletes its frozen "
+          "figures, and closing it again uses today's data.")
+    for kind, text in (
+            ("grid", "P50-P99 and TVaR of these periods come from an earlier version of the analytic engine. Expected "
+                     "losses and scores are only affected for risks with outage consequences."),
+            ("closing-1", "P50-P99 and TVaR of these periods come from closing-1. At a jump or where the curve is "
+                          "flat, its percentiles can be averages of two different amounts."),
+            ("driver", "In these periods, risks with a varying driver were also correlated with other risks. "
+                       "Percentiles of sums with them may be too low.")):
+        mine = [r for r in rows if r["kind"] == kind]
+        if mine:
+            print(f"\n{text}")
+        for row in mine:
+            if not row["run_found"]:
+                print(f"\n{row['period']}: its run is not stored, so this cannot be checked.")
+                continue
+            if kind == "driver":
+                found = (f"{len(row['affected'])} correlated risk(s) with a varying driver"
+                         + ("" if row["decided"] else " today"))
+                print(f"\n{row['period']} (run #{row['run_number']}, {row['engine_version']}): "
+                      + (found if row["affected"] else
+                         "no correlated risk has a varying driver today, but the drivers have changed since"))
+            else:
+                print(f"\n{row['period']} (run #{row['run_number']}, {row['engine_version']}): "
+                      + (f"{len(row['affected'])} with signs of error" if row["affected"] else "no signs of error"))
+            if row["outages"]:
+                print("  Has outage consequences: check these risks' expected loss and 1-5 scores too "
+                      "(not visible here).")
+            for a in row["affected"]:
+                print(f"  {a['level']:<6}{(a['name'] or '')[:31]:<32}{'; '.join(_sign(p) for p in a['problems'])}")
+        if mine and mine[0]["undecided"]:
+            print(f"\n{mine[0]['undecided']}")
 
 
 def _users(args, svc: RiskService) -> int:
@@ -685,6 +807,9 @@ def build_parser() -> argparse.ArgumentParser:
     pc = per_sub.add_parser("close", help="freeze the figures of a period: 2026, 2026-Q4 or 2026-11")
     pc.add_argument("key")
     pc.add_argument("--note")
+    pc.add_argument("--accept", type=int, metavar="RUN", help="accept the uncertain figures of this run number")
+    pc.add_argument("--reason", help="why they are accepted (recorded in the audit log)")
+    per_sub.add_parser("prepare", help="calculate the figures for the next closing (close does it if needed)")
     per_sub.add_parser("reopen", help="unfreeze a closed period").add_argument("key")
     per_sub.add_parser("list", help="closed periods")
     pcmp = per_sub.add_parser("compare", help="compare two closed periods")
@@ -695,8 +820,8 @@ def build_parser() -> argparse.ArgumentParser:
     ptr.add_argument("--level", default="total", choices=["total", "unit", "category", "risk"])
     ptr.add_argument("--entity", help="unit id, category or risk id")
     per_sub.add_parser("export", help="all period facts as CSV").add_argument("file")
-    per_sub.add_parser("accuracy", help="closed figures that may be inaccurate (calculated before analytic-3); "
-                                        "only shows them")
+    per_sub.add_parser("accuracy", help="closed figures that may be inaccurate (before analytic-3, closing-1, "
+                                        "or drivers with correlations before closing-3); only shows them")
 
     usr = sub.add_parser("users", help="manage users who log in to the API / web app")
     usr_sub = usr.add_subparsers(dest="users_command", required=True)
@@ -1250,6 +1375,8 @@ def run(args, svc: RiskService) -> int:
                     print_report(report, "Report")
                 print(f"\nRun #{report['run']['number']}" + ("  (data has changed since)" if report["run"]["stale"] else ""))
             elif args.runs_command == "reproduce":
+                if svc.is_closing_run(run_id):
+                    print("This takes as long as preparing a closing.", file=sys.stderr)
                 print(svc.reproduce_run(run_id)["message"])
             elif args.runs_command == "label":
                 run = svc.label_run(run_id, args.label)

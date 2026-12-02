@@ -1,11 +1,11 @@
 """
 Period close and reporting (mixed into RiskService).
 
-Closing a period freezes its figures: the analysis is run (and stored as a
-named run), a flat fact table is written for the total, every business unit
-(including sub-units), every category and every risk, the facts' SHA-256 is
-recorded in the audit trail, and - if configured - the audit chain is
-anchored. Reports (trend, comparison) only read these frozen facts, so they
+Closing a period freezes its figures. They come from a run that was prepared
+with the fixed method (see services/closing.py). A flat fact table is written
+for the total, every business unit (including sub-units), every category and
+every risk, the facts' SHA-256 is recorded in the audit trail, and - if
+configured - the audit chain is anchored. Reports (trend, comparison) only read these frozen facts, so they
 always show what was reported, however the data changes afterwards.
 
 The bridge explains the change in expected annual loss (after controls)
@@ -19,9 +19,20 @@ from collections import defaultdict
 from datetime import date, datetime, timezone
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence
 
-from ..domain import analytic, audit
+from ..domain import analytic, audit, closing
 from ..domain.errors import ConflictError, NotFoundError, ValidationError
-from ..domain.models import AnalysisRun, BusinessUnit, Control, PeriodFact, ReportingPeriod, Risk, RiskEvent
+from ..domain.models import (
+    AnalysisRun,
+    AuditEntry,
+    BusinessUnit,
+    Control,
+    Driver,
+    DriverEffect,
+    PeriodFact,
+    ReportingPeriod,
+    Risk,
+    RiskEvent,
+)
 from ..domain.periods import parse_period
 from .core import ServiceCore
 
@@ -34,6 +45,9 @@ FACT_METRICS = ("risk_count", "high_risk_count", "eal_inherent", "eal_residual",
                 "events", "actual_loss")
 
 
+# figures that are simulated by the closing methods; a change of method changes them
+SIMULATED_METRICS = ("p50", "p90", "p99", "tvar99", "p99_inherent")
+
 # figures that can be added up, so closed periods can be shown on today's organisation
 ADDITIVE_METRICS = ("risk_count", "high_risk_count", "eal_inherent", "eal_residual", "events", "actual_loss")
 
@@ -44,6 +58,10 @@ def _facts_hash(facts: List[PeriodFact]) -> str:
         for k in ("id", "created_at", "updated_at"):
             r.pop(k, None)
     return audit.sha256(rows)
+
+
+def _ids(accepted: List[Dict[str, Any]]) -> List[str]:
+    return [f["id"] for a in accepted for f in a["figures"]]
 
 
 def _fact(fact: Optional[PeriodFact]) -> PeriodFact:
@@ -63,6 +81,41 @@ def _run_figures(report: Dict[str, Any], fact: PeriodFact) -> Optional[Dict[str,
     return None
 
 
+# the figure of a run behind each simulated field of a fact: (basis, figure)
+CERTAINTY = {"p50": ("residual", "p50"), "p90": ("residual", "p90"), "p99": ("residual", "p99"),
+             "tvar99": ("residual", "tvar99"), "p99_inherent": ("inherent", "p99")}
+
+
+def _certainty(run: Optional[AnalysisRun], accepted: List[Dict[str, Any]], fact: PeriodFact,
+               field: str) -> Optional[bool]:
+    """
+    Whether a simulated figure in a closed period is uncertain. None: not known. closing-1 checked
+    only some P99 figures, and in a way that could miss a jump, so only what was accepted as
+    uncertain is known there. The analytic engine (earlier) has no such check.
+    """
+    if run is None or run.engine != "closing" or fact.level == "category":
+        return None
+    basis, figure = CERTAINTY[field]
+    if run.params.get("method") == "closing-1":
+        return True if closing.figure_id(basis, fact.level, fact.entity_id, figure) in _ids(accepted) else None
+    figures = _run_figures(run.report[basis], fact)
+    return None if figures is None else figure in figures["uncertain"]
+
+
+def _analytic_p99(run: Optional[AnalysisRun], fact: PeriodFact) -> Optional[float]:
+    """P99 after controls from the analytic engine: the figure itself before closing-1, later from its control."""
+    if run is None:
+        return None
+    if run.engine == "analytic":
+        return fact.p99
+    if run.engine != "closing":
+        return None
+    kept = run.report["closing"]["control"]["analytic"]["residual"]
+    figures = (kept["total"] if fact.level == "total" else kept["units"].get(fact.entity_id) if fact.level == "unit"
+               else kept["risks"].get(fact.entity_id) if fact.level == "risk" else None)
+    return figures["p99"] if figures else None
+
+
 def _signs_of_error(stats: Dict[str, Any], exact_mean: float, figures: Sequence[str]) -> List[Dict[str, Any]]:
     """How the figures of the old analytic engine show that its grid was too coarse for them."""
     out: List[Dict[str, Any]] = []
@@ -79,6 +132,60 @@ def _signs_of_error(stats: Dict[str, Any], exact_mean: float, figures: Sequence[
     return out
 
 
+def _signs_in_closing_1(run: AnalysisRun, fact: PeriodFact, accepted: List[str]) -> List[Dict[str, Any]]:
+    """
+    What a closing-1 run shows about figures that are averages of percentiles of blocks.
+    * accepted: it was accepted as uncertain, so it is such an average near a jump or a flat part.
+    * blocks: the blocks differed by more than 1% of the figure (one standard error).
+    * jump_at_zero: the share of years without a loss is within 4 standard errors of the
+      percentile, so it is at the jump from 0 to the smallest loss (also if all blocks agreed).
+    * analytic: less than half or more than twice the analytic figure. Correlations and
+      drivers can also cause this, but not for the percentiles of a single risk without drivers.
+    """
+    out: List[Dict[str, Any]] = []
+    kept = run.report["closing"]["control"]["analytic"]
+    for field, (basis, figure) in CERTAINTY.items():
+        stats = _run_figures(run.report.get(basis) or {}, fact)
+        if stats is None:
+            continue
+        value, error = stats[figure], (stats.get("standard_error") or {}).get(figure) or 0.0
+        found: List[Dict[str, Any]] = []
+        if closing.figure_id(basis, fact.level, fact.entity_id, figure) in accepted:
+            found.append({"sign": "accepted"})
+        if error > closing.TARGET * abs(value) and figure != "tvar99":
+            found.append({"sign": "blocks", "error": error / abs(value) if value else None})
+        if figure != "tvar99":
+            q = int(figure[1:]) / 100
+            near = 4 * (q * (1 - q) / run.report[basis]["n_trials"]) ** 0.5
+            if abs((1 - stats["prob_any_loss"]) - q) <= near:
+                found.append({"sign": "jump_at_zero"})
+        level = {"total": "total", "unit": "units", "risk": "risks"}[fact.level]
+        other = kept[basis][level] if fact.level == "total" else kept[basis][level].get(fact.entity_id)
+        if other and figure in other and figure != "tvar99" and not (
+                0.5 * other[figure] <= value <= 2 * other[figure]):
+            found.append({"sign": "analytic", "analytic": other[figure]})
+        out += [{"basis": basis, "figure": field, "value": value, **f} for f in found]
+    return out
+
+
+CLOSING_1_UNDECIDED = (
+    "Not stored, so it cannot be decided: what the percentiles of all the years together would have been, jumps "
+    "other than the one at 0 where all blocks happened to agree, and whether TVaR counted too much of a "
+    "loss that occurs often. No signs is therefore not a guarantee. The frozen figures are kept as they are: "
+    "reopening the period would delete them, and closing again uses today's data.")
+
+
+DRIVER_METHODS = ("closing-1", "closing-2")  # closing methods that reordered all the years together
+
+DRIVER_UNDECIDED = (
+    "Before closing-3, correlating a risk reordered its years across all the years, which removed the "
+    "dependence its varying drivers gave with the other risks of the same drivers. So P50-P99 and TVaR of "
+    "sums that contain such a risk together with other risks of the same driver - the total, and units "
+    "with both - may be too low; by how much cannot be decided from what was stored. Each risk's own "
+    "figures and all expected losses are not affected. The frozen figures are kept as they are: reopening "
+    "the period would delete them, and closing again uses today's data.")
+
+
 def _avg(values: List[float]) -> Optional[float]:
     return sum(values) / len(values) if values else None
 
@@ -93,9 +200,13 @@ class Reporting(ServiceCore):
         def control_effectiveness(self) -> Optional[float]: ...
         def create_anchor(self, reason: Optional[str] = None) -> AuditAnchor: ...
         def list_risk_views(self, **filters: Any) -> List[Dict[str, Any]]: ...
-        def run_analysis(self, mode: str = "compare", engine: str = "analytic", n_trials: int = 10_000,
-                         seed: Optional[int] = 42, residual: bool = True, unit_id: Optional[str] = None,
-                         use_cache: bool = True, label: Optional[str] = None) -> Dict[str, Any]: ...
+        def label_run(self, run_id: str, label: Optional[str]) -> AnalysisRun: ...
+        def closing_run(self) -> Optional[AnalysisRun]: ...
+        def prepare_closing(self, stop: Any = None, report_progress: Any = None) -> AnalysisRun: ...
+        def _check_accepted(self, run: AnalysisRun, accept: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]: ...
+        def _record_accepted(self, run: AnalysisRun, period: ReportingPeriod, accepted: Dict[str, Any]) -> None: ...
+        @staticmethod
+        def _parse_open_period(key: str, existing: List[ReportingPeriod]) -> Any: ...
 
 
     # -- periods -------------------------------------------------------------------
@@ -110,19 +221,45 @@ class Reporting(ServiceCore):
             raise NotFoundError(f"Period {normalised} has not been closed.")
         return found[0]
 
-    def close_period(self, key: str, note: Optional[str] = None) -> ReportingPeriod:
-        """Freezes the figures of a period. Closing again needs reopen_period() first."""
-        key, ptype, start, end = parse_period(key)
-        existing = self.repo.list(ReportingPeriod, key=key)
-        if existing and existing[0].status == "closed":
-            raise ConflictError(f"Period {key} is already closed (reopen it first to close it again).")
-        result = self.run_analysis(mode="compare", engine="analytic", label=f"Period {key}")
-        facts = self._build_facts(key, start, end, result)
-        period = self._store_period(existing[0] if existing else None, key, ptype, start, end, result["run"]["id"],
-                                    facts, note)
+    def close_period(self, key: str, note: Optional[str] = None, accept: Optional[Dict[str, Any]] = None,
+                     prepare: bool = True) -> ReportingPeriod:
+        """
+        Freezes the figures of a period. Closing again needs reopen_period() first.
+
+        With prepare=True the figures are calculated first if that has not been done (it can take
+        minutes). With prepare=False they must have been: see prepare_closing() and closing_status().
+        `accept` is {"run_id", "figures", "reason"}: exactly the uncertain figures of that run.
+        """
+        self.check_period_can_close(key)  # before a long calculation
+        if prepare:
+            self.prepare_closing()
+        period = self._close_prepared(key, note, accept)
         if self.anchoring_enabled() and self.anchor_on_period_close:
-            anchor = self.create_anchor(reason=f"period {key} closed")
+            anchor = self.create_anchor(reason=f"period {period.key} closed")
             period = self._set_period_anchor(period.id, anchor.id)
+        return period
+
+    def check_period_can_close(self, key: str) -> None:
+        """Raises if the key is not a period, or the period is already closed."""
+        self._parse_open_period(key, self._periods_like(key))
+
+    def _periods_like(self, key: str) -> List[ReportingPeriod]:
+        return self.repo.list(ReportingPeriod, key=parse_period(key)[0])
+
+    def _close_prepared(self, key: str, note: Optional[str], accept: Optional[Dict[str, Any]]) -> ReportingPeriod:
+        """One write: the data is checked against the run, and the figures frozen, under the same lock."""
+        existing = self._periods_like(key)
+        key, ptype, start, end = self._parse_open_period(key, existing)
+        run = self.closing_run()
+        if run is None:
+            raise ConflictError("The figures have not been prepared, or something has changed since (data, method "
+                                "or package versions). Prepare the closing first.")
+        accepted = self._check_accepted(run, accept)
+        run = self.label_run(run.id, f"Period {key}")
+        facts = self._build_facts(key, start, end, run.report)
+        period = self._store_period(existing[0] if existing else None, key, ptype, start, end, run.id, facts, note)
+        if accepted:
+            self._record_accepted(run, period, accepted)
         return period
 
     def _store_period(self, existing, key, ptype, start, end, run_id, facts, note) -> ReportingPeriod:
@@ -179,9 +316,19 @@ class Reporting(ServiceCore):
 
     def period_accuracy(self) -> List[Dict[str, Any]]:
         """
-        Closed figures that may be inaccurate: before analytic-3 the engine used one grid per
+        Closed figures that may be inaccurate. Only reads, and there are two kinds (`kind`).
+
+        "closing-1": its percentiles were averages of the percentiles of blocks, which is wrong
+        at jumps and where the curve is flat (see _signs_in_closing_1). `undecided` says what
+        the stored data cannot show.
+
+        "driver": closed with closing-1 or closing-2, and correlated risks also had a varying
+        driver. Their correlation removed the dependence the driver gave (see dependence.py), so
+        the percentiles of sums with them may be too low. See _driver_accuracy.
+
+        "grid": before analytic-3 the engine used one grid per
         risk or sum, and could round away (or up) losses that were small compared with its step.
-        Only reads: compares each period's frozen figures with the run they came from. The
+        Compares each period's frozen figures with the run they came from. The
         expected loss in a period comes from a formula instead of a grid, so if the run's own
         mean is different, the percentiles next to it are off as well. A step that is large
         compared with a percentile shows the same. One row per closed period calculated that way.
@@ -193,10 +340,20 @@ class Reporting(ServiceCore):
         for period in self.list_periods():
             if period.status != "closed":
                 continue
-            run = self.repo.get(AnalysisRun, period.run_id) if period.run_id else None
-            if run is not None and run.params.get("engine_version") == analytic.ENGINE_VERSION:
+            run = self._period_run(period)
+            if run is not None and run.engine == "closing":
+                if run.params.get("method") == "closing-1":
+                    out.append(self._closing_1_accuracy(period, run))
+                if run.params.get("method") in DRIVER_METHODS:
+                    driven = self._driver_accuracy(period, run)
+                    if driven is not None:
+                        out.append(driven)
                 continue
-            row: Dict[str, Any] = {"period": period.key, "run_id": period.run_id,
+            if run is not None and (run.engine != "analytic"
+                                    or run.params.get("engine_version") == analytic.ENGINE_VERSION):
+                continue
+            row: Dict[str, Any] = {"kind": "grid", "period": period.key, "run_id": period.run_id,
+                                   "undecided": None,
                                    "run_number": run.number if run else None,
                                    "engine_version": run.params.get("engine_version") if run else None,
                                    "run_found": run is not None, "affected": [],
@@ -216,6 +373,59 @@ class Reporting(ServiceCore):
                                             "problems": problems})
             out.append(row)
         return out
+
+    def _closing_1_accuracy(self, period: ReportingPeriod, run: AnalysisRun) -> Dict[str, Any]:
+        accepted = _ids(self._accepted_in(run, period))
+        affected = []
+        facts = [f for f in self.period_facts(period.key) if f.level != "category"]
+        for fact in sorted(facts, key=lambda f: ("total", "unit", "risk").index(f.level)):
+            problems = _signs_in_closing_1(run, fact, accepted)
+            if problems:
+                affected.append({"level": fact.level, "entity_id": fact.entity_id, "name": fact.name,
+                                 "problems": problems})
+        return {"kind": "closing-1", "period": period.key, "run_id": run.id, "run_number": run.number,
+                "engine_version": "closing-1", "run_found": True, "affected": affected, "outages": False,
+                "undecided": CLOSING_1_UNDECIDED}
+
+    def _driver_accuracy(self, period: ReportingPeriod, run: AnalysisRun) -> Optional[Dict[str, Any]]:
+        """
+        A closing run whose correlated risks (stored in the run) had a varying driver. The drivers
+        are not stored in the run, so today's are used, if they have not changed since the run was
+        made (the audit log shows that). Otherwise it cannot be decided: `decided` is False and
+        `affected` lists the correlated risks that have a varying driver today. Only drivers of
+        more than one risk count: alone, a risk has no dependence through it to lose. None: no
+        correlations, or none of the correlated risks had such a driver.
+        """
+        correlated = {p[k] for basis in ("inherent", "residual")
+                      for p in ((run.report.get(basis) or {}).get("correlation") or {}).get("pairs", [])
+                      for k in ("risk_a_id", "risk_b_id")}
+        if not correlated:
+            return None
+        varying = {d.id: d for d in self.repo.list(Driver) if float(d.uncertainty or 1.0) > 1.0}
+        drives: Dict[str, List[str]] = defaultdict(list)
+        for e in self.repo.list(DriverEffect):
+            if e.driver_id in varying and (e.frequency_sensitivity or e.impact_sensitivity):
+                drives[e.driver_id].append(e.risk_id)
+        drivers: Dict[str, List[str]] = defaultdict(list)
+        for d, risks in drives.items():
+            for rid in risks if len(set(risks)) > 1 else []:
+                drivers[rid].append(d)
+        changed = any(e.seq > run.audit_seq and e.entity_type in (Driver.kind, DriverEffect.kind)
+                      for e in self.repo.list(AuditEntry))
+        names = {r.id: r.name for r in self.repo.list(Risk)}
+        affected = [{"level": "risk", "entity_id": rid, "name": names.get(rid),
+                     "problems": [{"sign": "driver_and_correlation", "basis": "residual",
+                                   "drivers": sorted(varying[d].name for d in drivers[rid])}]}
+                    for rid in sorted(correlated, key=lambda r: names.get(r) or r) if drivers.get(rid)]
+        if not affected and not changed:
+            return None
+        return {"kind": "driver", "period": period.key, "run_id": run.id, "run_number": run.number,
+                "engine_version": run.params.get("method"), "run_found": True, "affected": affected,
+                "outages": False, "decided": not changed,
+                "undecided": DRIVER_UNDECIDED + ("" if not changed else
+                                                 " The drivers or their effects have changed since the period was "
+                                                 "closed, so the risks listed are those with a varying driver "
+                                                 "today; which had one then cannot be decided.")}
 
     # -- building the fact table ---------------------------------------------------------
 
@@ -287,6 +497,63 @@ class Reporting(ServiceCore):
             f.created_at = f.updated_at = now
         return facts
 
+    # -- the method a period was closed with ---------------------------------------------------------
+
+    def _period_run(self, period: ReportingPeriod) -> Optional[AnalysisRun]:
+        return self.repo.get(AnalysisRun, period.run_id) if period.run_id else None
+
+    @staticmethod
+    def _method_of(run: Optional[AnalysisRun]) -> Optional[str]:
+        """The closing method, or for earlier periods the version of the analytic engine (None: the run is not stored)."""
+        if run is None:
+            return None
+        return run.params.get("method") if run.engine == "closing" else run.params.get("engine_version") or run.engine
+
+    @staticmethod
+    def _accepted_in(run: Optional[AnalysisRun], period: ReportingPeriod) -> List[Dict[str, Any]]:
+        """What was accepted when the period was (last) closed."""
+        if run is None or run.engine != "closing" or not run.report["closing"]["uncertain"]:
+            return []
+        mine = [a for a in run.report["closing"].get("accepted", []) if a["period"] == period.key]
+        return mine[-1:]
+
+    def period_details(self) -> Dict[str, Dict[str, Any]]:
+        """
+        For each closed period, its `method`, the uncertain figures that were `accepted` (with the
+        reason, by whom and when), and `uncertain_count`: how many figures of its total, units and
+        risks are uncertain (None: not known with its method). Read from its run: the frozen
+        figures have no such fields.
+        """
+        out: Dict[str, Dict[str, Any]] = {}
+        for p in self.repo.list(ReportingPeriod):
+            if p.status == "closed":
+                run = self._period_run(p)
+                method = self._method_of(run)
+                count = None
+                if run is not None and run.engine == "closing" and method != "closing-1":
+                    frozen = set(CERTAINTY.values())
+                    count = sum(1 for u in closing.all_uncertain(run.report) if (u["basis"], u["figure"]) in frozen)
+                out[p.key] = {"method": method, "accepted": self._accepted_in(run, p), "uncertain_count": count}
+        return out
+
+    def facts_certainty(self, facts: List[PeriodFact]) -> List[Dict[str, Optional[bool]]]:
+        """For each fact: {simulated field: uncertain (True, False, or None: not known)}."""
+        periods = {p.key: p for p in self.repo.list(ReportingPeriod) if p.status == "closed"}
+        known: Dict[str, Any] = {}
+        out = []
+        for f in facts:
+            if f.period_key not in known:
+                period = periods.get(f.period_key)
+                run = self._period_run(period) if period else None
+                known[f.period_key] = run, self._accepted_in(run, period) if period else []
+            run, accepted = known[f.period_key]
+            out.append({field: _certainty(run, accepted, f, field) for field in CERTAINTY})
+        return out
+
+    def facts_with_certainty(self, key: Optional[str] = None, level: Optional[str] = None) -> List[Dict[str, Any]]:
+        facts = self.period_facts(key, level)
+        return [{**f.to_dict(), "uncertain": c} for f, c in zip(facts, self.facts_certainty(facts))]
+
     # -- reports ---------------------------------------------------------------------------------
 
     def trend(self, metric: str = "eal_residual", level: str = "total",
@@ -314,8 +581,22 @@ class Reporting(ServiceCore):
             raise ValidationError("Give entity_id for unit, category or risk trends.")
         if structure == "current":
             return self._trend_on_current(metric, str(entity_id), closed)
-        return [{"period": f.period_key, "period_end": f.period_end, "value": getattr(f, metric)}
-                for f in sorted(rows, key=lambda f: f.period_end)]
+        details = self.period_details()
+        runs = {k: self._period_run(p) for k, p in closed.items()} if metric in SIMULATED_METRICS else {}
+        out = []
+        for f in sorted(rows, key=lambda f: f.period_end):
+            row: Dict[str, Any] = {"period": f.period_key, "period_end": f.period_end, "value": getattr(f, metric),
+                                   "method": details[f.period_key]["method"]}
+            if metric in SIMULATED_METRICS:
+                run = runs.get(f.period_key)
+                row["uncertain"] = _certainty(run, details[f.period_key]["accepted"], f, metric)
+                row["interval"] = None
+                if run is not None and run.engine == "closing":
+                    basis, figure = CERTAINTY[metric]
+                    figures = _run_figures(run.report[basis], f) or {}
+                    row["interval"] = figures.get("interval", {}).get(figure)
+            out.append(row)
+        return out
 
     def _trend_on_current(self, metric: str, unit_id: str, closed: Dict[str, ReportingPeriod]) -> List[Dict[str, Any]]:
         unit = self._require(BusinessUnit, unit_id, "Business unit")
@@ -343,11 +624,24 @@ class Reporting(ServiceCore):
         return out
 
     def compare_periods(self, a: str, b: str) -> Dict[str, Any]:
-        """Risk-by-risk comparison of two closed periods, with the bridge and heat-map moves."""
+        """
+        Risk-by-risk comparison of two closed periods, with the bridge and heat-map moves.
+
+        If one was closed with the analytic engine and the other with a closing method, the change
+        in P99 of the total, units and risks is split (`p99_split`): `risk` is the change according
+        to the analytic engine, which can calculate both periods in the same way, and `method` is
+        the rest. Between two closing methods it is None: both have the correlations and the
+        drivers' variation, so the rest would also contain real changes in those.
+        """
         pa, pb = self.get_period(a), self.get_period(b)
         for p in (pa, pb):
             if p.status != "closed":
                 raise ConflictError(f"Period {p.key} is not closed.")
+        run_a, run_b = self._period_run(pa), self._period_run(pb)
+        methods = [self._method_of(r) for r in (run_a, run_b)]
+        changed = methods[0] != methods[1]
+        closings = all(r is not None and r.engine == "closing" for r in (run_a, run_b))
+        accepted = [self._accepted_in(r, p) for r, p in ((run_a, pa), (run_b, pb))]
         fa = {(f.level, f.entity_id): f for f in self.repo.list(PeriodFact, period_key=pa.key)}
         fb = {(f.level, f.entity_id): f for f in self.repo.list(PeriodFact, period_key=pb.key)}
 
@@ -364,6 +658,16 @@ class Reporting(ServiceCore):
                     va, vb = getattr(x, m) if x else None, getattr(y, m) if y else None
                     row[m] = {"a": va, "b": vb, "change": (vb or 0) - (va or 0) if va is not None or vb is not None
                               else None}
+                if level != "category":  # true, false, or null: not known (or not in the period)
+                    row["p99_uncertain"] = {
+                        "a": _certainty(run_a, accepted[0], x, "p99") if x is not None else None,
+                        "b": _certainty(run_b, accepted[1], y, "p99") if y is not None else None}
+                if changed and level != "category":
+                    row["p99_split"] = None
+                    if x is not None and y is not None and not closings:
+                        ex, ey = _analytic_p99(run_a, x), _analytic_p99(run_b, y)
+                        if ex is not None and ey is not None and x.p99 is not None and y.p99 is not None:
+                            row["p99_split"] = {"risk": ey - ex, "method": (y.p99 - ey) - (x.p99 - ex)}
                 if level == "risk":
                     row["heatmap"] = {"a": [x.likelihood_residual, x.impact_residual] if x else None,
                                       "b": [y.likelihood_residual, y.impact_residual] if y else None}
@@ -378,8 +682,36 @@ class Reporting(ServiceCore):
         control_effect = sum((r["eal_inherent"]["b"] - r["eal_residual"]["b"])
                              - (r["eal_inherent"]["a"] - r["eal_residual"]["a"]) for r in common)
         ta, tb = fa[("total", None)], fb[("total", None)]
+        engines = {r.params.get("engine_version") if r.engine == "analytic" else r.params.get("analytic_version")
+                   for r in (run_a, run_b) if r is not None}
+        note = None
+        old_drivers = (" Before closing-3, a correlation removed the dependence that a shared varying driver gives, "
+                       "so where correlated risks had such a driver, sums came out too low (see period accuracy).")
+        if changed and closings:
+            note = "The periods were closed with different closing methods, which can change P50-P99 and TVaR."
+            if "closing-1" in methods:
+                note += (" The percentiles of closing-1 are averages of blocks of years, so at a jump in the losses, "
+                         "or where the curve is flat, the difference can be large.")
+            if DRIVER_METHODS[0] in methods or DRIVER_METHODS[1] in methods:
+                note += old_drivers
+            note += (" Both methods include the correlations and the drivers, so the change of method cannot be "
+                     "separated from the change in the risk.")
+        elif changed:
+            note = ("The periods were closed with different methods, which changes P50-P99 and TVaR. P99 is split "
+                    "into the change in the risk and the change of method.")
+            if "closing-1" in methods:
+                note += (" The percentiles of closing-1 could be averages across a jump, which is then part of the "
+                         "change of method.")
+            if DRIVER_METHODS[0] in methods or DRIVER_METHODS[1] in methods:
+                note += old_drivers + " That is then part of the change of method."
+            if None in (run_a, run_b):
+                note += " The run of one of them is not stored, so this cannot be done here."
+            elif len(engines) > 1:
+                note += (" They used different versions of the analytic engine, so its corrections are part of "
+                         "the change in the risk as well. They cannot be separated.")
         return {
             "a": pa.key, "b": pb.key,
+            "method": {"a": methods[0], "b": methods[1], "changed": changed, "note": note},
             "total": diff_rows("total")[0],
             "bridge": {k: v + 0.0 for k, v in (  # + 0.0 turns -0.0 into 0.0
                 ("start", ta.eal_residual or 0.0), ("new_risks", new), ("removed_risks", -removed),
@@ -392,8 +724,13 @@ class Reporting(ServiceCore):
         }
 
 
-def facts_to_csv(facts: List[PeriodFact]) -> str:
-    """All facts as CSV (UTF-8 with BOM, so Excel shows æøå correctly)."""
+def facts_to_csv(facts: List[PeriodFact], details: Optional[Dict[str, Dict[str, Any]]] = None,
+                 certainty: Optional[List[Dict[str, Optional[bool]]]] = None) -> str:
+    """
+    All facts as CSV (UTF-8 with BOM, so Excel shows æøå correctly). With the details of the
+    periods and the certainty of the facts (see period_details and facts_certainty), also the
+    method and which figures are uncertain: true, false, or empty when it is not known.
+    """
     import csv
     import io
 
@@ -401,10 +738,14 @@ def facts_to_csv(facts: List[PeriodFact]) -> str:
     columns = [c for c in PeriodFact.field_names() if c not in ("id", "created_at", "updated_at")]
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\r\n")
-    writer.writerow(columns)
-    for f in facts:
-        writer.writerow([csv_value(getattr(f, c)) for c in columns])
+    extra = details is not None and certainty is not None
+    writer.writerow([*columns, *(["method", *(f"{field}_uncertain" for field in CERTAINTY)] if extra else [])])
+    for n, f in enumerate(facts):
+        row = [getattr(f, c) for c in columns]
+        if details is not None and certainty is not None:
+            row += [details.get(f.period_key, {}).get("method"), *certainty[n].values()]
+        writer.writerow([csv_value(v) for v in row])
     return "\ufeff" + buf.getvalue()
 
 
-REPORTING_WRITE_METHODS = ("_store_period", "_set_period_anchor", "reopen_period")
+REPORTING_WRITE_METHODS = ("_close_prepared", "_store_period", "_set_period_anchor", "reopen_period")
