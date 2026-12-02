@@ -797,7 +797,9 @@ def test_the_accuracy_report_lists_closing_2_periods_with_drivers_and_correlatio
 
     svc.update_driver(driver.id, uncertainty=1.5)  # changed since: then it cannot be decided
     (row,) = svc.period_accuracy()
-    assert row["decided"] is False and "cannot be decided" in row["undecided"]
+    assert row["decided"] is False and "cannot be decided" in row["note"]
+    _period_accuracy(svc)
+    assert "which had one then cannot be decided" in capsys.readouterr().out
     assert svc.repo.get(AnalysisRun, run.id).to_dict() == before
     assert [f.to_dict() for f in svc.period_facts()] == facts and svc.verify_audit()["ok"]
 

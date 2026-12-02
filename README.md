@@ -985,8 +985,11 @@ almost the same (at most 1,000 years that differ by at most 2%), so
 
 - each risk keeps exactly its own distribution and expected loss,
 - each loss stays in a year with almost the same driver shock, so the
-  dependence of the drivers is kept, and a risk's frequency and loss per
-  event, which its drivers move together, stay together,
+  dependence of the drivers is kept. A risk with several drivers is sorted by
+  the multiplier of its expected loss: that, and its correlation with the
+  drivers' other risks, are kept, but how it splits into frequency and loss per
+  event can differ within a stratum (with frequency on one driver and loss on
+  another, by a factor of 10 or more),
 - risks that are in no correlation are not touched, and risks without a
   varying driver are reordered as before (among all the years),
 - the total gets a heavier tail.

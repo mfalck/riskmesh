@@ -31,8 +31,13 @@ that varies by a factor 2.5 hold about 1,000 years, and P50-P99 of a correlated 
 with 1,000 years several percent. A driver's extreme years are far apart, so there the strata
 hold few years, sometimes one: in its most extreme years (about the worst 0.1-1%, depending on
 how much it varies), a correlation adds less than its coefficient says. A risk with several drivers whose
-effects on frequency and on loss differ is sorted by the multiplier of its expected loss; the
-split between frequency and loss can then differ a little within a stratum.
+effects on frequency and on loss differ is sorted by the multiplier of its expected loss. Its
+expected loss then stays with the drivers, and so does its correlation with their other risks,
+but the split between frequency and loss per event within a stratum can differ widely (with
+frequency on one driver and loss on another, the frequency multiplier can differ by a factor of
+10 or more). Then the shape of its loss given each driver alone is not kept, for example how
+often a Bernoulli risk is capped at one event. A driver that moves frequency and loss per event
+in opposite directions, so that the expected loss does not change, is sorted by its frequency.
 
 Before closing-3 (and Monte Carlo before monte_carlo-3) all the years were reordered together.
 That destroyed the dependence that a shared driver gives, even with a correlation of 0.01: the
@@ -52,6 +57,7 @@ Pair = Tuple[str, str, float]
 
 STRATUM_YEARS = 1_000  # at most this many years in a stratum of (almost) the same driver multiplier
 STRATUM_WIDTH = 0.02  # and at most this difference in the logarithm of the multiplier (2%)
+FLAT = 1e-9           # a key that varies less than this is rounding noise: no varying driver
 
 
 def correlation_matrix(ids: Sequence[str], pairs: Sequence[Pair]) -> Tuple[np.ndarray, bool]:
@@ -79,7 +85,7 @@ def strata(key: Optional[np.ndarray], n: int) -> Optional[np.ndarray]:
     The stratum of each year: years with (almost) the same driver multiplier `key` are together.
     None: one stratum of all the years (no varying driver).
     """
-    if key is None or not np.ptp(key) > 0:
+    if key is None or not np.ptp(key) > FLAT:
         return None
     order = np.argsort(key, kind="stable")
     by_count = np.arange(n) // STRATUM_YEARS
