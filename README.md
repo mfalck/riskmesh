@@ -578,6 +578,8 @@ weaker, 2 stronger).
   each driven risk by it. It is normalised so the expected annual loss stays the
   estimate, while the tail gets heavier for a reason you can name. The
   analytic engine applies the levels only and says so (`report.drivers`).
+  A correlation between two risks comes on top of their drivers (see
+  *Correlation*).
 
 `GET /api/drivers/overview` lists every driver with the risks it drives and a
 tornado: the total expected loss and P99 with each driver 20% better and 20%
@@ -918,19 +920,54 @@ from -0.99 to 0.99, `rationale`) says how strongly their bad years tend to
 coincide (0.1-0.3 weak, 0.3-0.6 moderate, above 0.6 strong; negative means
 one tends to be good when the other is bad).
 
-The Monte Carlo engine simulates every risk on its own as before and then
-reorders the simulated years (Iman & Conover, a Gaussian copula on ranks), so
+**A correlation comes on top of the drivers.** Risks of the same varying
+driver (see *Drivers*) already have bad years together. A correlation adds
+dependence to that, between the risks' own bad luck; it never removes what the
+drivers give, and a coefficient of 0 leaves the risks as with their drivers
+alone.
+
+The Monte Carlo engine simulates every risk on its own as before, with its
+drivers' shock in each year, and then reorders the simulated years of the
+correlated risks (Iman & Conover, a Gaussian copula on ranks). A risk with a
+varying driver is only reordered among years in which its driver multiplier is
+almost the same (at most 1,000 years that differ by at most 2%), so
 
 - each risk keeps exactly its own distribution and expected loss,
-- risks that are in no correlation are not touched,
-- the total gets a heavier tail: on the demo P99 rises from about 5.8m to 6.9m
-  when all risks are chained with 0.8.
+- each loss stays in a year with almost the same driver shock, so the
+  dependence of the drivers is kept, and a risk's frequency and loss per
+  event, which its drivers move together, stay together,
+- risks that are in no correlation are not touched, and risks without a
+  varying driver are reordered as before (among all the years),
+- the total gets a heavier tail.
+
+How close this comes: with a coefficient of 0 the total of driven risks agrees
+with the drivers alone within the simulation's own noise. Against an
+independent calculation of exactly this meaning (chains, a full matrix with a
+negative coefficient, several drivers, frequency and loss sensitivities,
+Bernoulli and negative binomial risks), P50-P99 of the total agreed within the
+noise of 1 million years (0.1-0.2%), and TVaR within 0.4%. A correlation can
+only act among the years of a stratum, so with few years it is weaker than its
+coefficient: with 10,000 years percentiles of a correlated pair were about 1%
+off, with 1,000 years several percent. In a driver's most extreme years
+(roughly the worst 0.1-1%) the strata are small and a correlation adds less:
+with a weak driver and 0.3 between ten risks, TVaR came out 0.4% too low.
+
+**Before `monte_carlo-3` and `closing-3`** the years of a correlated risk were
+reordered among all the years. That removed the dependence a shared varying
+driver gives, even with a coefficient of 0.01: with ten risks of one strong
+driver (a factor 2.5 in a bad year) and 0.01 between neighbours, P99 of the
+total came out 47% too low. Ordinary Monte Carlo analyses had this since
+drivers came in, and periods closed with `closing-1` or `closing-2` too (see
+*Periods closed with `closing-1` or `closing-2`*). Only sums were affected, not
+each risk's own figures or any expected loss, and only where a correlated risk
+had a varying driver. In the demo, four risks have both.
 
 Pairwise estimates do not always fit together (A~B and B~C strong, A~C strongly
 negative); then the nearest consistent set is used and the report says
 `"adjusted": true`. The report's `correlation.pairs` also shows the correlation
-of the simulated annual losses (`achieved`). It is lower than the coefficient
-when a risk has many loss-free years, since those zeros tie.
+of the simulated annual losses (`achieved`), drivers included. It is lower than
+the coefficient when a risk has many loss-free years, since those zeros tie,
+and higher when the two risks share a driver.
 
 The analytic engine adds up independent risks. With correlations set it still
 calculates, but the report carries
@@ -1074,14 +1111,15 @@ actual losses in the period - records the facts' SHA-256 in the audit trail (so
 come from a stored run ("Period 2026-Q4"). Reopening (admin) removes the facts
 and is recorded too.
 
-### How closed figures are calculated (`closing-2`)
+### How closed figures are calculated (`closing-3`)
 
 Nobody chooses an engine, the number of years or the random numbers for a
 closing. The method is fixed, and every period shows which one was used.
 
 * **Monte Carlo gives P50-P99 and TVaR**, with the correlations between risks
-  and the drivers' year-to-year variation. The analytic engine, used before
-  `closing-1`, cannot apply them: on the demo its P99 is about 7% lower.
+  and the drivers' year-to-year variation; the correlations come on top of the
+  drivers (see *Correlation*). The analytic engine, used before `closing-1`,
+  cannot apply them: on the demo its P99 is about 8% lower.
   Expected losses and scores are calculated as before.
 * **All years count together.** The years are simulated in blocks of 100,000:
   1 million years before and 1 million after controls, and then 2 and at most 5
@@ -1175,6 +1213,10 @@ too. *Every stage* is with a test portfolio made so that some P99s stay uncertai
 | 1 risk, 20,000 events a year | 1 million | 35 minutes | 0.2 GB |
 | 3 risks, 19,990 events a year, with a driver and a correlation | 1 million | 37 minutes | 0.3 GB |
 
+The table was measured with `closing-2`. With `closing-3`, the 200 risks took
+85 seconds, and 90 seconds when the 20 correlated risks also had drivers
+(`closing-2`: 85 seconds), with the same memory.
+
 A portfolio near 20,000 events a year that needs every stage was not measured.
 It simulates five times as many years, so expect up to about 3 hours. Nor was one
 near both limits. The longest time without a sign of life was 7.4 seconds, with
@@ -1200,7 +1242,7 @@ cannot be recalculated, for example because the data has changed, it answers 200
 with the reason at once. Other runs work as before.
 
 **Earlier periods are not changed.** Comparing a period closed with the analytic
-engine with one closed with `closing-1` or `closing-2` splits the change in P99
+engine with one closed with `closing-1`, `closing-2` or `closing-3` splits the change in P99
 of the total, units and risks in two: the change in the **risk** (both periods by
 the analytic engine) and the change of **method**. Each of these closings keeps
 its analytic figures for this. If the earlier period was closed with an older
@@ -1219,9 +1261,25 @@ uncertain. Its TVaR was also an average of blocks. Periods closed with it keep
 their figures. `riskmesh period accuracy` lists them with the signs that can
 still be seen, and what cannot be decided from what was stored. It only reads,
 and no signs is not a guarantee. Do not reopen these periods to correct them
-(see *Figures from before `analytic-3`*). A comparison of `closing-1` with
-`closing-2` does not split the change in P99: both include the correlations and
-the drivers, so real changes in those would look like a change of method.
+(see *Figures from before `analytic-3`*). A comparison of two closing methods
+does not split the change in P99: both include the correlations and the
+drivers, so real changes in those would look like a change of method.
+
+**Periods closed with `closing-1` or `closing-2` with correlations and
+drivers.** Both reordered a correlated risk among all the years, which removed
+the dependence that its varying drivers gave with the other risks of those
+drivers (see *Correlation*). Where a correlated risk had a varying driver, P50-P99
+and TVaR of the total, and of units that contain it with other risks of the
+same driver, may be too low; each risk's own figures and all expected losses
+are not affected. On the demo it made no difference that could be seen: on
+the same data, P99 of the total after controls was 6.64 million with both
+`closing-2` and `closing-3`. With ten risks of one strong driver and weak
+correlations between them it was 47% too low. The run does not store the
+drivers. `riskmesh period accuracy` lists these
+periods with the correlated risks that have a varying driver; if the drivers
+have changed since the period was closed (the audit log shows it), it says
+that this cannot be decided. It only reads. Do not reopen these periods to
+correct them. A comparison with such a period says so in its note.
 
 The comparison of two periods explains the change in expected annual loss
 after controls as a **bridge**: new risks, removed risks, changed estimates
