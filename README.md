@@ -353,6 +353,31 @@ API: `POST /api/simulations` and `/api/simulations/compare` (`cache`, `label`),
 Reports are stored in the configured backend; storing whole distributions per
 risk (to recalculate only what changed) is a later step.
 
+### Who causes the bad years: tail contributions
+
+The expected loss shows which risks cost the most on average. The bad years can
+come from quite different risks: a frequent, small risk can have the largest
+expected loss and almost no part in the worst years, while a rare, large one
+dominates them. The tail split shows this. It takes the years where the total
+is at or above its P99 and splits their average loss (TVaR 99, expected
+shortfall) over the risks: each risk gets its average loss in those years
+(Euler allocation). The contributions add up exactly to the total's TVaR, and
+so do their sums per category and per unit's own risks.
+
+```powershell
+py -m riskmesh tail                  # TVaR 99, 100,000 simulated years, seed 42
+py -m riskmesh tail --level 95 --inherent --json tail.json
+```
+
+API: `POST /api/simulations/tail` (`level` 50-99.9, `n_trials`, `seed`,
+`residual`, `unit_id`). It needs simulated years, so it always uses Monte
+Carlo, with the correlations and drivers' variation. It is not stored as a run:
+the same data and seed give the same figures. Each risk's contribution has a
+standard error. With few years in the tail (fewer than 100, e.g. 10,000 years
+at level 99.9) a note says so: simulate more years. A unit's figure with the
+units below it is the sum of their risks, so those overlap; a category or a
+unit's own figure does not.
+
 ### Derived 1-5 scores
 
 The qualitative heat-map scores are calculated from the estimates, never typed in:
@@ -1368,7 +1393,7 @@ browser. Main endpoints (all under `/api`, full list at `/docs`, which is off wh
 | Risk events | `/api/risk-events` |
 | Audit log | `GET /api/audit-log` |
 | Assets, persons | `/api/assets`, `/api/persons` |
-| Advanced analytics | `POST /api/simulations`, `POST /api/simulations/compare` |
+| Advanced analytics | `POST /api/simulations`, `POST /api/simulations/compare`, `POST /api/simulations/tail` |
 | Closing a period | `POST /api/periods/{key}/prepare`, `GET /api/periods/{key}/preparation`, `POST /api/periods/{key}/close` |
 | Recalculating a closing's run (administrators) | `POST /api/runs/{id}/reproduce`, `GET /api/runs/{id}/reproduction` |
 | Import/Export, Excel upload | `GET /api/export`, `POST /api/import?replace=false` |

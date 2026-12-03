@@ -843,6 +843,23 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
                                          residual=residual,
                                          correlations=self.correlation_pairs([r.id for r in risks]))
 
+    def tail_contributions(self, n_trials: int = 100_000, seed: Optional[int] = 42, residual: bool = True,
+                           unit_id: Optional[str] = None, level: float = 99) -> Dict[str, Any]:
+        """
+        Which risks, units and categories cause the bad years: TVaR at `level` split over the
+        risks (Euler allocation) from a Monte Carlo simulation. It needs the simulated years, so
+        there is no analytic version. It is not stored as a run: the same data and seed give the
+        same figures.
+        """
+        if not 50 <= level <= 99.9:
+            raise ValidationError("level must be between 50 and 99.9.")
+        result = self.simulate(n_trials, seed, residual, unit_id).tail_allocation(level)
+        result["residual"] = residual
+        if result["tail_years"] < 100:
+            result["note"] = (f"Only {result['tail_years']} simulated years are in the tail, so the contributions "
+                              "are uncertain: see their standard errors, or simulate more years.")
+        return result
+
     def simulation_report(self, n_trials: int = 10_000, seed: Optional[int] = None,
                           residual: bool = True, unit_id: Optional[str] = None,
                           engine: str = "analytic") -> Dict[str, Any]:

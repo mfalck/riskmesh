@@ -35,6 +35,34 @@ def money(value: float) -> str:
     return f"{value:>14,.0f}"
 
 
+def print_tail(result: Dict[str, Any]) -> None:
+    level = f"{result['level']:g}"
+    print(f"\n=== Who causes the bad years: TVaR {level} split over the risks "
+          f"({'after' if result['residual'] else 'before'} controls) ===")
+    print(f"Monte Carlo, {result['n_trials']:,} simulated years, seed {result['seed']}; "
+          f"{result['tail_years']:,} of them in the tail (total >= P{level} = {result['var']:,.0f})")
+    print(f"TVaR {level:<16}: {money(result['tvar'])}")
+    if result.get("note"):
+        print(f"Note: {result['note']}")
+
+    def pct(share: Any) -> str:
+        return f"{share:>8.1%}" if share is not None else f"{'-':>8}"
+
+    print(f"\n{'Risk':<32}{'Contribution':>14}{'+/-':>12}{'Share':>8}{'EAL':>14}")
+    for r in result["risks"]:
+        err = f"{r['std_error']:>12,.0f}" if r["std_error"] is not None else f"{'-':>12}"
+        print(f"{_plain(r['name'])[:31]:<32}{money(r['contribution'])}{err}{pct(r['share'])}{money(r['mean'])}")
+    print(f"\n{'Category':<32}{'Contribution':>14}{'Share':>8}{'Risks':>7}")
+    for c in result["categories"]:
+        print(f"{_plain(c['category'] or '(none)')[:31]:<32}{money(c['contribution'])}{pct(c['share'])}"
+              f"{c['risk_count']:>7}")
+    print(f"\n{'Business unit (incl. children)':<32}{'Contribution':>14}{'Share':>8}{'Risks':>7}")
+    for u in result["business_units"]:
+        ru = u["rolled_up"]
+        print(f"{_plain(u['name'])[:31]:<32}{money(ru['contribution'])}{pct(ru['share'])}{ru['risk_count']:>7}")
+    print("\nThe contributions of the risks add up to the TVaR. A unit's figure includes the units below it.")
+
+
 def print_report(report: Dict[str, Any], title: str) -> None:
     t = report["total"]
     if report.get("engine") == "analytic":
@@ -760,6 +788,13 @@ def build_parser() -> argparse.ArgumentParser:
     sim.add_argument("--label", help="name the run, e.g. 'Board meeting 2026-12-01'")
     sim.add_argument("--no-cache", action="store_true", help="recalculate even if a stored run matches")
 
+    tail = sub.add_parser("tail", help="which risks, units and categories cause the bad years (TVaR split)")
+    tail.add_argument("--level", type=float, default=99, help="the tail: TVaR at this percentile (default 99)")
+    tail.add_argument("--trials", type=int, default=100_000, help="simulated years (default 100,000)")
+    tail.add_argument("--seed", type=int, default=42, help="seed (default 42)")
+    tail.add_argument("--inherent", action="store_true", help="before controls")
+    tail.add_argument("--json", metavar="FILE", help="also write the full result to FILE")
+
     runs = sub.add_parser("runs", help="stored analysis runs")
     runs_sub = runs.add_subparsers(dest="runs_command", required=True)
     runs_sub.add_parser("list", help="list runs, newest first")
@@ -1005,6 +1040,17 @@ def run(args, svc: RiskService) -> int:
             with open(args.json, "w", encoding="utf-8") as f:
                 json.dump(result, f, indent=2)
             print(f"Report written to {args.json}")
+
+    elif args.command == "tail":
+        if not 100 <= args.trials <= 1_000_000:
+            print("Error: --trials must be between 100 and 1,000,000", file=sys.stderr)
+            return 1
+        result = svc.tail_contributions(args.trials, args.seed, not args.inherent, level=args.level)
+        print_tail(result)
+        if args.json:
+            with open(args.json, "w", encoding="utf-8") as f:
+                json.dump(result, f, indent=2)
+            print(f"Result written to {args.json}")
 
     elif args.command == "export":
         with open(args.file, "w", encoding="utf-8") as f:

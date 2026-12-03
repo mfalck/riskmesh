@@ -132,7 +132,8 @@ def test_a_bad_distribution_that_is_already_stored_is_named_and_can_be_corrected
 
 # -- roles ----------------------------------------------------------------------------------------
 
-READS_WITH_POST = {"/api/simulations", "/api/simulations/compare", "/api/drivers/what-if", "/api/scenarios/try",
+READS_WITH_POST = {"/api/simulations", "/api/simulations/compare", "/api/simulations/tail", "/api/drivers/what-if",
+                   "/api/scenarios/try",
                    "/api/runs/{run_id}/reproduce"}
 ADMIN = {("POST", "/api/periods/{key}/close"), ("POST", "/api/periods/{key}/reopen"),
          ("POST", "/api/audit-log/anchor"), ("POST", "/api/vulnerabilities/rebuild")}

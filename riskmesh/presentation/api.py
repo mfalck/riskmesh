@@ -1154,6 +1154,19 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         return svc.run_analysis(mode="compare", engine=engine, n_trials=n_trials, seed=seed, unit_id=unit_id,
                                 use_cache=cache, label=label)
 
+    @api.post("/simulations/tail", tags=["analysis"])
+    @needs("viewer")
+    @analysis
+    def tail_contributions(n_trials: int = 100_000, seed: int = 42, residual: bool = True,
+                           unit_id: Optional[str] = None, level: float = 99):
+        """
+        Which risks, units and categories cause the bad years: TVaR at `level` split over the
+        risks (Euler allocation), from Monte Carlo. Not stored as a run.
+        """
+        if not 100 <= n_trials <= 1_000_000:
+            raise ValidationError("n_trials must be between 100 and 1,000,000.")
+        return svc.tail_contributions(n_trials, seed, residual, unit_id, level)
+
     # -- run register ---------------------------------------------------------
 
     @api.get("/runs", tags=["analysis"])

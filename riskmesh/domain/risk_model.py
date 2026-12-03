@@ -550,6 +550,33 @@ def loss_statistics(losses: np.ndarray,
     return result
 
 
+def tail_contributions(parts: Dict[str, np.ndarray], level: float = 99) -> Dict[str, Any]:
+    """
+    Euler allocation of TVaR (expected shortfall) at `level`: each part's contribution is its
+    average loss in the tail years, the years where the total is at or above its VaR. The tail
+    is the same set of years as in `loss_statistics`, so the contributions add up exactly to the
+    total's TVaR. A part with no losses in the tail contributes nothing, however large its own
+    tail is. Each contribution comes with its standard error, from the tail years alone.
+    """
+    if not 0 < level < 100:
+        raise ValueError("level must be between 0 and 100")
+    if not parts:
+        raise ValueError("there is nothing to allocate")
+    total = np.sum(list(parts.values()), axis=0)
+    var = float(np.percentile(total, level))
+    tail = total >= var
+    years = int(tail.sum())
+    contributions = {}
+    for key, losses in parts.items():
+        in_tail = np.asarray(losses, dtype=float)[tail]
+        contributions[key] = {
+            "contribution": float(in_tail.mean()),
+            "std_error": float(in_tail.std(ddof=1) / np.sqrt(years)) if years > 1 else None,
+        }
+    return {"level": level, "var": var, "tvar": float(total[tail].mean()), "tail_years": years,
+            "contributions": contributions}
+
+
 def loss_exceedance_curve(losses: np.ndarray, n_points: int = 20) -> List[Dict[str, float]]:
     """
     Points on the loss exceedance curve: for each loss threshold,
@@ -613,6 +640,48 @@ class SimulationResult:
 
     def prob_exceed(self, losses: np.ndarray) -> Callable[[float], float]:
         return lambda x: float((losses > x).mean())
+
+    def tail_allocation(self, level: float = 99) -> Dict[str, Any]:
+        """
+        Who causes the bad years: TVaR at `level` split over the risks (Euler allocation), and the
+        same contributions added up per business unit (own risks, and with the units below) and
+        per category. Each risk is in one unit and one category, so the contributions of the
+        risks, of the units' own risks and of the categories each add up to the total's TVaR.
+        """
+        alloc = tail_contributions(self.risk_losses, level)
+        tvar, mine = alloc["tvar"], alloc["contributions"]
+
+        def share(value: float) -> Optional[float]:
+            return value / tvar if tvar > 0 else None
+
+        def row(ids: List[str]) -> Dict[str, Any]:
+            value = sum(mine[i]["contribution"] for i in ids)
+            return {"risk_count": len(ids), "contribution": value, "share": share(value)}
+
+        risks = []
+        for rid, c in mine.items():
+            r = self.risks[rid]
+            risks.append({"id": rid, "name": r["name"], "business_unit_id": r.get("business_unit_id"),
+                          "category": r.get("category") or None, **c, "share": share(c["contribution"]),
+                          "mean": float(self.risk_losses[rid].mean())})
+        risks.sort(key=lambda r: r["contribution"], reverse=True)
+        units = []
+        for bu_id, bu in self.business_units.items():
+            own = [rid for rid in mine if self.risks[rid].get("business_unit_id") == bu_id]
+            below = set(self._descendants(bu_id))
+            rolled = [rid for rid in mine if self.risks[rid].get("business_unit_id") in below]
+            if rolled:
+                units.append({"id": bu_id, "name": bu["name"], "parent_id": bu.get("parent_id"),
+                              "own": row(own), "rolled_up": row(rolled)})
+        units.sort(key=lambda u: u["rolled_up"]["contribution"], reverse=True)
+        by_category: Dict[Optional[str], List[str]] = {}
+        for rid in mine:
+            by_category.setdefault(self.risks[rid].get("category") or None, []).append(rid)
+        categories = sorted(({"category": k, **row(v)} for k, v in by_category.items()),
+                            key=lambda c: c["contribution"], reverse=True)
+        return {"n_trials": self.n_trials, "seed": self.seed, "level": level, "var": alloc["var"], "tvar": tvar,
+                "tail_years": alloc["tail_years"], "risks": risks, "business_units": units,
+                "categories": categories}
 
     def report(self, percentiles: Iterable[float] = DEFAULT_PERCENTILES,
                appetites: Optional[List[Dict[str, Any]]] = None,
