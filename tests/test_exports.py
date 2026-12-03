@@ -89,4 +89,4 @@ def test_every_export_uses_the_safe_functions():
             found.add(path.name)
             assert "spreadsheet import" in code, path
             assert not re.search(r"\b(ws|s|sheet)\.append\(|\.cell\([^)]*value=(?!cls\.__name__)", code), path
-    assert found == {"excel.py", "dora.py", "reporting.py"}
+    assert found == {"excel.py", "dora.py", "reporting.py", "assess.py"}
