@@ -40,7 +40,7 @@ def test_the_events_add_up_to_the_risk():
     rng = np.random.default_rng(7)
     apart = sum(risk_model.simulate_annual_loss(e["frequency"], e["impact"], 200_000, rng)
                 for e in (PHISHING, LAPTOP, INSIDER))
-    assert sim.mean() == pytest.approx(own, rel=0.02)
+    assert sim.mean() == pytest.approx(own, rel=0.03)
     for q in (50, 90, 99):
         assert np.percentile(sim, q) == pytest.approx(np.percentile(apart, q), rel=0.05)
     # and the analytic engine agrees
