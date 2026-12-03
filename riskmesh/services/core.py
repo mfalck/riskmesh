@@ -17,7 +17,7 @@ from typing import Any, Dict, Iterable, Optional, Set, Tuple, Type, cast
 
 from ..domain import audit, risk_model
 from ..domain.errors import NotFoundError, ValidationError
-from ..domain.models import REFERENCES, AuditEntry, BusinessUnit, Entity
+from ..domain.models import NESTED_REFERENCES, REFERENCES, AuditEntry, BusinessUnit, Entity, nested_ids, without_nested
 from ..storage.base import E, Repository
 
 
@@ -241,6 +241,15 @@ class ServiceCore:
                         self._save(ref, "UPDATE", before, f"cleared {field_name} (deleted {cls.kind})")
                     else:
                         self._delete(src, ref.id)
+        for src, field_name, where, dst in NESTED_REFERENCES:
+            if dst is not cls:
+                continue
+            for ref in self.repo.list(cast(Type[Entity], src)):
+                value = getattr(ref, field_name)
+                if entity_id in nested_ids(value, where):
+                    before = copy.deepcopy(ref)
+                    setattr(ref, field_name, without_nested(value, where, entity_id))
+                    self._save(ref, "UPDATE", before, f"removed {field_name} entry of deleted {cls.kind} {entity_id}")
         self._remove(entity)
 
     def _check_refs(self, entity: Entity, known_ids: Optional[Dict[type, Set[str]]] = None) -> None:
@@ -255,6 +264,13 @@ class ServiceCore:
                     raise NotFoundError(f"{type(entity).__name__}.{field_name}: {dst.__name__} '{ref_id}' not found.")
                 if isinstance(target, BusinessUnit):
                     self._check_not_closed(entity, target)
+        for src, field_name, where, dst in NESTED_REFERENCES:
+            if src is not type(entity):
+                continue
+            for ref_id in nested_ids(getattr(entity, field_name), where):
+                found = self.repo.get(dst, ref_id) is not None if known_ids is None else ref_id in known_ids[dst]
+                if not found:
+                    raise NotFoundError(f"{type(entity).__name__}.{field_name}: {dst.__name__} '{ref_id}' not found.")
 
     @staticmethod
     def _check_not_closed(entity: Entity, unit: BusinessUnit) -> None:

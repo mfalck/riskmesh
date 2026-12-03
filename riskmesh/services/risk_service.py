@@ -36,10 +36,12 @@ from ..domain.models import (
     Asset,
     AuditEntry,
     BusinessUnit,
+    ConsequenceScale,
     Control,
     ControlEvent,
     Entity,
     ImportFile,
+    OrgDimension,
     OrgEvent,
     OrgNode,
     Person,
@@ -47,6 +49,7 @@ from ..domain.models import (
     RiskEvent,
     User,
 )
+from .accountability import ACCOUNTABILITY_WRITE_METHODS, Accountability
 from .anchors import ANCHOR_WRITE_METHODS, AnchorAdmin
 from .closing import CLOSING_WRITE_METHODS, Closing
 from .core import ScoringScale, _is_optional, _now, _package_version  # noqa: F401
@@ -77,7 +80,7 @@ CONTROL_TEST_SCORE = {"PASSED": 1.0, "PARTIAL": 0.5, "FAILED": 0.0}
 class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfolio, Incidents, DoraExtract, Evidence,
                   Objectives, Decisions, Drivers,
                   Scenarios, CustomerReport, Significance, ExcelExchange, KrisFindings,
-                  ReferenceData, Organisation):
+                  ReferenceData, Organisation, Accountability):
 
     def reset_all(self) -> None:
         """
@@ -242,6 +245,7 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
             e.objective_ids = list(dict.fromkeys(e.objective_ids or []))
             e.dimension_node_ids = sorted(set(e.dimension_node_ids or []))
             self._check_placement(e, {n.id: n for n in self.repo.list(OrgNode)})  # an import checks it again
+            self._check_risk_accountability(e)  # an import checks it again
             if e.events:
                 if e.method and e.method != methods.QUANTITATIVE:
                     raise ValidationError(f"Risk '{e.name}': events under a risk are for risks with estimates "
@@ -318,7 +322,7 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
         elif not (self._validate_portfolio(e) or self._validate_incident(e) or self._validate_evidence(e)
                      or self._validate_objective(e) or self._validate_driver(e)
                      or self._validate_scenario(e) or self._validate_kri(e)
-                     or self._validate_organisation(e)):
+                     or self._validate_organisation(e) or self._validate_accountability(e)):
             self._validate_third_party(e)
         # Unit name uniqueness and hierarchy cycles need the repository:
         # see _check_unit_rules and import_data.
@@ -977,6 +981,9 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
             report["scope"] = {"customer_id": c.id, "customer": c.name,
                                "perspective": "customer" if cs[0] == "customer-own" else "ours",
                                "left_out": [r.name for r in scoped if r.id not in included]}
+        non_monetary = self.non_monetary_figures(unit_id, residual, report["total"]["mean"])
+        if non_monetary:  # a separate figure: the economic one above is unchanged
+            report["non_monetary"] = non_monetary
         risks_ = self._scoped_risks(unit_id)
         driven = {link["id"] for links in self._driver_links().values() for link in links}
         if driven and risks_:
@@ -1026,6 +1033,9 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
         objectives = self.objective_specs([r.id for r in risks])
         if objectives:
             out["objectives"] = objectives
+        non_monetary = self._non_monetary_inputs(risks)
+        if non_monetary:
+            out["non_monetary"] = non_monetary
         return out
 
     @staticmethod
@@ -1422,6 +1432,12 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
             self._check_node(node, list(nodes.values()))
         for risk in batch[Risk]:
             self._check_placement(risk, nodes)
+        scales = {s.id: s for s in ([] if replace else self.repo.list(ConsequenceScale))}
+        scales.update({s.id: s for s in batch[ConsequenceScale]})
+        dimensions = {d.id: d for d in ([] if replace else self.repo.list(OrgDimension))}
+        dimensions.update({d.id: d for d in batch[OrgDimension]})
+        for risk in batch[Risk]:
+            self._check_risk_accountability(risk, scales, dimensions)
 
 
 # ---------------------------------------------------------------------------
@@ -1445,7 +1461,7 @@ WRITE_METHODS = (
      + EVIDENCE_WRITE_METHODS + OBJECTIVE_WRITE_METHODS
      + DECISION_WRITE_METHODS + DRIVER_WRITE_METHODS
      + SCENARIO_WRITE_METHODS + KRI_WRITE_METHODS + REFERENCE_WRITE_METHODS
-     + ORGANISATION_WRITE_METHODS)
+     + ORGANISATION_WRITE_METHODS + ACCOUNTABILITY_WRITE_METHODS)
 
 
 def _write(method):

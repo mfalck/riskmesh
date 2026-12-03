@@ -49,6 +49,7 @@ from ..domain.models import (
     Asset,
     Benchmark,
     BusinessUnit,
+    ConsequenceScale,
     Control,
     ControlEvent,
     Correlation,
@@ -112,7 +113,8 @@ def _spec_cols(prefix: str, field: str) -> List[Col]:
 
 SHEETS: List[Tuple[str, Type[Entity], List[Col]]] = [
     ("Dimensions", OrgDimension, [
-        Col("Name", "name", required=True, width=24), Col("Description", "description", width=40)]),
+        Col("Name", "name", required=True, width=24), Col("Description", "description", width=40),
+        Col("Places accountability", "accountable", "bool", width=13)]),
     ("Dimension values", OrgNode, [
         Col("Name", "name", required=True, width=28),
         Col("Dimension", "dimension_id", "ref", required=True, ref=OrgDimension, width=24),
@@ -132,6 +134,12 @@ SHEETS: List[Tuple[str, Type[Entity], List[Col]]] = [
     ("People", Person, [
         Col("Name", "name", required=True, width=24), Col("Title", "title", width=20),
         Col("Email", "email", width=28)]),
+    ("Consequence scales", ConsequenceScale, [
+        Col("Name", "name", required=True, width=20),
+        Col("Levels (one per line, lowest first)", "levels", "lines", required=True, width=48),
+        Col("Amount at level 1", "base_amount", "number", required=True, width=14),
+        Col("Factor per level", "factor", "number", required=True, width=10),
+        Col("Description", "description", width=40)]),
     ("Assets", Asset, [
         Col("Name", "name", required=True, width=26), Col("Type", "asset_type", required=True, width=14),
         Col("Organisation", "business_unit_id", "ref", required=True, ref=BusinessUnit, width=22),
@@ -209,6 +217,10 @@ SHEETS: List[Tuple[str, Type[Entity], List[Col]]] = [
         Col("Evidence categories", "evidence_categories", "list", width=24),
         Col("Threatens objectives", "objective_ids", "refs", ref=Objective, width=28),
         Col("Place in the matrix", "dimension_node_ids", "refs", ref=OrgNode, width=28),
+        Col("Owners in structures (dimension: person; ...)", "structure_owner_ids", "owners", ref=OrgDimension,
+            width=34),
+        Col("Not money (scale: level 2 @ 10%; ...)", "non_monetary", "nonmonetary", ref=ConsequenceScale,
+            width=34, note="the level, and the chance of it per event"),
         Col("Method", "method", width=14),
         Col("Method inputs (JSON)", "method_inputs", "json", width=40),
         Col("Control adjustments (JSON)", "method_adjustments", "json", width=40),
@@ -725,6 +737,14 @@ class ExcelExchange(ServiceCore):
                             for k, f in (v or {}).items()) or None
         if c.kind == "points":
             return SEP.join(f"{p['loss']:g} @ {p['probability'] * 100:g}%" for p in v or []) or None
+        if c.kind == "lines":
+            return "\n".join(v or []) or None
+        if c.kind == "owners":  # only what is in the workbook (a customer's part leaves the rest out)
+            return SEP.join(f"{names[c.target][k]}: {names[Person][x]}" for k, x in (v or {}).items()
+                            if k in names[c.target] and x in names[Person]) or None
+        if c.kind == "nonmonetary":
+            return SEP.join(f"{names[c.target][x['scale_id']]}: level {x['level']} @ {x['probability'] * 100:g}%"
+                            for x in v or [] if x.get("scale_id") in names[c.target]) or None
         return v
 
     # -- import ------------------------------------------------------------------------------------
@@ -938,6 +958,27 @@ class ExcelExchange(ServiceCore):
                     raise ValueError(f"'{part}' should be 'driver=level', e.g. 'Economic climate=1.5'")
                 out[resolve(c.target, name.strip())] = _number(value)
             d[c.field] = out
+        elif c.kind == "lines":
+            t = _text(raw)
+            d[c.field] = [x.strip() for x in t.splitlines() if x.strip()] if t else []
+        elif c.kind == "owners":
+            owners: Dict[str, str] = {}
+            for part in _split(raw):
+                name, _, person = part.rpartition(":")
+                if not name.strip() or not person.strip():
+                    raise ValueError(f"'{part}' should be 'dimension: person', e.g. 'Function: Head of security'")
+                owners[resolve(c.target, name.strip())] = resolve(Person, person.strip())
+            d[c.field] = owners
+        elif c.kind == "nonmonetary":
+            entries = []
+            for part in _split(raw):
+                m = re.fullmatch(r"(.+?):\s*level\s*([0-9]+)\s*@\s*([0-9.,]+)\s*%", part.strip(), re.IGNORECASE)
+                if not m:
+                    raise ValueError(f"'{part}' should be 'scale: level 2 @ 10%' (the chance of it per event)")
+                p = _number(m[3])
+                entries.append({"scale_id": resolve(c.target, m[1].strip()), "level": int(m[2]),
+                                "probability": None if p is None else p / 100})
+            d[c.field] = entries
         elif c.kind == "factors":
             out = {}
             for part in _split(raw):
