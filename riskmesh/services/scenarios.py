@@ -140,6 +140,11 @@ class Scenarios(ServiceCore):
             if rid not in state:
                 continue
             r = dict(state[rid])
+            if r.get("events"):  # the events carry the figures, so a control applied later keeps this
+                from ..domain import events as risk_events
+                state[rid] = risk_events.with_derived(r, risk_events.scale(r["events"], f.get("frequency", 1.0),
+                                                                           f.get("impact", 1.0)))
+                continue
             freq = r.get("residual_frequency") or r["frequency"]
             impact = r.get("residual_impact") or r["impact"]
             r["residual_frequency"] = dec.scale_frequency(freq, f.get("frequency", 1.0))

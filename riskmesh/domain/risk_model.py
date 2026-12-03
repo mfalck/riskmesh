@@ -17,6 +17,8 @@ A risk is described by two distributions:
                                          # always the primary loss; sometimes a secondary one on top
     {"dist": "mixture", "parts": [{"weight": 2, "impact": <spec>, "event": "<id>"}, ...]}
                                          # one of several kinds of events (the events under a risk)
+    {"dist": "sum", "parts": [{"name": "Fine", "impact": <spec>}, ...]}
+                                         # independent losses that happen together (the consequences of an event)
     {"dist": "<one of SCIPY_DISTRIBUTIONS>", "params": {...}}   # e.g. "gamma"
 
 Annual loss for one risk = sum of `impact` over `frequency` events.
@@ -119,7 +121,7 @@ def _check_impact(key: str) -> None:
         if isinstance(dist, PrimarySecondary):
             check_impact(dist.primary_spec)
             check_impact(dist.secondary_spec)
-        elif isinstance(dist, Mixture):
+        elif isinstance(dist, (Mixture, Sum)):
             for part in dist.specs:
                 check_impact(part)
         elif dist is not None:
@@ -270,7 +272,7 @@ class Mixture:
         used = [i for i, w in enumerate(self.weights) if w > 0]
         lo = min(float(_part(self.dists[i], self.specs[i], "ppf", min(q, 1e-12))) for i in used)
         eps = min(max((1 - q) / 4, 1e-12), 0.25)
-        hi = max(float(self.dists[i].upper(eps)) if isinstance(self.dists[i], PrimarySecondary)
+        hi = max(float(self.dists[i].upper(eps)) if isinstance(self.dists[i], (PrimarySecondary, Sum))
                  else float(_part(self.dists[i], self.specs[i], "ppf", 1 - eps)) for i in used)
         lo = min(lo, hi)
         for _ in range(100):
@@ -295,6 +297,63 @@ class Mixture:
         return out
 
 
+class Sum:
+    """
+    The loss of one event as the sum of several independent losses that happen together, e.g. the
+    consequences of one event: recovery costs, lost revenue and a fine. The distribution of the sum
+    (for cdf, ppf and median) is calculated with the analytic engine.
+    """
+
+    def __init__(self, spec: Dict[str, Any]):
+        _require(spec, "parts")
+        parts = spec["parts"]
+        if not isinstance(parts, list) or not 1 <= len(parts) <= MAX_MIXTURE_PARTS:
+            raise ValueError(f"a sum needs 1 to {MAX_MIXTURE_PARTS} parts")
+        self.specs: List[Dict[str, Any]] = []
+        for part in parts:
+            if not isinstance(part, dict) or not isinstance(part.get("impact"), dict):
+                raise ValueError("each part of a sum needs an impact")
+            if part["impact"].get("dist") in ("sum", "mixture"):
+                raise ValueError("a part of a sum cannot be a sum or a mixture")
+            self.specs.append(part["impact"])
+        self.dists = [build_impact_distribution(s) for s in self.specs]
+        self._loss: Any = None
+
+    def _distribution(self):
+        if self._loss is None:
+            from .compound import discretise, one_event
+            self._loss = one_event([p for s in self.specs for p in discretise(s)])
+        return self._loss
+
+    def mean(self) -> float:
+        return float(sum(float(_part(d, s, "mean")) for d, s in zip(self.dists, self.specs)))
+
+    def cdf(self, x):
+        loss = self._distribution()
+        points = np.atleast_1d(np.asarray(x, dtype=float))
+        out = np.array([loss.prob_at_most(float(v)) for v in points])
+        return out if np.ndim(x) else float(out[0])
+
+    def ppf(self, q):
+        if np.ndim(q):
+            return np.array([self.ppf(float(v)) for v in np.asarray(q)])
+        if not 0 <= q <= 1:
+            return float("nan")
+        return self._distribution().quantile(min(max(q, 1e-12), 1 - 1e-12))
+
+    def upper(self, eps: float) -> float:
+        return self.ppf(1 - eps)
+
+    def median(self) -> float:
+        return self.ppf(0.5)
+
+    def rvs(self, size: int, random_state: np.random.Generator) -> np.ndarray:
+        out = np.zeros(size)
+        for spec in self.specs:
+            out += sample_impact(spec, size, random_state)
+        return out
+
+
 def build_impact_distribution(spec: Dict[str, Any]):
     """
     Turns an impact spec into a frozen scipy distribution
@@ -305,6 +364,8 @@ def build_impact_distribution(spec: Dict[str, Any]):
         return PrimarySecondary(spec)
     if dist == "mixture":
         return Mixture(spec)
+    if dist == "sum":
+        return Sum(spec)
     if isinstance(dist, str) and dist in ("lognorm_p10_p90", "pert", "triangular", "uniform", "fixed"):
         for name in ("p10", "p90", "min", "mode", "max", "value", "lambda"):
             if spec.get(name) is not None:

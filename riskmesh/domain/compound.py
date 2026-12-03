@@ -38,7 +38,14 @@ import numpy as np
 from scipy import stats
 
 from .errors import ValidationError
-from .risk_model import DEFAULT_PERCENTILES, Mixture, PrimarySecondary, build_impact_distribution, validate_frequency
+from .risk_model import (
+    DEFAULT_PERCENTILES,
+    Mixture,
+    PrimarySecondary,
+    Sum,
+    build_impact_distribution,
+    validate_frequency,
+)
 
 TOLERANCE = 0.005          # a percentile is at most this far off (as a share of the amount; with
                            # gains as well as losses, of the amount plus the standard deviation)...
@@ -175,7 +182,14 @@ def _discretise_json(key: str) -> Tuple[Part, ...]:
         return (primary,) if dist.probability == 0 else (primary, secondary.thinned(dist.probability))
     if isinstance(dist, Mixture):
         return (_mixture(dist),)
+    if isinstance(dist, Sum):  # independent amounts that are added: exactly what the parts are
+        return tuple(p for spec in dist.specs for p in discretise(spec))
     return (_discretise(dist),)
+
+
+def one_event(parts: Sequence[Part]) -> "LossDistribution":
+    """The sum of independent amounts (the loss of exactly one event) as a distribution."""
+    return compound({"type": "bernoulli", "p": 1.0}, parts)
 
 
 def _mixture(dist: Mixture) -> Part:
@@ -183,9 +197,11 @@ def _mixture(dist: Mixture) -> Part:
     xs, ps, means, squares = [], [], [], []
     for w, spec in zip(dist.weights, dist.specs):
         parts = discretise(spec)
-        if len(parts) != 1:  # e.g. a primary and secondary loss: two amounts that would have to be added first
-            raise AccuracyError("the analytic engine cannot calculate a mixture with a primary and secondary loss")
-        part = parts[0]
+        if len(parts) == 1:
+            part = parts[0]
+        else:  # several amounts added per event (a primary and secondary loss, consequences): added up first
+            loss = one_event(parts)
+            part = Part(loss.x, loss.pmf, loss.mean, loss.var)
         xs.append(part.x)
         ps.append(w * part.p)
         means.append(w * part.mean)

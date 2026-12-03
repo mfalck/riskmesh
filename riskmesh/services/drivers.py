@@ -127,6 +127,9 @@ class Drivers(ServiceCore):
             for f in ("impact", "residual_impact"):
                 if d.get(f):
                     d[f] = dec.scale_impact(d[f], ki) or d[f]
+        if d.get("events") and (abs(kf - 1) > 1e-12 or abs(ki - 1) > 1e-12):
+            from ..domain import events as risk_events  # so a control applied later keeps the levels
+            d["events"] = risk_events.scale(d["events"], kf, ki, inherent=True)
         d["drivers"] = [{"id": link["id"], "level": link["level"], "sigma": link["sigma"], "f": link["f"],
                          "i": link["i"]} for link in links]
         return d

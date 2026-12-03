@@ -22,7 +22,36 @@ from typing import Any, Dict, List, Optional
 from . import risk_model
 
 MAX_EVENTS = 50
-FIELDS = ("id", "name", "description", "frequency", "impact", "residual_frequency", "residual_impact")
+MAX_CONSEQUENCES = 20
+FIELDS = ("id", "name", "description", "frequency", "impact", "residual_frequency", "residual_impact",
+          "consequences")
+
+
+def _consequences(name: str, raw: Any) -> List[Dict[str, Any]]:
+    """An event's consequences: several losses that happen together, e.g. recovery, lost revenue and a fine."""
+    if not isinstance(raw, list) or not 1 <= len(raw) <= MAX_CONSEQUENCES:
+        raise ValueError(f"event '{name}': consequences must be a list of 1 to {MAX_CONSEQUENCES}")
+    out, seen = [], set()
+    for i, c in enumerate(raw, 1):
+        if not isinstance(c, dict) or set(c) - {"name", "impact"}:
+            raise ValueError(f"event '{name}': consequence {i} has a name and an impact")
+        label = str(c.get("name") or "").strip()[:200]
+        if not label or label.lower() in seen:
+            raise ValueError(f"event '{name}': each consequence needs its own name")
+        seen.add(label.lower())
+        spec = c.get("impact")
+        if not isinstance(spec, dict) or spec.get("dist") in ("mixture", "sum"):
+            raise ValueError(f"event '{name}': consequence '{label}' needs an ordinary loss distribution")
+        risk_model.check_impact(spec)
+        out.append({"name": label, "impact": spec})
+    return out
+
+
+def consequence_sum(consequences: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """The loss of one event with these consequences: their sum (independent amounts that are added)."""
+    if len(consequences) == 1:
+        return consequences[0]["impact"]
+    return {"dist": "sum", "parts": [{"name": c["name"], "impact": c["impact"]} for c in consequences]}
 
 
 def _rate(freq: Dict[str, Any]) -> float:
@@ -72,6 +101,9 @@ def check(events: Any) -> List[Dict[str, Any]]:
                 raise ValueError(f"event '{name}': give the frequency as a Poisson rate (events a year); "
                                  "'at most once a year' cannot be added to the other events")
             e[field] = spec
+        if raw.get("consequences") is not None:
+            e["consequences"] = _consequences(name, raw["consequences"])
+            raw = {**raw, "impact": consequence_sum(e["consequences"])}  # the event's loss follows from them
         for field in ("impact", "residual_impact"):
             spec = raw.get(field)
             if spec is None and field == "residual_impact":
@@ -80,6 +112,8 @@ def check(events: Any) -> List[Dict[str, Any]]:
                 raise ValueError(f"event '{name}' needs a loss per event (impact)")
             if spec.get("dist") == "mixture":
                 raise ValueError(f"event '{name}': the loss of one event cannot be a mixture")
+            if spec.get("dist") == "sum" and field == "impact" and "consequences" not in e:
+                raise ValueError(f"event '{name}': give the parts of its loss as consequences")
             risk_model.check_impact(spec)
             e[field] = spec
         out.append(e)
@@ -148,4 +182,53 @@ def apply_residual(events: List[Dict[str, Any]], frequency: Optional[Dict[str, A
                 raise ValueError("the loss after controls of a risk with events is changed on its events")
             for e in out:
                 e["residual_impact"] = parts[e["id"]]
+    return out
+
+
+def chosen(events: List[Dict[str, Any]], event_ids: Optional[List[str]]) -> List[str]:
+    """
+    The ids of the events a control acts on: those of `event_ids` that are events of this risk, or all
+    of its events if it names none of them (a control on several risks may name events of only one).
+    """
+    own = [e["id"] for e in events]
+    named = [i for i in own if i in set(event_ids or [])]
+    return named or own
+
+
+def scale(events: List[Dict[str, Any]], kf: float, ki: float, event_ids: Optional[List[str]] = None,
+          inherent: bool = False) -> List[Dict[str, Any]]:
+    """
+    The events with the figures after controls (or, with inherent=True, all their figures) of the chosen
+    events scaled: the expected number of events by kf and the loss per event by ki. A loss that
+    cannot be scaled is left as it is.
+    """
+    from .decisions import scale_frequency, scale_impact
+    ids = set(chosen(events, event_ids))
+    out = []
+    for e in events:
+        e = dict(e)
+        if e["id"] in ids:
+            pairs = (("frequency", "impact"), ("residual_frequency", "residual_impact")) if inherent else \
+                (("residual_frequency", "residual_impact"),)
+            for f_field, i_field in pairs:
+                if inherent and not e.get(f_field):
+                    continue  # no figures after controls of its own: they follow the inherent ones
+                freq = e.get(f_field) or e["frequency"]
+                imp = e.get(i_field) or e["impact"]
+                if abs(kf - 1) > 1e-12 or not inherent:
+                    e[f_field] = scale_frequency(freq, kf)
+                if abs(ki - 1) > 1e-12 or not inherent:
+                    e[i_field] = scale_impact(imp, ki) or imp
+            if inherent and e.get("consequences") and abs(ki - 1) > 1e-12:
+                e["consequences"] = [{**c, "impact": scale_impact(c["impact"], ki) or c["impact"]}
+                                     for c in e["consequences"]]
+        out.append(e)
+    return out
+
+
+def with_derived(risk: Dict[str, Any], events: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """An engine risk dict with these events and the four specs derived from them."""
+    out = {**risk, "events": events, **derive(events)}
+    if out.get("residual_frequency") is None:  # like apply_effect: the result always has residual fields
+        out["residual_frequency"], out["residual_impact"] = out["frequency"], out["impact"]
     return out

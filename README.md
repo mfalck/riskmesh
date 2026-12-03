@@ -206,6 +206,40 @@ laptop or an insider, each with its own frequency and loss. Give them as
   assessed with a method. In Excel they are the column *Events (JSON)*, and
   `riskmesh risks` lists each event under its risk with its expected loss.
 
+**Several consequences per event.** One event can cause several losses at
+once, e.g. recovery costs, lost revenue and a fine. Give them as
+`consequences` instead of `impact`:
+
+```json
+{"name": "Data breach", "frequency": {"type": "poisson", "rate": 0.5},
+ "consequences": [
+   {"name": "Recovery", "impact": {"dist": "lognorm_p10_p90", "p10": 20000, "p90": 200000}},
+   {"name": "Lost revenue", "impact": {"dist": "pert", "min": 0, "mode": 50000, "max": 500000}},
+   {"name": "Fine", "impact": {"dist": "fixed", "value": 100000}}]}
+```
+
+They happen together, so they are added per event (a `sum` loss), never
+treated as separate events: the expected loss is the same, but the bad years
+are worse. Both engines calculate it exactly.
+
+**Controls on some events.** A control can name the events it acts on
+(`event_ids`, ids or names of its risks' events); a risk none of whose events
+it names gets the effect on all of them. Several controls on the same events
+combine as 1 - (1 - a)(1 - b), so they never remove more than all of it. A
+control that does not always work (`failure_rate`) has its effect scaled by
+the share of the time it works. A control that is partly in place
+(`in_place`, e.g. 0.5 for a roll-out half done) is partly in today's
+estimates already: its value, and implementing it, count only the rest, so the
+value of completing it is shown.
+
+**Estimates of today.** Experts usually know a risk as it is today. With
+`"estimates_after_controls": true` the events' estimates are today's figures
+(after the implemented controls), and the figures before controls are derived
+from them and the controls' effects on each event, each time the risk is
+saved, so the two cannot contradict each other. Implementing another control
+lowers today's figures and leaves those before controls as they were. To change
+an event's consequences on such a risk, leave out its `residual_impact`.
+
 ### Uncertain rates, P50/P80 and NIS2 significance
 
 - **Frequency with an uncertain rate.** `{"type": "negbin", "rate": 2, "rate_p90": 4}` means "typically 2 events a year, up to 4". It is a Poisson whose rate is itself uncertain (gamma), a negative binomial. The shape is worked out from the two figures, and the expected loss is the same as with a plain rate of 2, but more years have many events, so the tail is heavier. Both engines support it exactly. In Excel, fill *Events per year, high (P90)* next to *Events per year*. Calibration can keep the remaining uncertainty after the data (`uncertain: true`).

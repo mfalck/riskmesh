@@ -214,6 +214,7 @@ SHEETS: List[Tuple[str, Type[Entity], List[Col]]] = [
         Col("Control adjustments (JSON)", "method_adjustments", "json", width=40),
         # the kinds of events under the risk; with events, the estimates above follow from them
         Col("Events (JSON)", "events", "json_list", width=40),
+        Col("Estimates of today", "estimates_after_controls", "bool", width=10),
         Col("Description", "description", width=40)]),
     ("Drivers", Driver, [
         Col("Name", "name", required=True, width=30), Col("Level", "level", "number", width=8),
@@ -262,6 +263,8 @@ SHEETS: List[Tuple[str, Type[Entity], List[Col]]] = [
         Col("Lowers the driver %", "driver_reduction", "percent", width=10),
         Col("ISO 27001", "iso_refs", "list", width=14),
         Col("Fails %", "failure_rate", "percent", width=9),
+        Col("In place %", "in_place", "percent", width=9),
+        Col("Events (IDs)", "event_ids", "list", width=24),
         Col("Description", "description", width=40)]),
     ("Risk events", RiskEvent, [
         Col("Name", "name", required=True, width=28),

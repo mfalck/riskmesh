@@ -17,7 +17,7 @@ otherwise inherent):
 
 import copy
 import math
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 FREQ_KEYS = {"poisson": "rate", "bernoulli": "p", "negbin": "rate"}
 SCALE_KEYS = {"lognorm_p10_p90": ("p10", "p90"), "pert": ("min", "mode", "max"),
@@ -40,7 +40,7 @@ def scale_impact(spec: Dict[str, Any], k: float) -> Optional[Dict[str, Any]]:
     if spec.get("dist") == "primary_secondary":
         primary, secondary = scale_impact(spec["primary"], k), scale_impact(spec["secondary"], k)
         return {**spec, "primary": primary, "secondary": secondary} if primary and secondary else None
-    if spec.get("dist") == "mixture":
+    if spec.get("dist") in ("mixture", "sum"):
         parts = [{**p, "impact": scale_impact(p["impact"], k)} for p in spec["parts"]]
         return {**spec, "parts": parts} if all(p["impact"] for p in parts) else None
     keys = SCALE_KEYS.get(str(spec.get("dist")))
@@ -50,16 +50,25 @@ def scale_impact(spec: Dict[str, Any], k: float) -> Optional[Dict[str, Any]]:
 
 
 def apply_effect(risk: Dict[str, Any], frequency_reduction: float, impact_reduction: float,
-                 remove: bool = False) -> Dict[str, Any]:
+                 remove: bool = False, event_ids: Optional[List[str]] = None) -> Dict[str, Any]:
     """
     A copy of an engine risk dict whose current (residual) estimate has the effect added,
-    or taken out with remove=True. The result always has residual fields.
+    or taken out with remove=True. The result always has residual fields. On a risk with events
+    the effect works on the events in event_ids (all of them if it names none of the risk's
+    events), and the risk's figures are derived from its events again.
     """
     r = copy.deepcopy(risk)
     kf = 1.0 - (frequency_reduction or 0.0)
     ki = 1.0 - (impact_reduction or 0.0)
     if remove:
         kf, ki = 1.0 / kf, 1.0 / ki
+    if r.get("events"):
+        from . import events as risk_events
+        r = risk_events.with_derived(r, risk_events.scale(r["events"], kf, ki, event_ids))
+        outage = r.get("residual_outage_hours") or r.get("outage_hours")
+        if outage and ki != 1.0 and set(risk_events.chosen(r["events"], event_ids)) == {e["id"] for e in r["events"]}:
+            r["residual_outage_hours"] = scale_impact(outage, ki) or outage
+        return r
     freq = r.get("residual_frequency") or r["frequency"]
     impact = r.get("residual_impact") or r["impact"]
     r["residual_frequency"] = scale_frequency(freq, kf) if kf != 1.0 else freq

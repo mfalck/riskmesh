@@ -208,3 +208,114 @@ def test_the_approximation_on_the_command_line(tmp_path, capsys):
     assert main(["--config", str(cfg), "approx", "--trials", "2000"]) == 0
     out = capsys.readouterr().out
     assert "Lognormal" in out and "Gamma" in out and "Monte Carlo" in out and "cyber" in out
+
+
+BREACH = {"name": "Data breach", "frequency": {"type": "poisson", "rate": 0.5}, "consequences": [
+    {"name": "Recovery", "impact": {"dist": "lognorm_p10_p90", "p10": 20_000, "p90": 200_000}},
+    {"name": "Lost revenue", "impact": {"dist": "pert", "min": 0, "mode": 50_000, "max": 500_000}},
+    {"name": "Fine", "impact": {"dist": "fixed", "value": 100_000}}]}
+
+
+def test_consequences_are_added_per_event():
+    svc, unit = service()
+    risk = svc.create_risk(unit.id, "Breach", events=[BREACH, LAPTOP])
+    event = risk.events[0]
+    assert [c["name"] for c in event["consequences"]] == ["Recovery", "Lost revenue", "Fine"]
+    assert event["impact"]["dist"] == "sum" and len(event["impact"]["parts"]) == 3
+    per_event = sum(risk_model.expected_annual_loss({"type": "poisson", "rate": 1}, c["impact"])
+                    for c in BREACH["consequences"])
+    assert risk_model.expected_annual_loss(event["frequency"], event["impact"]) == pytest.approx(0.5 * per_event)
+    # a sum of losses that happen together has a heavier tail than the parts as separate events would
+    rng = np.random.default_rng(3)
+    together = risk_model.simulate_annual_loss(event["frequency"], event["impact"], 200_000, rng)
+    apart = sum(risk_model.simulate_annual_loss(event["frequency"], c["impact"], 200_000, rng)
+                for c in BREACH["consequences"])
+    assert together.mean() == pytest.approx(apart.mean(), rel=0.03)
+    assert np.percentile(together, 99) > 1.2 * np.percentile(apart, 99)
+    # the analytic engine and Monte Carlo agree on the risk with a sum inside a mixture
+    exact = analytic.aggregate([(risk.frequency, risk.impact)]).statistics()
+    mc = svc.simulate(200_000, 4).risk_losses[risk.id]
+    assert exact["mean"] == pytest.approx(mc.mean(), rel=0.03)
+    assert exact["p99"] == pytest.approx(np.percentile(mc, 99), rel=0.05)
+    with pytest.raises(ValidationError, match="its own name"):
+        svc.create_risk(unit.id, "Bad", events=[{**BREACH, "consequences": BREACH["consequences"][:1] * 2}])
+    with pytest.raises(ValidationError, match="ordinary loss"):
+        svc.create_risk(unit.id, "Bad", events=[{**BREACH, "consequences": [{"name": "x", "impact": event["impact"]}]}])
+    with pytest.raises(ValidationError, match="as consequences"):
+        svc.create_risk(unit.id, "Bad", events=[{**LAPTOP, "impact": event["impact"]}])
+
+
+def test_a_control_on_some_events_only():
+    svc, unit = service()
+    risk = svc.create_risk(unit.id, "Access", events=[PHISHING, LAPTOP])
+    phishing = risk.events[0]["id"]
+    mfa = svc.create_control(unit.id, "MFA", risk_ids=[risk.id], event_ids=["Phishing"], frequency_reduction=0.6)
+    assert mfa.event_ids == [phishing]  # a name is turned into the event's id
+    with pytest.raises(ValidationError, match="not an event of its risks"):
+        svc.create_control(unit.id, "X", risk_ids=[risk.id], event_ids=["Nothing"], frequency_reduction=0.1)
+    value = next(v for v in svc.control_values(tail=False)["controls"] if v["id"] == mfa.id)
+    own = risk_model.expected_annual_loss(PHISHING["frequency"], PHISHING["impact"])
+    assert value["benefit"] == pytest.approx(0.6 * own, rel=1e-6)  # only phishing gets less frequent
+    svc.implement_control(mfa.id)
+    events = {e["name"]: e for e in svc.get_risk(risk.id).events}
+    assert events["Phishing"]["residual_frequency"]["rate"] == pytest.approx(0.8)
+    assert "residual_frequency" not in events["Stolen laptop"]
+    # two controls on the same events combine as 1 - (1 - a)(1 - b), never above all of them
+    second = svc.create_control(unit.id, "Training", risk_ids=[risk.id], event_ids=[phishing],
+                                frequency_reduction=0.5)
+    svc.implement_control(second.id)
+    assert {e["name"]: e for e in svc.get_risk(risk.id).events}["Phishing"]["residual_frequency"]["rate"] == \
+        pytest.approx(2 * 0.4 * 0.5)
+
+
+def test_a_control_partly_in_place_counts_only_the_rest():
+    svc, unit = service()
+    risk = svc.create_risk(unit.id, "Access", events=[PHISHING])
+    half = svc.create_control(unit.id, "MFA rollout", risk_ids=[risk.id], frequency_reduction=0.6, in_place=0.5,
+                              implementation_status="IN_PROGRESS")
+    # today's estimate includes 0.6 x 0.5 = 30% fewer events; the full effect is 60%: the rest is 1 - 0.4/0.7
+    svc.implement_control(half.id)
+    assert svc.get_risk(risk.id).residual_frequency["rate"] == pytest.approx(2 * 0.4 / 0.7)
+    with pytest.raises(ValidationError, match="in_place"):
+        svc.create_control(unit.id, "Bad", in_place=1.5)
+
+
+def test_estimates_of_today_derive_the_figures_before_controls():
+    svc, unit = service()
+    risk = svc.create_risk(unit.id, "Access", events=[PHISHING, BREACH])
+    mfa = svc.create_control(unit.id, "MFA", risk_ids=[risk.id], event_ids=["Phishing"], frequency_reduction=0.5,
+                             impact_reduction=0.2, failure_rate=0.2, implementation_status="IMPLEMENTED")
+    risk = svc.update_risk(risk.id, estimates_after_controls=True)
+    events = {e["name"]: e for e in risk.events}
+    # today's figures are the estimates; before controls: divided by the effect when it works (80%)
+    assert events["Phishing"]["residual_frequency"] == PHISHING["frequency"]
+    assert events["Phishing"]["frequency"]["rate"] == pytest.approx(2 / (1 - 0.5 * 0.8))
+    assert events["Phishing"]["impact"]["p90"] == pytest.approx(50_000 / (1 - 0.2 * 0.8), rel=1e-4)
+    assert events["Data breach"]["frequency"] == events["Data breach"]["residual_frequency"]
+    # saving again changes nothing (the figures before are derived from today's every time)
+    again = svc.update_risk(risk.id, description="x")
+    assert again.events == risk.events
+    # implementing another control lowers today's figures; those before controls stay
+    patch = svc.create_control(unit.id, "Patching", risk_ids=[risk.id], event_ids=["Data breach"],
+                               frequency_reduction=0.5)
+    svc.implement_control(patch.id)
+    after = {e["name"]: e for e in svc.get_risk(risk.id).events}
+    assert after["Data breach"]["residual_frequency"]["rate"] == pytest.approx(0.25)
+    assert after["Data breach"]["frequency"]["rate"] == pytest.approx(0.5)
+    assert after["Phishing"]["frequency"]["rate"] == pytest.approx(events["Phishing"]["frequency"]["rate"])
+    assert mfa.id
+    with pytest.raises(ValidationError, match="for risks with events"):
+        svc.create_risk(unit.id, "Plain", frequency=PHISHING["frequency"], impact=PHISHING["impact"],
+                        estimates_after_controls=True)
+
+
+def test_scenarios_and_drivers_keep_working_on_events():
+    svc, unit = service()
+    risk = svc.create_risk(unit.id, "Access", events=[PHISHING, LAPTOP])
+    from riskmesh.domain import decisions as dec
+    from riskmesh.domain import events as ev
+    d = risk.to_dict()
+    scaled = ev.with_derived(d, ev.scale(d["events"], 2.0, 1.0, inherent=True))
+    assert scaled["frequency"]["rate"] == pytest.approx(5.0)
+    controlled = dec.apply_effect(scaled, 0.5, 0.0, event_ids=[risk.events[1]["id"]])
+    assert controlled["residual_frequency"]["rate"] == pytest.approx(4 + 0.5)

@@ -196,6 +196,9 @@ class Risk(Entity):
     # {"id", "name", "description", "frequency", "impact", "residual_frequency", "residual_impact"}. With
     # events, the four specs above are derived from them; without, the risk is its own single event.
     events: List[Dict[str, Any]] = field(default_factory=list)
+    # True: the events' estimates are of today, after the implemented controls; the figures before controls
+    # are derived from them and the controls' effects (each time the risk is saved), never estimated apart
+    estimates_after_controls: bool = False
 
 
 @dataclass
@@ -462,6 +465,12 @@ class Control(Entity):
     driver_reduction: Optional[float] = None     # share it lowers that driver's level by, 0-0.9
     iso_refs: List[str] = field(default_factory=list)  # ISO/IEC 27001:2022 Annex A controls, e.g. ["A.8.8"]
     failure_rate: Optional[float] = None         # share of the time it does not work (from tests and findings)
+    # the events of its risks it acts on (ids from Risk.events); a risk none of whose events are named gets
+    # the effect on all its events. Empty: all events, as for a risk without events.
+    event_ids: List[str] = field(default_factory=list)
+    # how much of a planned or in-progress control is already in place (0-1). The estimates of today already
+    # include that part, so its value and implementing it count only the rest.
+    in_place: Optional[float] = None
 
 
 @dataclass

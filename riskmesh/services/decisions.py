@@ -63,6 +63,9 @@ class Decisions(ServiceCore):
         v = c.failure_rate
         if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 1):
             raise ValidationError("failure_rate must be a share from 0 to 1 (e.g. 0.1 for 10%).")
+        v = c.in_place
+        if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 1):
+            raise ValidationError("in_place must be a share from 0 to 1 (e.g. 0.5 when half of it is in place).")
         v = c.driver_reduction
         if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 0.9):
             raise ValidationError("driver_reduction must be a share from 0 to 0.9 (e.g. 0.3 lowers the level by 30%).")
@@ -73,9 +76,18 @@ class Decisions(ServiceCore):
 
     @staticmethod
     def _effect(c: Control) -> Tuple[float, float]:
-        """(frequency, loss) reduction of a control, for the share of the time it works."""
+        """
+        (frequency, loss) reduction of a control, for the share of the time it works. Of a control that is
+        partly in place (not yet implemented), only the rest: today's estimates already include the part
+        in place, so the full effect (1 - e) is reached from (1 - e * in_place).
+        """
         works = 1.0 - (c.failure_rate or 0.0)
-        return (c.frequency_reduction or 0.0) * works, (c.impact_reduction or 0.0) * works
+        full = (c.frequency_reduction or 0.0) * works, (c.impact_reduction or 0.0) * works
+        share = c.in_place or 0.0
+        if c.implementation_status == "IMPLEMENTED" or share <= 0:
+            return full
+        rest = tuple(1.0 - (1.0 - e) / (1.0 - e * share) for e in full)
+        return rest[0], rest[1]
 
     @staticmethod
     def _has_direct(c: Control) -> bool:
@@ -99,7 +111,7 @@ class Decisions(ServiceCore):
             if self._has_direct(c):
                 for rid in c.risk_ids:
                     if rid in state:
-                        state[rid] = dec.apply_effect(state[rid], *self._effect(c))
+                        state[rid] = dec.apply_effect(state[rid], *self._effect(c), event_ids=c.event_ids)
         return state
 
     def _new_ctx(self) -> Dict[str, Any]:
@@ -125,7 +137,8 @@ class Decisions(ServiceCore):
         if self._has_direct(c):
             for rid in c.risk_ids:
                 if rid in other:
-                    other[rid] = dec.apply_effect(other[rid], *self._effect(c), remove=implemented)
+                    other[rid] = dec.apply_effect(other[rid], *self._effect(c), remove=implemented,
+                                                  event_ids=c.event_ids)
         without, with_ = (other, state) if implemented else (state, other)
         ids = [rid for rid in state if rid in other and abs(_eal(without[rid]) - _eal(with_[rid])) > 1e-6]
         benefit = sum(_eal(without[rid]) - _eal(with_[rid]) for rid in ids)
@@ -135,7 +148,7 @@ class Decisions(ServiceCore):
             "risks": [{"id": rid, "name": state[rid]["name"], "eal_without": _eal(without[rid]),
                        "eal_with": _eal(with_[rid])} for rid in ids],
             "frequency_reduction": c.frequency_reduction, "impact_reduction": c.impact_reduction,
-            "failure_rate": c.failure_rate,
+            "failure_rate": c.failure_rate, "in_place": c.in_place, "event_ids": list(c.event_ids),
             "driver": ({"id": dp[0], "name": ctx["drivers"][dp[0]].name, "reduction": c.driver_reduction}
                        if dp else None),
             "implementation_cost": c.implementation_cost, "annual_cost": c.annual_cost,
@@ -276,14 +289,22 @@ class Decisions(ServiceCore):
                     if risk.method and risk.method != QUANTITATIVE:
                         self._adjust(risk, c, shorten_outage=True)
                         continue
-                    r = dec.apply_effect(risk.to_dict(), *self._effect(c))
-                    changes = {"residual_frequency": r["residual_frequency"], "residual_impact": r["residual_impact"]}
+                    r = dec.apply_effect(risk.to_dict(), *self._effect(c), event_ids=c.event_ids)
+                    changes = ({"events": r["events"]} if risk.events else
+                               {"residual_frequency": r["residual_frequency"], "residual_impact": r["residual_impact"]})
                     if r.get("residual_outage_hours"):
                         changes["residual_outage_hours"] = r["residual_outage_hours"]
                     self.update_risk(rid, **changes)
             if dp:  # the driver is the state of things today: the control moves it
                 self.update_driver(dp[0], level=round(min(max(drivers[dp[0]].level * dp[1], 0.05), 20.0), 6))
-            return self.update_control(control_id, implementation_status="IMPLEMENTED")
+            done = self.update_control(control_id, implementation_status="IMPLEMENTED")
+            # risks estimated as they are today derive their figures before controls from the implemented
+            # controls, which now include this one
+            for rid in c.risk_ids:
+                risk = self.repo.get(Risk, rid)
+                if risk is not None and risk.estimates_after_controls and risk.events:
+                    self.update_risk(rid, events=risk.events)
+            return done
 
 
     # -- controls on risks assessed with a method ---------------------------------------------

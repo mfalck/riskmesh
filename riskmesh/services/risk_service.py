@@ -248,12 +248,17 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
                                           "entered directly, not for one assessed with a method.")
                 try:
                     e.events = risk_events.check(e.events)
+                    if e.estimates_after_controls:
+                        e.events = self._before_controls(e)
                     for f, spec in risk_events.derive(e.events).items():
                         setattr(e, f, spec)
                 except (ValueError, TypeError, KeyError, ArithmeticError) as ex:
                     raise ValidationError(f"Risk '{e.name}': {ex}") from ex
             else:
                 e.events = []
+                if e.estimates_after_controls:
+                    raise ValidationError(f"Risk '{e.name}': estimates of today, with the figures before controls "
+                                          "derived, are for risks with events (one event is fine).")
             if e.method and e.method != methods.QUANTITATIVE:
                 try:
                     m = methods.get(e.method)
@@ -303,6 +308,8 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
                 raise ValidationError("effectiveness_rating must be 1-5.")
             self._validate_control_economics(e)
             e.risk_ids = list(dict.fromkeys(e.risk_ids or []))
+            # ids of events the risks no longer have are ignored when the effect is applied (events.chosen)
+            e.event_ids = list(dict.fromkeys(str(i) for i in e.event_ids or []))
             from ..domain.kri import iso_control
             e.iso_refs = list(dict.fromkeys(r for r in (iso_control(x) for x in e.iso_refs or []) if r))
         elif isinstance(e, RiskEvent):
@@ -536,6 +543,30 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
 
     ESTIMATES = ("frequency", "impact", "residual_frequency", "residual_impact")
 
+    def _before_controls(self, risk: Risk) -> List[Dict[str, Any]]:
+        """
+        The events of a risk estimated as it is today: their estimates become the figures after controls,
+        and the figures before are those divided by the effects of the implemented controls on each event
+        (an event's frequency or loss given without figures after controls is taken as today's).
+        """
+        controls = [c for c in self.repo.list(Control) if risk.id in c.risk_ids
+                    and c.implementation_status == "IMPLEMENTED" and (c.frequency_reduction or c.impact_reduction)]
+        out = []
+        for e in risk.events:
+            e = dict(e)
+            e["residual_frequency"] = e.get("residual_frequency") or e["frequency"]
+            e["residual_impact"] = e.get("residual_impact") or e["impact"]
+            kf = ki = 1.0
+            for c in controls:
+                if e["id"] in risk_events.chosen(risk.events, c.event_ids):
+                    fr, ir = self._effect(c)
+                    kf, ki = kf * (1 - fr), ki * (1 - ir)
+            e["frequency"] = decisions.scale_frequency(e["residual_frequency"], 1 / kf)
+            # (an event's consequences stay as they were given: the parts of today's loss)
+            e["impact"] = decisions.scale_impact(e["residual_impact"], 1 / ki) or e["residual_impact"]
+            out.append(e)
+        return out
+
     @staticmethod
     def _estimates_to_events(stored: Risk, changes: Dict[str, Any]) -> None:
         """
@@ -728,8 +759,25 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
 
     def create_control(self, unit_id: str, name: str, **optional: Any) -> Control:
         """Optional: description, control_type, implementation_status,
-        effectiveness_rating, owner_id, risk_ids."""
+        effectiveness_rating, owner_id, risk_ids, event_ids (events of those risks it acts on), in_place."""
+        self._check_event_ids(optional.get("event_ids"), optional.get("risk_ids") or [], name)
         return self._create(Control, name=name, business_unit_id=unit_id, **optional)
+
+    def _check_event_ids(self, event_ids: Any, risk_ids: List[str], name: str) -> None:
+        """The events a control is given must be events of its risks."""
+        if not event_ids:
+            return
+        if not isinstance(event_ids, list):
+            raise ValidationError("event_ids must be a list.")
+        known = {ev["id"] for rid in risk_ids for ev in getattr(self.repo.get(Risk, rid), "events", None) or []}
+        names = {ev["name"]: ev["id"] for rid in risk_ids
+                 for ev in getattr(self.repo.get(Risk, rid), "events", None) or []}
+        for i, x in enumerate(event_ids):
+            if x not in known and x in names:  # an event's name is fine too
+                event_ids[i] = names[x]
+        unknown = [x for x in event_ids if x not in known]
+        if unknown:
+            raise ValidationError(f"Control '{name}': {str(unknown[0])[:80]!r} is not an event of its risks.")
 
     def get_control(self, control_id: str) -> Control:
         return self._require(Control, control_id, "Control")
@@ -741,6 +789,12 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
         return sorted(controls, key=lambda c: c.name)
 
     def update_control(self, control_id: str, **changes: Any) -> Control:
+        if changes.get("event_ids") or "risk_ids" in changes:
+            stored = self.get_control(control_id)
+            if changes.get("event_ids"):
+                changes["event_ids"] = list(changes["event_ids"])
+            self._check_event_ids(changes.get("event_ids", stored.event_ids) if changes.get("event_ids") else None,
+                                  changes.get("risk_ids", stored.risk_ids) or [], stored.name)
         return self._update(Control, control_id, changes)
 
     def delete_control(self, control_id: str) -> None:
@@ -1311,6 +1365,8 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
             current_risk = self.repo.get(Risk, risk.id)
             if current_risk is not None and "dimension_node_ids" not in given_risks[risk.id]:
                 risk.dimension_node_ids = [n for n in current_risk.dimension_node_ids if n in valid_nodes]
+            if current_risk is not None and "events" not in given_risks[risk.id]:
+                risk.events = current_risk.events  # a file from before risks had events keeps them
         if OrgEvent.kind + "s" not in data:
             batch[OrgEvent] = self.repo.list(OrgEvent)  # a file without history does not erase it
 

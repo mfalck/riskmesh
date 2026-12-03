@@ -205,7 +205,10 @@ class RiskCreate(_In):
     method_inputs: Dict[str, Any] = {}
     events: List[Dict[str, Any]] = Field(
         [], description="the kinds of events under the risk, each {name, frequency, impact, residual_frequency, "
-                        "residual_impact}; the risk's own frequency and impact are then derived from them")
+                        "residual_impact} or consequences [{name, impact}] instead of impact; the risk's own "
+                        "frequency and impact are then derived from them")
+    estimates_after_controls: bool = Field(
+        False, description="the events' estimates are of today; the figures before controls are derived")
 
 
 class RiskUpdate(_In):
@@ -229,6 +232,7 @@ class RiskUpdate(_In):
     method: Optional[str] = None
     method_inputs: Optional[Dict[str, Any]] = None
     events: Optional[List[Dict[str, Any]]] = None
+    estimates_after_controls: Optional[bool] = None
     method_adjustments: Optional[Dict[str, Any]] = Field(
         None, description="the control adjustments that still apply (they can only be removed); required when "
                           "the method's inputs change on a risk that has any")
@@ -280,6 +284,7 @@ class RiskOut(_Out):
     method_outdated: Optional[str] = None
     method_adjustments: Dict[str, Any] = {}
     events: List[Dict[str, Any]] = []
+    estimates_after_controls: bool = False
 
 
 # -- Controls ---------------------------------------------------------------
@@ -302,6 +307,8 @@ class ControlCreate(_In):
     driver_reduction: Optional[float] = Field(None, ge=0, le=0.9)
     iso_refs: Optional[List[str]] = None
     failure_rate: Optional[float] = Field(None, ge=0, le=1)
+    event_ids: List[str] = Field([], description="the events of its risks it acts on (ids or names); none: all")
+    in_place: Optional[float] = Field(None, ge=0, le=1, description="share already in place: today's estimates include it")
 
 
 class ControlUpdate(_In):
@@ -322,6 +329,8 @@ class ControlUpdate(_In):
     driver_reduction: Optional[float] = Field(None, ge=0, le=0.9)
     iso_refs: Optional[List[str]] = None
     failure_rate: Optional[float] = Field(None, ge=0, le=1)
+    event_ids: Optional[List[str]] = None
+    in_place: Optional[float] = Field(None, ge=0, le=1)
 
 
 class ControlOut(_Out):
@@ -342,6 +351,8 @@ class ControlOut(_Out):
     driver_reduction: Optional[float] = None
     iso_refs: List[str] = []
     failure_rate: Optional[float] = None
+    event_ids: List[str] = []
+    in_place: Optional[float] = None
 
 
 # -- Third parties: suppliers, services, customers --------------------------------
