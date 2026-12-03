@@ -204,3 +204,64 @@ def test_excel_round_trip():
 
 def test_amount_formula():
     assert nonmonetary.amount(1000, 2, 1) == 1000 and nonmonetary.amount(1000, 2, 4) == 8000
+
+
+def test_api():
+    from fastapi.testclient import TestClient
+
+    from riskmesh.config import Settings
+    from riskmesh.presentation.api import create_app
+    svc = RiskService(MemoryRepository())
+    with TestClient(create_app(svc, Settings(backend="memory", api_key=None))) as c:
+        unit = c.post("/api/business-units", json={"name": "Plant"}).json()
+        person = c.post("/api/persons", json={"name": "Dee Safety"}).json()
+        dim = c.post("/api/org-dimensions", json={"name": "Function", "accountable": True}).json()
+        assert dim["accountable"] is True
+        r = c.post("/api/consequence-scales", json={"name": "Safety", "levels": SAFETY[:3], "base_amount": 1000,
+                                                    "factor": 10})
+        assert r.status_code == 201, r.text
+        scale_ = r.json()
+        assert [x["amount"] for x in scale_["amounts"]] == [1000, 10_000, 100_000]
+        assert c.post("/api/consequence-scales", json={"name": "X", "levels": ["a", "b"], "base_amount": 1,
+                                                       "factor": 1}).status_code == 422
+        r = c.post("/api/risks", json={"name": "Crane collapse", "business_unit_id": unit["id"],
+                                       "frequency": {"type": "poisson", "rate": 0.5}, "impact": LOSS,
+                                       "non_monetary": [{"scale_id": scale_["id"], "level": 3, "probability": 0.2}]})
+        assert r.status_code == 201, r.text
+        risk = r.json()
+        assert risk["non_monetary"][0]["level"] == 3
+        gaps = c.get("/api/accountability").json()
+        assert [x["structure"] for x in gaps["structures"]] == ["Line", "Function"] and not gaps["complete"]
+        r = c.put(f"/api/risks/{risk['id']}/owners/{dim['id']}", json={"person_id": person["id"]})
+        assert r.status_code == 200 and r.json()["structure_owner_ids"] == {dim["id"]: person["id"]}
+        owners = c.get(f"/api/risks/{risk['id']}/owners").json()["owners"]
+        assert owners[1]["person"] == "Dee Safety"
+        nm = c.get("/api/non-monetary", params={"residual": False}).json()
+        assert nm["expected_annual"] == pytest.approx(0.5 * 0.2 * 100_000)
+        assert nm["economic_expected_annual"] == pytest.approx(500)
+        assert nm["total_expected_annual"] == pytest.approx(500 + 10_000)
+        sim = c.post("/api/simulations", json={"residual": False}).json()
+        assert sim["non_monetary"]["expected_annual"] == pytest.approx(10_000)
+        assert c.patch(f"/api/consequence-scales/{scale_['id']}", json={"factor": 2}).json()["amounts"][2]["amount"] == 4000
+        assert c.delete(f"/api/consequence-scales/{scale_['id']}").status_code == 204
+        assert c.get(f"/api/risks/{risk['id']}").json()["non_monetary"] == []
+
+
+def test_cli(capsys):
+    from riskmesh.presentation.cli import build_parser, run
+    svc, (ann, bo, cy), line, team, function, product, nodes, (a, b) = org()
+    parse = build_parser().parse_args
+    assert run(parse(["owners"]), svc) == 2  # the forklift risk has no owner in Function
+    out = capsys.readouterr().out
+    assert "Function: 1 of 2 risks have one owner" in out and "no owner     Forklift accident" in out
+    assert run(parse(["owners", "--risk", "Forklift accident", "--set", "Function", "Bo Security"]), svc) == 0
+    assert "named on the risk" in capsys.readouterr().out
+    assert run(parse(["owners"]), svc) == 0
+    assert run(parse(["scales", "--add", "Safety", "--levels", *SAFETY[:3], "--base", "1000", "--factor", "5"]),
+               svc) == 0
+    assert "25,000  Permanent injury" in capsys.readouterr().out
+    s = svc.list_consequence_scales()[0]
+    svc.update_risk(b.id, non_monetary=[{"scale_id": s.id, "level": 2, "probability": 0.5}])
+    assert run(parse(["non-monetary", "--inherent"]), svc) == 0
+    out = capsys.readouterr().out
+    assert "Total including not money" in out and "5,000" in out  # 2 a year x 50% x 5,000

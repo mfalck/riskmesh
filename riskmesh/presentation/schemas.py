@@ -102,11 +102,13 @@ class Reorganisation(_In):
 class OrgDimensionCreate(_In):
     name: str
     description: Optional[str] = None
+    accountable: bool = Field(False, description="it places accountability: each risk has exactly one owner in it")
 
 
 class OrgDimensionUpdate(_In):
     name: Optional[str] = None
     description: Optional[str] = None
+    accountable: Optional[bool] = None
 
 
 class OrgNodeCreate(_In):
@@ -179,6 +181,46 @@ class PersonOut(_Out):
     email: Optional[str] = None
 
 
+# -- Consequences that are not money -------------------------------------------
+
+class NonMonetaryIn(_In):
+    scale_id: str
+    level: int = Field(..., ge=1, le=10)
+    probability: float = Field(..., gt=0, le=1, description="the chance of this consequence per event")
+
+
+class ConsequenceScaleCreate(_In):
+    name: str = Field(..., examples=["Safety"])
+    levels: List[str] = Field(..., min_length=2, max_length=10, description="a description of each level, lowest first",
+                              examples=[["First aid", "Lost-time injury", "Permanent injury", "One death"]])
+    base_amount: float = Field(..., gt=0, description="what the organisation would pay to avoid level 1")
+    factor: float = Field(..., gt=1, description="the amount rises by this factor from level to level")
+    description: Optional[str] = None
+
+
+class ConsequenceScaleUpdate(_In):
+    name: Optional[str] = None
+    levels: Optional[List[str]] = Field(None, min_length=2, max_length=10)
+    base_amount: Optional[float] = Field(None, gt=0)
+    factor: Optional[float] = Field(None, gt=1)
+    description: Optional[str] = None
+
+
+class ScaleLevelOut(BaseModel):
+    level: int
+    description: str
+    amount: float
+
+
+class ConsequenceScaleOut(_Out):
+    name: str
+    levels: List[str]
+    base_amount: float
+    factor: float
+    description: Optional[str] = None
+    amounts: List[ScaleLevelOut] = []
+
+
 # -- Risks ------------------------------------------------------------------
 
 class RiskCreate(_In):
@@ -206,6 +248,9 @@ class RiskCreate(_In):
     events: List[Dict[str, Any]] = Field(
         [], description="the kinds of events under the risk, each {name, frequency, impact, residual_frequency, "
                         "residual_impact}; the risk's own frequency and impact are then derived from them")
+    structure_owner_ids: Dict[str, str] = Field(
+        {}, description="its owner in each dimension that places accountability: {dimension id: person id}")
+    non_monetary: List[NonMonetaryIn] = Field([], description="consequences that are not money, one per scale")
 
 
 class RiskUpdate(_In):
@@ -229,6 +274,8 @@ class RiskUpdate(_In):
     method: Optional[str] = None
     method_inputs: Optional[Dict[str, Any]] = None
     events: Optional[List[Dict[str, Any]]] = None
+    structure_owner_ids: Optional[Dict[str, str]] = None
+    non_monetary: Optional[List[NonMonetaryIn]] = None
     method_adjustments: Optional[Dict[str, Any]] = Field(
         None, description="the control adjustments that still apply (they can only be removed); required when "
                           "the method's inputs change on a risk that has any")
@@ -280,6 +327,8 @@ class RiskOut(_Out):
     method_outdated: Optional[str] = None
     method_adjustments: Dict[str, Any] = {}
     events: List[Dict[str, Any]] = []
+    structure_owner_ids: Dict[str, str] = {}
+    non_monetary: List[Dict[str, Any]] = []
 
 
 # -- Controls ---------------------------------------------------------------

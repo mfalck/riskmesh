@@ -174,6 +174,9 @@ def print_report(report: Dict[str, Any], title: str) -> None:
         print(f"\n{len(corr['pairs'])} correlations applied" +
               (" (the pairs did not fit together and were adjusted to the nearest valid set)" if corr["adjusted"] else ""))
 
+    if report.get("non_monetary"):
+        print_non_monetary(report["non_monetary"])
+
     for a in report.get("appetite", []):
         print(f"\nAppetite: {a['name']} - {'OUTSIDE' if a['breached'] else 'within'}")
         print(f"  {'Loss above':>16}{'Accepted':>10}{'Actual':>10}")
@@ -306,6 +309,74 @@ def _excel(args, svc: RiskService) -> int:
 def _find(items, name: str):
     hits = [x for x in items if x.id == name or x.name.lower() == name.lower()]
     return hits[0] if hits else None
+
+
+def print_non_monetary(nm: Dict[str, Any]) -> None:
+    """The amounts to avoid consequences that are not money: always apart from the economic loss."""
+    print(f"\nNot money: willingness to pay to avoid it, {'after' if nm.get('residual', True) else 'before'} controls")
+    if "economic_expected_annual" in nm:
+        print(f"  Economic expected annual loss   {money(nm['economic_expected_annual'])}")
+    print(f"  Not money, expected per year    {money(nm['expected_annual'])}")
+    if "total_expected_annual" in nm:
+        print(f"  Total including not money       {money(nm['total_expected_annual'])}")
+    for x in nm["by_scale"]:
+        print(f"    {_plain(x['name'])[:28]:<30}{money(x['expected_annual'])}")
+    for r in nm["by_risk"]:
+        print(f"    {_plain(r['name'])[:28]:<30}{money(r['expected_annual'])}  "
+              + "; ".join(f"{_plain(c['scale'])} level {c['level']} @ {c['probability']:.0%}"
+                          for c in r["consequences"]))
+    print(f"  {nm['note']}")
+
+
+def _accountability(args, svc: RiskService) -> int:
+    """riskmesh owners / scales / non-monetary."""
+    if args.command == "non-monetary":
+        print_non_monetary(svc.non_monetary_report(residual=not args.inherent))
+        return 0
+    if args.command == "scales":
+        if args.add:
+            if not args.levels or args.base is None or args.factor is None:
+                print("Error: --add needs --levels, --base and --factor", file=sys.stderr)
+                return 1
+            svc.create_consequence_scale(args.add, args.levels, args.base, args.factor)
+        for sc in svc.list_consequence_scales():
+            print(f"\n{_plain(sc.name)} (level 1: {money(sc.base_amount).strip()}, x{sc.factor:g} per level)")
+            for x in svc.scale_view(sc)["amounts"]:
+                print(f"  {x['level']:>2}  {money(x['amount'])}  {_plain(x['description'])}")
+        return 0
+    if args.risk:
+        risk = _find(svc.list_risks(), args.risk)
+        if risk is None:
+            print(f"Error: no risk called {args.risk!r}", file=sys.stderr)
+            return 1
+        if args.set:
+            dim = _find(svc.list_org_dimensions(), args.set[0])
+            person = _find(svc.list_persons(), args.set[1]) if args.set[1] != "-" else None
+            if dim is None or (person is None and args.set[1] != "-"):
+                print("Error: no such dimension or person", file=sys.stderr)
+                return 1
+            svc.set_structure_owner(risk.id, dim.id, person.id if person else None)
+        for o in svc.risk_owners(risk.id)["owners"]:
+            if o["person"]:
+                who = o["person"]
+            elif o["candidates"]:
+                who = ", ".join(str(c["name"]) for c in o["candidates"]) + " (owned twice)"
+            else:
+                who = "(no owner)"
+            via = {"risk": "named on the risk", "unit": f"risk owner of {o['via']}",
+                   "value": f"owner of {o['via']}"}.get(o["source"] or "", "")
+            print(f"{_plain(o['structure'])[:23]:<24}{_plain(who)[:39]:<40}{_plain(via)}")
+        return 0
+    overview = svc.accountability_overview()
+    for row in overview["structures"]:
+        print(f"\n{_plain(row['structure'])}: {row['owned']} of {row['risks']} risks have one owner")
+        for r in row["without_owner"]:
+            print(f"  no owner     {_plain(r['name'])}")
+        for r in row["owned_twice"]:
+            print(f"  owned twice  {_plain(r['name'])}: " + ", ".join(_plain(p["name"]) for p in r["owners"]))
+    if overview["complete"]:
+        print("\nEvery risk has exactly one owner in each structure.")
+    return 0 if overview["complete"] else 2
 
 
 def _organisation(args, svc: RiskService) -> int:
@@ -948,6 +1019,20 @@ def build_parser() -> argparse.ArgumentParser:
     apx.add_argument("--inherent", action="store_true", help="before controls")
     apx.add_argument("--no-compare", action="store_true", help="only the approximation, no simulation")
 
+    own = sub.add_parser("owners", help="risks without an owner, or owned twice, in the line and each structure "
+                                        "that places accountability")
+    own.add_argument("--risk", help="show (or with --set change) one risk's owners")
+    own.add_argument("--set", nargs=2, metavar=("DIMENSION", "PERSON"),
+                     help="name the risk's owner in a structure; PERSON '-' removes it")
+    scl = sub.add_parser("scales", help="scales for consequences that are not money (safety, reputation ...)")
+    scl.add_argument("--add", metavar="NAME", help="add a scale")
+    scl.add_argument("--levels", nargs="+", help="a description of each level, lowest first")
+    scl.add_argument("--base", type=float, help="what avoiding level 1 is worth")
+    scl.add_argument("--factor", type=float, help="the amount rises by this factor per level")
+    nmo = sub.add_parser("non-monetary", help="the expected annual amount to avoid consequences that are not money, "
+                                              "beside the economic loss")
+    nmo.add_argument("--inherent", action="store_true", help="before controls")
+
     runs = sub.add_parser("runs", help="stored analysis runs")
     runs_sub = runs.add_subparsers(dest="runs_command", required=True)
     runs_sub.add_parser("list", help="list runs, newest first")
@@ -1216,6 +1301,9 @@ def run(args, svc: RiskService) -> int:
         result = svc.approximate_total(not args.inherent, compare=not args.no_compare, n_trials=args.trials,
                                        seed=args.seed)
         print_approximation(result)
+
+    elif args.command in ("owners", "scales", "non-monetary"):
+        return _accountability(args, svc)
 
     elif args.command == "export":
         with open(args.file, "w", encoding="utf-8") as f:
