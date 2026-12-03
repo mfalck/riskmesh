@@ -13,7 +13,10 @@ from collections import Counter, defaultdict
 from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple, cast
 
+import numpy as np
+
 from ..domain import analytic, audit, decisions, methods, risk_model
+from ..domain import events as risk_events
 from ..domain.consequences import Severity
 from ..domain.errors import ConflictError, NotFoundError, ValidationError
 from ..domain.models import (
@@ -239,6 +242,18 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
             e.objective_ids = list(dict.fromkeys(e.objective_ids or []))
             e.dimension_node_ids = sorted(set(e.dimension_node_ids or []))
             self._check_placement(e, {n.id: n for n in self.repo.list(OrgNode)})  # an import checks it again
+            if e.events:
+                if e.method and e.method != methods.QUANTITATIVE:
+                    raise ValidationError(f"Risk '{e.name}': events under a risk are for risks with estimates "
+                                          "entered directly, not for one assessed with a method.")
+                try:
+                    e.events = risk_events.check(e.events)
+                    for f, spec in risk_events.derive(e.events).items():
+                        setattr(e, f, spec)
+                except (ValueError, TypeError, KeyError, ArithmeticError) as ex:
+                    raise ValidationError(f"Risk '{e.name}': {ex}") from ex
+            else:
+                e.events = []
             if e.method and e.method != methods.QUANTITATIVE:
                 try:
                     m = methods.get(e.method)
@@ -504,6 +519,9 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
 
     def update_risk(self, risk_id: str, **changes: Any) -> Risk:
         stored = self.get_risk(risk_id)
+        if stored.events and changes.get("events") is None:
+            changes.pop("events", None)
+            self._estimates_to_events(stored, changes)
         if "method" in changes or "method_inputs" in changes:
             self._use_current_method(changes.get("method"), changes, stored)
         key = (changes["method"] or methods.QUANTITATIVE) if "method" in changes else stored.method
@@ -517,6 +535,25 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
         return self._update(Risk, risk_id, changes)
 
     ESTIMATES = ("frequency", "impact", "residual_frequency", "residual_impact")
+
+    @staticmethod
+    def _estimates_to_events(stored: Risk, changes: Dict[str, Any]) -> None:
+        """
+        A risk with events has its estimates derived from them. Unchanged estimates (a form that sends
+        them back) are dropped; new figures after controls (e.g. from implementing a control) are
+        spread over the events; anything else is refused, because it would be lost.
+        """
+        given = {f: changes.pop(f) for f in RiskService.ESTIMATES if f in changes}
+        changed = {f: v for f, v in given.items() if v != getattr(stored, f)}
+        if "frequency" in changed or "impact" in changed:
+            raise ValidationError(f"'{stored.name}' has events: change the frequency and loss of its events, "
+                                  "or remove the events to enter the risk's own estimates.")
+        if changed:
+            try:
+                changes["events"] = risk_events.apply_residual(stored.events, changed.get("residual_frequency"),
+                                                               changed.get("residual_impact"))
+            except (ValueError, KeyError, TypeError) as ex:
+                raise ValidationError(f"'{stored.name}': {ex}") from ex
 
     @staticmethod
     def _no_lost_estimates(given: Dict[str, Any], stored: Optional[Risk]) -> None:
@@ -860,6 +897,45 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
         if result["tail_years"] < 100:
             result["note"] = (f"Only {result['tail_years']} simulated years are in the tail, so the contributions "
                               "are uncertain: see their standard errors, or simulate more years.")
+        return result
+
+    def approximate_total(self, residual: bool = True, unit_id: Optional[str] = None, compare: bool = True,
+                          n_trials: int = 100_000, seed: Optional[int] = 42) -> Dict[str, Any]:
+        """
+        The total annual loss approximated by a lognormal and a gamma with its exact mean and variance,
+        overall and per category, and with compare=True the Monte Carlo figures beside it. Quick, and
+        a check of the shape of the tail; not stored as a run.
+        """
+        from ..domain import approximation
+        risks = self._scoped_risks(unit_id)
+        if not risks:
+            raise ValidationError("There are no risks to add up.")
+        engine = self._scoped_engine(risks, unit_id)
+        groups: Dict[str, List[str]] = defaultdict(list)
+        for r in risks:
+            groups[r.category or "(no category)"].append(r.id)
+        try:
+            result = approximation.approximate(engine, residual, dict(groups))
+        except analytic.AccuracyError as e:
+            raise ValidationError(f"The approximation needs the mean and variance of every risk: {e}") from e
+        result["residual"] = residual
+        result["risks"] = {r.id: {"name": r.name, "category": r.category, **result["risks"][r.id]} for r in risks}
+        notes = []
+        if self.correlation_pairs([r.id for r in risks]):
+            notes.append("The correlations between risks are left out of the approximation.")
+        if any(float(link.get("sigma") or 0) > 0 for d in engine.values() for link in d.get("drivers") or []):
+            notes.append("The drivers' variation from year to year is left out of the approximation.")
+        if compare:
+            if not 100 <= n_trials <= 1_000_000:
+                raise ValidationError("n_trials must be between 100 and 1,000,000.")
+            sim = self.simulate(n_trials, seed, residual, unit_id)
+            total = sim.total_losses()
+            row = {"mean": float(total.mean()), "std": float(total.std())}
+            row.update({f"p{q}": float(np.percentile(total, q)) for q in approximation.PERCENTILES})
+            var99 = row["p99"]
+            row["tvar99"] = float(total[total >= var99].mean())
+            result["monte_carlo"] = {**row, "n_trials": n_trials, "seed": seed}
+        result["notes"] = notes
         return result
 
     def simulation_report(self, n_trials: int = 10_000, seed: Optional[int] = None,

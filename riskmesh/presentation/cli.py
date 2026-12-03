@@ -23,7 +23,7 @@ from typing import Any, Dict, List
 
 from ..bootstrap import make_service
 from ..config import FILE_NAME, load_settings, user_config_dir, write_template
-from ..domain import closing, reference
+from ..domain import closing, reference, risk_model
 from ..domain.errors import DomainError, NotFoundError, ValidationError
 from ..domain.models import AnalysisRun
 from ..services import RiskService
@@ -211,6 +211,30 @@ def _user_by_name(svc: RiskService, username: str):
     if not found:
         raise NotFoundError(f"No user '{username}'.")
     return found[0]
+
+
+def print_approximation(result: Dict[str, Any]) -> None:
+    when = "after controls" if result["residual"] else "before controls"
+    print(f"=== The total annual loss ({when}), {len(result['risks'])} risks: approximated from its mean and "
+          "variance ===")
+    cols = ("mean", "p50", "p90", "p95", "p99", "tvar99")
+    print(f"{'':<14}" + "".join(f"{c.upper().replace('TVAR99', 'TVaR 99'):>14}" for c in cols))
+    total = result["total"]
+    rows = [("Lognormal", {**total["lognormal"], "mean": total["mean"]}),
+            ("Gamma", {**total["gamma"], "mean": total["mean"]})]
+    if result.get("monte_carlo"):
+        rows.append(("Monte Carlo", result["monte_carlo"]))
+    for label, row in rows:
+        print(f"{label:<14}" + "".join(f"{row[c]:>14,.0f}" for c in cols))
+    print(f"Standard deviation: {total['std']:,.0f}")
+    print()
+    print(f"{'Category':<24}{'Risks':>6}{'Mean':>14}{'P90 logn.':>14}{'P90 gamma':>14}{'P99 logn.':>14}"
+          f"{'P99 gamma':>14}")
+    for key, g in sorted(result.get("groups", {}).items(), key=lambda kv: -kv[1]["mean"]):
+        print(f"{_plain(key)[:23]:<24}{g['risk_count']:>6}{g['mean']:>14,.0f}{g['lognormal']['p90']:>14,.0f}"
+              f"{g['gamma']['p90']:>14,.0f}{g['lognormal']['p99']:>14,.0f}{g['gamma']['p99']:>14,.0f}")
+    for note in result.get("notes", []):
+        print(f"Note: {note}")
 
 
 def _plain(text: Any) -> str:
@@ -917,6 +941,13 @@ def build_parser() -> argparse.ArgumentParser:
     tail.add_argument("--inherent", action="store_true", help="before controls")
     tail.add_argument("--json", metavar="FILE", help="also write the full result to FILE")
 
+    apx = sub.add_parser("approx", help="the total as a lognormal and a gamma with its exact mean and variance, "
+                                        "per category too, beside Monte Carlo")
+    apx.add_argument("--trials", type=int, default=100_000, help="simulated years for the comparison (default 100,000)")
+    apx.add_argument("--seed", type=int, default=42, help="seed (default 42)")
+    apx.add_argument("--inherent", action="store_true", help="before controls")
+    apx.add_argument("--no-compare", action="store_true", help="only the approximation, no simulation")
+
     runs = sub.add_parser("runs", help="stored analysis runs")
     runs_sub = runs.add_subparsers(dest="runs_command", required=True)
     runs_sub.add_parser("list", help="list runs, newest first")
@@ -1136,6 +1167,10 @@ def run(args, svc: RiskService) -> int:
             eal = svc.risk_scores(r)["residual"]["expected_annual_loss"]  # incl. outage consequences
             print(f"{r.name[:27]:<28}{units.get(r.business_unit_id, '?')[:21]:<22}"
                   f"{(r.category or '')[:12]:<13}{eal:>15,.0f}")
+            for e in r.events:  # the kinds of events under the risk, each with its own expected loss
+                own = risk_model.expected_annual_loss(e.get("residual_frequency") or e["frequency"],
+                                                      e.get("residual_impact") or e["impact"])
+                print(f"  - {_plain(e['name'])[:47]:<61}{own:>15,.0f}")
 
     elif args.command == "simulate":
         scope = None
@@ -1176,6 +1211,11 @@ def run(args, svc: RiskService) -> int:
             with open(args.json, "w", encoding="utf-8") as f:
                 json.dump(result, f, indent=2)
             print(f"Result written to {args.json}")
+
+    elif args.command == "approx":
+        result = svc.approximate_total(not args.inherent, compare=not args.no_compare, n_trials=args.trials,
+                                       seed=args.seed)
+        print_approximation(result)
 
     elif args.command == "export":
         with open(args.file, "w", encoding="utf-8") as f:

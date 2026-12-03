@@ -203,6 +203,9 @@ class RiskCreate(_In):
         [], description="its own place in the matrix, at most one value per dimension (else from its unit)")
     method: str = "quantitative"
     method_inputs: Dict[str, Any] = {}
+    events: List[Dict[str, Any]] = Field(
+        [], description="the kinds of events under the risk, each {name, frequency, impact, residual_frequency, "
+                        "residual_impact}; the risk's own frequency and impact are then derived from them")
 
 
 class RiskUpdate(_In):
@@ -225,6 +228,7 @@ class RiskUpdate(_In):
     dimension_node_ids: Optional[List[str]] = None
     method: Optional[str] = None
     method_inputs: Optional[Dict[str, Any]] = None
+    events: Optional[List[Dict[str, Any]]] = None
     method_adjustments: Optional[Dict[str, Any]] = Field(
         None, description="the control adjustments that still apply (they can only be removed); required when "
                           "the method's inputs change on a risk that has any")
@@ -275,6 +279,7 @@ class RiskOut(_Out):
     method_summary: Optional[str] = None
     method_outdated: Optional[str] = None
     method_adjustments: Dict[str, Any] = {}
+    events: List[Dict[str, Any]] = []
 
 
 # -- Controls ---------------------------------------------------------------

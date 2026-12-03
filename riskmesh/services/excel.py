@@ -212,6 +212,8 @@ SHEETS: List[Tuple[str, Type[Entity], List[Col]]] = [
         Col("Method", "method", width=14),
         Col("Method inputs (JSON)", "method_inputs", "json", width=40),
         Col("Control adjustments (JSON)", "method_adjustments", "json", width=40),
+        # the kinds of events under the risk; with events, the estimates above follow from them
+        Col("Events (JSON)", "events", "json_list", width=40),
         Col("Description", "description", width=40)]),
     ("Drivers", Driver, [
         Col("Name", "name", required=True, width=30), Col("Level", "level", "number", width=8),
@@ -712,7 +714,7 @@ class ExcelExchange(ServiceCore):
             return None if v is None else ("yes" if v else "no")
         if c.kind == "percent":
             return None if v is None else round(v * 100, 6)
-        if c.kind == "json":
+        if c.kind in ("json", "json_list"):
             return json.dumps(v, ensure_ascii=False) if v else None
         if c.kind == "time":
             return v.replace("T", " ") if v else None
@@ -960,6 +962,14 @@ class ExcelExchange(ServiceCore):
                 d[c.field] = json.loads(t) if t else {}
             except json.JSONDecodeError:
                 raise ValueError("not valid JSON; leave it empty or as downloaded") from None
+        elif c.kind == "json_list":
+            t = _text(raw)
+            try:
+                d[c.field] = json.loads(t) if t else []
+            except json.JSONDecodeError:
+                raise ValueError("not valid JSON; leave it empty or as downloaded") from None
+            if not isinstance(d[c.field], list):
+                raise ValueError("must be a JSON list")
         elif c.kind == "time":
             if isinstance(raw, datetime):
                 d[c.field] = raw.strftime("%Y-%m-%dT%H:%M")

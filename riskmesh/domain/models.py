@@ -192,6 +192,10 @@ class Risk(Entity):
     # {"name", "frequency": factor, "impact": factor, "date", "included": True when it is already in the
     # assessment (then both factors are 1)}
     method_adjustments: Dict[str, Any] = field(default_factory=dict)
+    # the kinds of events under the risk, each with its own frequency and loss per event (see events.py):
+    # {"id", "name", "description", "frequency", "impact", "residual_frequency", "residual_impact"}. With
+    # events, the four specs above are derived from them; without, the risk is its own single event.
+    events: List[Dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass

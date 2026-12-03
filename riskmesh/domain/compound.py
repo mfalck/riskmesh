@@ -38,7 +38,7 @@ import numpy as np
 from scipy import stats
 
 from .errors import ValidationError
-from .risk_model import DEFAULT_PERCENTILES, PrimarySecondary, build_impact_distribution, validate_frequency
+from .risk_model import DEFAULT_PERCENTILES, Mixture, PrimarySecondary, build_impact_distribution, validate_frequency
 
 TOLERANCE = 0.005          # a percentile is at most this far off (as a share of the amount; with
                            # gains as well as losses, of the amount plus the standard deviation)...
@@ -173,7 +173,28 @@ def _discretise_json(key: str) -> Tuple[Part, ...]:
     if isinstance(dist, PrimarySecondary):
         (primary,), (secondary,) = discretise(dist.primary_spec), discretise(dist.secondary_spec)
         return (primary,) if dist.probability == 0 else (primary, secondary.thinned(dist.probability))
+    if isinstance(dist, Mixture):
+        return (_mixture(dist),)
     return (_discretise(dist),)
+
+
+def _mixture(dist: Mixture) -> Part:
+    """One kind of event or another: the points of each kind, weighted by its share."""
+    xs, ps, means, squares = [], [], [], []
+    for w, spec in zip(dist.weights, dist.specs):
+        parts = discretise(spec)
+        if len(parts) != 1:  # e.g. a primary and secondary loss: two amounts that would have to be added first
+            raise AccuracyError("the analytic engine cannot calculate a mixture with a primary and secondary loss")
+        part = parts[0]
+        xs.append(part.x)
+        ps.append(w * part.p)
+        means.append(w * part.mean)
+        squares.append(w * (part.var + part.mean ** 2))
+    x, p = np.concatenate(xs), np.concatenate(ps)
+    order = np.argsort(x, kind="stable")
+    order = order[p[order] > 0]
+    mean = float(sum(means))
+    return Part(x[order], p[order], mean, max(float(sum(squares)) - mean ** 2, 0.0))
 
 
 def discretise(spec: Dict[str, Any]) -> Tuple[Part, ...]:

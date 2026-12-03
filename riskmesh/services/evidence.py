@@ -209,7 +209,9 @@ class Evidence(ServiceCore):
                      "evidence_categories": sorted(cats)},
             "since": start, "years": round(years, 2), "has_evidence": has_evidence,
             # a method derives the estimates from its inputs, so a calibrated estimate would be lost
-            "apply_blocked": None if (risk.method or QUANTITATIVE) == QUANTITATIVE else
+            "apply_blocked": (
+                "This risk has events, so its estimates follow from them. Use the suggestion to change the "
+                "events." if risk.events else None) if (risk.method or QUANTITATIVE) == QUANTITATIVE else
             "This risk is assessed with a method, so its estimates follow from the method's inputs. Use the "
             "suggestion to change the inputs, or change the method to 'quantitative' first.",
             "frequency_field": freq_field, "frequency": frequency,

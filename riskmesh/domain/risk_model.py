@@ -15,6 +15,8 @@ A risk is described by two distributions:
     {"dist": "fixed", "value": 250_000}
     {"dist": "primary_secondary", "primary": <spec>, "probability": 0.3, "secondary": <spec>}
                                          # always the primary loss; sometimes a secondary one on top
+    {"dist": "mixture", "parts": [{"weight": 2, "impact": <spec>, "event": "<id>"}, ...]}
+                                         # one of several kinds of events (the events under a risk)
     {"dist": "<one of SCIPY_DISTRIBUTIONS>", "params": {...}}   # e.g. "gamma"
 
 Annual loss for one risk = sum of `impact` over `frequency` events.
@@ -117,6 +119,9 @@ def _check_impact(key: str) -> None:
         if isinstance(dist, PrimarySecondary):
             check_impact(dist.primary_spec)
             check_impact(dist.secondary_spec)
+        elif isinstance(dist, Mixture):
+            for part in dist.specs:
+                check_impact(part)
         elif dist is not None:
             for what, value in (("median", dist.median()), ("average", dist.mean()), ("P99.9", dist.ppf(0.999))):
                 if not math.isfinite(float(value)):
@@ -214,6 +219,82 @@ class PrimarySecondary:
         return out
 
 
+MAX_MIXTURE_PARTS = 50
+
+
+class Mixture:
+    """
+    The loss of one event that is one of several kinds, each with its own loss: e.g. the events
+    under one risk, each kind weighted by its share of the events. Has the same parts of scipy's
+    interface as PrimarySecondary.
+    """
+
+    def __init__(self, spec: Dict[str, Any]):
+        _require(spec, "parts")
+        parts = spec["parts"]
+        if not isinstance(parts, list) or not 1 <= len(parts) <= MAX_MIXTURE_PARTS:
+            raise ValueError(f"a mixture needs 1 to {MAX_MIXTURE_PARTS} parts")
+        self.specs: List[Dict[str, Any]] = []
+        weights = []
+        for part in parts:
+            if not isinstance(part, dict) or not isinstance(part.get("impact"), dict):
+                raise ValueError("each part of a mixture needs a weight and an impact")
+            if part["impact"].get("dist") == "mixture":
+                raise ValueError("a mixture cannot contain another mixture")
+            weight = _finite(part.get("weight"), "weight")
+            if weight < 0:
+                raise ValueError("the weights of a mixture cannot be negative")
+            self.specs.append(part["impact"])
+            weights.append(weight)
+        total = sum(weights)
+        if total <= 0:
+            raise ValueError("the weights of a mixture must add up to more than 0")
+        self.weights = np.array(weights) / total
+        self.dists = [build_impact_distribution(s) for s in self.specs]
+
+    def _each(self, name: str, *args):
+        return [_part(d, s, name, *args) for d, s in zip(self.dists, self.specs)]
+
+    def mean(self) -> float:
+        return float(np.dot(self.weights, [float(m) for m in self._each("mean")]))
+
+    def cdf(self, x):
+        out = sum(w * np.asarray(c, dtype=float) for w, c in zip(self.weights, self._each("cdf", x)))
+        return out if np.ndim(x) else float(out)
+
+    def ppf(self, q):
+        if np.ndim(q):
+            return np.array([self.ppf(float(v)) for v in np.asarray(q)])
+        if not 0 <= q <= 1:
+            return float("nan")
+        used = [i for i, w in enumerate(self.weights) if w > 0]
+        lo = min(float(_part(self.dists[i], self.specs[i], "ppf", min(q, 1e-12))) for i in used)
+        eps = min(max((1 - q) / 4, 1e-12), 0.25)
+        hi = max(float(self.dists[i].upper(eps)) if isinstance(self.dists[i], PrimarySecondary)
+                 else float(_part(self.dists[i], self.specs[i], "ppf", 1 - eps)) for i in used)
+        lo = min(lo, hi)
+        for _ in range(100):
+            mid = (lo + hi) / 2
+            if self.cdf(mid) >= q:
+                hi = mid
+            else:
+                lo = mid
+            if hi - lo <= 1e-9 * max(abs(hi), 1.0):
+                break
+        return float(hi)
+
+    def median(self) -> float:
+        return self.ppf(0.5)
+
+    def rvs(self, size: int, random_state: np.random.Generator) -> np.ndarray:
+        which = random_state.choice(len(self.specs), size=size, p=self.weights)
+        out = np.empty(size)
+        for i, spec in enumerate(self.specs):
+            hit = which == i
+            out[hit] = sample_impact(spec, int(hit.sum()), random_state)
+        return out
+
+
 def build_impact_distribution(spec: Dict[str, Any]):
     """
     Turns an impact spec into a frozen scipy distribution
@@ -222,6 +303,8 @@ def build_impact_distribution(spec: Dict[str, Any]):
     dist = spec.get("dist")
     if dist == "primary_secondary":
         return PrimarySecondary(spec)
+    if dist == "mixture":
+        return Mixture(spec)
     if isinstance(dist, str) and dist in ("lognorm_p10_p90", "pert", "triangular", "uniform", "fixed"):
         for name in ("p10", "p90", "min", "mode", "max", "value", "lambda"):
             if spec.get(name) is not None:

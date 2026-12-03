@@ -168,6 +168,44 @@ risk/control events and asset editing (use the web app, CLI or API).
 
 Risks are treated as independent of each other.
 
+### Events under a risk
+
+A risk is the record that is owned and reported. Some need several kinds of
+events to describe them, e.g. "Compromised access" through phishing, a stolen
+laptop or an insider, each with its own frequency and loss. Give them as
+`events` instead of one frequency and impact:
+
+```json
+{
+  "name": "Compromised access",
+  "business_unit_id": "...",
+  "events": [
+    {"name": "Phishing", "frequency": {"type": "poisson", "rate": 2},
+     "impact": {"dist": "lognorm_p10_p90", "p10": 5000, "p90": 50000},
+     "residual_frequency": {"type": "poisson", "rate": 0.5}},
+    {"name": "Insider", "frequency": {"type": "poisson", "rate": 0.05},
+     "impact": {"dist": "fixed", "value": 1000000}}
+  ]
+}
+```
+
+- The events are independent of each other. The risk's own `frequency` and
+  `impact` are derived from them: the rates are added, and the loss of an
+  event is a mixture of the events' losses, each weighted by its share of the
+  events. With Poisson rates this is exactly the sum of the events simulated
+  one by one. With an uncertain rate (`negbin`) the sum has the same mean and
+  variance. An event that can happen at most once a year (`bernoulli`) is not
+  combined: give a rate instead.
+- Everything that works on a risk works on the sum of its events: both
+  engines, controls, drivers, scenarios, scores and the tail split.
+- Implementing a control on the risk changes every event's figures after
+  controls in the same way. The risk's own estimates cannot be changed while
+  it has events (they would be lost): change the events, or remove them, and
+  the risk keeps the figures as its own.
+- Events are for risks with estimates entered directly, not for those
+  assessed with a method. In Excel they are the column *Events (JSON)*, and
+  `riskmesh risks` lists each event under its risk with its expected loss.
+
 ### Uncertain rates, P50/P80 and NIS2 significance
 
 - **Frequency with an uncertain rate.** `{"type": "negbin", "rate": 2, "rate_p90": 4}` means "typically 2 events a year, up to 4". It is a Poisson whose rate is itself uncertain (gamma), a negative binomial. The shape is worked out from the two figures, and the expected loss is the same as with a plain rate of 2, but more years have many events, so the tail is heavier. Both engines support it exactly. In Excel, fill *Events per year, high (P90)* next to *Events per year*. Calibration can keep the remaining uncertainty after the data (`uncertain: true`).
@@ -424,6 +462,23 @@ standard error. With few years in the tail (fewer than 100, e.g. 10,000 years
 at level 99.9) a note says so: simulate more years. A unit's figure with the
 units below it is the sum of their risks, so those overlap; a category or a
 unit's own figure does not.
+
+### A quick approximation of the total
+
+`riskmesh approx` gives the total annual loss, and each category's, as a
+lognormal and a gamma with exactly the right mean and variance. Each risk's
+mean and variance are exact (E[N] E[X], and E[N] Var[X] + Var[N] E[X]^2), and
+independent risks add both up, so an aggregation point can be estimated, and
+checked, in one step without simulating it. The shape of the tail is assumed,
+so Monte Carlo is shown beside it: the gamma usually has a lighter tail than
+the lognormal, and the total of a few large risks is often outside both.
+Correlations and the drivers' variation from year to year are left out of the
+approximation, and it says so.
+
+```powershell
+py -m riskmesh approx                 # beside 100,000 simulated years, seed 42
+py -m riskmesh approx --no-compare --inherent
+```
 
 ### Derived 1-5 scores
 

@@ -40,6 +40,9 @@ def scale_impact(spec: Dict[str, Any], k: float) -> Optional[Dict[str, Any]]:
     if spec.get("dist") == "primary_secondary":
         primary, secondary = scale_impact(spec["primary"], k), scale_impact(spec["secondary"], k)
         return {**spec, "primary": primary, "secondary": secondary} if primary and secondary else None
+    if spec.get("dist") == "mixture":
+        parts = [{**p, "impact": scale_impact(p["impact"], k)} for p in spec["parts"]]
+        return {**spec, "parts": parts} if all(p["impact"] for p in parts) else None
     keys = SCALE_KEYS.get(str(spec.get("dist")))
     if not keys:
         return None
