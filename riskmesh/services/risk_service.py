@@ -237,6 +237,8 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
             e.service_ids = list(dict.fromkeys(e.service_ids or []))
             e.supplier_ids = list(dict.fromkeys(e.supplier_ids or []))
             e.objective_ids = list(dict.fromkeys(e.objective_ids or []))
+            e.dimension_node_ids = sorted(set(e.dimension_node_ids or []))
+            self._check_placement(e, {n.id: n for n in self.repo.list(OrgNode)})  # an import checks it again
             if e.method and e.method != methods.QUANTITATIVE:
                 try:
                     m = methods.get(e.method)
@@ -1228,6 +1230,11 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
                 unit.closed_on = current.closed_on
             if current is not None and "dimension_node_ids" not in given[unit.id]:
                 unit.dimension_node_ids = [n for n in current.dimension_node_ids if n in valid_nodes]
+        given_risks = {d.get("id"): d for d in data.get(Risk.kind + "s", [])}
+        for risk in batch[Risk]:
+            current_risk = self.repo.get(Risk, risk.id)
+            if current_risk is not None and "dimension_node_ids" not in given_risks[risk.id]:
+                risk.dimension_node_ids = [n for n in current_risk.dimension_node_ids if n in valid_nodes]
         if OrgEvent.kind + "s" not in data:
             batch[OrgEvent] = self.repo.list(OrgEvent)  # a file without history does not erase it
 
@@ -1295,6 +1302,19 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
         return counts
 
 
+    @staticmethod
+    def _check_placement(risk: Risk, nodes: Dict[str, Any]) -> None:
+        """A risk has at most one place in each dimension (unknown values are refused elsewhere)."""
+        seen: Dict[str, str] = {}
+        for node_id in risk.dimension_node_ids:
+            node = nodes.get(node_id)
+            if node is None:
+                continue
+            if node.dimension_id in seen:
+                raise ValidationError(f"Risk '{risk.name}' can have only one place in each dimension, not both "
+                                      f"'{nodes[seen[node.dimension_id]].name}' and '{node.name}'.")
+            seen[node.dimension_id] = node_id
+
     def _check_organisation_import(self, batch: Dict[Any, List[Any]], units: List[BusinessUnit],
                                    replace: bool) -> None:
         """History is never rewritten, numbers are permanent and nothing belongs to a closed unit."""
@@ -1324,6 +1344,8 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
         nodes.update({n.id: n for n in batch[OrgNode]})
         for node in batch[OrgNode]:
             self._check_node(node, list(nodes.values()))
+        for risk in batch[Risk]:
+            self._check_placement(risk, nodes)
 
 
 # ---------------------------------------------------------------------------

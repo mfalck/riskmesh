@@ -604,15 +604,20 @@ class Organisation(ServiceCore):
         The risk seen across the line organisation: for each value of the dimension, the
         risks of its units (own), and with everything below it (rolled up). A risk that
         several values share counts in each of them, but only once in every roll-up and in
-        the total, so the values can add up to more than the total.
+        the total, so the values can add up to more than the total. A risk with its own place
+        in the dimension counts there instead (e.g. where line and project meet); each value
+        lists those risks.
         """
         d = self._require(OrgDimension, dimension_id, "Dimension")
         nodes = {n.id: n for n in self.list_org_nodes(dimension_id)}
         units = {u.id: u for u in self.repo.list(BusinessUnit) if not u.closed_on}
         member = org.effective_nodes({u.id: (u.parent_id, u.dimension_node_ids) for u in units.values()}, set(nodes))
-        risks = self.engine_risks(self.repo.list(Risk))
+        stored = self.repo.list(Risk)
+        risks = self.engine_risks(stored)
         specs = {rid: analytic._specs(r, residual) for rid, r in risks.items()}
-        of_risk = {rid: member.get(str(r.get("business_unit_id")), set()) for rid, r in risks.items()}
+        placed = {r.id: set(r.dimension_node_ids) & set(nodes) for r in stored}
+        of_risk = {rid: placed[rid] or member.get(str(r.get("business_unit_id")), set()) for rid, r in risks.items()}
+        names = {r.id: r.name for r in stored}
         cache: Dict[frozenset, Dict[str, Any]] = {}
 
         def figures(ids: Iterable[str]) -> Dict[str, Any]:
@@ -636,11 +641,14 @@ class Organisation(ServiceCore):
                 "units": [{"id": u.id, "number": u.number, "name": u.name,
                            "inherited": n.id not in u.dimension_node_ids}
                           for u in sorted(units.values(), key=lambda u: u.name) if n.id in member[u.id]],
+                "placed_risks": sorted(({"id": rid, "name": names[rid]} for rid, mine in placed.items()
+                                        if n.id in mine), key=lambda r: r["name"].lower()),
             })
         return {
             "id": d.id, "name": d.name, "description": d.description, "residual": residual, "nodes": rows,
             "total": figures(of_risk), "unassigned": figures(r for r, mine in of_risk.items() if not mine),
             "shared_risks": sum(1 for mine in of_risk.values() if len(mine) > 1),
+            "placed_risks": sum(1 for mine in placed.values() if mine),
             "unassigned_units": [{"id": u.id, "number": u.number, "name": u.name}
                                  for u in sorted(units.values(), key=lambda u: u.name) if not member[u.id]],
             "note": "From the analytic engine: the risks are treated as independent.",

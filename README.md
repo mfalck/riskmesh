@@ -448,6 +448,15 @@ became what, so risks and figures can be followed through a reorganisation.
   treated as independent. Membership is part of each unit's history; the names
   and hierarchy of the values themselves are not (changes to them are in the
   audit log).
+- **Where line and project meet.** In a matrix, many risks arise between a
+  line unit and a project or product, e.g. at a hand-over. Such a risk stays
+  in its line unit, and can also be given its own place in a dimension: at
+  most one value in each. There it counts instead of the values it would have
+  through its unit, and the value lists it as placed there. It still has one
+  owner and one set of estimates, and counts once in every total. Deleting the
+  value lets the risk follow its unit again. The place is a field on the risk
+  (`dimension_node_ids`), also in Excel ("Place in the matrix"); risks do not
+  have a history of their own, so changes to it are in the audit log.
 
 ```
 riskmesh org history IT                      # changes, what it came from and became
@@ -456,6 +465,7 @@ riskmesh org close "Old team" --date 2026-06-30
 riskmesh org plan IT --out split.json        # everything that must be decided
 riskmesh org reorganise split.json --date 2026-07-01
 riskmesh org matrix Product
+riskmesh org place "Hand-over to operations" "Project/New portal"
 ```
 
 **Upgrading.** Units from before this version get their number the first time

@@ -208,6 +208,7 @@ SHEETS: List[Tuple[str, Type[Entity], List[Col]]] = [
         Col("Suppliers", "supplier_ids", "refs", ref=Supplier, width=22),
         Col("Evidence categories", "evidence_categories", "list", width=24),
         Col("Threatens objectives", "objective_ids", "refs", ref=Objective, width=28),
+        Col("Place in the matrix", "dimension_node_ids", "refs", ref=OrgNode, width=28),
         Col("Method", "method", width=14),
         Col("Method inputs (JSON)", "method_inputs", "json", width=40),
         Col("Control adjustments (JSON)", "method_adjustments", "json", width=40),

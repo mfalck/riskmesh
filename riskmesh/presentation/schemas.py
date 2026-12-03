@@ -199,6 +199,8 @@ class RiskCreate(_In):
     residual_outage_hours: Optional[Spec] = None
     evidence_categories: List[str] = []
     objective_ids: List[str] = []
+    dimension_node_ids: List[str] = Field(
+        [], description="its own place in the matrix, at most one value per dimension (else from its unit)")
     method: str = "quantitative"
     method_inputs: Dict[str, Any] = {}
 
@@ -220,6 +222,7 @@ class RiskUpdate(_In):
     residual_outage_hours: Optional[Spec] = None
     evidence_categories: Optional[List[str]] = None
     objective_ids: Optional[List[str]] = None
+    dimension_node_ids: Optional[List[str]] = None
     method: Optional[str] = None
     method_inputs: Optional[Dict[str, Any]] = None
     method_adjustments: Optional[Dict[str, Any]] = Field(
@@ -266,6 +269,7 @@ class RiskOut(_Out):
     control_ids: List[str] = []
     evidence_categories: List[str] = []
     objective_ids: List[str] = []
+    dimension_node_ids: List[str] = []
     method: str = "quantitative"
     method_inputs: Dict[str, Any] = {}
     method_summary: Optional[str] = None

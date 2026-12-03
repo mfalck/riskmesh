@@ -269,6 +269,36 @@ def _organisation(args, svc: RiskService) -> int:
               + " + ".join(f"{u['number']} {u['name']}" for u in ev["predecessors"]) + " -> "
               + " + ".join(f"{u['number']} {u['name']}" for u in ev["successors"])
               + f". {len(done['moved'])} items moved.")
+    elif cmd == "place":
+        risk = _find(svc.list_risks(), args.risk)
+        if risk is None:
+            print(f"Error: no risk called {args.risk!r}", file=sys.stderr)
+            return 1
+        by_id = {d.id: d for d in svc.list_org_dimensions()}
+        if args.remove:
+            dim = _find(list(by_id.values()), args.remove)
+            if dim is None:
+                print(f"Error: no dimension called {args.remove!r}", file=sys.stderr)
+                return 1
+            keep = [n.id for n in svc.list_org_nodes() if n.id in risk.dimension_node_ids and n.dimension_id != dim.id]
+            svc.update_risk(risk.id, dimension_node_ids=keep)
+            print(f"'{_plain(risk.name)}' now follows its unit in {_plain(dim.name)}.")
+            return 0
+        if not args.value:
+            print("Error: give a value, or --remove DIMENSION", file=sys.stderr)
+            return 1
+        wanted = args.value.split("/", 1)
+        hits = [n for n in svc.list_org_nodes() if n.name.lower() == wanted[-1].strip().lower()
+                and (len(wanted) == 1 or by_id[n.dimension_id].name.lower() == wanted[0].strip().lower())]
+        if len(hits) != 1:
+            print(f"Error: {'no' if not hits else 'more than one'} value called {args.value!r}"
+                  + ("; write it as DIMENSION/VALUE" if hits else ""), file=sys.stderr)
+            return 1
+        node = hits[0]
+        others = {n.id: n for n in svc.list_org_nodes()}
+        keep = [i for i in risk.dimension_node_ids if i in others and others[i].dimension_id != node.dimension_id]
+        svc.update_risk(risk.id, dimension_node_ids=[*keep, node.id])
+        print(f"'{_plain(risk.name)}' is placed in {_plain(by_id[node.dimension_id].name)}: {_plain(node.name)}.")
     else:
         dims = svc.list_org_dimensions()
         if args.dimension:
@@ -283,6 +313,8 @@ def _organisation(args, svc: RiskService) -> int:
             for n in o["nodes"]:
                 f = n["rolled_up"]
                 print(f"{n['name'][:31]:<32}{f['risk_count']:>6} {money(f['mean'])} {money(f['p80'])}")
+                if n["placed_risks"]:
+                    print("    placed here: " + ", ".join(_plain(r["name"]) for r in n["placed_risks"]))
             for label, f in (("Not assigned", o["unassigned"]), ("Total", o["total"])):
                 print(f"{label:<32}{f['risk_count']:>6} {money(f['mean'])} {money(f['p80'])}")
             if o["shared_risks"]:
@@ -704,6 +736,11 @@ def build_parser() -> argparse.ArgumentParser:
     orgr.add_argument("file")
     orgm = org_sub.add_parser("matrix", help="the risk per value of a dimension; a risk counts once in each total")
     orgm.add_argument("dimension", nargs="?")
+    orgpl = org_sub.add_parser("place", help="give a risk its own place in a dimension, e.g. where line and "
+                                             "project meet (otherwise it follows its unit)")
+    orgpl.add_argument("risk", help="risk name")
+    orgpl.add_argument("value", nargs="?", help="the value, or DIMENSION/VALUE if the name is not unique")
+    orgpl.add_argument("--remove", metavar="DIMENSION", help="let the risk follow its unit in this dimension again")
     orgc.add_argument("unit", help="number or name")
     for q in (orgc, orgr):
         q.add_argument("--date", help="when it took effect (default today)")

@@ -181,6 +181,9 @@ class Risk(Entity):
     # (e.g. ["data breach", "phishing"]); the risk's own category always counts too
     evidence_categories: List[str] = field(default_factory=list)
     objective_ids: List[str] = field(default_factory=list)   # objectives this risk threatens directly
+    # its own place in the matrix, at most one value per dimension: e.g. the project where line and project
+    # meet. It takes the place of the values the risk would otherwise have through its unit in that dimension.
+    dimension_node_ids: List[str] = field(default_factory=list)
     # how it was assessed: "quantitative" (the specs above, entered directly) or a method plugin such as
     # "iso27005" or "fair" whose inputs are kept here and from which the specs above are derived
     method: str = "quantitative"
@@ -827,6 +830,7 @@ REFERENCES = [
     (Objective, "owner_id", Person, False, "OWNED_BY"),
     (Objective, "service_ids", Service, True, "DELIVERED_THROUGH"),
     (Risk, "objective_ids", Objective, True, "THREATENS"),
+    (Risk, "dimension_node_ids", OrgNode, True, "PLACED_IN"),
     (Observation, "business_unit_id", BusinessUnit, False, "OBSERVED_AT"),
     (Observation, "supplier_id", Supplier, False, "OBSERVED_AT"),
     (Observation, "risk_id", Risk, False, "EVIDENCE_FOR"),
