@@ -266,6 +266,53 @@ then, and closed periods and stored runs keep what was reported. Lost
 calibrations and edits made in a form are not listed. Nor is data that was
 imported without its audit log: check those risks by hand.
 
+### A local FAIR analysis from a sheet
+
+Many assessments start as a spreadsheet: for each scenario, experts give the
+lowest, most likely and highest number of events per year and loss of one
+event. `riskmesh assess` analyses such a sheet as it is, without touching the
+main analysis:
+
+```powershell
+py -m riskmesh assess workshop.xlsx                       # -> workshop-analysis.xlsx/.json/.toml
+py -m riskmesh assess workshop.xlsx --sheet "Input" --level 99 --out result.xlsx
+py -m riskmesh assess sheet.xlsx --column freq_min="Hyppighed min" --column impact_max="Tab max"
+py -m riskmesh --config workshop-analysis.toml tail        # keep working on it
+```
+
+- **Reading.** It finds the header row (in the first 30 rows) by its column
+  names: an ID or name, and min, likely and max for the events per year
+  (`Occ.`, `Frequency`, `LEF` or `TEF`) and for the loss (`Impact`, `Loss` or
+  `Primary loss`). Domain, description, applicability, confidence and
+  assumptions are used when they are there. Other names are given with
+  `--column FIELD=HEADER`. Without `--sheet`, the sheet with the most risks is
+  used, so an example on an instructions sheet is not taken by mistake.
+- **Checks.** A row that cannot be used is refused with its number and the
+  reason (a missing or negative figure, min <= likely <= max not holding, a
+  confidence outside 1-5, an ID used twice), and nothing is analysed until all
+  are fixed. Rows marked as not applicable, and rows with no events or no loss,
+  are left out and listed.
+- **FAIR.** Each row becomes a FAIR assessment. The events per year are the loss
+  event frequency, and the vulnerability is 1. Sheets with columns for the
+  vulnerability, or for a secondary loss and its probability, use them. The
+  FAIR method makes PERTs, and simulates the uncertain rate as a Gamma with its
+  exact mean and variance (a negative binomial), which has no upper bound.
+- **Confidence as PERT shape.** The PERTs have the classic shape (4) unless
+  `--shapes` sets one for each confidence from 1 to 5. `--shapes 2,3,4,5,6`
+  makes a low confidence a flatter PERT, with more weight towards min and max,
+  and a high confidence a peakier one around the most likely value. The shapes
+  used are in the result.
+- **Its own workspace.** The risks are stored in a JSON file next to the
+  result, with a `.toml` that opens it, so drivers, correlations and the other
+  analyses can be added there. Each risk records its file, sheet and row, and
+  the result has the SHA-256 of the sheet, the seed and the number of years.
+  Nothing is overwritten without `--replace`.
+- **Result.** On screen and as a workbook: the expected annual loss, P50, P90,
+  P95, P99 and TVaR of the whole, and for each risk its expected loss,
+  percentiles and share of the tail (TVaR 95 by default, split over the risks
+  as under *Tail contributions*), with sums per domain. The rows left out are
+  listed with their reason.
+
 ### Two calculation engines
 
 | | `analytic` (default) | `monte_carlo` |

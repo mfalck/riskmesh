@@ -128,24 +128,31 @@ def _range(inputs: Dict[str, Any], name: str, lo: float, hi: float, required: bo
     return r
 
 
-def _pert_mean(r: Dict[str, float]) -> float:
-    return (r["min"] + 4 * r["mode"] + r["max"]) / 6
+CLASSIC_SHAPE = 4.0  # the classic PERT; a lower shape is flatter (less confident), a higher one more peaked
 
 
-def _pert_square_mean(r: Dict[str, float]) -> float:
+def _pert_mean(r: Dict[str, float], shape: float = CLASSIC_SHAPE) -> float:
+    return (r["min"] + shape * r["mode"] + r["max"]) / (shape + 2)
+
+
+def _pert_square_mean(r: Dict[str, float], shape: float = CLASSIC_SHAPE) -> float:
     """The mean of the square of a PERT (its variance plus its mean squared)."""
     lo, width = r["min"], r["max"] - r["min"]
     variance = 0.0
     if width > 0:
-        a, b = 1 + 4 * (r["mode"] - lo) / width, 1 + 4 * (r["max"] - r["mode"]) / width  # a + b = 6
-        variance = width ** 2 * a * b / (36 * 7)
-    return variance + _pert_mean(r) ** 2
+        a, b = 1 + shape * (r["mode"] - lo) / width, 1 + shape * (r["max"] - r["mode"]) / width  # a + b = shape + 2
+        variance = width ** 2 * a * b / ((shape + 2) ** 2 * (shape + 3))
+    return variance + _pert_mean(r, shape) ** 2
 
 
-def _pert(min_: float, mode: float, max_: float) -> Dict[str, Any]:
+def _pert(min_: float, mode: float, max_: float, shape: float = CLASSIC_SHAPE) -> Dict[str, Any]:
     if max_ <= min_:
         return {"dist": "fixed", "value": round(min_, 2)}
-    return {"dist": "pert", "min": round(min_, 2), "mode": round(min(max(mode, min_), max_), 2), "max": round(max_, 2)}
+    spec: Dict[str, Any] = {"dist": "pert", "min": round(min_, 2), "mode": round(min(max(mode, min_), max_), 2),
+                            "max": round(max_, 2)}
+    if shape != CLASSIC_SHAPE:  # the classic shape is left out, so earlier assessments keep their exact specs
+        spec["lambda"] = shape
+    return spec
 
 
 # -- ISO 27005: likelihood and consequence on a 1-5 scale ------------------------------------------------
@@ -271,6 +278,8 @@ class FAIR(RiskMethod):
         {"name": "residual_vulnerability", "label": "Vulnerability after controls", "kind": "share_range", "required": False},
         {"name": "residual_tef", "label": "Threat event frequency after controls", "kind": "range", "required": False},
         {"name": "residual_primary_loss", "label": "Primary loss after controls", "kind": "range", "required": False},
+        {"name": "pert_shape", "label": "PERT shape (4 = classic; lower = flatter, for less confident estimates)",
+         "kind": "number", "required": False},
     ]
 
     def validate(self, inputs):
@@ -296,6 +305,11 @@ class FAIR(RiskMethod):
                 out[f] = r
         if out["primary_loss"]["max"] <= 0:
             raise ValueError("primary_loss must be above 0.")
+        shape = _num(inputs, "pert_shape", 0.5, 100, required=False)
+        if shape is not None:
+            if version == "1":
+                raise ValueError("pert_shape needs version 2 of the FAIR method.")
+            out["pert_shape"] = shape
         return out
 
     def outdated(self, inputs):
@@ -305,16 +319,17 @@ class FAIR(RiskMethod):
                 "and understate the tail.")
 
     @staticmethod
-    def _parts(tef, vuln, primary, p_sec, secondary) -> Tuple[Dict[str, Any], Dict[str, Any]]:
-        mean = _pert_mean(tef) * _pert_mean(vuln)
-        variance = _pert_square_mean(tef) * _pert_square_mean(vuln) - mean ** 2
+    def _parts(tef, vuln, primary, p_sec, secondary,
+               shape: float = CLASSIC_SHAPE) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+        mean = _pert_mean(tef, shape) * _pert_mean(vuln, shape)
+        variance = _pert_square_mean(tef, shape) * _pert_square_mean(vuln, shape) - mean ** 2
         freq: Dict[str, Any] = {"type": "poisson", "rate": round(mean, 9)}
         if mean > 0 and variance > 1e-6 * mean ** 2:  # otherwise the rate is as good as certain
             freq = {"type": "negbin", "rate": round(mean, 9), "shape": round(mean ** 2 / variance, 6)}
-        impact = _pert(primary["min"], primary["mode"], primary["max"])
+        impact = _pert(primary["min"], primary["mode"], primary["max"], shape)
         if secondary and p_sec:
             impact = {"dist": "primary_secondary", "primary": impact, "probability": p_sec,
-                      "secondary": _pert(secondary["min"], secondary["mode"], secondary["max"])}
+                      "secondary": _pert(secondary["min"], secondary["mode"], secondary["max"], shape)}
         return freq, impact
 
     @staticmethod
@@ -330,7 +345,11 @@ class FAIR(RiskMethod):
 
     def to_specs(self, inputs, scale):
         p_sec, sec = inputs.get("secondary_probability"), inputs.get("secondary_loss")
-        parts = self._parts_v1 if self.outdated(inputs) else self._parts
+        shape = float(inputs.get("pert_shape", CLASSIC_SHAPE))
+        old = bool(self.outdated(inputs))
+
+        def parts(tef, vuln, primary, p, s):
+            return self._parts_v1(tef, vuln, primary, p, s) if old else self._parts(tef, vuln, primary, p, s, shape)
         freq, impact = parts(inputs["tef"], inputs["vulnerability"], inputs["primary_loss"], p_sec, sec)
         out = {"frequency": freq, "impact": impact, "residual_frequency": None, "residual_impact": None}
         if any(k in inputs for k in ("residual_vulnerability", "residual_tef", "residual_primary_loss")):
@@ -341,11 +360,13 @@ class FAIR(RiskMethod):
         return out
 
     def summary(self, inputs):
-        lef = _pert_mean(inputs["tef"]) * _pert_mean(inputs["vulnerability"])
-        text = f"LEF {lef:.2f}/yr = TEF {_pert_mean(inputs['tef']):.2f} x Vuln {_pert_mean(inputs['vulnerability']):.0%}"
+        k = float(inputs.get("pert_shape", CLASSIC_SHAPE))
+        lef = _pert_mean(inputs["tef"], k) * _pert_mean(inputs["vulnerability"], k)
+        text = (f"LEF {lef:.2f}/yr = TEF {_pert_mean(inputs['tef'], k):.2f} x "
+                f"Vuln {_pert_mean(inputs['vulnerability'], k):.0%}")
         if "residual_vulnerability" in inputs or "residual_tef" in inputs:
-            r = _pert_mean(inputs.get("residual_tef", inputs["tef"])) * \
-                _pert_mean(inputs.get("residual_vulnerability", inputs["vulnerability"]))
+            r = _pert_mean(inputs.get("residual_tef", inputs["tef"]), k) * \
+                _pert_mean(inputs.get("residual_vulnerability", inputs["vulnerability"]), k)
             text += f" -> {r:.2f}/yr after controls"
         return text
 

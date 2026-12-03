@@ -35,6 +35,77 @@ def money(value: float) -> str:
     return f"{value:>14,.0f}"
 
 
+def _assess(args) -> int:
+    """A local FAIR analysis of a sheet: its own workspace, a result workbook and a config to open it."""
+    from ..domain.errors import ValidationError
+    from ..services import assess
+    columns = {}
+    for c in args.column:
+        field, sep, header = c.partition("=")
+        if not sep or not field.strip() or not header.strip():
+            print(f"Error: --column needs FIELD=HEADER (got {c!r})", file=sys.stderr)
+            return 1
+        columns[field.strip()] = header.strip()
+    out = Path(args.out) if args.out else Path.cwd() / (Path(args.file).stem + "-analysis.xlsx")
+    if out.suffix.lower() != ".xlsx":
+        print("Error: --out must be an .xlsx file", file=sys.stderr)
+        return 1
+    if not out.parent.is_dir():
+        print(f"Error: the folder {out.parent} does not exist", file=sys.stderr)
+        return 1
+    workspace, config = out.with_suffix(".json"), out.with_suffix(".toml")
+    if not args.replace:
+        existing = [str(p) for p in (out, workspace, config) if p.exists()]
+        if existing:
+            print(f"Error: {', '.join(existing)} already exist(s); use --replace or another --out", file=sys.stderr)
+            return 1
+    try:
+        content = Path(args.file).read_bytes()
+    except OSError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+    title = args.title or Path(args.file).stem
+    try:
+        shapes = assess.parse_shapes(args.shapes)
+        result = assess.assess(content, args.file, str(workspace), sheet=args.sheet, columns=columns or None,
+                               shapes=shapes, title=title, n_trials=args.trials, seed=args.seed, level=args.level,
+                               replace=args.replace)
+    except ValidationError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+    assess.write_workbook(result, str(out))
+    config.write_text(assess.config_for(str(workspace), title), encoding="utf-8")
+
+    t, level = result["total"], f"{result['settings']['tail_level']:g}"
+    src = result["source"]
+    print()
+    print(f"=== Local FAIR analysis: {_plain(title)} ===")
+    print(f"Sheet '{_plain(src['sheet'])}', header in row {src['header_row']}; {len(result['risks'])} risks, "
+          f"{len(result['skipped'])} rows left out. Monte Carlo, {result['settings']['n_trials']:,} years, "
+          f"seed {result['settings']['seed']}.")
+    shapes = result["settings"]["pert_shapes_by_confidence"]
+    if shapes:
+        print("PERT shape by confidence 1-5: " + ", ".join(f"{x:g}" for x in shapes))
+    for label, key in (("Expected annual loss", "mean"), ("P50", "p50"), ("P90", "p90"), ("P95", "p95"),
+                       ("P99", "p99"), (f"TVaR {level}", f"tvar{level}")):
+        print(f"{label:<21}: {money(t[key])}")
+    print()
+    print(f"{'Risk':<40}{'EAL':>14}{'Tail share':>11}")
+    for r in result["risks"][:15]:
+        name = " ".join(x for x in (r["id"], r["name"]) if x)
+        share = f"{r['tail_share']:>11.1%}" if r["tail_share"] is not None else f"{'-':>11}"
+        print(f"{_plain(name)[:39]:<40}{money(r['mean'])}{share}")
+    if len(result["risks"]) > 15:
+        print(f"... and {len(result['risks']) - 15} more in the workbook")
+    print()
+    print(f"Note: {result['note']}")
+    print()
+    print(f"Result : {out}")
+    print(f"Data   : {workspace}")
+    print(f'Open it: riskmesh --config "{config}" tail')
+    return 0
+
+
 def print_tail(result: Dict[str, Any]) -> None:
     level = f"{result['level']:g}"
     print(f"\n=== Who causes the bad years: TVaR {level} split over the risks "
@@ -825,6 +896,20 @@ def build_parser() -> argparse.ArgumentParser:
     sim.add_argument("--label", help="name the run, e.g. 'Board meeting 2026-12-01'")
     sim.add_argument("--no-cache", action="store_true", help="recalculate even if a stored run matches")
 
+    asp = sub.add_parser("assess", help="a local FAIR analysis of a sheet with three-point estimates, in a workspace "
+                                        "of its own (the main analysis is not touched)")
+    asp.add_argument("file", help="the workbook (.xlsx)")
+    asp.add_argument("--sheet", help="the sheet (default: the first with the right columns)")
+    asp.add_argument("--column", action="append", default=[], metavar="FIELD=HEADER",
+                     help="the header of a field if it is not recognised, e.g. freq_min='Hyppighed min'")
+    asp.add_argument("--out", help="the result workbook (default: <file>-analysis.xlsx here)")
+    asp.add_argument("--title", help="a name for the analysis (default: the file name)")
+    asp.add_argument("--shapes", metavar="S1,S2,S3,S4,S5",
+                     help="the PERT shape for confidence 1-5, e.g. 2,3,4,5,6 (default: 4 for all, classic PERT)")
+    asp.add_argument("--trials", type=int, default=100_000, help="simulated years (default 100,000)")
+    asp.add_argument("--seed", type=int, default=42, help="seed (default 42)")
+    asp.add_argument("--level", type=float, default=95, help="the tail: TVaR at this percentile (default 95)")
+    asp.add_argument("--replace", action="store_true", help="replace an earlier analysis with the same name")
     tail = sub.add_parser("tail", help="which risks, units and categories cause the bad years (TVaR split)")
     tail.add_argument("--level", type=float, default=99, help="the tail: TVaR at this percentile (default 99)")
     tail.add_argument("--trials", type=int, default=100_000, help="simulated years (default 100,000)")
@@ -944,6 +1029,9 @@ def main(argv=None) -> int:
             print(f"Error: {e}", file=sys.stderr)
             return 1
         return 0
+
+    if args.command == "assess":
+        return _assess(args)
 
     try:
         settings = load_settings(args.config)

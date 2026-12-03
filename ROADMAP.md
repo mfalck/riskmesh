@@ -104,7 +104,7 @@ Built in this order:
    - Defaults that depend on the currency, such as the NIS2 threshold (EUR 500,000) and the impact bands, must be confirmed when the currency is chosen.
    - Later, if needed: entering single amounts in another currency with the rate and its source. Exchange-rate uncertainty would be modelled as a driver.
 5. **Risk assessments in and out of Excel**
-   - Today: all data can be exported to, and imported from, a workbook in RiskMesh's own layout. It is made for editing data, so it has the inputs but not the results. Closed periods are available as CSV and, with the SQL backend, as read-only views for Power BI.
+   - Today: all data can be exported to, and imported from, a workbook in RiskMesh's own layout. It is made for editing data, so it has the inputs but not the results. Closed periods are available as CSV and, with the SQL backend, as read-only views for Power BI. `riskmesh assess` analyses a sheet of three-point estimates as FAIR assessments in a workspace of its own.
    - **In: upload existing assessment sheets as they are.** Choose the sheet and match its columns to RiskMesh's fields. The mapping can be saved and used again for the same template.
    - Before anything is stored, a preview shows new and changed risks, possible duplicates, unknown departments and owners, and every row that cannot be read. Departments are matched by number first, then by name.
    - The file goes into the raw archive with its SHA-256, and each risk can be traced to its file, sheet and row. A new version of a sheet updates the same risks and keeps what the sheet does not contain.
