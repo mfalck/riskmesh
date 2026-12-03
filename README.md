@@ -480,6 +480,35 @@ py -m riskmesh approx                 # beside 100,000 simulated years, seed 42
 py -m riskmesh approx --no-compare --inherent
 ```
 
+### A quantitative heat map
+
+`riskmesh heatmap` plots each risk by its expected events a year (x) and its
+loss per event (y, the median), both on log scales. On log scales the risks
+with the same expected annual loss lie on a straight diagonal, so the map has
+dashed lines of equal expected annual loss at whole decades (10k, 100k, 1M a
+year, ...). Two risks in the same cell of the 1-5 matrix, e.g. two events a
+year and two hundred events a year of 5M each (both score 5 x 5), can be a hundred times apart here;
+the diagonals show which one costs more. Where figures exist, it replaces the
+1-5 matrix.
+
+The tail version (`--tail 99`) adds each risk's contribution to the total's
+TVaR (see tail contributions, Monte Carlo) and, with `--svg`, a second map
+with that contribution as y: the risks that make the bad years are at the top,
+frequent or rare. The figures are after controls unless `--inherent`; the loss
+per event includes the consequences of an outage. A risk without events or
+without loss cannot be placed on a log scale and is only in the table.
+
+```powershell
+py -m riskmesh heatmap --svg map.svg              # table, and the map as an SVG picture
+py -m riskmesh heatmap --svg map.svg --tail 99    # also map-tail.svg; 100,000 years, seed 42
+```
+
+API: `GET /api/heatmap` (`residual`, `unit_id`) gives a point per risk
+(events a year, P(at least one), median and mean loss per event, expected
+annual loss, unit, category), the axes' ranges in whole decades, and the
+iso-lines as segments inside them, ready to draw. The tail version combines it
+with `POST /api/simulations/tail`.
+
 ### Derived 1-5 scores
 
 The qualitative heat-map scores are calculated from the estimates, never typed in:

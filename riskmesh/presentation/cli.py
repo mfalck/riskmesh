@@ -23,7 +23,7 @@ from typing import Any, Dict, List
 
 from ..bootstrap import make_service
 from ..config import FILE_NAME, load_settings, user_config_dir, write_template
-from ..domain import closing, reference, risk_model
+from ..domain import closing, heatmap, reference, risk_model
 from ..domain.errors import DomainError, NotFoundError, ValidationError
 from ..domain.models import AnalysisRun
 from ..services import RiskService
@@ -235,6 +235,29 @@ def print_approximation(result: Dict[str, Any]) -> None:
               f"{g['gamma']['p90']:>14,.0f}{g['lognormal']['p99']:>14,.0f}{g['gamma']['p99']:>14,.0f}")
     for note in result.get("notes", []):
         print(f"Note: {note}")
+
+
+def print_heatmap(result: Dict[str, Any]) -> None:
+    tail = result.get("tail")
+    print(f"\n=== Quantitative heat map ({'after' if result['residual'] else 'before'} controls), "
+          f"{len(result['points'])} risks ===")
+    head = f"{'Risk':<32}{'Category':<18}{'Events/yr':>11}{'Per event':>13}{'Mean/event':>13}{'EAL':>13}"
+    if tail:
+        head += f"{'TVaR ' + format(tail['level'], 'g'):>13}"
+    print(head)
+    for p in result["points"]:
+        row = (f"{_plain(p['name'])[:31]:<32}{_plain(p['category'] or '-')[:17]:<18}{p['events_per_year']:>11.3g}"
+               f"{p['typical_event_loss']:>13,.0f}{p['mean_event_loss']:>13,.0f}{p['expected_annual_loss']:>13,.0f}")
+        if tail:
+            row += f"{p['tail_contribution']:>13,.0f}"
+        print(row + ("" if p["on_map"] else "  (not on the map)"))
+    if result["iso_lines"]:
+        print("Lines of equal expected annual loss: "
+              + ", ".join(heatmap.short_amount(line["value"]) for line in result["iso_lines"]))
+    if tail:
+        print(f"TVaR {tail['level']:g} of the total: {tail['tvar']:,.0f} (Monte Carlo, {tail['n_trials']:,} years, "
+              f"seed {tail['seed']})")
+    print("Per event = the median loss of one event; EAL = expected annual loss.")
 
 
 def _plain(text: Any) -> str:
@@ -948,6 +971,17 @@ def build_parser() -> argparse.ArgumentParser:
     apx.add_argument("--inherent", action="store_true", help="before controls")
     apx.add_argument("--no-compare", action="store_true", help="only the approximation, no simulation")
 
+    hm = sub.add_parser("heatmap", help="the quantitative heat map: each risk by events a year and loss per event "
+                                        "(log scales), with lines of equal expected annual loss")
+    hm.add_argument("--svg", metavar="FILE", help="write the map as an SVG picture")
+    hm.add_argument("--tail", type=float, metavar="LEVEL",
+                    help="also each risk's contribution to TVaR at LEVEL (e.g. 99), by Monte Carlo; with --svg "
+                         "a second picture FILE-tail.svg has it as y")
+    hm.add_argument("--trials", type=int, default=100_000, help="simulated years for --tail (default 100,000)")
+    hm.add_argument("--seed", type=int, default=42, help="seed for --tail (default 42)")
+    hm.add_argument("--inherent", action="store_true", help="before controls")
+    hm.add_argument("--json", metavar="FILE", help="also write the full result to FILE")
+
     runs = sub.add_parser("runs", help="stored analysis runs")
     runs_sub = runs.add_subparsers(dest="runs_command", required=True)
     runs_sub.add_parser("list", help="list runs, newest first")
@@ -1216,6 +1250,26 @@ def run(args, svc: RiskService) -> int:
         result = svc.approximate_total(not args.inherent, compare=not args.no_compare, n_trials=args.trials,
                                        seed=args.seed)
         print_approximation(result)
+
+    elif args.command == "heatmap":
+        if args.tail is not None and not 100 <= args.trials <= 1_000_000:
+            print("Error: --trials must be between 100 and 1,000,000", file=sys.stderr)
+            return 1
+        result = svc.heatmap(not args.inherent, tail_level=args.tail, n_trials=args.trials, seed=args.seed)
+        print_heatmap(result)
+        if args.svg:
+            pictures = [(args.svg, False)]
+            if result.get("tail"):
+                stem = args.svg[:-4] if args.svg.lower().endswith(".svg") else args.svg
+                pictures.append((f"{stem}-tail.svg", True))
+            for name, tail_map in pictures:
+                with open(name, "w", encoding="utf-8") as f:
+                    f.write(heatmap.to_svg(result, tail=tail_map))
+                print(f"Map written to {name}")
+        if args.json:
+            with open(args.json, "w", encoding="utf-8") as f:
+                json.dump(result, f, indent=2)
+            print(f"Result written to {args.json}")
 
     elif args.command == "export":
         with open(args.file, "w", encoding="utf-8") as f:
