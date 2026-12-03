@@ -265,3 +265,23 @@ def test_cli(capsys):
     assert run(parse(["non-monetary", "--inherent"]), svc) == 0
     out = capsys.readouterr().out
     assert "Total including not money" in out and "5,000" in out  # 2 a year x 50% x 5,000
+
+
+def test_an_import_is_checked_against_the_scales_and_dimensions_in_the_file():
+    svc, (ann, bo, cy), line, team, function, product, nodes, (a, b) = org()
+    s = svc.create_consequence_scale("Environment", ["Spill", "Leak"], base_amount=1000, factor=2)
+    data = json.loads(json.dumps(svc.export_data()))
+    for d in data["org_dimensions"]:
+        if d["id"] == product.id:
+            d["accountable"] = True
+    data["consequence_scales"][0]["levels"] = ["Spill", "Leak", "Pollution"]
+    risk = next(r for r in data["risks"] if r["id"] == b.id)
+    risk["structure_owner_ids"] = {product.id: cy.id}
+    risk["non_monetary"] = [{"scale_id": s.id, "level": 3, "probability": 0.1}]
+    svc.import_data(data, replace=False)
+    assert svc.get_risk(b.id).structure_owner_ids == {product.id: cy.id}
+    assert svc.get_risk(b.id).non_monetary[0]["level"] == 3
+    # and a file whose own scale is too short is refused
+    data["consequence_scales"][0]["levels"] = ["Spill", "Leak"]
+    with pytest.raises(ValidationError, match="levels 1-2"):
+        RiskService(MemoryRepository()).import_data(data)

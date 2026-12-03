@@ -14,7 +14,8 @@ Consequences that are not money are stated on scales (ConsequenceScale) and repo
 figure next to the economic loss; see domain/nonmonetary.py.
 """
 
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from contextlib import contextmanager
+from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, Tuple
 
 from ..domain import nonmonetary
 from ..domain import organisation as org
@@ -34,6 +35,21 @@ class Accountability(ServiceCore):
         def _customer_scope(self, scope: Optional[str]) -> Optional[Tuple[str, str]]: ...
         def update_risk(self, risk_id: str, **changes: Any) -> Risk: ...
 
+    # during an import: the scales and dimensions as they will be (the file's, else the stored ones)
+    _batch_lookup: Optional[Tuple[Dict[str, ConsequenceScale], Dict[str, OrgDimension]]] = None
+
+    @contextmanager
+    def _accountability_batch(self, batch: Dict[Any, List[Any]], replace: bool) -> Iterator[None]:
+        scales = {s.id: s for s in ([] if replace else self.repo.list(ConsequenceScale))}
+        scales.update({s.id: s for s in batch.get(ConsequenceScale, [])})
+        dimensions = {d.id: d for d in ([] if replace else self.repo.list(OrgDimension))}
+        dimensions.update({d.id: d for d in batch.get(OrgDimension, [])})
+        self._batch_lookup = (scales, dimensions)
+        try:
+            yield
+        finally:
+            self._batch_lookup = None
+
     # -- validation (called from RiskService._validate) ---------------------------------------
 
     def _validate_accountability(self, e) -> bool:
@@ -51,8 +67,12 @@ class Accountability(ServiceCore):
                                    dimensions: Optional[Dict[str, OrgDimension]] = None) -> None:
         """
         The owners in structures and the consequences that are not money. Scales and dimensions not given
-        are read from the repository; ones that cannot be found are left to the reference check.
+        are those of the import being checked, or the stored ones; ones that cannot be found are left to
+        the reference check.
         """
+        if self._batch_lookup is not None:
+            scales = scales if scales is not None else self._batch_lookup[0]
+            dimensions = dimensions if dimensions is not None else self._batch_lookup[1]
         owners = risk.structure_owner_ids
         if owners is None:
             owners = {}
