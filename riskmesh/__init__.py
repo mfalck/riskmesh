@@ -10,4 +10,4 @@ Three tiers, each depending only on the one below:
   storage/        Repository interface with JSON, SQL (SQLAlchemy) and Neo4j backends
 """
 
-__version__ = "0.1.0"
+__version__ = "0.9.0"
