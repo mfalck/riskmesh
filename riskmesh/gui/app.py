@@ -42,7 +42,7 @@ from .pages import (
     ThirdPartyPage,
 )
 from .views import AggregationPage, ConsequencesPage, HeatMapPage, OwnersPage
-from .widgets import guarded
+from .widgets import DependenceBox, guarded
 
 
 class MainWindow(QMainWindow):
@@ -143,6 +143,16 @@ class MainWindow(QMainWindow):
             if slot == self.switch_workspace and len(self.settings.workspace_ids()) < 2:
                 action.setEnabled(False)  # only the default workspace is configured
             file_menu.addAction(action)
+        calc_menu = self.menuBar().addMenu("&Calculation")
+        self.full_action = QAction("Simulate dependence while browsing", self)
+        self.full_action.setCheckable(True)
+        self.full_action.setChecked(self.svc.calculation.get("interactive") == "full")
+        self.full_action.setToolTip("On: pages simulate when risks are correlated or drivers vary (slower). "
+                                    "Off: exact and fast, the risks as if independent; each page can still "
+                                    "simulate with its own 'With dependence' box.")
+        self.full_action.toggled.connect(self._set_interactive)
+        calc_menu.addAction(self.full_action)
+        calc_menu.setToolTipsVisible(True)
         help_menu = self.menuBar().addMenu("&Help")
         about = QAction("About RiskMesh", self)
         about.triggered.connect(lambda: QMessageBox.about(
@@ -150,6 +160,14 @@ class MainWindow(QMainWindow):
             "management.<br>Apache License 2.0<br><a href='https://github.com/mfalck/riskmesh'>"
             "github.com/mfalck/riskmesh</a>"))
         help_menu.addAction(about)
+
+    def _set_interactive(self, full: bool) -> None:
+        """How much the pages one clicks through calculate (this session; the config sets the start)."""
+        self.svc.calculation = {**self.svc.calculation, "interactive": "full" if full else "exact"}
+        for page in self.pages:
+            for box in page.findChildren(DependenceBox):
+                box.follow(full)
+        self.refresh_all()
 
     def _build_status(self) -> None:
         s = self.settings

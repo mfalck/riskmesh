@@ -18,7 +18,7 @@ check later that the copy they hold is the one we issued.
 
 import html
 from datetime import date, datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from ..domain import audit
 from ..domain.compound import AccuracyError
@@ -29,7 +29,8 @@ if TYPE_CHECKING:  # the assembled service: the areas this module calls
     from ..domain.models import BusinessUnit, ControlEvent, ReportingPeriod
 
 
-REPORT_VERSION = "2"  # 2: without the root causes of incidents
+REPORT_VERSION = "3"  # 2: without the root causes of incidents; 3: says how the figures were calculated
+REPORT_TRIALS = 50_000  # simulated years when the report simulates (see engine_for)
 
 
 class CustomerReport(ServiceCore):
@@ -48,6 +49,8 @@ class CustomerReport(ServiceCore):
         def simulation_report(self, n_trials: int = 10_000, seed: Optional[int] = None,
                               residual: bool = True, unit_id: Optional[str] = None,
                               engine: str = "analytic") -> Dict[str, Any]: ...
+        def engine_for(self, purpose: str, unit_id: Optional[str] = None,
+                       full: Optional[bool] = None) -> Tuple[str, Optional[str]]: ...
 
 
     def customer_report(self, customer_id: str) -> Dict[str, Any]:
@@ -57,10 +60,12 @@ class CustomerReport(ServiceCore):
         risk_ids = {r["id"] for r in profile["risks"]}
         tests = self.latest_control_tests()
 
-        # outage penalties for this customer: from the analytic report's consequences
+        # how much to calculate: the reports mode (simulated when the risks depend on each other)
+        engine, note = self.engine_for("reports")
+        # outage penalties for this customer: from the report's consequences
         exposure = None
         try:
-            rep = self.simulation_report(engine="analytic")
+            rep = self.simulation_report(REPORT_TRIALS, 42, engine=engine)
             row = next((x for x in rep.get("consequences", {}).get("customers", []) if x["id"] == c["id"]), None)
             if row:
                 exposure = {"mean": row["mean"], "p90": row["p90"], "p99": row["p99"]}
@@ -94,7 +99,7 @@ class CustomerReport(ServiceCore):
         analysis: Dict[str, Optional[Dict[str, Any]]] = {}
         for key, scope in (("ours", f"customer:{c['id']}"), ("customer", f"customer-own:{c['id']}")):
             try:
-                t = self.simulation_report(unit_id=scope)["total"]
+                t = self.simulation_report(REPORT_TRIALS, 42, unit_id=scope, engine=engine)["total"]
                 analysis[key] = {k: t[k] for k in ("mean", "p50", "p80", "p90", "p99")}
             except AccuracyError:
                 raise
@@ -129,6 +134,8 @@ class CustomerReport(ServiceCore):
                          for x in profile["controls"] if set(x["risk_ids"]) & risk_ids],
             "penalty_exposure": exposure,
             "analysis": analysis,
+            "method": {"engine": engine, "n_trials": REPORT_TRIALS if engine == "monte_carlo" else None,
+                       "note": note},
             "objectives": objectives,
             "incidents": incidents,
             "open_points": gaps,
@@ -190,8 +197,13 @@ class CustomerReport(ServiceCore):
                 x = a["ours"]
                 rows.append(["Our loss from the risks to your services", money(x["mean"]), money(x["p50"]),
                              money(x["p80"]), money(x["p99"])])
+            m = r.get("method") or {}
+            how = (f"From {m['n_trials']:,} simulated years, so that risks that go together count."
+                   if m.get("engine") == "monte_carlo" else
+                   "Calculated exactly." + (" " + m["note"] if m.get("note") else ""))
             sections.append("<h2>Annual loss (with controls)</h2>" + table(
-                ["", "Expected", "Typical year (P50)", "Bad year (P80)", "1 in 100 (P99)"], rows))
+                ["", "Expected", "Typical year (P50)", "Bad year (P80)", "1 in 100 (P99)"], rows)
+                + f"<p class='muted'>{html.escape(how)}</p>")
         if r["penalty_exposure"]:
             x = r["penalty_exposure"]
             sections.append("<h2>Outage penalties to you (our exposure)</h2>"

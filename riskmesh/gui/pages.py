@@ -52,6 +52,7 @@ from .widgets import (
     LEVEL_COLORS,
     Background,
     Card,
+    DependenceBox,
     Table,
     compact,
     describe_frequency,
@@ -1184,8 +1185,10 @@ class PortfolioPage(Page):
         bar.addWidget(QLabel("<b>Risk appetite</b> – checked with controls"))
         self.check_info = QLabel("")
         self.check_info.setStyleSheet("color: #64748b")
-        bar.addWidget(self.check_info)
-        bar.addStretch()
+        self.check_info.setWordWrap(True)
+        bar.addWidget(self.check_info, 1)
+        self.full = DependenceBox(svc, self.refresh)
+        bar.addWidget(self.full)
         for text, slot in (("New", self.add_appetite), ("Edit", self.edit_appetite), ("Delete", self.delete_appetite)):
             b = QPushButton(text)
             b.clicked.connect(slot)
@@ -1222,11 +1225,13 @@ class PortfolioPage(Page):
         corrs = self.svc.list_correlations()
         apps = self.svc.list_appetites()
         report = None
-        if risks and (apps or corrs):
-            engine = "monte_carlo" if corrs else "analytic"
+        if risks and (apps or corrs):   # Monte Carlo also measures the loss correlation each pair achieves
+            engine, note = self.svc.engine_for("interactive", full=self.full.isChecked())
             report = guarded(self, lambda: self.svc.simulation_report(self.CHECK_TRIALS, 42, engine=engine))
-            self.check_info.setText("(Monte Carlo, 20,000 years, as correlations are set)" if corrs
-                                    else "(analytic engine)")
+            how = (f"Monte Carlo, {self.CHECK_TRIALS:,} years" if engine == "monte_carlo" else "exact")
+            self.check_info.setText(f"({how}{'. ' + note if note else ''})")
+        else:
+            self.check_info.setText("")
         checked = {a["id"]: a for a in (report or {}).get("appetite", [])}
         rows, colors = [], {}
         for i, a in enumerate(apps):
@@ -1681,7 +1686,12 @@ class ObjectivesPage(Page):
         intro.setWordWrap(True)
         self.layout_.addWidget(intro)
         bar = QHBoxLayout()
-        bar.addStretch()
+        self.check_info = QLabel("")
+        self.check_info.setStyleSheet("color: #64748b")
+        self.check_info.setWordWrap(True)
+        bar.addWidget(self.check_info, 1)
+        self.full = DependenceBox(svc, self.refresh)
+        bar.addWidget(self.full)
         for text, slot in (("New", self.add), ("Edit", self.edit), ("Delete", self.delete)):
             b = QPushButton(text)
             b.clicked.connect(slot)
@@ -1707,7 +1717,9 @@ class ObjectivesPage(Page):
         self._overview: Dict[str, Any] = {}
 
     def refresh(self) -> None:
-        self._overview = o = self.svc.objective_overview()
+        self._overview = o = self.svc.objective_overview(full=self.full.isChecked())
+        how = "Monte Carlo" if o.get("engine") == "monte_carlo" else "exact"
+        self.check_info.setText(f"({how}{'. ' + o['note'] if o.get('note') else ''})" if o.get("engine") else "")
         rows, colors = [], {}
         for i, x in enumerate(o["objectives"]):
             f = x["figures"] or {}

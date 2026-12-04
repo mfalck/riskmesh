@@ -67,6 +67,8 @@ cors_origins = []                   # e.g. ["https://riskmesh.lovable.app", "htt
 
 [analysis]
 engine = "analytic"                 # analytic | monte_carlo
+interactive = "exact"               # pages one clicks through: exact (fast, risks as if independent) | full
+reports = "full"                    # customer reports: full (simulates when risks depend on each other) | exact
 n_trials = 50000                    # Monte Carlo only
 seed = 42                           # Monte Carlo only
 
@@ -150,6 +152,8 @@ class Settings:
     cors_origins: List[str] = field(default_factory=list)
     api_docs: Optional[bool] = None    # None: only when login is off
     engine: str = "analytic"
+    interactive: str = "exact"     # see RiskService.calculation
+    reports: str = "full"
     n_trials: int = 50_000
     seed: Optional[int] = 42
     likelihood_bands: Tuple[float, ...] = (0.05, 0.20, 0.50, 0.80)
@@ -230,6 +234,9 @@ class Settings:
             raise ValueError(f"backend must be one of {', '.join(BACKENDS)} (got {self.backend!r})")
         if self.engine not in ENGINES:
             raise ValueError(f"analysis.engine must be one of {', '.join(ENGINES)} (got {self.engine!r})")
+        for key in ("interactive", "reports"):
+            if getattr(self, key) not in ("exact", "full"):
+                raise ValueError(f"analysis.{key} must be exact or full (got {getattr(self, key)!r})")
         for name in ("likelihood_bands", "impact_bands"):
             bands = list(getattr(self, name))
             if len(bands) != 4 or bands != sorted(bands) or len(set(bands)) != 4:
@@ -346,6 +353,8 @@ def load_settings(path: Optional[str] = None) -> Settings:
         if "docs" in api:
             s.api_docs = bool(api["docs"])
         s.engine = analysis.get("engine", s.engine)
+        s.interactive = analysis.get("interactive", s.interactive)
+        s.reports = analysis.get("reports", s.reports)
         s.n_trials = int(analysis.get("n_trials", s.n_trials))
         s.seed = analysis.get("seed", s.seed)
         s.likelihood_bands = tuple(scoring.get("likelihood_bands", s.likelihood_bands))

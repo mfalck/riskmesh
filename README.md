@@ -85,6 +85,8 @@ cors_origins = ["http://localhost:8080"]
 
 [analysis]
 engine = "analytic"                 # or monte_carlo (n_trials, seed)
+interactive = "exact"               # pages one clicks through: exact (fast) or full
+reports = "full"                    # customer reports: full (simulates dependence) or exact
 
 [scoring]
 likelihood_bands = [0.05, 0.20, 0.50, 0.80]
@@ -186,10 +188,10 @@ The quantitative views, drawn from the analytic engine (no simulation needed):
   their own; click a risk to see its profile, an organisation to go into it.
   The *tail* variant puts each risk's contribution to the portfolio's CVaR (at
   90, 95 or 99%) against events a year instead, so a rare, severe risk stands
-  out even when its expected loss is small. It is exact when the risks are
-  independent; with correlations or drivers that vary it is simulated (50,000
-  years) and each point has a bar for its 90% interval. *As if independent*
-  gives the exact figures, leaving the dependence out.
+  out even when its expected loss is small. It is exact, as if the risks were
+  independent; *With dependence (simulated)* takes correlations and drivers
+  that vary into account (50,000 simulated years), and each point gets a bar
+  for its 90% interval (see "Fast while browsing, full for reports").
 - **Aggregation**: a treemap of the expected annual loss by organisation (click
   to go down), risk type or risk, and the curve of the sum with a lognormal and a
   gamma of the same mean and variance (correlations and drivers are left out).
@@ -533,6 +535,31 @@ scores cannot be checked this way. It changes nothing, and no signs is not a
 guarantee. Do not reopen a period to correct it: reopening deletes the frozen
 figures, and closing again uses today's data. Keep what was reported, note what
 is wrong with it, and look again at decisions based on affected figures.
+
+### Fast while browsing, full for reports
+
+The analytic engine adds risks up exactly, but as if they were independent.
+Correlations and drivers that vary from year to year only count in Monte
+Carlo, which takes longer. So there are two modes, set in `[analysis]`:
+
+| | `exact` | `full` |
+|---|---|---|
+| What | The analytic engine; the dependence is left out, and a note says what | Monte Carlo when the risks depend on each other, otherwise the analytic engine (exact then) |
+| Speed | Under a second | Seconds, more with many years |
+
+`interactive` (default `exact`) is for the pages one clicks through: the
+tail heat map, the appetite check and the objectives. Each of them has *With
+dependence (simulated)* to simulate there and then, and the desktop menu
+*Calculation* and the web app's sidebar switch it for all pages
+(this session or this browser). `reports` (default `full`) is for the
+customer assurance report, which says how its figures were calculated. With
+independent risks both modes give the same exact figures. The Analysis page
+and `riskmesh simulate` use the engine chosen there (`engine`). Closing a
+period is a calculation of its own (see below), with both engines.
+
+`GET /api/analysis/calculation` gives both modes and what makes the risks
+depend on each other (`dependence`, null when nothing does);
+`/api/objectives/overview?full=true` simulates.
 
 ### Stored results and the run register
 

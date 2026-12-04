@@ -28,6 +28,8 @@ class Objectives(ServiceCore):
         def simulation_report(self, n_trials: int = 10_000, seed: Optional[int] = None,
                               residual: bool = True, unit_id: Optional[str] = None,
                               engine: str = "analytic") -> Dict[str, Any]: ...
+        def engine_for(self, purpose: str, unit_id: Optional[str] = None,
+                       full: Optional[bool] = None) -> Tuple[str, Optional[str]]: ...
 
 
     def _validate_objective(self, e) -> bool:
@@ -107,21 +109,21 @@ class Objectives(ServiceCore):
 
     # -- the view -------------------------------------------------------------------------------
 
-    def objective_overview(self, residual: bool = True) -> Dict[str, Any]:
+    def objective_overview(self, residual: bool = True, full: Optional[bool] = None) -> Dict[str, Any]:
         """
         Every objective with its threats and the risk to it (with controls by default), plus
         what a review would ask: mission-critical objectives without mapped risks, owner,
-        KPI or tolerance, and risks that threaten no objective. Monte Carlo when correlations
-        are set (so they count), otherwise the exact analytic engine.
+        KPI or tolerance, and risks that threaten no objective. The engine follows the interactive
+        calculation mode (see engine_for; `full` overrides it), and "note" says what it means here.
         """
         g = self._graph()
         threats = self._threats(g)
         risks = {r.id: r for r in g["risks"]}
         objectives = self.list_objectives()
         figures: Dict[str, Dict[str, Any]] = {}
-        engine = None
+        engine, note = None, None
         if objectives and risks:
-            engine = "monte_carlo" if self.correlation_pairs() else "analytic"
+            engine, note = self.engine_for("interactive", full=full)
             report = self.simulation_report(CHECK_TRIALS, 42, residual=residual, engine=engine)
             figures = {x["id"]: x for x in report.get("objectives", [])}
         findings: List[Dict[str, Any]] = []
@@ -151,7 +153,7 @@ class Objectives(ServiceCore):
         mapped = {rid for t in threats.values() for rid in t}
         unmapped = sorted((r for r in risks.values() if r.id not in mapped), key=lambda r: r.name)
         rank = {"high": 0, "medium": 1, "low": 2}
-        return {"objectives": rows, "engine": engine, "residual": residual,
+        return {"objectives": rows, "engine": engine, "note": note, "residual": residual,
                 "unmapped_risks": [{"id": r.id, "name": r.name} for r in unmapped] if objectives else [],
                 "findings": sorted(findings, key=lambda f: rank[f["severity"]])}
 

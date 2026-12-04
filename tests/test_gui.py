@@ -167,9 +167,25 @@ def test_portfolio_page_checks_appetite_and_lists_correlations(window):
     page = window.pages[window.PAGES.index("Appetite")]
     window.nav.setCurrentRow(window.PAGES.index("Appetite"))
     assert page.appetites.rowCount() == 2 and page.correlations.rowCount() == 3
+    # browsing is exact by default: the dependence is left out, and the page says so
+    assert not page.full.isChecked() and "exact" in page.check_info.text()
+    assert "correlated" in page.check_info.text()
+    assert not any(page.correlations.item(r, 3).text() for r in range(3))
+    page.full.setChecked(True)   # simulate, so the correlations count
+    assert "Monte Carlo" in page.check_info.text()
     statuses = {page.appetites.item(r, 0).text(): page.appetites.item(r, 3).text() for r in range(2)}
     assert statuses == {"Group risk appetite": "within", "IT risk tolerance": "outside"}
     assert all(page.correlations.item(r, 3).text() for r in range(3))  # achieved loss correlation shown
+
+
+def test_the_calculation_menu_sets_every_page(window):
+    heat = window.pages[window.PAGES.index("Heat map")]
+    assert window.svc.calculation["interactive"] == "exact" and not heat.full.isChecked()
+    window.full_action.setChecked(True)
+    assert window.svc.calculation["interactive"] == "full" and heat.full.isChecked()
+    assert window.svc.engine_for("interactive")[0] == "monte_carlo"   # the demo has correlations
+    window.full_action.setChecked(False)
+    assert not heat.full.isChecked()
 
 
 def test_appetite_and_correlation_dialogs_round_trip(window):

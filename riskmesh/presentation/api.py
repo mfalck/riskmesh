@@ -647,9 +647,12 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
 
     @api.get("/objectives/overview", tags=["objectives"])
     @figures
-    def objective_overview(residual: bool = True):
-        """Every objective with the risks that threaten it, the risk to it and review findings."""
-        return svc.objective_overview(residual)
+    def objective_overview(residual: bool = True, full: Optional[bool] = None):
+        """
+        Every objective with the risks that threaten it, the risk to it and review findings. full:
+        simulate when the risks depend on each other (default: the interactive calculation mode).
+        """
+        return svc.objective_overview(residual, full)
 
     @api.get("/objectives", response_model=List[s.ObjectiveOut], tags=["objectives"])
     async def list_objectives():
@@ -1181,6 +1184,16 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     @figures
     def dashboard():
         return svc.dashboard_summary()
+
+    @api.get("/analysis/calculation", tags=["analysis"])
+    @figures
+    def calculation(unit_id: Optional[str] = None):
+        """
+        How much is calculated: "interactive" (pages one clicks through) and "reports", each
+        "exact" (fast; risks added up as if independent) or "full" (simulated when they depend on
+        each other), and "dependence": what makes the risks depend on each other, or null.
+        """
+        return {**svc.calculation, "dependence": svc.dependence(unit_id)}
 
     @api.post("/simulations", tags=["analysis"])
     @needs("viewer")

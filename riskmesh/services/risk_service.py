@@ -80,6 +80,11 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
                   Scenarios, CustomerReport, Significance, ExcelExchange, KrisFindings,
                   ReferenceData, Organisation, Accountability):
 
+    # How much to calculate (analysis.interactive / analysis.reports in the config): "exact" adds the
+    # risks up exactly with the analytic engine and leaves their dependence out (said in a note);
+    # "full" simulates when risks are correlated or drivers vary, so the dependence counts.
+    calculation: Dict[str, str] = {"interactive": "exact", "reports": "full"}
+
     def as_one_change(self, work: Callable[[], Any]) -> Any:
         """Runs work (calls of this service) as one write: all of it or nothing, stored once at the end."""
         return work()
@@ -1001,6 +1006,30 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
         if notes:
             result["note"] = " ".join(notes)
         return result
+
+    def dependence(self, unit_id: Optional[str] = None) -> Optional[str]:
+        """What makes the risks (of a unit, with the units below it) depend on each other, or None."""
+        risks = self._scoped_risks(unit_id)
+        return self._needs_simulation(risks, unit_id) if risks else None
+
+    def engine_for(self, purpose: str, unit_id: Optional[str] = None,
+                   full: Optional[bool] = None) -> Tuple[str, Optional[str]]:
+        """
+        The engine for a calculation, and a note on the dependence, if any. purpose "interactive"
+        (pages one clicks through) or "reports" picks the mode from `calculation`; `full` overrides
+        it. Exact: the analytic engine, the dependence left out. Full: Monte Carlo when the risks
+        depend on each other, otherwise the analytic engine (it is exact then).
+        """
+        if purpose not in self.calculation:
+            raise ValidationError("purpose must be 'interactive' or 'reports'.")
+        if full is None:
+            full = self.calculation[purpose] == "full"
+        why = self.dependence(unit_id)
+        if not why:
+            return "analytic", None
+        if full:
+            return "monte_carlo", f"Simulated, because {why}."
+        return "analytic", f"Exact, as if the risks were independent: {why}, and that is left out here."
 
     def _needs_simulation(self, risks: List[Risk], unit_id: Optional[str]) -> Optional[str]:
         """Why these risks cannot be added up exactly (they are not independent), or None."""

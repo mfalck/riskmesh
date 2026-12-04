@@ -12,7 +12,7 @@ from .charts import BarChart, HeatMapChart, LossCurveChart, TreemapChart
 from .dialogs import ScaleDialog
 from .pages import Page, _editor_only, unit_filter_combo, unit_names
 from .profile import RiskProfile
-from .widgets import Table, guarded, heading, money, money_spin
+from .widgets import DependenceBox, Table, guarded, heading, money, money_spin
 
 # ---------------------------------------------------------------------------
 
@@ -42,11 +42,8 @@ class HeatMapPage(Page):
         self.mode.setToolTip("The tail version splits the CVaR over the risks: exact when the risks are "
                              "independent, else from 50,000 simulated years")
         self.mode.currentIndexChanged.connect(self.refresh)
-        self.independent = QCheckBox("As if independent (exact)")
-        self.independent.setToolTip("Leave out the correlations and the drivers' variation from year to year, "
-                                    "so the contributions are exact instead of simulated")
-        self.independent.toggled.connect(self.refresh)
-        for w in (self.unit, self.mode, self.independent, self.after, self.units):
+        self.full = DependenceBox(svc, self.refresh)
+        for w in (self.unit, self.mode, self.full, self.after, self.units):
             bar.addWidget(w)
         bar.addStretch(1)
         bar.addWidget(QLabel("Appetite per risk"))
@@ -69,7 +66,7 @@ class HeatMapPage(Page):
         level = self.mode.currentData()
         result = self.svc.heatmap(residual=self.after.isChecked(), unit_id=self.unit.currentData(),
                                   tail_level=level, n_trials=50_000,
-                                  tail_engine="independent" if self.independent.isChecked() else "auto")
+                                  tail_engine="auto" if self.full.isChecked() else "independent")
         points = [p for p in result["points"] if (p.get("on_tail_map") if level else p["on_map"])]
         left_out = len(result["points"]) - len(points)
         lines = [f"{left_out} risk(s) without events or loss are not on the map."] if left_out else []
@@ -100,7 +97,7 @@ class HeatMapPage(Page):
         self.chart.set_points(guarded(self, self.points) or [], self.appetite.value() or None,
                               tail=self.mode.currentData() is not None)
         self.appetite.setEnabled(self.mode.currentData() is None)
-        self.independent.setVisible(self.mode.currentData() is not None)
+        self.full.setVisible(self.mode.currentData() is not None)
         if self.profile.risk_id:
             try:
                 self.svc.get_risk(self.profile.risk_id)
