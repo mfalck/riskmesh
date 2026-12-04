@@ -912,6 +912,49 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     async def delete_risk(risk_id: str):
         svc.delete_risk(risk_id)
 
+    # -- accountability and consequences that are not money ---------------------------------
+
+    @api.get("/risks/{risk_id}/owners", tags=["accountability"])
+    async def risk_owners(risk_id: str):
+        """The risk's owner in the line and in each structure that places accountability, and where it comes from."""
+        return svc.risk_owners(risk_id)
+
+    @api.put("/risks/{risk_id}/owners/{dimension_id}", response_model=s.RiskOut, tags=["accountability"])
+    async def set_structure_owner(risk_id: str, dimension_id: str, body: s.RiskOwnerAssign):
+        """Names the risk's owner in a structure; null removes it (the owner of its value applies again)."""
+        return svc.risk_view(svc.set_structure_owner(risk_id, dimension_id, body.person_id))
+
+    @api.get("/accountability", tags=["accountability"])
+    async def accountability_overview():
+        """For the line and each accountable structure: the risks without an owner, and those owned twice."""
+        return svc.accountability_overview()
+
+    @api.get("/consequence-scales", response_model=List[s.ConsequenceScaleOut], tags=["accountability"])
+    async def list_consequence_scales():
+        return [svc.scale_view(x) for x in svc.list_consequence_scales()]
+
+    @api.post("/consequence-scales", response_model=s.ConsequenceScaleOut, status_code=201, tags=["accountability"])
+    async def create_consequence_scale(body: s.ConsequenceScaleCreate):
+        return svc.scale_view(svc.create_consequence_scale(**body.model_dump()))
+
+    @api.patch("/consequence-scales/{scale_id}", response_model=s.ConsequenceScaleOut, tags=["accountability"])
+    async def update_consequence_scale(scale_id: str, body: s.ConsequenceScaleUpdate):
+        return svc.scale_view(svc.update_consequence_scale(scale_id, **_changes(body)))
+
+    @api.delete("/consequence-scales/{scale_id}", status_code=204, tags=["accountability"])
+    async def delete_consequence_scale(scale_id: str):
+        """The risks' consequences on this scale are removed with it."""
+        svc.delete_consequence_scale(scale_id)
+
+    @api.get("/non-monetary", tags=["accountability"])
+    @figures
+    def non_monetary_report(residual: bool = True, unit_id: Optional[str] = None):
+        """
+        The expected annual amount the organisation would pay to avoid consequences that are not money, by risk
+        and by scale, beside the economic expected loss and the total including both. Not money that is lost.
+        """
+        return svc.non_monetary_report(unit_id, residual)
+
     # -- controls -----------------------------------------------------------
 
     @api.get("/controls", response_model=List[s.ControlOut], tags=["controls"])

@@ -92,6 +92,9 @@ class OrgDimension(Entity):
     kind: ClassVar[str] = "org_dimension"
     name: str
     description: Optional[str] = None
+    # it places accountability (e.g. a function such as security, or a product): each risk then has
+    # exactly one owner in it (Risk.structure_owner_ids, or the owner of the risk's value in it)
+    accountable: bool = False
 
 
 @dataclass
@@ -199,6 +202,28 @@ class Risk(Entity):
     # True: the events' estimates are of today, after the implemented controls; the figures before controls
     # are derived from them and the controls' effects (each time the risk is saved), never estimated apart
     estimates_after_controls: bool = False
+    # its owner in each other structure that places accountability, by dimension id: {dimension id: person
+    # id}. `owner_id` is its owner in the line. One owner per structure, so nothing is owned twice
+    structure_owner_ids: Dict[str, str] = field(default_factory=dict)
+    # consequences that are not money (safety, environment, reputation ...), see nonmonetary.py:
+    # [{"scale_id", "level", "probability": chance per event}], at most one per scale
+    non_monetary: List[Dict[str, Any]] = field(default_factory=list)
+
+
+@dataclass
+class ConsequenceScale(Entity):
+    """
+    A scale for consequences that are not money, e.g. safety or reputation: a written description of
+    each level (the first is level 1), and the amount the organisation would be willing to pay to
+    avoid a consequence at that level. The amount is `base_amount` at level 1 and rises by `factor`
+    from level to level. It is a penalty for weighing risks, never money that is lost.
+    """
+    kind: ClassVar[str] = "consequence_scale"
+    name: str
+    levels: List[str] = field(default_factory=list)
+    base_amount: float = 100_000.0
+    factor: float = 3.0
+    description: Optional[str] = None
 
 
 @dataclass
@@ -787,7 +812,7 @@ class KriReading(Entity):
 
 
 # Data entities in dependency order (referenced types first)
-DATA_TYPES = (Person, OrgDimension, OrgNode, BusinessUnit, Asset, Supplier, Service, Customer, Objective, Risk, Driver, DriverEffect,
+DATA_TYPES = (Person, ConsequenceScale, OrgDimension, OrgNode, BusinessUnit, Asset, Supplier, Service, Customer, Objective, Risk, Driver, DriverEffect,
               Scenario, Correlation, Appetite, Control,
               RiskEvent, ControlEvent, Incident, Observation, Benchmark, ImportFile, Finding, Kri, KriReading,
               OrgEvent)
@@ -857,3 +882,29 @@ REFERENCES = [
     (Kri, "owner_id", Person, False, "OWNED_BY"),
     (KriReading, "kri_id", Kri, False, "READING_OF"),
 ]
+
+# References inside dict and list fields: (from type, field, where, to type). `where` is "key" or "value"
+# for the keys or values of a dict, or the name of a key in each dict of a list. They are checked like
+# REFERENCES; when the target is deleted, the entry that names it is removed.
+NESTED_REFERENCES = [
+    (Risk, "structure_owner_ids", "key", OrgDimension),
+    (Risk, "structure_owner_ids", "value", Person),
+    (Risk, "non_monetary", "scale_id", ConsequenceScale),
+]
+
+
+def nested_ids(value: Any, where: str) -> List[str]:
+    """The ids a nested reference names in a field's value."""
+    if where in ("key", "value"):
+        items = (value or {}).keys() if where == "key" else (value or {}).values()
+        return [str(i) for i in items if i]
+    return [str(d[where]) for d in value or [] if isinstance(d, dict) and d.get(where)]
+
+
+def without_nested(value: Any, where: str, target_id: str) -> Any:
+    """The field's value without the entries that name target_id."""
+    if where == "key":
+        return {k: v for k, v in (value or {}).items() if k != target_id}
+    if where == "value":
+        return {k: v for k, v in (value or {}).items() if v != target_id}
+    return [d for d in value or [] if not (isinstance(d, dict) and d.get(where) == target_id)]

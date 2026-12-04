@@ -543,6 +543,36 @@ annual loss, unit, category), the axes' ranges in whole decades, and the
 iso-lines as segments inside them, ready to draw. The tail version combines it
 with `POST /api/simulations/tail`.
 
+### Consequences that are not money
+
+Safety, environment, reputation and the like are not losses, but a risk
+register has to weigh them. Each kind gets a scale (`/api/consequence-scales`,
+Excel sheet "Consequence scales") with a written description of each level,
+lowest first, and the amount the organisation would be willing to pay to avoid
+a consequence at that level. That amount is the amount at level 1 times a
+fixed factor per level: with 100,000 and a factor of 3, level 4 is 2,700,000.
+Scales are stored in the workspace and every change is in the audit log.
+
+A risk names, for each scale, the level its events can reach and how likely
+that is per event (`non_monetary`: `[{"scale_id", "level", "probability"}]`,
+in Excel "Safety: level 2 @ 10%"). The expected annual amount is the events
+per year (with the drivers' levels, before or after controls) x the chance
+per event x the amount of the level. It is a separate figure: the economic
+figures, the simulation, the tail and the analytic engine do not change.
+Every report with such consequences in scope gets a `non_monetary` block that
+shows the economic expected loss, the amount for what is not money and the
+total including both side by side, by scale and by risk, so the penalty is
+never mistaken for money that is lost. The scales and the risks' consequences
+are part of a run's fingerprint. A scale cannot lose levels that a risk uses;
+deleting it removes the risks' consequences on it (audited).
+
+```powershell
+py -m riskmesh scales --add Safety --levels "First aid" "Lost-time injury" "Permanent injury" --base 100000 --factor 3
+py -m riskmesh non-monetary           # after controls; --inherent for before
+```
+
+`GET /api/non-monetary?residual=true&unit_id=...` gives the same figures.
+
 ### Derived 1-5 scores
 
 The qualitative heat-map scores are calculated from the estimates, never typed in:
@@ -622,6 +652,23 @@ became what, so risks and figures can be followed through a reorganisation.
   value lets the risk follow its unit again. The place is a field on the risk
   (`dimension_node_ids`), also in Excel ("Place in the matrix"); risks do not
   have a history of their own, so changes to it are in the audit log.
+- **One owner in each structure.** A risk's owner in the line is its own
+  owner, or else the risk owner of its unit (or the nearest unit above). A
+  dimension can also place accountability (`accountable`), e.g. a function
+  such as security, or a product. In such a structure each risk has exactly
+  one owner: the person named on the risk for that dimension
+  (`structure_owner_ids`, one per dimension), or else the owner of the risk's
+  value there (its own place or its unit's, the nearest value above with an
+  owner). `riskmesh owners` and `GET /api/accountability` list, for the line
+  and each such structure, the risks with no owner and the risks owned twice
+  (they belong to several values with different owners and name none), so
+  nothing falls between two chairs. An owner can only be named in a dimension
+  that places accountability, and a dimension in which risks have owners
+  keeps doing so until they are removed. Deleting the person or the
+  dimension removes the owner from the risk, recorded in the audit log. In
+  Excel it is the column "Owners in structures" (`Function: Ann Example`).
+  Risks that may describe the same loss (from the scenario overlap reference
+  data) cannot be shown yet: risks do not have a scenario id.
 
 ```
 riskmesh org history IT                      # changes, what it came from and became
@@ -631,6 +678,8 @@ riskmesh org plan IT --out split.json        # everything that must be decided
 riskmesh org reorganise split.json --date 2026-07-01
 riskmesh org matrix Product
 riskmesh org place "Hand-over to operations" "Project/New portal"
+riskmesh owners                              # no owner, or owned twice, in each structure
+riskmesh owners --risk "Break-in" --set Function "Bo Example"   # '-' removes it
 ```
 
 **Upgrading.** Units from before this version get their number the first time

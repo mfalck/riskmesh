@@ -58,6 +58,7 @@ class Organisation(ServiceCore):
         def _check_unit_rules(self, bu: BusinessUnit) -> None: ...
         def get_business_unit(self, unit_id: str) -> BusinessUnit: ...
         def engine_risks(self, risks: List[Risk]) -> Dict[str, Dict[str, Any]]: ...
+        def _check_accountable_change(self, dimension_id: str, changes: Dict[str, Any]) -> None: ...
 
     # -- validation (called from RiskService._validate) --------------------------------------
 
@@ -532,9 +533,10 @@ class Organisation(ServiceCore):
 
     # -- matrix ------------------------------------------------------------------------------------------------
 
-    def create_org_dimension(self, name: str, description: Optional[str] = None) -> OrgDimension:
+    def create_org_dimension(self, name: str, description: Optional[str] = None,
+                             accountable: bool = False) -> OrgDimension:
         self._unique_name(OrgDimension, name)
-        return self._create(OrgDimension, name=name, description=description)
+        return self._create(OrgDimension, name=name, description=description, accountable=accountable)
 
     def list_org_dimensions(self) -> List[OrgDimension]:
         return sorted(self.repo.list(OrgDimension), key=lambda d: d.name.lower())
@@ -542,6 +544,7 @@ class Organisation(ServiceCore):
     def update_org_dimension(self, dimension_id: str, **changes: Any) -> OrgDimension:
         if "name" in changes:
             self._unique_name(OrgDimension, changes["name"], dimension_id)
+        self._check_accountable_change(dimension_id, changes)
         return self._update(OrgDimension, dimension_id, changes)
 
     def delete_org_dimension(self, dimension_id: str) -> None:
