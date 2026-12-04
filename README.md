@@ -189,9 +189,9 @@ The quantitative views, drawn from the analytic engine (no simulation needed):
   The *tail* variant puts each risk's contribution to the portfolio's CVaR (at
   90, 95 or 99%) against events a year instead, so a rare, severe risk stands
   out even when its expected loss is small. It is exact, as if the risks were
-  independent; *With dependence (simulated)* takes correlations and drivers
-  that vary into account (50,000 simulated years), and each point gets a bar
-  for its 90% interval (see "Fast while browsing, full for reports").
+  independent; *With dependence* takes drivers that vary into account, still
+  exactly, and correlations by simulating 50,000 years, with a bar for each
+  point's 90% interval (see "Fast while browsing, full for reports").
 - **Aggregation**: a treemap of the expected annual loss by organisation (click
   to go down), risk type or risk, and the curve of the sum with a lognormal and a
   gamma of the same mean and variance (correlations and drivers are left out).
@@ -539,17 +539,18 @@ is wrong with it, and look again at decisions based on affected figures.
 ### Fast while browsing, full for reports
 
 The analytic engine adds risks up exactly, but as if they were independent.
-Correlations and drivers that vary from year to year only count in Monte
-Carlo, which takes longer. So there are two modes, set in `[analysis]`:
+Drivers that vary from year to year can be included exactly too, at some
+cost (see *Drivers that vary, without simulation*); correlations only count
+in Monte Carlo. So there are two modes, set in `[analysis]`:
 
 | | `exact` | `full` |
 |---|---|---|
-| What | The analytic engine; the dependence is left out, and a note says what | Monte Carlo when the risks depend on each other, otherwise the analytic engine (exact then) |
-| Speed | Under a second | Seconds, more with many years |
+| What | The analytic engine; the dependence is left out, and a note says what | Drivers that vary: the analytic engine with their variation. Correlations (or drivers too strong for that): Monte Carlo. Independent risks: the analytic engine |
+| Speed (Omin, 42 risks) | About 2-3 s for a full report | About 4-5 s with the drivers' variation; Monte Carlo seconds, more with many years |
 
 `interactive` (default `exact`) is for the pages one clicks through: the
 tail heat map, the appetite check and the objectives. Each of them has *With
-dependence (simulated)* to simulate there and then, and the desktop menu
+dependence* to include it there and then, and the desktop menu
 *Calculation* and the web app's sidebar switch it for all pages
 (this session or this browser). `reports` (default `full`) is for the
 customer assurance report, which says how its figures were calculated. With
@@ -557,9 +558,38 @@ independent risks both modes give the same exact figures. The Analysis page
 and `riskmesh simulate` use the engine chosen there (`engine`). Closing a
 period is a calculation of its own (see below), with both engines.
 
-`GET /api/analysis/calculation` gives both modes and what makes the risks
-depend on each other (`dependence`, null when nothing does);
-`/api/objectives/overview?full=true` simulates.
+`GET /api/analysis/calculation` gives both modes, what makes the risks
+depend on each other (`dependence`, null when nothing does) and how a full
+calculation is done here (`full`: engine, `vary_drivers`, note);
+`/api/objectives/overview?full=true` does one.
+
+### Drivers that vary, without simulation
+
+A driver that varies from year to year has one shock a year, the same for all
+the risks it drives (see *Drivers*). Given that shock the risks are
+independent: each one's frequency and loss per event are just scaled. So the
+analytic engine can include the variation without simulating
+(`riskmesh/domain/conditional.py`). It calculates the risks at a few shock
+levels (Gauss-Hermite quadrature: 6 to 32 levels per driver, far into the
+tail) and weighs the results together. Drivers that drive a risk together are
+integrated together, with fewer levels each. Groups that do not share a risk
+are independent of each other and are added up as usual. Each group gets the
+fewest levels that integrate its expected loss given the shock, and that
+loss's square and cube, within 0.01% of the exact values (closed forms, as
+the shocks are normal). If no number of levels up to 300 combinations does,
+for example with four drivers on one risk, the calculation says so and Monte
+Carlo is used.
+
+It agrees with a million simulated years within their sampling error. That
+holds for P50 to TVaR 99 and for each risk's tail contribution, also with
+strong drivers (a 1-in-10 year three times the estimate) and two drivers on
+one risk. There is no sampling noise, and the same data always gives the same
+figures. It costs: a full report on Omin takes about 4-5 s instead of 2-3 s.
+`POST /api/simulations` and `/api/simulations/compare` take `vary_drivers`
+(analytic only), a run made with it is a run of its own, and
+`report.drivers.variation_applied` says it. Closing a period still uses the
+drivers' levels only, as before. In the tail split, `engine=auto` uses it
+when only drivers make the risks depend on each other.
 
 ### Stored results and the run register
 
@@ -969,7 +999,9 @@ weaker, 2 stronger).
   shock per driver and year and scales the frequency and the loss per event of
   each driven risk by it. It is normalised so the expected annual loss stays the
   estimate, while the tail gets heavier for a reason you can name. The
-  analytic engine applies the levels only and says so (`report.drivers`).
+  analytic engine applies the levels only and says so (`report.drivers`),
+  unless it is asked to include the variation (see *Drivers that vary,
+  without simulation*).
   A correlation between two risks comes on top of their drivers (see
   *Correlation*).
 

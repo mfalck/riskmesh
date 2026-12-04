@@ -436,15 +436,17 @@ class ImpactEditor(QWidget):
 
 class DependenceBox(QCheckBox):
     """
-    "With dependence (simulated)": whether a page simulates when the risks depend on each other
-    (correlations, drivers that vary from year to year) or adds them up exactly as if independent.
+    "With dependence": whether a page takes it into account when the risks depend on each other
+    (correlations, drivers that vary from year to year; see RiskService.engine_for), or adds them up
+    exactly as if independent.
     It starts from the interactive calculation mode, and follows it when that is changed.
     """
     def __init__(self, svc: Any, on_change: Callable[[], Any]):
-        super().__init__("With dependence (simulated)")
+        super().__init__("With dependence")
         self.svc = svc
-        self.setToolTip("Simulate, so that correlations and drivers' variation from year to year count. "
-                        "Slower; without it the figures are exact but treat the risks as independent.")
+        self.setToolTip("Correlations and drivers that vary from year to year count: exactly where only "
+                        "drivers make the risks depend on each other, otherwise simulated. Slower; without it "
+                        "the figures treat the risks as independent.")
         self.setChecked(svc.calculation.get("interactive") == "full")
         self.toggled.connect(lambda _: on_change())
 

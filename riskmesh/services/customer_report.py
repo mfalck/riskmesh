@@ -48,9 +48,9 @@ class CustomerReport(ServiceCore):
         def our_entity(self) -> Optional[BusinessUnit]: ...
         def simulation_report(self, n_trials: int = 10_000, seed: Optional[int] = None,
                               residual: bool = True, unit_id: Optional[str] = None,
-                              engine: str = "analytic") -> Dict[str, Any]: ...
+                              engine: str = "analytic", vary_drivers: bool = False) -> Dict[str, Any]: ...
         def engine_for(self, purpose: str, unit_id: Optional[str] = None,
-                       full: Optional[bool] = None) -> Tuple[str, Optional[str]]: ...
+                       full: Optional[bool] = None) -> Tuple[str, Optional[str], bool]: ...
 
 
     def customer_report(self, customer_id: str) -> Dict[str, Any]:
@@ -61,11 +61,11 @@ class CustomerReport(ServiceCore):
         tests = self.latest_control_tests()
 
         # how much to calculate: the reports mode (simulated when the risks depend on each other)
-        engine, note = self.engine_for("reports")
+        engine, note, vary = self.engine_for("reports")
         # outage penalties for this customer: from the report's consequences
         exposure = None
         try:
-            rep = self.simulation_report(REPORT_TRIALS, 42, engine=engine)
+            rep = self.simulation_report(REPORT_TRIALS, 42, engine=engine, vary_drivers=vary)
             row = next((x for x in rep.get("consequences", {}).get("customers", []) if x["id"] == c["id"]), None)
             if row:
                 exposure = {"mean": row["mean"], "p90": row["p90"], "p99": row["p99"]}
@@ -99,7 +99,7 @@ class CustomerReport(ServiceCore):
         analysis: Dict[str, Optional[Dict[str, Any]]] = {}
         for key, scope in (("ours", f"customer:{c['id']}"), ("customer", f"customer-own:{c['id']}")):
             try:
-                t = self.simulation_report(REPORT_TRIALS, 42, unit_id=scope, engine=engine)["total"]
+                t = self.simulation_report(REPORT_TRIALS, 42, unit_id=scope, engine=engine, vary_drivers=vary)["total"]
                 analysis[key] = {k: t[k] for k in ("mean", "p50", "p80", "p90", "p99")}
             except AccuracyError:
                 raise

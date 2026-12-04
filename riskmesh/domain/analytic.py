@@ -90,19 +90,34 @@ def analyse(risks: Dict[str, Dict[str, Any]], business_units: Dict[str, Dict[str
             percentiles: Iterable[float] = DEFAULT_PERCENTILES,
             appetites: Optional[List[Dict[str, Any]]] = None,
             correlated: int = 0, objectives: Optional[List[Dict[str, Any]]] = None,
-            tick: Optional[Callable[[], None]] = None) -> Dict[str, Any]:
+            tick: Optional[Callable[[], None]] = None, vary_drivers: bool = False) -> Dict[str, Any]:
     """
     Same report structure as the Monte Carlo SimulationResult.report(),
     plus `engine` and grid information. The analytic engine adds up
     independent risks; `correlated` (the number of correlation pairs among
     these risks) is only reported, as a warning that Monte Carlo is needed. `tick`
     is called after each risk and each sum, and can raise an exception to stop.
+
+    vary_drivers: the drivers' variation from year to year counts too, still without simulation
+    (conditional.py): the risks of a driver have their bad years together. Otherwise only the
+    drivers' levels count (as in a closing).
     """
+    from .conditional import Joint
     percentiles = tuple(percentiles)
     specs = {rid: _specs(r, residual) for rid, r in risks.items()}
+    joint: Optional[Joint] = None
+    if vary_drivers:
+        try:
+            joint = Joint(risks, residual)
+        except AccuracyError as e:
+            raise AccuracyError(f"The analytic engine cannot include the drivers' variation: {e}. "
+                                "Use Monte Carlo instead.") from e
+        if not joint.groups:
+            joint = None
     losses = {}
     for rid, r in risks.items():
-        losses[rid] = _named(f"the annual loss of '{r['name']}'", annual_loss, specs[rid])
+        name = f"the annual loss of '{r['name']}'"
+        losses[rid] = _named(name, joint.annual_loss, rid) if joint else _named(name, annual_loss, specs[rid])
         if tick:
             tick()
 
@@ -121,7 +136,8 @@ def analyse(risks: Dict[str, Dict[str, Any]], business_units: Dict[str, Dict[str
     def dist_of(risk_ids: Iterable[str]) -> LossDistribution:
         key = frozenset(risk_ids)
         if key not in cache:
-            cache[key] = _named(f"the sum of {len(key)} risks", add_up, [losses[rid] for rid in sorted(key)])
+            cache[key] = (_named(f"the sum of {len(key)} risks", joint.total, key) if joint else
+                          _named(f"the sum of {len(key)} risks", add_up, [losses[rid] for rid in sorted(key)]))
             if tick:
                 tick()
         return cache[key]
@@ -152,6 +168,10 @@ def analyse(risks: Dict[str, Dict[str, Any]], business_units: Dict[str, Dict[str
         "risks": per_risk,
         "business_units": per_unit,
     }
+    if joint:
+        report["drivers"] = {"varying": True, "groups": joint.describe(),
+                             "note": "The drivers' variation from year to year is included, without simulation: "
+                                     "each group of drivers is integrated over its shocks."}
     severities, info = term_index(risks, residual)
     if info:  # the consequences per customer / service, each summed over the risks that cause them
         stats_by_key = {}

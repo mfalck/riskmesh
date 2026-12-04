@@ -1190,10 +1190,14 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     def calculation(unit_id: Optional[str] = None):
         """
         How much is calculated: "interactive" (pages one clicks through) and "reports", each
-        "exact" (fast; risks added up as if independent) or "full" (simulated when they depend on
-        each other), and "dependence": what makes the risks depend on each other, or null.
+        "exact" (fast; risks added up as if independent) or "full" (their dependence counts),
+        "dependence": what makes the risks depend on each other, or null, and "full": how a full
+        calculation is done here ({"engine", "vary_drivers", "note"}: exact with the drivers'
+        variation where only drivers make the risks depend on each other, else Monte Carlo).
         """
-        return {**svc.calculation, "dependence": svc.dependence(unit_id)}
+        engine, note, vary = svc.engine_for("interactive", unit_id, full=True)
+        return {**svc.calculation, "dependence": svc.dependence(unit_id),
+                "full": {"engine": engine, "vary_drivers": vary, "note": note}}
 
     @api.post("/simulations", tags=["analysis"])
     @needs("viewer")
@@ -1203,18 +1207,22 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         d = body.model_dump()
         return svc.run_analysis(mode="single", engine=d["engine"], n_trials=d["n_trials"], seed=d["seed"],
                                 residual=d["residual"], unit_id=d["unit_id"], use_cache=d["cache"],
-                                label=d["label"])
+                                label=d["label"], vary_drivers=d["vary_drivers"])
 
     @api.post("/simulations/compare", tags=["analysis"])
     @needs("viewer")
     @analysis
     def compare(n_trials: int = 10_000, seed: int = 42, unit_id: Optional[str] = None,
-                      engine: str = "analytic", cache: bool = True, label: Optional[str] = None):
-        """Inherent vs residual. Stored as a run; reused while the data is unchanged."""
+                      engine: str = "analytic", cache: bool = True, label: Optional[str] = None,
+                      vary_drivers: bool = False):
+        """
+        Inherent vs residual. Stored as a run; reused while the data is unchanged. vary_drivers
+        (analytic): the drivers' variation from year to year counts, without simulation.
+        """
         if not 100 <= n_trials <= 1_000_000:
             raise ValidationError("n_trials must be between 100 and 1,000,000.")
         return svc.run_analysis(mode="compare", engine=engine, n_trials=n_trials, seed=seed, unit_id=unit_id,
-                                use_cache=cache, label=label)
+                                use_cache=cache, label=label, vary_drivers=vary_drivers)
 
     @api.post("/simulations/tail", tags=["analysis"])
     @needs("viewer")

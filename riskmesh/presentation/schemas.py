@@ -963,6 +963,8 @@ class SimulationRequest(_In):
         "analytic", description="analytic = exact distributions via FFT; monte_carlo = simulation")
     n_trials: int = Field(10_000, ge=100, le=1_000_000, description="Monte Carlo only")
     seed: Optional[int] = Field(None, description="Monte Carlo only")
+    vary_drivers: bool = Field(False, description="Analytic only: include the drivers' variation from year to "
+                                                   "year, without simulation")
     residual: bool = True
     unit_id: Optional[str] = Field(None, description="Only risks in this unit and its children")
     cache: bool = Field(True, description="Reuse a stored run with the same data and settings")

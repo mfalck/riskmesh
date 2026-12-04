@@ -954,12 +954,13 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
         Which risks, units and categories cause the bad years: TVaR at `level` split over the
         risks (Euler allocation). Not stored as a run.
 
-        engine="analytic": exact, without simulation (euler.py); the risks must be independent, so
-        it is refused when some are correlated or a driver varies from year to year.
+        engine="analytic": exact, without simulation (euler.py); also with drivers that vary from
+        year to year (domain/conditional.py), but refused when risks are correlated.
         engine="independent": exact as well, leaving the correlations and the drivers' variation out
         (said in a note). engine="monte_carlo": from `n_trials` simulated years, with each
         contribution's standard error; the same data and seed give the same figures. engine="auto"
-        (the default) is analytic where it can be, and says why when it is not.
+        (the default) is analytic where it can be (independent risks, or only drivers that vary),
+        and says why when it is not.
         """
         from ..domain import euler
         if not 50 <= level <= 99.9:
@@ -973,6 +974,23 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
         left_out = why_simulate if engine == "independent" else None
         if left_out:
             why_simulate = None
+        if why_simulate and engine in ("auto", "analytic") and self._drivers_exactly(unit_id):
+            from ..domain.conditional import Joint
+            specs = self._scoped_engine(risks, unit_id)
+            try:
+                joint = Joint(specs, residual)
+                alloc = joint.tail_contributions(specs, level)
+            except analytic.AccuracyError as e:
+                if engine == "analytic":
+                    raise ValidationError(str(e)) from e
+            else:
+                units = {u.id: u.to_dict() for u in self._open_units()}
+                result = {"engine": "analytic", "n_trials": None, "seed": None, "vary_drivers": True,
+                          **risk_model.allocation_breakdown(alloc, specs, units,
+                                                            {rid: joint.annual_loss(rid).mean for rid in specs})}
+                result["residual"] = residual
+                result["note"] = f"Exact, with the drivers' variation from year to year ({why_simulate})."
+                return result
         if engine == "analytic" and why_simulate:
             raise ValidationError(f"The contributions cannot be calculated exactly: {why_simulate}. "
                                   "Use Monte Carlo.")
@@ -1013,12 +1031,14 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
         return self._needs_simulation(risks, unit_id) if risks else None
 
     def engine_for(self, purpose: str, unit_id: Optional[str] = None,
-                   full: Optional[bool] = None) -> Tuple[str, Optional[str]]:
+                   full: Optional[bool] = None) -> Tuple[str, Optional[str], bool]:
         """
-        The engine for a calculation, and a note on the dependence, if any. purpose "interactive"
-        (pages one clicks through) or "reports" picks the mode from `calculation`; `full` overrides
-        it. Exact: the analytic engine, the dependence left out. Full: Monte Carlo when the risks
-        depend on each other, otherwise the analytic engine (it is exact then).
+        (engine, note on the dependence or None, vary_drivers) for a calculation. purpose
+        "interactive" (pages one clicks through) or "reports" picks the mode from `calculation`;
+        `full` overrides it. Exact: the analytic engine, the dependence left out. Full: when only
+        drivers that vary make the risks depend on each other, still the analytic engine, with
+        their variation (vary_drivers, see domain/conditional.py); with correlations, or drivers
+        too strong for that, Monte Carlo. Independent risks: the analytic engine (exact then).
         """
         if purpose not in self.calculation:
             raise ValidationError("purpose must be 'interactive' or 'reports'.")
@@ -1026,10 +1046,24 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
             full = self.calculation[purpose] == "full"
         why = self.dependence(unit_id)
         if not why:
-            return "analytic", None
-        if full:
-            return "monte_carlo", f"Simulated, because {why}."
-        return "analytic", f"Exact, as if the risks were independent: {why}, and that is left out here."
+            return "analytic", None, False
+        if not full:
+            return "analytic", f"Exact, as if the risks were independent: {why}, and that is left out here.", False
+        if self._drivers_exactly(unit_id):
+            return "analytic", f"Exact, with the drivers' variation from year to year ({why}).", True
+        return "monte_carlo", f"Simulated, because {why}.", False
+
+    def _drivers_exactly(self, unit_id: Optional[str] = None) -> bool:
+        """Whether the dependence is only drivers that vary, and the analytic engine can include it."""
+        from ..domain.conditional import Joint
+        risks = self._scoped_risks(unit_id)
+        if not risks or self.correlation_pairs([r.id for r in risks]):
+            return False
+        try:
+            Joint(self._scoped_engine(risks, unit_id))
+        except analytic.AccuracyError:
+            return False
+        return True
 
     def _needs_simulation(self, risks: List[Risk], unit_id: Optional[str]) -> Optional[str]:
         """Why these risks cannot be added up exactly (they are not independent), or None."""
@@ -1142,13 +1176,14 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
 
     def simulation_report(self, n_trials: int = 10_000, seed: Optional[int] = None,
                           residual: bool = True, unit_id: Optional[str] = None,
-                          engine: str = "analytic") -> Dict[str, Any]:
+                          engine: str = "analytic", vary_drivers: bool = False) -> Dict[str, Any]:
         """
         Loss-distribution report for all risks (or those under unit_id).
 
         engine="analytic": exact distributions via FFT (fast, no sampling noise,
-        n_trials/seed are ignored). engine="monte_carlo": simulation, needed once
-        risks are correlated.
+        n_trials/seed are ignored); with vary_drivers, the drivers' variation from year to
+        year counts too (see domain/conditional.py). engine="monte_carlo": simulation, needed
+        once risks are correlated.
         """
         if engine == "analytic":
             risks = self._scoped_risks(unit_id)
@@ -1159,7 +1194,8 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
                 report = analytic.analyse(self._scoped_engine(risks, unit_id), units, residual=residual,
                                           appetites=self.appetites_for(unit_id),
                                           correlated=len(self.correlation_pairs([r.id for r in risks])),
-                                          objectives=self.objective_specs([r.id for r in risks]))
+                                          objectives=self.objective_specs([r.id for r in risks]),
+                                          vary_drivers=vary_drivers)
             except analytic.AccuracyError:
                 raise
             except ValueError as e:
@@ -1185,16 +1221,22 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
         risks_ = self._scoped_risks(unit_id)
         driven = {link["id"] for links in self._driver_links().values() for link in links}
         if driven and risks_:
-            report["drivers"] = {"count": len(driven), "variation_applied": engine == "monte_carlo",
-                                 "note": None if engine == "monte_carlo" else
+            exact = report.get("drivers") or {}   # from the analytic engine with vary_drivers
+            report["drivers"] = {"count": len(driven), "variation_applied": engine == "monte_carlo" or bool(exact),
+                                 "note": None if engine == "monte_carlo" else exact.get("note") or
                                  "The analytic engine applies the drivers' levels, not their year-to-year variation; "
                                  "use Monte Carlo for that."}
+            if exact:
+                report["drivers"]["groups"] = exact["groups"]
         return report
 
     def compare_inherent_residual(self, n_trials: int = 10_000, seed: int = 42,
-                                  unit_id: Optional[str] = None, engine: str = "analytic") -> Dict[str, Any]:
-        inherent = self.simulation_report(n_trials, seed, residual=False, unit_id=unit_id, engine=engine)
-        residual = self.simulation_report(n_trials, seed, residual=True, unit_id=unit_id, engine=engine)
+                                  unit_id: Optional[str] = None, engine: str = "analytic",
+                                  vary_drivers: bool = False) -> Dict[str, Any]:
+        inherent = self.simulation_report(n_trials, seed, residual=False, unit_id=unit_id, engine=engine,
+                                          vary_drivers=vary_drivers)
+        residual = self.simulation_report(n_trials, seed, residual=True, unit_id=unit_id, engine=engine,
+                                          vary_drivers=vary_drivers)
         return {
             "inherent": inherent,
             "residual": residual,
@@ -1238,8 +1280,11 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
 
     @staticmethod
     def _run_params(mode: str, engine: str, n_trials: int, seed: Optional[int], residual: bool,
-                    unit_id: Optional[str]) -> Dict[str, Any]:
+                    unit_id: Optional[str], vary_drivers: bool = False) -> Dict[str, Any]:
         params: Dict[str, Any] = {"mode": mode, "engine": engine, "unit_id": unit_id}
+        if vary_drivers and engine == "analytic":   # only then, so earlier runs keep their fingerprints
+            from ..domain import conditional
+            params.update(vary_drivers=True, conditional_version=conditional.VERSION)
         if mode == "single":
             params["residual"] = residual
         if engine == "monte_carlo":
@@ -1253,7 +1298,8 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
 
     def run_analysis(self, mode: str = "compare", engine: str = "analytic", n_trials: int = 10_000,
                      seed: Optional[int] = 42, residual: bool = True, unit_id: Optional[str] = None,
-                     use_cache: bool = True, label: Optional[str] = None) -> Dict[str, Any]:
+                     use_cache: bool = True, label: Optional[str] = None,
+                     vary_drivers: bool = False) -> Dict[str, Any]:
         """
         Returns the report for these settings. If an earlier run has the same
         fingerprint (same data, engine and settings) its stored report is
@@ -1265,7 +1311,8 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
             raise ValidationError("mode must be 'single' or 'compare'.")
         if engine not in ("analytic", "monte_carlo"):
             raise ValidationError("engine must be 'analytic' or 'monte_carlo'.")
-        params = self._run_params(mode, engine, n_trials, seed, residual, unit_id)
+        vary_drivers = vary_drivers and engine == "analytic"
+        params = self._run_params(mode, engine, n_trials, seed, residual, unit_id, vary_drivers)
         fingerprint = self.analysis_fingerprint(params)
         repeatable = not (engine == "monte_carlo" and seed is None)
 
@@ -1280,9 +1327,10 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
         for _ in range(3):
             started = datetime.now(timezone.utc)
             if mode == "compare":
-                report = self.compare_inherent_residual(n_trials, seed if seed is not None else 42, unit_id, engine)
+                report = self.compare_inherent_residual(n_trials, seed if seed is not None else 42, unit_id, engine,
+                                                        vary_drivers)
             else:
-                report = self.simulation_report(n_trials, seed, residual, unit_id, engine)
+                report = self.simulation_report(n_trials, seed, residual, unit_id, engine, vary_drivers)
             duration = (datetime.now(timezone.utc) - started).total_seconds() * 1000
             new = self._store_run(fingerprint, mode, engine, params, report, round(duration, 1), label)
             if new is not None:
@@ -1363,10 +1411,10 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
         p = run.params
         if p["mode"] == "compare":
             fresh = self.compare_inherent_residual(p.get("n_trials", 10_000), p.get("seed") or 42,
-                                                   p.get("unit_id"), p["engine"])
+                                                   p.get("unit_id"), p["engine"], bool(p.get("vary_drivers")))
         else:
             fresh = self.simulation_report(p.get("n_trials", 10_000), p.get("seed"), p.get("residual", True),
-                                           p.get("unit_id"), p["engine"])
+                                           p.get("unit_id"), p["engine"], bool(p.get("vary_drivers")))
         same = audit.sha256(fresh) == audit.sha256(run.report)
         return {"run": meta, "reproducible": same,
                 "message": "Recalculation gives exactly the stored result." if same else

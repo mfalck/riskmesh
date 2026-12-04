@@ -27,9 +27,9 @@ class Objectives(ServiceCore):
         def correlation_pairs(self, risk_ids=None) -> List[Tuple[str, str, float]]: ...
         def simulation_report(self, n_trials: int = 10_000, seed: Optional[int] = None,
                               residual: bool = True, unit_id: Optional[str] = None,
-                              engine: str = "analytic") -> Dict[str, Any]: ...
+                              engine: str = "analytic", vary_drivers: bool = False) -> Dict[str, Any]: ...
         def engine_for(self, purpose: str, unit_id: Optional[str] = None,
-                       full: Optional[bool] = None) -> Tuple[str, Optional[str]]: ...
+                       full: Optional[bool] = None) -> Tuple[str, Optional[str], bool]: ...
 
 
     def _validate_objective(self, e) -> bool:
@@ -123,8 +123,8 @@ class Objectives(ServiceCore):
         figures: Dict[str, Dict[str, Any]] = {}
         engine, note = None, None
         if objectives and risks:
-            engine, note = self.engine_for("interactive", full=full)
-            report = self.simulation_report(CHECK_TRIALS, 42, residual=residual, engine=engine)
+            engine, note, vary = self.engine_for("interactive", full=full)
+            report = self.simulation_report(CHECK_TRIALS, 42, residual=residual, engine=engine, vary_drivers=vary)
             figures = {x["id"]: x for x in report.get("objectives", [])}
         findings: List[Dict[str, Any]] = []
         rows = []

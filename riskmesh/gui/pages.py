@@ -1226,8 +1226,9 @@ class PortfolioPage(Page):
         apps = self.svc.list_appetites()
         report = None
         if risks and (apps or corrs):   # Monte Carlo also measures the loss correlation each pair achieves
-            engine, note = self.svc.engine_for("interactive", full=self.full.isChecked())
-            report = guarded(self, lambda: self.svc.simulation_report(self.CHECK_TRIALS, 42, engine=engine))
+            engine, note, vary = self.svc.engine_for("interactive", full=self.full.isChecked())
+            report = guarded(self, lambda: self.svc.simulation_report(self.CHECK_TRIALS, 42, engine=engine,
+                                                                      vary_drivers=vary))
             how = (f"Monte Carlo, {self.CHECK_TRIALS:,} years" if engine == "monte_carlo" else "exact")
             self.check_info.setText(f"({how}{'. ' + note if note else ''})")
         else:

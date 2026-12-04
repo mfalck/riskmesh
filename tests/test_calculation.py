@@ -29,9 +29,9 @@ def test_exact_while_browsing_and_full_for_reports(demo):
     assert demo.calculation == {"interactive": "exact", "reports": "full"}
     why = demo.dependence()
     assert why and "correlated" in why
-    engine, note = demo.engine_for("interactive")
+    engine, note, vary = demo.engine_for("interactive")
     assert engine == "analytic" and note.startswith("Exact, as if the risks were independent")
-    engine, note = demo.engine_for("reports")
+    engine, note, vary = demo.engine_for("reports")
     assert engine == "monte_carlo" and note.startswith("Simulated, because")
     assert demo.engine_for("interactive", full=True)[0] == "monte_carlo"
     with pytest.raises(Exception):
@@ -41,7 +41,7 @@ def test_exact_while_browsing_and_full_for_reports(demo):
 def test_independent_risks_are_exact_in_both_modes():
     svc = make_service(Settings(backend="memory", user_name="tester"))
     assert svc.dependence() is None
-    assert svc.engine_for("reports") == ("analytic", None)
+    assert svc.engine_for("reports") == ("analytic", None, False)
 
 
 def test_objectives_follow_the_mode(demo):
