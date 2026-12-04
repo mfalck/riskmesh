@@ -285,6 +285,7 @@ class HeatMapChart(ChartBase):
     in black. Clicking a risk emits its id.
     """
     MARGINS = (70, 34, 24, 52)
+    LABELS = 12
     risk_clicked = Signal(str)
 
     def __init__(self, title: str = "Quantitative heat map", parent: Optional[QWidget] = None):
@@ -345,6 +346,8 @@ class HeatMapChart(ChartBase):
             p.drawLine(QPointF(x(self.appetite / y0), y(y0)), QPointF(x(self.appetite / y1), y(y1)))
         p.restore()
         self._hits = []
+        # names only on the largest risks (and the selected one): the rest are in the tooltips
+        named = {q["id"] for q in sorted(self.points, key=lambda q: -q["expected_annual_loss"])[:self.LABELS]}
         for q in self.points:
             cx, cy = x(q["mean_event_loss"]), y(q["events_per_year"])
             radius = 7 if q["id"] != self.selected else 10
@@ -355,8 +358,9 @@ class HeatMapChart(ChartBase):
             else:
                 p.setBrush(QColor(PALETTE[0]) if q["id"] != self.selected else QColor("black"))
                 p.drawEllipse(QPointF(cx, cy), radius, radius)
-            p.setPen(TEXT)
-            p.drawText(QPointF(cx + radius + 3, cy + 4), str(q.get("name") or "")[:28])
+            if q["id"] in named or q["id"] == self.selected or q.get("kind") == "unit":
+                p.setPen(TEXT)
+                p.drawText(QPointF(cx + radius + 3, cy + 4), str(q.get("name") or "")[:28])
             self._hits.append((QRectF(cx - 10, cy - 10, 20, 20), q["id"]))
         p.setBrush(Qt.NoBrush)
         self.legend(p, [("Equal expected annual loss", QColor(30, 58, 138), True)]

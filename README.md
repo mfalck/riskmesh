@@ -40,6 +40,28 @@ py -m riskmesh serve                # API on http://127.0.0.1:8000/docs
 py -m pytest                        # tests
 ```
 
+### Example organisations
+
+Besides the small demo there are two complete, synthetic organisations to try
+everything with (`py -m riskmesh demo --dataset NAME`, or *File > Load example
+data* in the desktop app). Both replace all data, and every name and figure is
+invented:
+
+- `wayland-yatani`: a space conglomerate with a traditional structure - a parent
+  company, group functions and five subsidiaries with their departments (25
+  units, 42 risks, 30 controls), incl. risks with events and consequences, an
+  estimate of today (`estimates_after_controls`), safety and reputation scales.
+- `omin`: a matrix organisation - legal entities across business areas,
+  geographies, functions and programmes (business areas and programmes place
+  accountability, with gaps and a risk owned twice on purpose; 26 units, 42
+  risks, 35 controls). Software development is outsourced to a vendor that uses
+  a cloud provider; the health plans run in a hosting provider's own data centre
+  with the cloud provider and a messaging company as sub-processors of personal
+  data, so the GDPR chain and the DORA extracts have something to show.
+
+Export one with `py -m riskmesh export` or `py -m riskmesh excel export` to get
+it as a JSON file or a workbook.
+
 ## Configuration file and backend
 
 Settings live in `riskmesh.toml`; `riskmesh config init` writes a commented

@@ -22,7 +22,8 @@ from PySide6.QtWidgets import (
 from .. import __version__
 from ..bootstrap import make_service
 from ..config import Settings, load_settings
-from ..services.demo import seed_demo
+from ..services.datasets import DATASETS
+from ..services.datasets import seed as seed_dataset
 from .dialogs import LoginDialog
 from .pages import (
     AnalysisPage,
@@ -120,7 +121,7 @@ class MainWindow(QMainWindow):
                                      ("Import data (JSON)…", self.import_json, "Ctrl+I"),
                                      ("Export data (JSON)…", self.export_json, "Ctrl+E"),
                                      (None, None, None),
-                                     ("Load demo data…", self.load_demo, None),
+                                     ("Load example data…", self.load_demo, None),
                                      (None, None, None),
                                      ("Switch workspace…", self.switch_workspace, None),
                                      ("Open configuration file…", self.open_config, None),
@@ -243,10 +244,15 @@ class MainWindow(QMainWindow):
                 self.statusBar().showMessage(f"Exported to {path}", 5000)
 
     def load_demo(self) -> None:
-        if QMessageBox.warning(self, "Load demo data", "This deletes ALL data, including the audit log, and loads "
-                               "the example organisation. Continue?",
+        labels = [f"{name}: {text}" for name, (_, text) in DATASETS.items()]
+        choice, ok = QInputDialog.getItem(self, "Load example data", "Example organisation:", labels, 0, False)
+        if not ok:
+            return
+        name = choice.split(":", 1)[0]
+        if QMessageBox.warning(self, "Load example data", "This deletes ALL data, including the audit log, and loads "
+                               f"the example organisation '{name}'. Continue?",
                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
-            guarded(self, lambda: seed_demo(self.svc))
+            guarded(self, lambda: seed_dataset(self.svc, name))
             self.refresh_all()
 
     def _apply_role(self) -> None:

@@ -1,7 +1,7 @@
 """
 Command line interface (local presentation tier).
 
-  py -m riskmesh demo                     load the example organisation
+  py -m riskmesh demo [--dataset NAME]    load an example organisation
   py -m riskmesh tree                     show the organisation
   py -m riskmesh risks                    list risks with expected annual loss
   py -m riskmesh simulate [--compare]     Monte Carlo report
@@ -28,7 +28,8 @@ from ..domain.errors import DomainError, NotFoundError, ValidationError
 from ..domain.models import AnalysisRun
 from ..services import RiskService
 from ..services.closing import describe_uncertain
-from ..services.demo import seed_demo
+from ..services.datasets import dataset_names
+from ..services.datasets import seed as seed_dataset
 
 
 def money(value: float) -> str:
@@ -879,7 +880,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("workspaces", help="the configured workspaces (independent analyses) and where each is stored")
 
-    sub.add_parser("demo", help="replace all data with the example organisation")
+    demo = sub.add_parser("demo", help="replace all data with an example organisation")
+    demo.add_argument("--dataset", choices=dataset_names(), default="demo",
+                      help="demo (small), wayland-yatani (subsidiaries) or omin (matrix, outsourcing, GDPR chain)")
 
     xl = sub.add_parser("excel", help="download or upload all data as an Excel workbook")
     xl_sub = xl.add_subparsers(dest="excel_command", required=True)
@@ -1267,9 +1270,9 @@ def main(argv=None) -> int:
 
 def run(args, svc: RiskService) -> int:
     if args.command == "demo":
-        seed_demo(svc)
+        seed_dataset(svc, args.dataset)
         c = svc.dashboard_summary()["counts"]
-        print(f"Demo data loaded: {c['business_units']} business units, {c['assets']} assets, "
+        print(f"Example data '{args.dataset}' loaded: {c['business_units']} business units, {c['assets']} assets, "
               f"{c['persons']} persons, {c['risks']} risks.")
 
     elif args.command == "tree":
