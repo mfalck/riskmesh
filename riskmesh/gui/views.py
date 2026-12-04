@@ -35,7 +35,13 @@ class HeatMapPage(Page):
         self.appetite.setSpecialValueText("No appetite line")
         self.appetite.setToolTip("Expected loss a year a single risk may have: the line of the appetite")
         self.appetite.valueChanged.connect(self._appetite)
-        for w in (self.unit, self.after, self.units):
+        self.mode = QComboBox()
+        self.mode.addItem("Expected loss", None)
+        for level in (90, 95, 99):
+            self.mode.addItem(f"Tail: contribution to CVaR {level}%", level)
+        self.mode.setToolTip("The tail version simulates 50,000 years and splits the CVaR over the risks")
+        self.mode.currentIndexChanged.connect(self.refresh)
+        for w in (self.unit, self.mode, self.after, self.units):
             bar.addWidget(w)
         bar.addStretch(1)
         bar.addWidget(QLabel("Appetite per risk"))
@@ -54,8 +60,10 @@ class HeatMapPage(Page):
         self.layout_.addWidget(self.off_map)
 
     def points(self) -> List[Dict[str, Any]]:
-        result = self.svc.heatmap(residual=self.after.isChecked(), unit_id=self.unit.currentData())
-        points = [p for p in result["points"] if p["on_map"]]
+        level = self.mode.currentData()
+        result = self.svc.heatmap(residual=self.after.isChecked(), unit_id=self.unit.currentData(),
+                                  tail_level=level, n_trials=50_000)
+        points = [p for p in result["points"] if (p.get("on_tail_map") if level else p["on_map"])]
         left_out = len(result["points"]) - len(points)
         self.off_map.setText(f"{left_out} risk(s) without events or loss are not on the map." if left_out else "")
         if self.units.isChecked():
@@ -68,13 +76,16 @@ class HeatMapPage(Page):
                 loss = sum(p["expected_annual_loss"] for p in ps)
                 points.append({"id": f"unit:{uid}", "name": names.get(uid, "?"), "kind": "unit",
                                "events_per_year": events, "expected_annual_loss": loss,
-                               "mean_event_loss": loss / events if events else 0.0})
+                               "mean_event_loss": loss / events if events else 0.0,
+                               "tail_contribution": sum(p.get("tail_contribution") or 0.0 for p in ps)})
         return points
 
     def refresh(self) -> None:
         unit_filter_combo(self.svc, self.unit)
         self.profile.can_edit = self.can_edit
-        self.chart.set_points(self.points(), self.appetite.value() or None)
+        self.chart.set_points(guarded(self, self.points) or [], self.appetite.value() or None,
+                              tail=self.mode.currentData() is not None)
+        self.appetite.setEnabled(self.mode.currentData() is None)
         if self.profile.risk_id:
             try:
                 self.svc.get_risk(self.profile.risk_id)
@@ -326,3 +337,73 @@ class ConsequencesPage(Page):
 
 for _name in ("add", "edit", "delete"):
     setattr(ConsequencesPage, _name, _editor_only(getattr(ConsequencesPage, _name)))
+
+
+# ---------------------------------------------------------------------------
+
+class OwnersPage(Page):
+    """
+    Who owns each risk, in the line and in each structure that places accountability: the risks
+    with no owner (nothing may fall between two chairs) or with several. Double-click a risk to
+    name its owner.
+    """
+
+    def __init__(self, svc, on_change):
+        super().__init__(svc, on_change)
+        self.layout_.addWidget(heading("Owners"))
+        self.status = QLabel()
+        self.status.setWordWrap(True)
+        self.layout_.addWidget(self.status)
+        self.summary = Table(["Structure", "Risks", "One owner", "Without owner", "Owned twice"], numeric=[1, 2, 3, 4])
+        self.summary.setMaximumHeight(160)
+        self.summary.itemSelectionChanged.connect(self.show_gaps)
+        self.layout_.addWidget(self.summary)
+        self.gaps = Table(["Risk", "Organisation", "Gap", "Owners found"])
+        self.gaps.doubleClicked.connect(lambda *_: self.edit())
+        self.layout_.addWidget(self.gaps, 1)
+        hint = QLabel("Double-click a risk to name its owner. An owner in a structure is the owner of the risk's "
+                      "place in it (or the place above), unless the risk names one of its own.")
+        hint.setWordWrap(True)
+        self.layout_.addWidget(hint)
+        self.overview: Dict[str, Any] = {"structures": []}
+
+    def refresh(self) -> None:
+        current = self.summary.selected_key()
+        self.overview = self.svc.accountability_overview()
+        rows = self.overview["structures"]
+        self.summary.fill([[r["structure"], r["risks"], r["owned"], len(r["without_owner"]), len(r["owned_twice"])]
+                           for r in rows], keys=[r["dimension_id"] or "line" for r in rows],
+                          colors={(i, c): "#fecaca" for i, r in enumerate(rows)
+                                  for c, n in ((3, r["without_owner"]), (4, r["owned_twice"])) if n})
+        self.status.setText("Every risk has exactly one owner in every structure." if self.overview["complete"] else
+                            "Some risks have no owner, or more than one, in a structure: select it to see them.")
+        keys = [r["dimension_id"] or "line" for r in rows]
+        self.summary.selectRow(keys.index(current) if current in keys else 0)
+        self.show_gaps()
+
+    def show_gaps(self) -> None:
+        key = self.summary.selected_key()
+        row = next((r for r in self.overview["structures"] if (r["dimension_id"] or "line") == key), None)
+        if row is None:
+            self.gaps.fill([])
+            return
+        names = unit_names(self.svc)
+        rows = [[r["name"], names.get(r["business_unit_id"], "?"), "No owner", ""] for r in row["without_owner"]]
+        rows += [[r["name"], names.get(r["business_unit_id"], "?"), "Owned twice",
+                  ", ".join(o["name"] or "?" for o in r["owners"])] for r in row["owned_twice"]]
+        ids = [r["id"] for r in row["without_owner"]] + [r["id"] for r in row["owned_twice"]]
+        self.gaps.fill(rows, keys=ids, colors={(i, 2): "#fecaca" for i in range(len(rows))})
+
+    def edit(self) -> None:
+        rid = self.gaps.selected_key()
+        if not rid:
+            return
+        from .dialogs import RiskDialog
+        dialog = RiskDialog(self.svc, self.svc.get_risk(rid), parent=self)
+        if dialog.exec():
+            with self.svc.context(reason=dialog.change_reason() or "Owner named on the Owners page"):
+                if guarded(self, lambda: self.svc.update_risk(rid, **dialog.values())) is not None:
+                    self.changed()
+
+
+OwnersPage.edit = _editor_only(OwnersPage.edit)  # type: ignore[method-assign]

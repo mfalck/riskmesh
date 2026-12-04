@@ -592,3 +592,54 @@ def test_risk_dialog_with_events_and_control_dialog(window):
     v = c.values()
     assert v["in_place"] == 0.5 and v["event_ids"] == [stored.events[0]["id"]]
     c.close()
+
+
+@pytest.fixture
+def omin_window(app):
+    from riskmesh.gui.app import MainWindow
+    from riskmesh.services.datasets import seed
+    w = MainWindow(Settings(backend="memory", user_name="tester"))
+    seed(w.svc, "omin")
+    w.show()
+    yield w
+    w.close()
+
+
+def test_owners_page_shows_the_gaps_and_the_dialog_names_an_owner(omin_window):
+    w = omin_window
+    page = w.pages[w.PAGES.index("Owners")]
+    w.nav.setCurrentRow(w.PAGES.index("Owners"))
+    structures = [page.summary.item(i, 0).text() for i in range(page.summary.rowCount())]
+    assert structures == ["Line", "Business area", "Programme"] and "no owner" in page.status.text()
+    page.summary.selectRow(structures.index("Business area"))
+    assert page.gaps.rowCount() == 12
+    rid = page.gaps.item(0, 0).data(Qt.UserRole)
+
+    from riskmesh.gui.dialogs import RiskDialog
+    svc = w.svc
+    area = next(d for d in svc.list_org_dimensions() if d.name == "Business area")
+    d = RiskDialog(svc, svc.get_risk(rid))
+    combo = d.owner_combos[area.id]
+    combo.setCurrentIndex(combo.findData(next(p.id for p in svc.list_persons() if p.name == "Alicia Fontaine")))
+    d.add_non_monetary()
+    d.non_monetary.cellWidget(d.non_monetary.rowCount() - 1, 1).setValue(3)
+    v = d.values()
+    assert v["structure_owner_ids"][area.id] and v["non_monetary"][-1]["level"] == 3
+    svc.update_risk(rid, **v)
+    d.close()
+    page.refresh()
+    page.summary.selectRow(structures.index("Business area"))
+    assert page.gaps.rowCount() == 11
+    assert svc.get_risk(rid).non_monetary[-1]["level"] == 3
+
+
+def test_tail_heat_map(omin_window):
+    w = omin_window
+    page = w.pages[w.PAGES.index("Heat map")]
+    w.nav.setCurrentRow(w.PAGES.index("Heat map"))
+    page.mode.setCurrentIndex(page.mode.findData(99))
+    assert page.chart.tail and page.chart.keys == ("events_per_year", "tail_contribution")
+    assert len(page.chart.points) >= 30 and not page.appetite.isEnabled()
+    assert page.chart.picture().width() > 0
+    page.mode.setCurrentIndex(0)
+    assert not page.chart.tail and page.appetite.isEnabled()

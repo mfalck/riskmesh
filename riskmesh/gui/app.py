@@ -41,12 +41,12 @@ from .pages import (
     RisksPage,
     ThirdPartyPage,
 )
-from .views import AggregationPage, ConsequencesPage, HeatMapPage
+from .views import AggregationPage, ConsequencesPage, HeatMapPage, OwnersPage
 from .widgets import guarded
 
 
 class MainWindow(QMainWindow):
-    PAGES = ["Overview", "Organisation", "Objectives", "Risks", "Heat map", "Aggregation", "Non-monetary",
+    PAGES = ["Overview", "Organisation", "Objectives", "Risks", "Heat map", "Aggregation", "Non-monetary", "Owners",
              "Controls", "Incidents", "Data", "Third parties", "Drivers", "Appetite", "Analysis", "Decisions",
              "Reports", "Audit log"]
 
@@ -81,6 +81,7 @@ class MainWindow(QMainWindow):
                       ObjectivesPage(self.svc, self.refresh_all),
                       RisksPage(self.svc, self.refresh_all), HeatMapPage(self.svc, self.refresh_all),
                       AggregationPage(self.svc, self.refresh_all), ConsequencesPage(self.svc, self.refresh_all),
+                      OwnersPage(self.svc, self.refresh_all),
                       ControlsPage(self.svc, self.refresh_all),
                       IncidentsPage(self.svc, self.refresh_all), EvidencePage(self.svc, self.refresh_all),
                       ThirdPartyPage(self.svc, self.refresh_all), DriversPage(self.svc, self.refresh_all),

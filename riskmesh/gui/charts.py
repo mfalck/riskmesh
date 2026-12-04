@@ -283,6 +283,9 @@ class HeatMapChart(ChartBase):
     both on log scales, over a background that goes from green to red with the expected annual loss.
     The diagonals are the lines of equal expected annual loss; an optional appetite line is drawn
     in black. Clicking a risk emits its id.
+
+    The tail version puts each risk's contribution to the total's CVaR on the y axis and its events a
+    year on the x axis: the risks that make the bad years are at the top, frequent or rare.
     """
     MARGINS = (70, 34, 24, 52)
     LABELS = 12
@@ -293,18 +296,26 @@ class HeatMapChart(ChartBase):
         self.points: List[Dict[str, Any]] = []
         self.appetite: Optional[float] = None
         self.selected: Optional[str] = None
+        self.tail = False
+        self.keys = ("mean_event_loss", "events_per_year")
         self._hits: List[Tuple[QRectF, str]] = []
         self.setMouseTracking(True)
 
-    def set_points(self, points: Sequence[Dict[str, Any]], appetite: Optional[float] = None) -> None:
-        """Points with id, name, events_per_year, mean_event_loss, expected_annual_loss."""
-        self.points = [q for q in points if q.get("events_per_year", 0) > 0 and q.get("mean_event_loss", 0) > 0]
+    def set_points(self, points: Sequence[Dict[str, Any]], appetite: Optional[float] = None,
+                   tail: bool = False) -> None:
+        """
+        Points with id, name, events_per_year, mean_event_loss, expected_annual_loss (and with
+        tail=True tail_contribution, which is then on the y axis against events a year).
+        """
+        self.tail = tail
+        self.keys = ("events_per_year", "tail_contribution") if tail else ("mean_event_loss", "events_per_year")
+        self.points = [q for q in points if all((q.get(k) or 0) > 0 for k in self.keys)]
         self.appetite = appetite
         self.update()
 
     def ranges(self) -> Tuple[Tuple[float, float], Tuple[float, float]]:
-        xs = [q["mean_event_loss"] for q in self.points]
-        ys = [q["events_per_year"] for q in self.points]
+        xs = [q[self.keys[0]] for q in self.points]
+        ys = [q[self.keys[1]] for q in self.points]
 
         def decades(vs: List[float]) -> Tuple[float, float]:
             lo, hi = 10.0 ** math.floor(math.log10(min(vs))), 10.0 ** math.ceil(math.log10(max(vs)))
@@ -322,17 +333,21 @@ class HeatMapChart(ChartBase):
         x = Axis(x0, x1, r.left(), r.right(), log=True)
         y = Axis(y0, y1, r.bottom(), r.top(), log=True)
         # the background: green where little is lost a year, red where much is (it follows the diagonals)
-        gradient = QLinearGradient(r.bottomLeft(), r.topRight())
+        gradient = QLinearGradient(r.bottomLeft(), r.topLeft() if self.tail else r.topRight())
         gradient.setColorAt(0.0, QColor("#4ade80"))
         gradient.setColorAt(0.5, QColor("#facc15"))
         gradient.setColorAt(1.0, QColor("#ef4444"))
         p.fillRect(r, QBrush(gradient))
-        self.draw_x_axis(p, x, "Mean loss of one event")
-        self.draw_y_axis(p, y, "Events a year", fmt=lambda v: f"{v:g}")
+        if self.tail:
+            self.draw_x_axis(p, x, "Events a year", fmt=lambda v: f"{v:g}")
+            self.draw_y_axis(p, y, "Contribution to CVaR")
+        else:
+            self.draw_x_axis(p, x, "Mean loss of one event")
+            self.draw_y_axis(p, y, "Events a year", fmt=lambda v: f"{v:g}")
         p.save()
         p.setClipRect(r)
         low, high = math.floor(math.log10(x0 * y0)), math.ceil(math.log10(x1 * y1))
-        for k in range(low, high + 1):
+        for k in range(low, high + 1) if not self.tail else ():
             value = 10.0 ** k
             p.setPen(QPen(QColor(30, 58, 138, 140), 1, Qt.DashLine))
             p.drawLine(QPointF(x(value / y0), y(y0)), QPointF(x(value / y1), y(y1)))
@@ -341,15 +356,16 @@ class HeatMapChart(ChartBase):
             if y0 <= ly <= y1:
                 p.setPen(QColor(30, 58, 138))
                 p.drawText(QPointF(x(lx) + 4, y(ly) + 12), short(value) + "/yr")
-        if self.appetite:
+        if self.appetite and not self.tail:
             p.setPen(QPen(QColor("black"), 2.4))
             p.drawLine(QPointF(x(self.appetite / y0), y(y0)), QPointF(x(self.appetite / y1), y(y1)))
         p.restore()
         self._hits = []
         # names only on the largest risks (and the selected one): the rest are in the tooltips
-        named = {q["id"] for q in sorted(self.points, key=lambda q: -q["expected_annual_loss"])[:self.LABELS]}
+        size = "tail_contribution" if self.tail else "expected_annual_loss"
+        named = {q["id"] for q in sorted(self.points, key=lambda q: -q[size])[:self.LABELS]}
         for q in self.points:
-            cx, cy = x(q["mean_event_loss"]), y(q["events_per_year"])
+            cx, cy = x(q[self.keys[0]]), y(q[self.keys[1]])
             radius = 7 if q["id"] != self.selected else 10
             p.setPen(QPen(QColor("white"), 2))
             if q.get("kind") == "unit":  # an organisation: its risks together
@@ -363,8 +379,9 @@ class HeatMapChart(ChartBase):
                 p.drawText(QPointF(cx + radius + 3, cy + 4), str(q.get("name") or "")[:28])
             self._hits.append((QRectF(cx - 10, cy - 10, 20, 20), q["id"]))
         p.setBrush(Qt.NoBrush)
-        self.legend(p, [("Equal expected annual loss", QColor(30, 58, 138), True)]
-                    + ([("Appetite", QColor("black"), False)] if self.appetite else []))
+        if not self.tail:
+            self.legend(p, [("Equal expected annual loss", QColor(30, 58, 138), True)]
+                        + ([("Appetite", QColor("black"), False)] if self.appetite else []))
         p.end()
 
     def mousePressEvent(self, event) -> None:
@@ -381,7 +398,8 @@ class HeatMapChart(ChartBase):
                 q = next(q for q in self.points if q["id"] == rid)
                 self.setToolTip(f"{q.get('name')}\n{q['events_per_year']:.3g} events a year\n"
                                 f"{short(q['mean_event_loss'])} per event (mean)\n"
-                                f"{short(q['expected_annual_loss'])} a year")
+                                f"{short(q['expected_annual_loss'])} a year"
+                                + (f"\n{short(q['tail_contribution'])} of the CVaR" if self.tail else ""))
                 return
         self.setToolTip("")
 

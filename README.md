@@ -178,12 +178,21 @@ The quantitative views, drawn from the analytic engine (no simulation needed):
   scales, over a green-to-red background, with the lines of equal expected annual
   loss and an optional appetite line. Organisations can be shown as points of
   their own; click a risk to see its profile, an organisation to go into it.
+  The *tail* variant puts each risk's contribution to the portfolio's CVaR (at
+  90, 95 or 99%) against events a year instead, so a rare, severe risk stands
+  out even when its expected loss is small (a simulation, 50,000 years).
 - **Aggregation**: a treemap of the expected annual loss by organisation (click
   to go down), risk type or risk, and the curve of the sum with a lognormal and a
   gamma of the same mean and variance (correlations and drivers are left out).
 - **Non-monetary**: the scales of consequences that are not money, what each
   level is worth avoiding, and the expected amounts by risk.
-- The risk dialog edits the **events** under a risk and their consequences; the
+- **Owners**: for each structure (line, and each accountable matrix dimension)
+  how many risks have one owner, none, or more than one; select a structure to
+  list the gaps, and double-click a risk to name its owner.
+- The risk dialog edits the **events** under a risk and their consequences, its
+  **owner in each accountable structure** (or none, to take it from its place
+  there) and its **consequences that are not money** (scale, level, share of
+  events); the
   control dialog the events a control acts on and how much of it is **in place
   today**, showing its effect today against fully in place.
 

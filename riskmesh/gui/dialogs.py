@@ -206,6 +206,7 @@ class RiskDialog(BaseDialog):
         self.derived.setWordWrap(True)
         ev.addWidget(self.derived)
         self.layout_.addWidget(events_box)
+        self._accountability_box(svc, risk)
 
         inherent = QGroupBox("Inherent risk (without controls)")
         self.inherent_box = inherent
@@ -291,6 +292,83 @@ class RiskDialog(BaseDialog):
                 widget.setEnabled(False)
         self._events_changed()
         self.finish()
+
+    # -- owners in the structures and consequences that are not money -------------------------
+
+    def _accountability_box(self, svc: RiskService, risk: Optional[Risk]) -> None:
+        """Owners in the structures that place accountability, and consequences on the non-monetary scales."""
+        dims = [d for d in svc.list_org_dimensions() if d.accountable]
+        self.scale_list = svc.list_consequence_scales()
+        self.owner_combos: Dict[str, QComboBox] = {}
+        self.non_monetary = None
+        if not dims and not self.scale_list:
+            return
+        box = QGroupBox("Accountability and consequences that are not money")
+        lay = QVBoxLayout(box)
+        if dims:
+            form = QFormLayout()
+            owners = risk.structure_owner_ids if risk else {}
+            for d in dims:
+                combo = _person_combo(svc, owners.get(d.id))
+                combo.setItemText(0, "(from its place in the structure)")
+                self.owner_combos[d.id] = combo
+                form.addRow(f"Owner in {d.name}", combo)
+            lay.addLayout(form)
+        if self.scale_list:
+            lay.addWidget(QLabel("Consequences that are not money (a level, in a share of the events):"))
+            self.non_monetary = QTableWidget(0, 3)
+            self.non_monetary.setHorizontalHeaderLabels(["Scale", "Level", "Share of events"])
+            self.non_monetary.verticalHeader().setVisible(False)
+            self.non_monetary.horizontalHeader().setStretchLastSection(True)
+            self.non_monetary.setFixedHeight(100)
+            lay.addWidget(self.non_monetary)
+            row = QHBoxLayout()
+            for text, slot in (("Add consequence", self.add_non_monetary), ("Remove", self.remove_non_monetary)):
+                b = QPushButton(text)
+                b.clicked.connect(slot)
+                row.addWidget(b)
+            row.addStretch(1)
+            lay.addLayout(row)
+            for e in (risk.non_monetary if risk else []):
+                self._non_monetary_row(e["scale_id"], e["level"], e["probability"])
+        self.layout_.addWidget(box)
+
+    def _non_monetary_row(self, scale_id: Optional[str] = None, level: int = 1, probability: float = 0.1) -> None:
+        assert self.non_monetary is not None
+        i = self.non_monetary.rowCount()
+        self.non_monetary.insertRow(i)
+        scale = QComboBox()
+        for sc in self.scale_list:
+            scale.addItem(sc.name, sc.id)
+        scale.setCurrentIndex(max(0, scale.findData(scale_id)))
+        lvl = QSpinBox()
+        lvl.setRange(1, 10)
+        lvl.setValue(int(level))
+        share = QDoubleSpinBox()
+        share.setRange(0.1, 100)
+        share.setDecimals(1)
+        share.setSuffix(" %")
+        share.setValue(float(probability) * 100)
+        for col, w in enumerate((scale, lvl, share)):
+            self.non_monetary.setCellWidget(i, col, w)
+
+    def add_non_monetary(self) -> None:
+        self._non_monetary_row()
+
+    def remove_non_monetary(self) -> None:
+        if self.non_monetary is not None and self.non_monetary.currentRow() >= 0:
+            self.non_monetary.removeRow(self.non_monetary.currentRow())
+
+    def _accountability_values(self) -> Dict[str, Any]:
+        out: Dict[str, Any] = {}
+        if self.owner_combos:
+            out["structure_owner_ids"] = {d: c.currentData() for d, c in self.owner_combos.items() if c.currentData()}
+        if self.non_monetary is not None:
+            t = self.non_monetary
+            out["non_monetary"] = [{"scale_id": t.cellWidget(i, 0).currentData(), "level": t.cellWidget(i, 1).value(),
+                                    "probability": round(t.cellWidget(i, 2).value() / 100, 6)}
+                                   for i in range(t.rowCount())]
+        return out
 
     # -- events ------------------------------------------------------------------------------
 
@@ -411,6 +489,7 @@ class RiskDialog(BaseDialog):
             "service_ids": _checked(self.services),
             "supplier_ids": _checked(self.suppliers), "evidence_categories": _split(self.evidence.text()),
             "objective_ids": _checked(self.objectives),
+            **self._accountability_values(),
             "outage_hours": self.outage.spec() if self.has_outage.isChecked() else None,
             "residual_outage_hours": (self.res_outage.spec() if self.has_outage.isChecked()
                                       and self.res_outage.spec() != self.outage.spec() else None),
