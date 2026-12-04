@@ -39,9 +39,14 @@ class HeatMapPage(Page):
         self.mode.addItem("Expected loss", None)
         for level in (90, 95, 99):
             self.mode.addItem(f"Tail: contribution to CVaR {level}%", level)
-        self.mode.setToolTip("The tail version simulates 50,000 years and splits the CVaR over the risks")
+        self.mode.setToolTip("The tail version splits the CVaR over the risks: exact when the risks are "
+                             "independent, else from 50,000 simulated years")
         self.mode.currentIndexChanged.connect(self.refresh)
-        for w in (self.unit, self.mode, self.after, self.units):
+        self.independent = QCheckBox("As if independent (exact)")
+        self.independent.setToolTip("Leave out the correlations and the drivers' variation from year to year, "
+                                    "so the contributions are exact instead of simulated")
+        self.independent.toggled.connect(self.refresh)
+        for w in (self.unit, self.mode, self.independent, self.after, self.units):
             bar.addWidget(w)
         bar.addStretch(1)
         bar.addWidget(QLabel("Appetite per risk"))
@@ -57,15 +62,24 @@ class HeatMapPage(Page):
         split.setSizes([480, 420])
         self.layout_.addWidget(split, 1)
         self.off_map = QLabel()
+        self.off_map.setWordWrap(True)
         self.layout_.addWidget(self.off_map)
 
     def points(self) -> List[Dict[str, Any]]:
         level = self.mode.currentData()
         result = self.svc.heatmap(residual=self.after.isChecked(), unit_id=self.unit.currentData(),
-                                  tail_level=level, n_trials=50_000)
+                                  tail_level=level, n_trials=50_000,
+                                  tail_engine="independent" if self.independent.isChecked() else "auto")
         points = [p for p in result["points"] if (p.get("on_tail_map") if level else p["on_map"])]
         left_out = len(result["points"]) - len(points)
-        self.off_map.setText(f"{left_out} risk(s) without events or loss are not on the map." if left_out else "")
+        lines = [f"{left_out} risk(s) without events or loss are not on the map."] if left_out else []
+        tail = result.get("tail")
+        if tail:
+            lines.append(tail.get("note") or "Exact: the risks are independent, so nothing is simulated.")
+            if tail.get("engine") == "monte_carlo":
+                lines.append(f"From {tail['n_trials']:,} simulated years; the bars show the 90% interval of "
+                             "each contribution.")
+        self.off_map.setText(" ".join(lines))
         if self.units.isChecked():
             names = unit_names(self.svc)
             by_unit: Dict[str, List[Dict[str, Any]]] = {}
@@ -86,6 +100,7 @@ class HeatMapPage(Page):
         self.chart.set_points(guarded(self, self.points) or [], self.appetite.value() or None,
                               tail=self.mode.currentData() is not None)
         self.appetite.setEnabled(self.mode.currentData() is None)
+        self.independent.setVisible(self.mode.currentData() is not None)
         if self.profile.risk_id:
             try:
                 self.svc.get_risk(self.profile.risk_id)

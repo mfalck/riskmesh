@@ -186,7 +186,10 @@ The quantitative views, drawn from the analytic engine (no simulation needed):
   their own; click a risk to see its profile, an organisation to go into it.
   The *tail* variant puts each risk's contribution to the portfolio's CVaR (at
   90, 95 or 99%) against events a year instead, so a rare, severe risk stands
-  out even when its expected loss is small (a simulation, 50,000 years).
+  out even when its expected loss is small. It is exact when the risks are
+  independent; with correlations or drivers that vary it is simulated (50,000
+  years) and each point has a bar for its 90% interval. *As if independent*
+  gives the exact figures, leaving the dependence out.
 - **Aggregation**: a treemap of the expected annual loss by organisation (click
   to go down), risk type or risk, and the curve of the sum with a lognormal and a
   gamma of the same mean and variance (correlations and drivers are left out).
@@ -453,6 +456,16 @@ py -m riskmesh --config workshop-analysis.toml tail        # keep working on it
 
 ### Two calculation engines
 
+Both engines use the same model of a year. A risk has a number of events a
+year (Poisson for a rate, or Bernoulli for a probability: then at most one
+event a year), and each event has a loss of its own, drawn from the risk's
+loss distribution; the year's loss is the sum. This is a compound model: it
+is not "probability times impact" with one loss for the year. A risk with
+0.5 events a year and a median loss of 1M has years with two or three events,
+each with its own loss. The expected annual loss is the mean number of events
+times the mean loss per event, so a formula gives it. Percentiles and TVaR
+need the whole distribution, and that is what the engines are for.
+
 | | `analytic` (default) | `monte_carlo` |
 |---|---|---|
 | Method | Compound distribution via FFT (`riskmesh/domain/compound.py`) | Simulation of many years |
@@ -468,6 +481,18 @@ with 4 million simulated years. The drivers' variation moves P50 and P90 of
 the demo by about 1%. Choose with `"engine"` in
 `POST /api/simulations`, `engine=` on `/api/simulations/compare`, or
 `riskmesh simulate --engine monte_carlo`.
+
+**How precise a simulation is.** A Monte Carlo report has
+`total_std_errors`: the standard error of each total figure (mean, each
+percentile, TVaR 99), how far it may be from the figure an endless simulation
+would give. The mean's is the standard deviation divided by the square root of
+the number of years; the percentiles' and TVaR's come from batch means (the
+years are split into 20 groups and the figure is worked out in each). The CLI,
+the desktop Analysis page and the web app show the 90% interval (± 1.645
+standard errors). With 50,000 years on the Omin example, P90 is within about
+1%, P99 within 4% and TVaR 99 within 6-7%. It covers the simulation alone, not
+how uncertain the inputs are. A figure gets `null` when a group would hold
+fewer than five years beyond it.
 
 **Accuracy of the analytic engine.** A percentile is within 0.5% of the exact
 amount. Where the curve is so flat that the amount is not well-defined, the
@@ -550,16 +575,32 @@ shortfall) over the risks: each risk gets its average loss in those years
 so do their sums per category and per unit's own risks.
 
 ```powershell
-py -m riskmesh tail                  # TVaR 99, 100,000 simulated years, seed 42
+py -m riskmesh tail                  # TVaR 99: exact, or 100,000 simulated years (seed 42)
 py -m riskmesh tail --level 95 --inherent --json tail.json
 ```
 
-API: `POST /api/simulations/tail` (`level` 50-99.9, `n_trials`, `seed`,
-`residual`, `unit_id`). It needs simulated years, so it always uses Monte
-Carlo, with the correlations and drivers' variation. It is not stored as a run:
-the same data and seed give the same figures. Each risk's contribution has a
-standard error. With few years in the tail (fewer than 100, e.g. 10,000 years
-at level 99.9) a note says so: simulate more years. A unit's figure with the
+API: `POST /api/simulations/tail` (`level` 50-99.9, `engine`, `n_trials`,
+`seed`, `residual`, `unit_id`). When the risks are independent the split is
+exact, without simulation (`riskmesh/domain/euler.py`): a risk's contribution
+is its loss times the chance that the other risks bring the total into the
+tail, worked out with the fast Fourier transform on each risk's exact
+distribution from the analytic engine. It agrees with a million simulated
+years within their sampling error, and takes under a second for 42 risks.
+With correlations between risks, or drivers that vary from year to year, it
+is simulated instead, and a note says why. `engine` chooses:
+
+| `engine` | |
+|---|---|
+| `auto` (default) | Exact if the risks are independent, otherwise Monte Carlo |
+| `analytic` | Exact; refused when the risks depend on each other |
+| `independent` | Exact, as if the risks were independent: the dependence is left out, and a note says what |
+| `monte_carlo` | Always simulated, with the correlations and drivers' variation |
+
+`riskmesh tail --engine ...` and `riskmesh heatmap --engine ...` take the same
+values. It is not stored as a run: the same data and seed give the same
+figures. A simulated contribution has a standard error. With few years in the
+tail (fewer than 100, e.g. 10,000 years at level 99.9) a note says so:
+simulate more years. A unit's figure with the
 units below it is the sum of their risks, so those overlap; a category or a
 unit's own figure does not.
 
@@ -592,7 +633,7 @@ the diagonals show which one costs more. Where figures exist, it replaces the
 1-5 matrix.
 
 The tail version (`--tail 99`) adds each risk's contribution to the total's
-TVaR (see tail contributions, Monte Carlo) and, with `--svg`, a second map
+TVaR (see tail contributions: exact, or simulated with a +/- per risk) and, with `--svg`, a second map
 with that contribution as y: the risks that make the bad years are at the top,
 frequent or rare. The figures are after controls unless `--inherent`; the loss
 per event includes the consequences of an outage. A risk without events or

@@ -119,7 +119,10 @@ def test_the_service_and_the_tail_version():
     rows = {p["name"]: p for p in tail["points"]}
     assert rows["Rare"]["tail_contribution"] > 10 * rows["Frequent"]["tail_contribution"]  # the rare one is the tail
     assert sum(p["tail_contribution"] for p in tail["points"]) == pytest.approx(tail["tail"]["tvar"])
-    assert tail["tail"]["level"] == 99 and tail["tail"]["n_trials"] == 20_000 and tail["tail"]["y_range"]
+    assert tail["tail"]["level"] == 99 and tail["tail"]["engine"] == "analytic" and tail["tail"]["y_range"]
+    assert rows["Rare"]["tail_contribution"] == pytest.approx(5_000_000) and rows["Rare"]["tail_std_error"] is None
+    simulated = svc.heatmap(tail_level=99, n_trials=20_000, seed=7, tail_engine="monte_carlo")
+    assert simulated["tail"]["n_trials"] == 20_000 and simulated["points"][0]["tail_std_error"] is not None
     svg = heatmap.to_svg(tail, tail=True)
     ET.fromstring(svg)
     assert "TVaR 99" in svg and "stroke-dasharray" not in svg

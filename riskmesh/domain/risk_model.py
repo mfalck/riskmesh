@@ -704,6 +704,37 @@ def loss_statistics(losses: np.ndarray,
     return result
 
 
+BATCHES = 20   # batches for the standard errors of simulated percentiles
+
+
+def sampling_errors(losses: np.ndarray, percentiles: Iterable[float] = DEFAULT_PERCENTILES,
+                    tail_level: float = 99, batches: int = BATCHES) -> Dict[str, Optional[float]]:
+    """
+    The standard error of each figure of `loss_statistics` that comes from a sample: how far it may
+    be from the figure an endless simulation would give. The mean's is std / sqrt(n); a percentile's
+    and the TVaR's come from batch means: the years are split into `batches` groups, the figure is
+    worked out in each, and the spread of those (divided by sqrt(batches)) is the error of the figure
+    from all the years. A batch must hold some tail years, so with too few years a figure gets None.
+    """
+    losses = np.asarray(losses, dtype=float)
+    n = losses.size
+    out: Dict[str, Optional[float]] = {"mean": float(losses.std(ddof=1) / np.sqrt(n)) if n > 1 else None}
+    groups = np.array_split(losses, batches) if n >= batches else []
+    for p in percentiles:
+        enough = len(groups) and n / batches * (1 - p / 100) >= 5
+        out[f"p{p:g}"] = (float(np.std([np.percentile(g, p) for g in groups], ddof=1) / np.sqrt(batches))
+                          if enough else None)
+    if len(groups) and n / batches * (1 - tail_level / 100) >= 5:
+        tvars = []
+        for g in groups:
+            var = np.percentile(g, tail_level)
+            tvars.append(g[g >= var].mean())
+        out[f"tvar{tail_level:g}"] = float(np.std(tvars, ddof=1) / np.sqrt(batches))
+    else:
+        out[f"tvar{tail_level:g}"] = None
+    return out
+
+
 def tail_contributions(parts: Dict[str, np.ndarray], level: float = 99) -> Dict[str, Any]:
     """
     Euler allocation of TVaR (expected shortfall) at `level`: each part's contribution is its
@@ -729,6 +760,60 @@ def tail_contributions(parts: Dict[str, np.ndarray], level: float = 99) -> Dict[
         }
     return {"level": level, "var": var, "tvar": float(total[tail].mean()), "tail_years": years,
             "contributions": contributions}
+
+
+def allocation_breakdown(alloc: Dict[str, Any], risks: Dict[str, Dict[str, Any]],
+                         business_units: Dict[str, Dict[str, Any]], means: Dict[str, float]) -> Dict[str, Any]:
+    """
+    An allocation of TVaR to the risks (tail_contributions, or euler.contributions) with the same
+    contributions added up per business unit (own risks, and with the units below) and per category.
+    Each risk is in one unit and one category, so the contributions of the risks, of the units' own
+    risks and of the categories each add up to the total's TVaR.
+    """
+    tvar, mine = alloc["tvar"], alloc["contributions"]
+    children: Dict[Optional[str], List[str]] = {}
+    for bu_id, bu in business_units.items():
+        children.setdefault(bu.get("parent_id"), []).append(bu_id)
+
+    def below(unit_id: str) -> set:
+        out, stack = set(), [unit_id]
+        while stack:
+            current = stack.pop()
+            if current not in out:
+                out.add(current)
+                stack.extend(children.get(current, []))
+        return out
+
+    def share(value: float) -> Optional[float]:
+        return value / tvar if tvar > 0 else None
+
+    def row(ids: List[str]) -> Dict[str, Any]:
+        value = sum(mine[i]["contribution"] for i in ids)
+        return {"risk_count": len(ids), "contribution": value, "share": share(value)}
+
+    rows = []
+    for rid, c in mine.items():
+        r = risks[rid]
+        rows.append({"id": rid, "name": r["name"], "business_unit_id": r.get("business_unit_id"),
+                     "category": r.get("category") or None, "std_error": None, **c,
+                     "share": share(c["contribution"]), "mean": means[rid]})
+    rows.sort(key=lambda r: r["contribution"], reverse=True)
+    units = []
+    for bu_id, bu in business_units.items():
+        own = [rid for rid in mine if risks[rid].get("business_unit_id") == bu_id]
+        under = below(bu_id)
+        rolled = [rid for rid in mine if risks[rid].get("business_unit_id") in under]
+        if rolled:
+            units.append({"id": bu_id, "name": bu["name"], "parent_id": bu.get("parent_id"),
+                          "own": row(own), "rolled_up": row(rolled)})
+    units.sort(key=lambda u: u["rolled_up"]["contribution"], reverse=True)
+    by_category: Dict[Optional[str], List[str]] = {}
+    for rid in mine:
+        by_category.setdefault(risks[rid].get("category") or None, []).append(rid)
+    categories = sorted(({"category": k, **row(v)} for k, v in by_category.items()),
+                        key=lambda c: c["contribution"], reverse=True)
+    return {"level": alloc["level"], "var": alloc["var"], "tvar": tvar, "tail_years": alloc.get("tail_years"),
+            "risks": rows, "business_units": units, "categories": categories}
 
 
 def loss_exceedance_curve(losses: np.ndarray, n_points: int = 20) -> List[Dict[str, float]]:
@@ -798,44 +883,12 @@ class SimulationResult:
     def tail_allocation(self, level: float = 99) -> Dict[str, Any]:
         """
         Who causes the bad years: TVaR at `level` split over the risks (Euler allocation), and the
-        same contributions added up per business unit (own risks, and with the units below) and
-        per category. Each risk is in one unit and one category, so the contributions of the
-        risks, of the units' own risks and of the categories each add up to the total's TVaR.
+        same contributions added up per business unit and per category (see allocation_breakdown).
         """
         alloc = tail_contributions(self.risk_losses, level)
-        tvar, mine = alloc["tvar"], alloc["contributions"]
-
-        def share(value: float) -> Optional[float]:
-            return value / tvar if tvar > 0 else None
-
-        def row(ids: List[str]) -> Dict[str, Any]:
-            value = sum(mine[i]["contribution"] for i in ids)
-            return {"risk_count": len(ids), "contribution": value, "share": share(value)}
-
-        risks = []
-        for rid, c in mine.items():
-            r = self.risks[rid]
-            risks.append({"id": rid, "name": r["name"], "business_unit_id": r.get("business_unit_id"),
-                          "category": r.get("category") or None, **c, "share": share(c["contribution"]),
-                          "mean": float(self.risk_losses[rid].mean())})
-        risks.sort(key=lambda r: r["contribution"], reverse=True)
-        units = []
-        for bu_id, bu in self.business_units.items():
-            own = [rid for rid in mine if self.risks[rid].get("business_unit_id") == bu_id]
-            below = set(self._descendants(bu_id))
-            rolled = [rid for rid in mine if self.risks[rid].get("business_unit_id") in below]
-            if rolled:
-                units.append({"id": bu_id, "name": bu["name"], "parent_id": bu.get("parent_id"),
-                              "own": row(own), "rolled_up": row(rolled)})
-        units.sort(key=lambda u: u["rolled_up"]["contribution"], reverse=True)
-        by_category: Dict[Optional[str], List[str]] = {}
-        for rid in mine:
-            by_category.setdefault(self.risks[rid].get("category") or None, []).append(rid)
-        categories = sorted(({"category": k, **row(v)} for k, v in by_category.items()),
-                            key=lambda c: c["contribution"], reverse=True)
-        return {"n_trials": self.n_trials, "seed": self.seed, "level": level, "var": alloc["var"], "tvar": tvar,
-                "tail_years": alloc["tail_years"], "risks": risks, "business_units": units,
-                "categories": categories}
+        means = {rid: float(losses.mean()) for rid, losses in self.risk_losses.items()}
+        return {"engine": "monte_carlo", "n_trials": self.n_trials, "seed": self.seed,
+                **allocation_breakdown(alloc, self.risks, self.business_units, means)}
 
     def report(self, percentiles: Iterable[float] = DEFAULT_PERCENTILES,
                appetites: Optional[List[Dict[str, Any]]] = None,
@@ -873,6 +926,8 @@ class SimulationResult:
             "n_trials": self.n_trials,
             "seed": self.seed,
             "total": total_stats,
+            # how far each total figure may be from an endless simulation's (see sampling_errors)
+            "total_std_errors": sampling_errors(total, percentiles),
             "diversification_benefit_p99": standalone_p99 - total_stats["p99"],
             "loss_exceedance_curve": loss_exceedance_curve(total),
             "risks": per_risk,

@@ -31,6 +31,8 @@ from ..services.closing import describe_uncertain
 from ..services.datasets import dataset_names
 from ..services.datasets import seed as seed_dataset
 
+Z90 = 1.645   # a 90% interval is this many standard errors either side
+
 
 def money(value: float) -> str:
     return f"{value:>14,.0f}"
@@ -111,8 +113,12 @@ def print_tail(result: Dict[str, Any]) -> None:
     level = f"{result['level']:g}"
     print(f"\n=== Who causes the bad years: TVaR {level} split over the risks "
           f"({'after' if result['residual'] else 'before'} controls) ===")
-    print(f"Monte Carlo, {result['n_trials']:,} simulated years, seed {result['seed']}; "
-          f"{result['tail_years']:,} of them in the tail (total >= P{level} = {result['var']:,.0f})")
+    if result.get("engine") == "analytic":
+        print(f"Exact (no simulation); the tail is the years with a total >= P{level} = {result['var']:,.0f}")
+    else:
+        print(f"Monte Carlo, {result['n_trials']:,} simulated years, seed {result['seed']}; "
+              f"{result['tail_years']:,} of them in the tail (total >= P{level} = {result['var']:,.0f}); "
+              "+/- is the standard error")
     print(f"TVaR {level:<16}: {money(result['tvar'])}")
     if result.get("note"):
         print(f"Note: {result['note']}")
@@ -142,12 +148,18 @@ def print_report(report: Dict[str, Any], title: str) -> None:
     else:
         method = f"Monte Carlo, {report['n_trials']:,} simulated years"
     print(f"\n=== {title} ({method}) ===")
-    print(f"Expected annual loss : {money(t['mean'])}")
-    print(f"Typical year (P50)   : {money(t['p50'])}")
-    print(f"Bad year (P80)       : {money(t['p80'])}" if "p80" in t else "")
-    print(f"P90                  : {money(t['p90'])}")
-    print(f"VaR 99 (P99)         : {money(t['p99'])}")
-    print(f"TVaR 99              : {money(t['tvar99'])}")
+    se = report.get("total_std_errors") or {}
+
+    def margin(key: str) -> str:   # the 90% interval of a simulated figure
+        return f"  +/- {Z90 * se[key]:,.0f}" if se.get(key) else ""
+    print(f"Expected annual loss : {money(t['mean'])}{margin('mean')}")
+    print(f"Typical year (P50)   : {money(t['p50'])}{margin('p50')}")
+    print(f"Bad year (P80)       : {money(t['p80'])}{margin('p80')}" if "p80" in t else "")
+    print(f"P90                  : {money(t['p90'])}{margin('p90')}")
+    print(f"VaR 99 (P99)         : {money(t['p99'])}{margin('p99')}")
+    print(f"TVaR 99              : {money(t['tvar99'])}{margin('tvar99')}")
+    if se:
+        print("+/- is the 90% interval from the simulation alone (not the uncertainty of the inputs).")
     print(f"Diversification P99  : {money(report['diversification_benefit_p99'])}")
 
     print(f"\n{'Risk':<32}{'EAL':>14}{'P90':>14}{'P99':>14}{'P(loss)':>9}")
@@ -254,13 +266,18 @@ def print_heatmap(result: Dict[str, Any]) -> None:
                f"{p['typical_event_loss']:>13,.0f}{p['mean_event_loss']:>13,.0f}{p['expected_annual_loss']:>13,.0f}")
         if tail:
             row += f"{p['tail_contribution']:>13,.0f}"
+            if p.get("tail_std_error") is not None:
+                row += f" +/- {p['tail_std_error']:,.0f}"
         print(row + ("" if p["on_map"] else "  (not on the map)"))
     if result["iso_lines"]:
         print("Lines of equal expected annual loss: "
               + ", ".join(heatmap.short_amount(line["value"]) for line in result["iso_lines"]))
     if tail:
-        print(f"TVaR {tail['level']:g} of the total: {tail['tvar']:,.0f} (Monte Carlo, {tail['n_trials']:,} years, "
-              f"seed {tail['seed']})")
+        how = ("exact" if tail.get("engine") == "analytic"
+               else f"Monte Carlo, {tail['n_trials']:,} years, seed {tail['seed']}")
+        print(f"TVaR {tail['level']:g} of the total: {tail['tvar']:,.0f} ({how})")
+        if tail.get("note"):
+            print(f"Note: {tail['note']}")
     print("Per event = the median loss of one event; EAL = expected annual loss.")
 
 
@@ -1063,6 +1080,9 @@ def build_parser() -> argparse.ArgumentParser:
     tail.add_argument("--trials", type=int, default=100_000, help="simulated years (default 100,000)")
     tail.add_argument("--seed", type=int, default=42, help="seed (default 42)")
     tail.add_argument("--inherent", action="store_true", help="before controls")
+    tail.add_argument("--engine", choices=("auto", "analytic", "independent", "monte_carlo"), default="auto",
+                      help="auto: exact where the risks are independent, else Monte Carlo (default); independent: "
+                           "exact, leaving correlations and the drivers' variation out")
     tail.add_argument("--json", metavar="FILE", help="also write the full result to FILE")
 
     apx = sub.add_parser("approx", help="the total as a lognormal and a gamma with its exact mean and variance, "
@@ -1076,9 +1096,12 @@ def build_parser() -> argparse.ArgumentParser:
                                         "(log scales), with lines of equal expected annual loss")
     hm.add_argument("--svg", metavar="FILE", help="write the map as an SVG picture")
     hm.add_argument("--tail", type=float, metavar="LEVEL",
-                    help="also each risk's contribution to TVaR at LEVEL (e.g. 99), by Monte Carlo; with --svg "
+                    help="also each risk's contribution to TVaR at LEVEL (e.g. 99): exact where the risks are "
+                         "independent, else by Monte Carlo (see --engine); with --svg "
                          "a second picture FILE-tail.svg has it as y")
     hm.add_argument("--trials", type=int, default=100_000, help="simulated years for --tail (default 100,000)")
+    hm.add_argument("--engine", choices=("auto", "analytic", "independent", "monte_carlo"), default="auto",
+                    help="for --tail, as in 'riskmesh tail'")
     hm.add_argument("--seed", type=int, default=42, help="seed for --tail (default 42)")
     hm.add_argument("--inherent", action="store_true", help="before controls")
     hm.add_argument("--json", metavar="FILE", help="also write the full result to FILE")
@@ -1357,7 +1380,8 @@ def run(args, svc: RiskService) -> int:
         if not 100 <= args.trials <= 1_000_000:
             print("Error: --trials must be between 100 and 1,000,000", file=sys.stderr)
             return 1
-        result = svc.tail_contributions(args.trials, args.seed, not args.inherent, level=args.level)
+        result = svc.tail_contributions(args.trials, args.seed, not args.inherent, level=args.level,
+                                        engine=args.engine)
         print_tail(result)
         if args.json:
             with open(args.json, "w", encoding="utf-8") as f:
@@ -1373,7 +1397,8 @@ def run(args, svc: RiskService) -> int:
         if args.tail is not None and not 100 <= args.trials <= 1_000_000:
             print("Error: --trials must be between 100 and 1,000,000", file=sys.stderr)
             return 1
-        result = svc.heatmap(not args.inherent, tail_level=args.tail, n_trials=args.trials, seed=args.seed)
+        result = svc.heatmap(not args.inherent, tail_level=args.tail, n_trials=args.trials, seed=args.seed,
+                             tail_engine=args.engine)
         print_heatmap(result)
         if args.svg:
             pictures = [(args.svg, False)]

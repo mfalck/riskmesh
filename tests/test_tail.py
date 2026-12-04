@@ -52,7 +52,7 @@ def two_kinds():
 
 def test_the_rare_risk_causes_the_bad_years():
     svc, top, it = two_kinds()
-    out = svc.tail_contributions(20_000, seed=7)
+    out = svc.tail_contributions(20_000, seed=7, engine="monte_carlo")
     rows = {r["name"]: r for r in out["risks"]}
     assert rows["Frequent"]["mean"] > rows["Rare"]["mean"]       # 200,000 against about 100,000 a year
     assert out["risks"][0]["name"] == "Rare"  # but the rare one is the tail
@@ -67,18 +67,63 @@ def test_the_rare_risk_causes_the_bad_years():
     assert sum(u["own"]["contribution"] for u in units.values()) == pytest.approx(out["tvar"])
     assert out["tvar"] == pytest.approx(svc.simulate(20_000, 7).report()["total"]["tvar99"])
     # the same data and seed give the same figures; nothing is stored as a run
-    assert svc.tail_contributions(20_000, seed=7) == out and svc.list_runs() == []
+    assert svc.tail_contributions(20_000, seed=7, engine="monte_carlo") == out and svc.list_runs() == []
     assert svc.tail_contributions(20_000, seed=7, unit_id=it.id)["tvar"] < out["tvar"]
     assert svc.tail_contributions(20_000, seed=7, level=90)["level"] == 90
 
 
 def test_few_tail_years_get_a_note_and_bad_levels_are_refused():
     svc, *_ = two_kinds()
-    assert "note" not in svc.tail_contributions(10_000)
-    assert svc.tail_contributions(1_000)["note"].startswith("Only ")  # about 10 years, more with ties
+    assert "note" not in svc.tail_contributions(10_000, engine="monte_carlo")
+    assert svc.tail_contributions(1_000, engine="monte_carlo")["note"].startswith("Only ")  # about 10, more with ties
     for level in (49, 99.95, 100):
         with pytest.raises(ValidationError):
             svc.tail_contributions(1_000, level=level)
+
+
+def test_independent_risks_are_split_exactly():
+    """No simulation: the rare risk's 5 million is in every tail year, and the rest is the frequent one's."""
+    svc, top, it = two_kinds()
+    exact = svc.tail_contributions()
+    assert exact["engine"] == "analytic" and exact["n_trials"] is None and "note" not in exact
+    rows = {r["name"]: r for r in exact["risks"]}
+    assert rows["Rare"]["contribution"] == pytest.approx(5_000_000, rel=1e-9) and rows["Rare"]["std_error"] is None
+    from riskmesh.domain import analytic
+    total = analytic.aggregate([analytic._specs(r, True) for r in svc._scoped_engine(svc._scoped_risks(None), None)
+                                .values()])
+    assert exact["tvar"] == pytest.approx(total.tvar(0.99), rel=1e-12)
+    for rows_ in (exact["risks"], exact["categories"]):
+        assert sum(r["contribution"] for r in rows_) == pytest.approx(exact["tvar"], rel=1e-12)
+    assert svc.tail_contributions(engine="analytic") == exact == svc.tail_contributions(engine="independent")
+
+
+def test_monte_carlo_agrees_within_its_standard_errors():
+    """With continuous losses (no atom at VaR, which Monte Carlo would count whole) the two agree."""
+    svc = RiskService(MemoryRepository())
+    unit = svc.create_business_unit("IT")
+    for name, rate, p10, p90 in (("Often", 5.0, 5_000, 50_000), ("Sometimes", 0.5, 50_000, 2_000_000),
+                                 ("Seldom", 0.03, 1_000_000, 40_000_000)):
+        svc.create_risk(unit.id, name, {"type": "poisson", "rate": rate},
+                        {"dist": "lognorm_p10_p90", "p10": p10, "p90": p90})
+    exact = {r["name"]: r["contribution"] for r in svc.tail_contributions()["risks"]}
+    simulated = svc.tail_contributions(400_000, seed=3, engine="monte_carlo")
+    for r in simulated["risks"]:
+        assert abs(r["contribution"] - exact[r["name"]]) < 4 * r["std_error"]
+
+
+def test_correlated_risks_are_simulated_and_say_why():
+    from riskmesh.services.datasets import seed
+    svc = RiskService(MemoryRepository())
+    seed(svc, "demo")
+    auto = svc.tail_contributions(20_000)
+    assert auto["engine"] == "monte_carlo" and "pairs of risks are correlated" in auto["note"]
+    assert all(r["std_error"] is not None for r in auto["risks"])
+    with pytest.raises(ValidationError, match="cannot be calculated exactly"):
+        svc.tail_contributions(engine="analytic")
+    independent = svc.tail_contributions(engine="independent")
+    assert independent["engine"] == "analytic" and "as if the risks were independent" in independent["note"]
+    with pytest.raises(ValidationError, match="engine"):
+        svc.tail_contributions(engine="exact")
 
 
 def test_controls_are_used():

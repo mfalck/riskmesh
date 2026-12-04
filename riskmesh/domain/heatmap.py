@@ -7,9 +7,10 @@ event) lie on a straight diagonal line, so the map has the lines of equal expect
 at whole decades (10k, 100k, 1M a year, ...). Two risks in the same cell of a 1-5 matrix can be
 a hundred times apart here, and the diagonals show which one costs more.
 
-The tail version puts each risk's contribution to the total's TVaR on the y axis instead (from a
-Monte Carlo simulation, see `risk_model.tail_contributions`): the risks that make the bad years
-are at the top, whether they are frequent or rare.
+The tail version puts each risk's contribution to the total's TVaR on the y axis instead (exact
+for independent risks, see euler.py; else from a Monte Carlo simulation with standard errors, see
+`risk_model.tail_contributions`): the risks that make the bad years are at the top, whether they
+are frequent or rare.
 
 The figures are the residual ones (after controls) by default, like the rest of RiskMesh. The
 loss per event is the risk's whole loss of one event, incl. consequences of an outage.
@@ -80,8 +81,8 @@ def build(risks: Dict[str, Dict[str, Any]], residual: bool = True,
     The heat map of the risks (engine risk dicts by id): a point per risk, the axes' ranges in
     whole decades, and the lines of equal expected annual loss inside them.
 
-    `tail` = {"level", "tvar", "contributions": {risk id: contribution}} adds each risk's TVaR
-    contribution and the ranges of the tail version (x = events a year, y = contribution).
+    `tail` = {"level", "tvar", "contributions": {risk id: contribution}, optionally "std_errors"} adds
+    each risk's TVaR contribution (and its standard error, if simulated) and the ranges of the tail version (x = events a year, y = contribution).
     A risk with no events or no loss cannot be placed on a log scale: it is a point with
     `on_map` false.
     """
@@ -94,6 +95,8 @@ def build(risks: Dict[str, Dict[str, Any]], residual: bool = True,
         p["on_map"] = _usable(p["events_per_year"]) and _usable(p["typical_event_loss"])
         if tail is not None:
             p["tail_contribution"] = float(tail["contributions"].get(rid, 0.0))
+            se = (tail.get("std_errors") or {}).get(rid)
+            p["tail_std_error"] = float(se) if se is not None else None  # None: exact (or not simulated)
             p["on_tail_map"] = _usable(p["events_per_year"]) and _usable(p["tail_contribution"])
         points.append(p)
     points.sort(key=lambda p: p["expected_annual_loss"], reverse=True)
@@ -107,7 +110,7 @@ def build(risks: Dict[str, Dict[str, Any]], residual: bool = True,
         out["iso_lines"] = iso_lines(out["x_range"], out["y_range"])
     if tail is not None:
         on_tail = [p for p in points if p["on_tail_map"]]
-        out["tail"] = {**{k: v for k, v in tail.items() if k != "contributions"},
+        out["tail"] = {**{k: v for k, v in tail.items() if k not in ("contributions", "std_errors")},
                        "x_range": _decades([p["events_per_year"] for p in on_tail]) if on_tail else None,
                        "y_range": _decades([p["tail_contribution"] for p in on_tail]) if on_tail else None}
     return out

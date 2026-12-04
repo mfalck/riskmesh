@@ -21,6 +21,7 @@ TEXT = QColor("#111827")
 ORANGE = QColor("#f59e0b")
 GREEN = QColor("#16a34a")
 RED = QColor("#dc2626")
+Z90 = 1.645  # a 90% interval is this many standard errors either side
 PALETTE = ["#1e3a8a", "#f59e0b", "#0ea5e9", "#16a34a", "#dc2626", "#7c3aed", "#0d9488", "#db2777", "#65a30d",
            "#ea580c", "#475569", "#a16207"]
 
@@ -359,6 +360,16 @@ class HeatMapChart(ChartBase):
         if self.appetite and not self.tail:
             p.setPen(QPen(QColor("black"), 2.4))
             p.drawLine(QPointF(x(self.appetite / y0), y(y0)), QPointF(x(self.appetite / y1), y(y1)))
+        if self.tail:  # simulated contributions: their 90% interval
+            p.setPen(QPen(QColor(17, 24, 39, 170), 1.5))
+            for q in self.points:
+                se = q.get("tail_std_error")
+                if se:
+                    c, cx = q["tail_contribution"], x(q["events_per_year"])
+                    top, bottom = y(min(c + Z90 * se, y1)), y(max(c - Z90 * se, y0))
+                    p.drawLine(QPointF(cx, top), QPointF(cx, bottom))
+                    for end in (top, bottom):
+                        p.drawLine(QPointF(cx - 4, end), QPointF(cx + 4, end))
         p.restore()
         self._hits = []
         # names only on the largest risks (and the selected one): the rest are in the tooltips
@@ -423,7 +434,9 @@ class HeatMapChart(ChartBase):
                 self.setToolTip(f"{q.get('name')}\n{q['events_per_year']:.3g} events a year\n"
                                 f"{short(q['mean_event_loss'])} per event (mean)\n"
                                 f"{short(q['expected_annual_loss'])} a year"
-                                + (f"\n{short(q['tail_contribution'])} of the CVaR" if self.tail else ""))
+                                + (f"\n{short(q['tail_contribution'])} of the CVaR" if self.tail else "")
+                                + (f" +/- {short(Z90 * q['tail_std_error'])} (90%)"
+                                   if self.tail and q.get("tail_std_error") else ""))
                 return
         self.setToolTip("")
 

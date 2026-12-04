@@ -464,6 +464,17 @@ def tolerance_text(points) -> str:
 
 # ---------------------------------------------------------------------------
 
+def sampling_note(report: Dict[str, Any]) -> str:
+    """For a Monte Carlo report: how far the total's figures may be from an endless simulation's."""
+    se = report.get("total_std_errors") or {}
+    parts = [f"{label} ± {money(1.645 * se[k])}" for k, label in
+             (("mean", "expected loss"), ("p90", "P90"), ("p99", "P99"), ("tvar99", "TVaR 99")) if se.get(k)]
+    if not parts:
+        return ""
+    return ("Simulated: with controls, " + ", ".join(parts) + " (90% interval from the simulation alone; "
+            "more years make it narrower).")
+
+
 class AnalysisPage(Page):
     STATS = [("mean", "Expected annual loss"), ("p50", "Median (P50)"), ("p90", "Bad year (P90)"),
              ("p99", "Value at Risk (P99)"), ("tvar99", "Expected shortfall (TVaR 99)")]
@@ -502,6 +513,10 @@ class AnalysisPage(Page):
         self.appetite_info = QLabel("")
         self.appetite_info.setWordWrap(True)
         self.layout_.addWidget(self.appetite_info)
+        self.margins = QLabel("")
+        self.margins.setWordWrap(True)
+        self.margins.setStyleSheet("color: #64748b")
+        self.layout_.addWidget(self.margins)
 
         split = QSplitter(Qt.Vertical)
         top = QWidget()
@@ -580,6 +595,7 @@ class AnalysisPage(Page):
         # outage consequences are already part of the risks above; listed to show who carries them
         self.per_risk.fill(rows + extra, colors={(len(rows) + i, 0): "#f1f5f9" for i in range(len(extra))})
         self.appetite_info.setText(appetite_summary(report["residual"]))
+        self.margins.setText(sampling_note(report["residual"]))
         self._draw_chart(report)
 
     def _draw_chart(self, report: Dict[str, Any]) -> None:

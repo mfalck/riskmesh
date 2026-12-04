@@ -1207,19 +1207,21 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     @needs("viewer")
     @analysis
     def tail_contributions(n_trials: int = 100_000, seed: int = 42, residual: bool = True,
-                           unit_id: Optional[str] = None, level: float = 99):
+                           unit_id: Optional[str] = None, level: float = 99, engine: str = "auto"):
         """
         Which risks, units and categories cause the bad years: TVaR at `level` split over the
-        risks (Euler allocation), from Monte Carlo. Not stored as a run.
+        risks (Euler allocation). Not stored as a run. `engine`: auto (exact where the risks are
+        independent, else Monte Carlo with standard errors), analytic, independent (exact, leaving
+        correlations and the drivers' variation out) or monte_carlo.
         """
         if not 100 <= n_trials <= 1_000_000:
             raise ValidationError("n_trials must be between 100 and 1,000,000.")
-        return svc.tail_contributions(n_trials, seed, residual, unit_id, level)
+        return svc.tail_contributions(n_trials, seed, residual, unit_id, level, engine)
 
     @api.get("/heatmap", tags=["analysis"])
     @figures
     def heatmap(residual: bool = True, unit_id: Optional[str] = None, tail_level: Optional[float] = None,
-                n_trials: int = 50_000, seed: int = 42):
+                n_trials: int = 50_000, seed: int = 42, tail_engine: str = "auto"):
         """
         The quantitative heat map: each risk by expected events a year and loss per event (log
         scales), and the lines of equal expected annual loss that cross the axes' ranges. With
@@ -1228,7 +1230,7 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         """
         if tail_level is not None and not 100 <= n_trials <= 1_000_000:
             raise ValidationError("n_trials must be between 100 and 1,000,000.")
-        return svc.heatmap(residual, unit_id, tail_level, n_trials, seed)
+        return svc.heatmap(residual, unit_id, tail_level, n_trials, seed, tail_engine)
 
     @api.get("/risks/{risk_id}/curves", tags=["analysis"])
     @figures

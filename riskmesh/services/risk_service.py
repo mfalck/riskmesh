@@ -944,21 +944,76 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
                                          correlations=self.correlation_pairs([r.id for r in risks]))
 
     def tail_contributions(self, n_trials: int = 100_000, seed: Optional[int] = 42, residual: bool = True,
-                           unit_id: Optional[str] = None, level: float = 99) -> Dict[str, Any]:
+                           unit_id: Optional[str] = None, level: float = 99, engine: str = "auto") -> Dict[str, Any]:
         """
         Which risks, units and categories cause the bad years: TVaR at `level` split over the
-        risks (Euler allocation) from a Monte Carlo simulation. It needs the simulated years, so
-        there is no analytic version. It is not stored as a run: the same data and seed give the
-        same figures.
+        risks (Euler allocation). Not stored as a run.
+
+        engine="analytic": exact, without simulation (euler.py); the risks must be independent, so
+        it is refused when some are correlated or a driver varies from year to year.
+        engine="independent": exact as well, leaving the correlations and the drivers' variation out
+        (said in a note). engine="monte_carlo": from `n_trials` simulated years, with each
+        contribution's standard error; the same data and seed give the same figures. engine="auto"
+        (the default) is analytic where it can be, and says why when it is not.
         """
+        from ..domain import euler
         if not 50 <= level <= 99.9:
             raise ValidationError("level must be between 50 and 99.9.")
+        if engine not in ("auto", "analytic", "independent", "monte_carlo"):
+            raise ValidationError("engine must be auto, analytic, independent or monte_carlo.")
+        risks = self._scoped_risks(unit_id)
+        if not risks:
+            raise ValidationError("There are no risks to analyse.")
+        why_simulate = self._needs_simulation(risks, unit_id)
+        left_out = why_simulate if engine == "independent" else None
+        if left_out:
+            why_simulate = None
+        if engine == "analytic" and why_simulate:
+            raise ValidationError(f"The contributions cannot be calculated exactly: {why_simulate}. "
+                                  "Use Monte Carlo.")
+        if engine != "monte_carlo" and not why_simulate:
+            specs = self._scoped_engine(risks, unit_id)
+            try:
+                losses = {rid: analytic.annual_loss(analytic._specs(r, residual)) for rid, r in specs.items()}
+                alloc = euler.contributions(losses, level)
+            except analytic.AccuracyError as e:
+                if engine in ("analytic", "independent"):
+                    raise ValidationError(str(e)) from e
+                why_simulate = str(e)
+            else:
+                units = {u.id: u.to_dict() for u in self._open_units()}
+                result = {"engine": "analytic", "n_trials": None, "seed": None,
+                          **risk_model.allocation_breakdown(alloc, specs, units,
+                                                            {rid: d.mean for rid, d in losses.items()})}
+                result["residual"] = residual
+                if left_out:
+                    result["note"] = (f"Exact, as if the risks were independent: {left_out}, and that is "
+                                      "left out here.")
+                return result
         result = self.simulate(n_trials, seed, residual, unit_id).tail_allocation(level)
         result["residual"] = residual
+        notes = []
+        if why_simulate and engine == "auto":
+            notes.append(f"Simulated, because {why_simulate}; each contribution has a standard error.")
         if result["tail_years"] < 100:
-            result["note"] = (f"Only {result['tail_years']} simulated years are in the tail, so the contributions "
-                              "are uncertain: see their standard errors, or simulate more years.")
+            notes.append(f"Only {result['tail_years']} simulated years are in the tail, so the contributions "
+                         "are uncertain: see their standard errors, or simulate more years.")
+        if notes:
+            result["note"] = " ".join(notes)
         return result
+
+    def _needs_simulation(self, risks: List[Risk], unit_id: Optional[str]) -> Optional[str]:
+        """Why these risks cannot be added up exactly (they are not independent), or None."""
+        pairs = self.correlation_pairs([r.id for r in risks])
+        engine = self._scoped_engine(risks, unit_id)
+        varying = sum(any(float(link.get("sigma") or 0) > 0 for link in d.get("drivers") or [])
+                      for d in engine.values())
+        reasons = []
+        if pairs:
+            reasons.append(f"{len(pairs)} pairs of risks are correlated")
+        if varying:
+            reasons.append(f"{varying} risks depend on drivers that vary from year to year")
+        return " and ".join(reasons) or None
 
     def risk_spec(self, risk_id: str, residual: bool = True, event_id: Optional[str] = None) -> Tuple[Any, Any]:
         """
@@ -1038,7 +1093,7 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
         return result
 
     def heatmap(self, residual: bool = True, unit_id: Optional[str] = None, tail_level: Optional[float] = None,
-                n_trials: int = 100_000, seed: Optional[int] = 42) -> Dict[str, Any]:
+                n_trials: int = 100_000, seed: Optional[int] = 42, tail_engine: str = "auto") -> Dict[str, Any]:
         """
         The quantitative heat map: each risk by expected events a year and loss per event (log
         scales), with lines of equal expected annual loss. With tail_level, also each risk's
@@ -1049,9 +1104,11 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
         engine = self._scoped_engine(risks, unit_id) if risks else {}
         tail = None
         if tail_level is not None and engine:
-            t = self.tail_contributions(n_trials, seed, residual, unit_id, tail_level)
-            tail = {"level": t["level"], "tvar": t["tvar"], "n_trials": n_trials, "seed": seed,
-                    "tail_years": t["tail_years"], "contributions": {r["id"]: r["contribution"] for r in t["risks"]}}
+            t = self.tail_contributions(n_trials, seed, residual, unit_id, tail_level, tail_engine)
+            tail = {"level": t["level"], "tvar": t["tvar"], "engine": t["engine"], "n_trials": t["n_trials"],
+                    "seed": t["seed"], "tail_years": t["tail_years"], "note": t.get("note"),
+                    "contributions": {r["id"]: r["contribution"] for r in t["risks"]},
+                    "std_errors": {r["id"]: r["std_error"] for r in t["risks"]}}
         return heatmap.build(engine, residual, tail, {u.id: u.name for u in self.repo.list(BusinessUnit)})
 
     def simulation_report(self, n_trials: int = 10_000, seed: Optional[int] = None,
