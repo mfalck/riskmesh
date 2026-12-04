@@ -20,7 +20,8 @@ import math
 from typing import Any, Dict, List, Optional
 
 FREQ_KEYS = {"poisson": "rate", "bernoulli": "p", "negbin": "rate"}
-SCALE_KEYS = {"lognorm_p10_p90": ("p10", "p90"), "pert": ("min", "mode", "max"),
+SCALE_KEYS = {"lognorm_p10_p90": ("p10", "p90"), "lognorm_min_p50_p90": ("min", "p50", "p90"),
+              "pert": ("min", "mode", "max"),
               "triangular": ("min", "mode", "max"), "uniform": ("min", "max"), "fixed": ("value",)}
 
 

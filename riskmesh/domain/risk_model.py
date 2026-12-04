@@ -9,6 +9,7 @@ A risk is described by two distributions:
 
 * impact - the loss of a single event (in money)
     {"dist": "lognorm_p10_p90", "p10": 50_000, "p90": 1_000_000}
+    {"dist": "lognorm_min_p50_p90", "min": 0, "p50": 40_000, "p90": 100_000}   # shifted lognormal
     {"dist": "pert", "min": 10_000, "mode": 50_000, "max": 400_000}
     {"dist": "triangular", "min": ..., "mode": ..., "max": ...}
     {"dist": "uniform", "min": ..., "max": ...}
@@ -366,8 +367,9 @@ def build_impact_distribution(spec: Dict[str, Any]):
         return Mixture(spec)
     if dist == "sum":
         return Sum(spec)
-    if isinstance(dist, str) and dist in ("lognorm_p10_p90", "pert", "triangular", "uniform", "fixed"):
-        for name in ("p10", "p90", "min", "mode", "max", "value", "lambda"):
+    if isinstance(dist, str) and dist in ("lognorm_p10_p90", "lognorm_min_p50_p90", "pert", "triangular", "uniform",
+                                          "fixed"):
+        for name in ("p10", "p50", "p90", "min", "mode", "max", "value", "lambda"):
             if spec.get(name) is not None:
                 _finite(spec[name], name)
     if dist == "lognorm_p10_p90":
@@ -378,6 +380,14 @@ def build_impact_distribution(spec: Dict[str, Any]):
         mu = (np.log(p10) + np.log(p90)) / 2
         sigma = (np.log(p90) - np.log(p10)) / (2 * Z90)
         return stats.lognorm(s=sigma, scale=np.exp(mu))
+    if dist == "lognorm_min_p50_p90":
+        # a lognormal shifted to start at the minimum, from the median and the downside (P90): the loss is never
+        # below the minimum, and the median and P90 are as given
+        _require(spec, "min", "p50", "p90")
+        lo, p50, p90 = float(spec["min"]), float(spec["p50"]), float(spec["p90"])
+        if not lo < p50 < p90:
+            raise ValueError("lognorm_min_p50_p90 requires min < p50 < p90")
+        return stats.lognorm(s=np.log((p90 - lo) / (p50 - lo)) / Z90, loc=lo, scale=p50 - lo)
     if dist in ("pert", "triangular"):
         _require(spec, "min", "mode", "max")
         lo, mode, hi = float(spec["min"]), float(spec["mode"]), float(spec["max"])

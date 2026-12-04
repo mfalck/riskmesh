@@ -180,7 +180,35 @@ class RiskDialog(BaseDialog):
                          ("Description", self.description)):
             self.form.addRow(label, w)
 
+        events_box = QGroupBox("Events under this risk (optional)")
+        ev = QVBoxLayout(events_box)
+        self.events: list = [dict(e) for e in (risk.events if risk else [])]
+        self.event_table = QTableWidget(0, 4)
+        self.event_table.setHorizontalHeaderLabels(["Event", "Events a year", "Loss per event", "After controls"])
+        self.event_table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.event_table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.event_table.verticalHeader().setVisible(False)
+        self.event_table.horizontalHeader().setStretchLastSection(True)
+        self.event_table.setFixedHeight(110)
+        self.event_table.doubleClicked.connect(self.edit_event)
+        ev.addWidget(self.event_table)
+        row = QHBoxLayout()
+        for text, slot in (("Add event", self.add_event), ("Edit", self.edit_event), ("Remove", self.remove_event)):
+            b = QPushButton(text)
+            b.clicked.connect(slot)
+            row.addWidget(b)
+        self.today = QCheckBox("The figures after controls are today's estimates (before controls follows from them)")
+        self.today.setChecked(bool(risk and risk.estimates_after_controls))
+        row.addStretch(1)
+        ev.addLayout(row)
+        ev.addWidget(self.today)
+        self.derived = QLabel()
+        self.derived.setWordWrap(True)
+        ev.addWidget(self.derived)
+        self.layout_.addWidget(events_box)
+
         inherent = QGroupBox("Inherent risk (without controls)")
+        self.inherent_box = inherent
         lay = QVBoxLayout(inherent)
         self.freq = FrequencyEditor()
         self.impact = ImpactEditor()
@@ -259,9 +287,73 @@ class RiskDialog(BaseDialog):
             editor.changed.connect(self._update_preview)
         self._update_preview()
         if self.from_method:
-            for widget in (inherent, self.has_residual, self.residual_box):
+            for widget in (inherent, self.has_residual, self.residual_box, events_box):
                 widget.setEnabled(False)
+        self._events_changed()
         self.finish()
+
+    # -- events ------------------------------------------------------------------------------
+
+    def _events_changed(self) -> None:
+        """Show the events; with events the risk's estimates follow from them and are not edited here."""
+        from ..domain import events as risk_events
+        from .widgets import describe_frequency, describe_impact
+        self.event_table.setRowCount(len(self.events))
+        for i, e in enumerate(self.events):
+            loss = (" + ".join(c["name"] for c in e["consequences"]) if e.get("consequences")
+                    else describe_impact(e.get("impact")))
+            after = "yes" if e.get("residual_frequency") or e.get("residual_impact") else ""
+            for col, text in enumerate((e["name"], describe_frequency(e["frequency"]), loss, after)):
+                self.event_table.setItem(i, col, QTableWidgetItem(text))
+        derived = bool(self.events) and not self.from_method
+        # with events the risk's estimates follow from them: the editors keep them (for the preview), hidden
+        self.inherent_box.setVisible(not derived)
+        self.has_residual.setVisible(not derived)
+        self.derived.setVisible(derived)
+        if derived:
+            try:
+                specs = risk_events.derive(risk_events.check(self.events))
+            except ValueError as e:
+                self.preview.setText(f"<span style='color:#b91c1c'>{e}</span>")
+                return
+            self.freq.set_spec(specs["frequency"])
+            self.impact.set_spec(specs["impact"])
+            self.has_residual.setChecked(specs["residual_frequency"] is not None)
+            if specs["residual_frequency"] is not None:
+                self.res_freq.set_spec(specs["residual_frequency"])
+                self.res_impact.set_spec(specs["residual_impact"])
+            self.residual_box.setVisible(False)
+            self.derived.setText(f"The risk's estimate follows from its events: {describe_frequency(specs['frequency'])}"
+                                 " in all, each with its own loss per event.")
+        else:
+            self.residual_box.setVisible(self.has_residual.isChecked())
+        self._update_preview()
+
+    def add_event(self) -> None:
+        d = EventDialog(self.svc, parent=self)
+        if d.exec():
+            self.events.append(d.values())
+            self._events_changed()
+
+    def edit_event(self, *_: Any) -> None:
+        row = self.event_table.currentRow()
+        if row < 0:
+            return
+        d = EventDialog(self.svc, self.events[row], parent=self)
+        if d.exec():
+            self.events[row] = d.values()
+            self._events_changed()
+
+    def remove_event(self) -> None:
+        row = self.event_table.currentRow()
+        if row < 0:
+            return
+        removed = self.events.pop(row)
+        if not self.events:  # the risk's own estimates again: start from the last event's
+            self.freq.set_spec(removed["frequency"])
+            if removed.get("impact") and removed["impact"].get("dist") != "sum":
+                self.impact.set_spec(removed["impact"])
+        self._events_changed()
 
     def _outage_toggled(self, on: bool) -> None:
         self.outage.setEnabled(on)
@@ -297,12 +389,18 @@ class RiskDialog(BaseDialog):
 
     def values(self) -> Dict[str, Any]:
         residual = self.has_residual.isChecked()
-        estimates = {} if self.from_method else {
+        estimates: Dict[str, Any] = {} if self.from_method else {
             "frequency": self.freq.spec(),
             "impact": self.impact.spec(),
             "residual_frequency": self.res_freq.spec() if residual else None,
             "residual_impact": self.res_impact.spec() if residual else None,
         }
+        if not self.from_method:
+            if self.events:  # the estimates follow from the events
+                estimates = {"frequency": None, "impact": None, "events": self.events}
+            else:
+                estimates["events"] = []
+            estimates["estimates_after_controls"] = self.today.isChecked()
         return {
             "name": self.name.text(),
             "business_unit_id": self.unit.currentData(),
@@ -317,6 +415,159 @@ class RiskDialog(BaseDialog):
             "residual_outage_hours": (self.res_outage.spec() if self.has_outage.isChecked()
                                       and self.res_outage.spec() != self.outage.spec() else None),
         }
+
+
+class ScaleDialog(BaseDialog):
+    """A scale for consequences that are not money: a description of each level and what avoiding it is worth."""
+
+    def __init__(self, svc: RiskService, scale: Optional[Any] = None, parent: Optional[QWidget] = None):
+        super().__init__("Edit scale" if scale else "New scale", scale is not None, parent)
+        self.name = QLineEdit(scale.name if scale else "")
+        self.name.setPlaceholderText("e.g. safety, reputation, environment")
+        self.description = QLineEdit((scale.description or "") if scale else "")
+        self.levels = QPlainTextEdit("\n".join(scale.levels) if scale else "")
+        self.levels.setPlaceholderText("One level per line, the lowest first")
+        self.levels.setFixedHeight(110)
+        self.base = QDoubleSpinBox()
+        self.base.setRange(0.01, 1e12)
+        self.base.setDecimals(0)
+        self.base.setGroupSeparatorShown(True)
+        self.base.setValue(scale.base_amount if scale else 100_000)
+        self.factor = QDoubleSpinBox()
+        self.factor.setRange(1.0, 100)
+        self.factor.setDecimals(2)
+        self.factor.setValue(scale.factor if scale else 3.0)
+        for label, w in (("Name", self.name), ("Description", self.description), ("Levels", self.levels),
+                         ("Amount to avoid level 1", self.base), ("Times more per level", self.factor)):
+            self.form.addRow(label, w)
+        self.finish()
+
+    def values(self) -> Dict[str, Any]:
+        return {"name": self.name.text().strip(), "description": self.description.text().strip() or None,
+                "levels": [t.strip() for t in self.levels.toPlainText().splitlines() if t.strip()],
+                "base_amount": self.base.value(), "factor": self.factor.value()}
+
+
+class ConsequenceDialog(BaseDialog):
+    """One consequence of an event: a named loss that comes with it (e.g. recovery, lost revenue, a fine)."""
+
+    def __init__(self, svc: RiskService, consequence: Optional[Dict[str, Any]] = None,
+                 parent: Optional[QWidget] = None):
+        super().__init__("Consequence", False, parent)
+        self.name = QLineEdit((consequence or {}).get("name", ""))
+        self.name.setPlaceholderText("e.g. recovery, lost revenue, fine")
+        self.impact = ImpactEditor(caption="Loss")
+        if consequence:
+            self.impact.set_spec(consequence["impact"])
+        self.form.addRow("Name", self.name)
+        self.layout_.addWidget(self.impact)
+        self.finish()
+
+    def values(self) -> Dict[str, Any]:
+        return {"name": self.name.text().strip(), "impact": self.impact.spec()}
+
+
+class EventDialog(BaseDialog):
+    """
+    One kind of event under a risk: how often it happens and what one costs - a single loss, or the
+    sum of its consequences - before controls, and optionally after them.
+    """
+
+    def __init__(self, svc: RiskService, event: Optional[Dict[str, Any]] = None, parent: Optional[QWidget] = None):
+        self.svc = svc
+        super().__init__("Edit event" if event else "New event", False, parent)
+        e = event or {}
+        self.event_id = e.get("id")
+        self.name = QLineEdit(e.get("name", ""))
+        self.name.setPlaceholderText("e.g. phishing, stolen laptop, insider")
+        self.description = QPlainTextEdit(e.get("description", ""))
+        self.description.setFixedHeight(44)
+        self.form.addRow("Name", self.name)
+        self.form.addRow("Description", self.description)
+        box = QGroupBox("Before controls")
+        lay = QVBoxLayout(box)
+        self.freq = FrequencyEditor()
+        self.freq.set_spec(e.get("frequency") or {"type": "poisson", "rate": 0.5})
+        self.impact = ImpactEditor()
+        if e.get("impact") and not e.get("consequences"):
+            self.impact.set_spec(e["impact"])
+        lay.addWidget(self.freq)
+        lay.addWidget(self.impact)
+        lay.addWidget(QLabel("Consequences (their losses are added up; they replace the loss above):"))
+        self.consequences: list = [dict(c) for c in e.get("consequences") or []]
+        self.consequence_list = QListWidget()
+        self.consequence_list.setFixedHeight(80)
+        self.consequence_list.itemDoubleClicked.connect(self.edit_consequence)
+        lay.addWidget(self.consequence_list)
+        row = QHBoxLayout()
+        for text, slot in (("Add consequence", self.add_consequence), ("Edit", self.edit_consequence),
+                           ("Remove", self.remove_consequence)):
+            b = QPushButton(text)
+            b.clicked.connect(slot)
+            row.addWidget(b)
+        lay.addLayout(row)
+        self.layout_.addWidget(box)
+        self.has_residual = QCheckBox("Controls change this event's figures (after controls)")
+        self.has_residual.setChecked(bool(e.get("residual_frequency") or e.get("residual_impact")))
+        self.layout_.addWidget(self.has_residual)
+        self.residual_box = QGroupBox("After controls")
+        lay2 = QVBoxLayout(self.residual_box)
+        self.res_freq = FrequencyEditor()
+        self.res_freq.set_spec(e.get("residual_frequency") or e.get("frequency") or {"type": "poisson", "rate": 0.5})
+        self.res_impact = ImpactEditor()
+        residual_impact = e.get("residual_impact") or (None if e.get("consequences") else e.get("impact"))
+        if residual_impact:
+            self.res_impact.set_spec(residual_impact)
+        lay2.addWidget(self.res_freq)
+        lay2.addWidget(self.res_impact)
+        self.layout_.addWidget(self.residual_box)
+        self.residual_box.setVisible(self.has_residual.isChecked())
+        self.has_residual.toggled.connect(self.residual_box.setVisible)
+        self._show_consequences()
+        self.finish()
+
+    def _show_consequences(self) -> None:
+        from .widgets import describe_impact
+        self.consequence_list.clear()
+        for c in self.consequences:
+            self.consequence_list.addItem(f"{c['name']}: {describe_impact(c['impact'])}")
+        self.impact.setEnabled(not self.consequences)
+
+    def add_consequence(self) -> None:
+        d = ConsequenceDialog(self.svc, parent=self)
+        if d.exec():
+            self.consequences.append(d.values())
+            self._show_consequences()
+
+    def edit_consequence(self, *_: Any) -> None:
+        row = self.consequence_list.currentRow()
+        if row < 0:
+            return
+        d = ConsequenceDialog(self.svc, self.consequences[row], parent=self)
+        if d.exec():
+            self.consequences[row] = d.values()
+            self._show_consequences()
+
+    def remove_consequence(self) -> None:
+        row = self.consequence_list.currentRow()
+        if row >= 0:
+            del self.consequences[row]
+            self._show_consequences()
+
+    def values(self) -> Dict[str, Any]:
+        out: Dict[str, Any] = {"name": self.name.text().strip(), "frequency": self.freq.spec()}
+        if self.event_id:
+            out["id"] = self.event_id
+        if self.description.toPlainText().strip():
+            out["description"] = self.description.toPlainText().strip()
+        if self.consequences:
+            out["consequences"] = self.consequences
+        else:
+            out["impact"] = self.impact.spec()
+        if self.has_residual.isChecked():
+            out["residual_frequency"] = self.res_freq.spec()
+            out["residual_impact"] = self.res_impact.spec()
+        return out
 
 
 class ControlDialog(BaseDialog):
@@ -369,14 +620,52 @@ class ControlDialog(BaseDialog):
         self.impact_red.setSuffix(" %")
         self.impact_red.setValue(round((c.impact_reduction or 0) * 100) if c else 0)
         self.impact_red.setToolTip("Share of the loss per event it removes (also shortens outages)")
+        self.in_place = QSpinBox()
+        self.in_place.setRange(0, 100)
+        self.in_place.setSuffix(" %")
+        self.in_place.setSpecialValueText("Not in place")
+        self.in_place.setValue(round((c.in_place or 0) * 100) if c else 0)
+        self.in_place.setToolTip("For a control that is not implemented yet: how much of it works today "
+                                 "(today's estimates already include that part)")
+        names = {r.id: r.name for r in svc.list_risks()}
+        chosen = set(c.event_ids) if c else set()
+        self.events = QListWidget()
+        self.events.setFixedHeight(90)
+        for r in svc.list_risks():
+            for e in r.events or []:
+                item = QListWidgetItem(f"{names[r.id]}: {e['name']}")
+                item.setData(Qt.UserRole, e["id"])
+                item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+                item.setCheckState(Qt.Checked if e["id"] in chosen else Qt.Unchecked)
+                self.events.addItem(item)
+        self.events.setToolTip("Acts only on the checked events of a risk; on all its events if none of them is checked")
+        self.today = QLabel()
+        self.today.setWordWrap(True)
         for label, w in (("Name", self.name), ("Organisation", self.unit), ("Type", self.kind),
                          ("Implementation", self.status), ("Effectiveness (1-5)", self.rating),
                          ("Owner", self.owner), ("Description", self.description),
-                         ("Mitigates these risks", self.risks), ("Implementation cost", self.impl_cost),
+                         ("Mitigates these risks", self.risks), ("Only these events", self.events),
+                         ("Implementation cost", self.impl_cost),
                          ("Annual cost", self.annual_cost), ("Lifetime", self.lifetime),
-                         ("Prevents events", self.freq_red), ("Reduces loss per event", self.impact_red)):
+                         ("Prevents events", self.freq_red), ("Reduces loss per event", self.impact_red),
+                         ("In place today", self.in_place), ("Today vs fully in place", self.today)):
             self.form.addRow(label, w)
+        for spin in (self.freq_red, self.impact_red, self.in_place):
+            spin.valueChanged.connect(self._show_today)
+        self.status.currentIndexChanged.connect(self._show_today)
+        if not self.events.count():
+            self.form.setRowVisible(self.events, False)
+        self._show_today()
         self.finish()
+
+    def _show_today(self, *_: Any) -> None:
+        """What the control does today and when it is fully in place."""
+        full = (self.freq_red.value(), self.impact_red.value())
+        share = 1.0 if self.status.currentData() == "IMPLEMENTED" else self.in_place.value() / 100
+        now = tuple(round(v * share) for v in full)
+        self.in_place.setEnabled(self.status.currentData() != "IMPLEMENTED")
+        self.today.setText(f"Today: prevents {now[0]}% of events and {now[1]}% of the loss per event.   "
+                           f"Fully in place: {full[0]}% and {full[1]}%.")
 
     def values(self) -> Dict[str, Any]:
         risk_ids = [self.risks.item(i).data(Qt.UserRole) for i in range(self.risks.count())
@@ -388,7 +677,10 @@ class ControlDialog(BaseDialog):
                 "implementation_cost": _float(self.impl_cost), "annual_cost": _float(self.annual_cost),
                 "lifetime_years": self.lifetime.value(),
                 "frequency_reduction": self.freq_red.value() / 100 or None,
-                "impact_reduction": self.impact_red.value() / 100 or None}
+                "impact_reduction": self.impact_red.value() / 100 or None,
+                "in_place": (self.in_place.value() / 100 or None)
+                if self.status.currentData() != "IMPLEMENTED" else None,
+                "event_ids": _checked(self.events)}
 
 
 

@@ -75,6 +75,8 @@ def describe_impact(i: Optional[Dict[str, Any]]) -> str:
     d = i.get("dist")
     if d == "lognorm_p10_p90":
         return f"{compact(i['p10'])} – {compact(i['p90'])}"
+    if d == "lognorm_min_p50_p90":
+        return f"{compact(i['min'])} + median {compact(i['p50'])}, P90 {compact(i['p90'])}"
     if d in ("pert", "triangular"):
         return f"{compact(i['min'])} / {compact(i['mode'])} / {compact(i['max'])}"
     if d == "uniform":
@@ -359,6 +361,8 @@ class FrequencyEditor(QWidget):
 
 
 IMPACT_FIELDS = {
+    "lognorm_min_p50_p90": [("min", "Minimum", 0), ("p50", "Median (P50)", 40_000),
+                            ("p90", "Downside (P90)", 100_000)],
     "lognorm_p10_p90": [("p10", "Low estimate (P10)", 50_000), ("p90", "High estimate (P90)", 1_000_000)],
     "pert": [("min", "Minimum", 10_000), ("mode", "Most likely", 100_000), ("max", "Maximum", 1_000_000)],
     "triangular": [("min", "Minimum", 10_000), ("mode", "Most likely", 100_000), ("max", "Maximum", 1_000_000)],
@@ -366,6 +370,7 @@ IMPACT_FIELDS = {
     "fixed": [("value", "Loss", 100_000)],
 }
 IMPACT_LABELS = {
+    "lognorm_min_p50_p90": "Minimum, median and downside (lognormal)",
     "lognorm_p10_p90": "Range: low / high estimate (lognormal)",
     "pert": "Three-point estimate (PERT)",
     "triangular": "Three-point estimate (triangular)",

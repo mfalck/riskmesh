@@ -6,7 +6,7 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 QtWidgets = pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
-from PySide6.QtCore import QEvent  # noqa: E402
+from PySide6.QtCore import QEvent, Qt  # noqa: E402
 
 from riskmesh.config import Settings  # noqa: E402
 from riskmesh.services.demo import seed_demo  # noqa: E402
@@ -494,3 +494,101 @@ def test_recalculating_a_closing_run_in_the_desktop_app(app, window, monkeypatch
     assert page.background.work is not None  # it returned at once
     wait_until(app, lambda: page.background.work is None)
     assert "exactly the stored result" in shown[-1] and len(shown) == 4
+
+
+# -- the quantitative views --------------------------------------------------------------------------
+
+def test_risk_profile_what_if_and_save(window):
+    risks = window.pages[window.PAGES.index("Risks")]
+    window.nav.setCurrentRow(window.PAGES.index("Risks"))
+    names = [risks.table.item(i, 0).text() for i in range(risks.table.rowCount())]
+    risks.table.selectRow(names.index("Payment fraud"))
+    profile = risks.profile
+    assert profile.risk_id and profile.curve.curves and profile.counts.values
+    profile.rate.setValue(1)
+    profile.minimum.setValue(0)
+    profile.median.setValue(400_000)
+    profile.p90.setValue(1_000_000)
+    profile.what_if()
+    c = profile.curve.curves
+    assert "What-if" in profile.note.text()
+    assert abs(c["expected_annual_loss"] - 516_000) < 6_000  # Poisson 1 a year, median 400k, P90 1M
+    assert profile.curve.picture().width() > 0
+    profile.save()
+    risk = window.svc.get_risk(profile.risk_id)
+    saved = risk.residual_impact or risk.impact
+    assert saved["dist"] == "lognorm_min_p50_p90" and saved["p90"] == 1_000_000
+    profile.median.setValue(2_000_000)  # above the P90: no curve, a message instead
+    profile.what_if()
+    assert "below" in profile.note.text()
+
+
+def test_heat_map_aggregation_and_scales_pages(window):
+    heat = window.pages[window.PAGES.index("Heat map")]
+    window.nav.setCurrentRow(window.PAGES.index("Heat map"))
+    heat.units.setChecked(True)
+    kinds = {p.get("kind") for p in heat.chart.points}
+    assert len(heat.chart.points) >= 7 and "unit" in kinds
+    risk_point = next(p for p in heat.chart.points if p.get("kind") != "unit")
+    heat.clicked(risk_point["id"])
+    assert heat.profile.risk_id == risk_point["id"] and heat.profile.curve.curves
+    heat.appetite.setValue(100_000)
+    assert heat.chart.appetite == 100_000 and heat.chart.picture().width() > 0
+
+    agg = window.pages[window.PAGES.index("Aggregation")]
+    window.nav.setCurrentRow(window.PAGES.index("Aggregation"))
+    total = sum(v for _, _, v in agg.treemap.items)
+    c = agg.curve.curves
+    assert c and abs(total - c["expected_annual_loss"]) < 1e-6 * total and c.get("lognormal_cdf")
+    unit_id = agg.treemap.items[0][0]
+    agg.clicked(unit_id)
+    assert agg.unit.currentData() == unit_id
+    agg.group.setCurrentIndex(agg.group.findData("category"))
+    assert agg.treemap.items and agg.figures.rowCount() == 5
+
+    scales = window.pages[window.PAGES.index("Non-monetary")]
+    window.nav.setCurrentRow(window.PAGES.index("Non-monetary"))
+    s = window.svc.create_consequence_scale("Safety", ["Minor injury", "Serious injury", "Death"], 50_000, 10)
+    rid = window.svc.list_risks()[0].id
+    window.svc.update_risk(rid, non_monetary=[{"scale_id": s.id, "level": 2, "probability": 0.1}])
+    scales.refresh()
+    assert scales.levels.rowCount() == 3 and scales.level_bars.values == [50_000, 500_000, 5_000_000]
+    assert scales.by_risk.rowCount() == 1 and "Total including both" in scales.summary.text()
+
+
+def test_squarify_keeps_areas():
+    from PySide6.QtCore import QRectF
+
+    from riskmesh.gui.charts import squarify
+    boxes = squarify([6, 6, 4, 3, 2, 2, 1], QRectF(0, 0, 600, 400))
+    areas = [b.width() * b.height() for b in boxes]
+    assert all(abs(a - v / 24 * 240_000) < 1e-6 for a, v in zip(areas, [6, 6, 4, 3, 2, 2, 1]))
+
+
+def test_risk_dialog_with_events_and_control_dialog(window):
+    from riskmesh.gui.dialogs import ControlDialog, RiskDialog
+    svc = window.svc
+    risk = svc.list_risks()[0]
+    d = RiskDialog(svc, risk)
+    d.events = [{"name": "Phishing", "frequency": {"type": "poisson", "rate": 2},
+                 "impact": {"dist": "lognorm_p10_p90", "p10": 1_000, "p90": 20_000}},
+                {"name": "Insider", "frequency": {"type": "poisson", "rate": 0.1},
+                 "consequences": [{"name": "Recovery", "impact": {"dist": "fixed", "value": 50_000}},
+                                  {"name": "Fine", "impact": {"dist": "fixed", "value": 100_000}}]}]
+    d._events_changed()
+    assert d.event_table.rowCount() == 2 and d.inherent_box.isHidden() and "2.1" in d.derived.text()
+    assert d.freq.spec()["rate"] == 2.1
+    svc.update_risk(risk.id, **d.values())
+    stored = svc.get_risk(risk.id)
+    assert [e["name"] for e in stored.events] == ["Phishing", "Insider"] and stored.frequency["rate"] == 2.1
+    d.close()
+
+    c = ControlDialog(svc)
+    assert c.events.count() == 2
+    c.events.item(0).setCheckState(Qt.Checked)
+    c.freq_red.setValue(40)
+    c.in_place.setValue(50)
+    assert "Today: prevents 20%" in c.today.text() and "Fully in place: 40%" in c.today.text()
+    v = c.values()
+    assert v["in_place"] == 0.5 and v["event_ids"] == [stored.events[0]["id"]]
+    c.close()

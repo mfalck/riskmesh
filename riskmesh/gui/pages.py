@@ -47,6 +47,7 @@ from .dialogs import (
     SupplierDialog,
     UnitDialog,
 )
+from .profile import RiskProfile
 from .widgets import (
     LEVEL_COLORS,
     Background,
@@ -283,7 +284,20 @@ class RisksPage(Page):
         self.table = Table(["Risk", "Organisation", "Type", "Frequency", "Loss per event", "Inherent",
                             "Residual", "Expected loss / year"], numeric=[7])
         self.table.doubleClicked.connect(lambda *_: self.edit())
-        self.layout_.addWidget(self.table)
+        self.table.itemSelectionChanged.connect(self.show_profile)
+        self.profile = RiskProfile(svc)
+        self.profile.saved.connect(self.changed)
+        split = QSplitter(Qt.Vertical)
+        split.addWidget(self.table)
+        split.addWidget(self.profile)
+        split.setSizes([300, 460])
+        self.layout_.addWidget(split, 1)
+
+    def show_profile(self) -> None:
+        rid = self.table.selected_key()
+        if rid != self.profile.risk_id:
+            self.profile.can_edit = self.can_edit
+            guarded(self, lambda: self.profile.show_risk(rid))
 
     def refresh(self) -> None:
         unit_filter_combo(self.svc, self.unit)
@@ -303,6 +317,10 @@ class RisksPage(Page):
             colors[(i, 5)] = LEVEL_COLORS[inh["level"]]
             colors[(i, 6)] = LEVEL_COLORS[res["level"]]
         self.table.fill(rows, keys=[r["id"] for r in risks], colors=colors)
+        if self.profile.risk_id in {r["id"] for r in risks}:
+            self.profile.load()
+        else:
+            self.profile.show_risk(None)
 
     def add(self):
         dialog = RiskDialog(self.svc, unit_id=self.unit.currentData(), parent=self)
@@ -355,7 +373,20 @@ class ControlsPage(Page):
         self.table = Table(["Control", "Organisation", "Type", "Implementation", "Effectiveness", "Latest test",
                             "Risks"], numeric=[6])
         self.table.doubleClicked.connect(lambda *_: self.edit())
-        self.layout_.addWidget(self.table)
+        self.table.itemSelectionChanged.connect(self.show_profile)
+        self.profile = RiskProfile(svc)
+        self.profile.saved.connect(self.changed)
+        split = QSplitter(Qt.Vertical)
+        split.addWidget(self.table)
+        split.addWidget(self.profile)
+        split.setSizes([300, 460])
+        self.layout_.addWidget(split, 1)
+
+    def show_profile(self) -> None:
+        rid = self.table.selected_key()
+        if rid != self.profile.risk_id:
+            self.profile.can_edit = self.can_edit
+            guarded(self, lambda: self.profile.show_risk(rid))
 
     def refresh(self) -> None:
         unit_filter_combo(self.svc, self.unit)

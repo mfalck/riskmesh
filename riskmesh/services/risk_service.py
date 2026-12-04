@@ -955,6 +955,44 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
                               "are uncertain: see their standard errors, or simulate more years.")
         return result
 
+    def risk_spec(self, risk_id: str, residual: bool = True, event_id: Optional[str] = None) -> Tuple[Any, Any]:
+        """
+        The frequency and loss of one event of a risk as the engine sees it (the loss incl. the
+        consequences of outages, as a Severity), or of one of its events.
+        """
+        risk = self.get_risk(risk_id)
+        engine = self.engine_risks([risk])[risk.id]
+        if event_id is None:
+            return analytic._specs(engine, residual)
+        event = next((e for e in engine.get("events") or [] if e["id"] == event_id), None)
+        if event is None:
+            raise NotFoundError(f"Risk '{risk.name}' has no event {event_id}.")
+        return ((residual and event.get("residual_frequency")) or event["frequency"],
+                (residual and event.get("residual_impact")) or event["impact"])
+
+    def risk_curves(self, risk_id: str, residual: bool = True, event_id: Optional[str] = None) -> Dict[str, Any]:
+        """The loss curve of a risk or one of its events, the density of one event's loss and the figures."""
+        from ..domain import curves
+        try:
+            return curves.risk_curves(*self.risk_spec(risk_id, residual, event_id))
+        except analytic.AccuracyError as e:
+            raise ValidationError(str(e)) from e
+
+    def total_curves(self, residual: bool = True, unit_id: Optional[str] = None) -> Dict[str, Any]:
+        """
+        The loss curve of all risks (or those under unit_id) added up as independent, with a lognormal
+        and a gamma of the same mean and variance. Correlations and drivers are left out.
+        """
+        from ..domain import curves
+        risks = self._scoped_risks(unit_id)
+        if not risks:
+            raise ValidationError("There are no risks to add up.")
+        engine = self._scoped_engine(risks, unit_id)
+        try:
+            return curves.sum_curves([analytic._specs(r, residual) for r in engine.values()])
+        except analytic.AccuracyError as e:
+            raise ValidationError(str(e)) from e
+
     def approximate_total(self, residual: bool = True, unit_id: Optional[str] = None, compare: bool = True,
                           n_trials: int = 100_000, seed: Optional[int] = 42) -> Dict[str, Any]:
         """

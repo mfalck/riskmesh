@@ -143,8 +143,30 @@ exceedance chart, and the audit log with integrity check. Changes are recorded
 with source `gui`, your configured name and an optional reason. File menu:
 import/export JSON, load demo data, open another configuration file.
 
+The quantitative views, drawn from the analytic engine (no simulation needed):
+
+- **Risk profile** (under the risk list, and under the heat map): the inputs of a
+  risk or one of its events as in a spreadsheet - events a year, and the loss of
+  one event as minimum, median and downside (P90), a lognormal shifted to the
+  minimum (`lognorm_min_p50_p90`) - beside its loss curve: the cumulative
+  distribution of the annual loss with the density of one event's loss, the
+  chances of 0, 1, 2 ... events, and the expected annual loss, VaR and CVaR at
+  10%. Changing an input recalculates at once (a what-if); *Save* writes it.
+- **Heat map**: each risk by mean loss per event and events a year on log
+  scales, over a green-to-red background, with the lines of equal expected annual
+  loss and an optional appetite line. Organisations can be shown as points of
+  their own; click a risk to see its profile, an organisation to go into it.
+- **Aggregation**: a treemap of the expected annual loss by organisation (click
+  to go down), risk type or risk, and the curve of the sum with a lognormal and a
+  gamma of the same mean and variance (correlations and drivers are left out).
+- **Non-monetary**: the scales of consequences that are not money, what each
+  level is worth avoiding, and the expected amounts by risk.
+- The risk dialog edits the **events** under a risk and their consequences; the
+  control dialog the events a control acts on and how much of it is **in place
+  today**, showing its effect today against fully in place.
+
 Requires `pip install "riskmesh[gui]"` (PySide6). Not yet in the desktop app:
-risk/control events and asset editing (use the web app, CLI or API).
+records of risk/control events (incidents that happened) and asset editing (use the web app, CLI or API).
 
 ## Describing a risk
 

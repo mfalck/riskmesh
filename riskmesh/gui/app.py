@@ -40,12 +40,14 @@ from .pages import (
     RisksPage,
     ThirdPartyPage,
 )
+from .views import AggregationPage, ConsequencesPage, HeatMapPage
 from .widgets import guarded
 
 
 class MainWindow(QMainWindow):
-    PAGES = ["Overview", "Organisation", "Objectives", "Risks", "Controls", "Incidents", "Data", "Third parties",
-             "Drivers", "Appetite", "Analysis", "Decisions", "Reports", "Audit log"]
+    PAGES = ["Overview", "Organisation", "Objectives", "Risks", "Heat map", "Aggregation", "Non-monetary",
+             "Controls", "Incidents", "Data", "Third parties", "Drivers", "Appetite", "Analysis", "Decisions",
+             "Reports", "Audit log"]
 
     def __init__(self, settings: Settings, svc=None, user=None):
         super().__init__()
@@ -76,7 +78,9 @@ class MainWindow(QMainWindow):
         defaults = {"engine": settings.engine, "n_trials": settings.n_trials, "seed": settings.seed}
         self.pages = [DashboardPage(self.svc, self.refresh_all), OrganisationPage(self.svc, self.refresh_all),
                       ObjectivesPage(self.svc, self.refresh_all),
-                      RisksPage(self.svc, self.refresh_all), ControlsPage(self.svc, self.refresh_all),
+                      RisksPage(self.svc, self.refresh_all), HeatMapPage(self.svc, self.refresh_all),
+                      AggregationPage(self.svc, self.refresh_all), ConsequencesPage(self.svc, self.refresh_all),
+                      ControlsPage(self.svc, self.refresh_all),
                       IncidentsPage(self.svc, self.refresh_all), EvidencePage(self.svc, self.refresh_all),
                       ThirdPartyPage(self.svc, self.refresh_all), DriversPage(self.svc, self.refresh_all),
                       PortfolioPage(self.svc, self.refresh_all),

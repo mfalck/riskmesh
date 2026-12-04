@@ -1,0 +1,328 @@
+"""
+The quantitative views of the desktop application: the profile of one risk (inputs and its loss
+curve side by side, as in a spreadsheet), the quantitative heat map, where the expected loss comes
+from (treemap and the curve of the sum) and the consequences that are not money.
+"""
+from typing import Any, Dict, List, Optional, Tuple
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QLabel, QMessageBox, QPushButton, QSplitter
+
+from .charts import BarChart, HeatMapChart, LossCurveChart, TreemapChart
+from .dialogs import ScaleDialog
+from .pages import Page, _editor_only, unit_filter_combo, unit_names
+from .profile import RiskProfile
+from .widgets import Table, guarded, heading, money, money_spin
+
+# ---------------------------------------------------------------------------
+
+class HeatMapPage(Page):
+    """The quantitative heat map, with the profile of the risk clicked on it."""
+
+    def __init__(self, svc, on_change):
+        super().__init__(svc, on_change)
+        self.layout_.addWidget(heading("Heat map"))
+        bar = QHBoxLayout()
+        self.unit = QComboBox()
+        self.unit.currentIndexChanged.connect(self.refresh)
+        self.after = QCheckBox("After controls")
+        self.after.setChecked(True)
+        self.after.toggled.connect(self.refresh)
+        self.units = QCheckBox("Show organisations")
+        self.units.setToolTip("Each organisation as a point: its risks' events a year and mean loss per event together")
+        self.units.toggled.connect(self.refresh)
+        self.appetite = money_spin()
+        self.appetite.setSpecialValueText("No appetite line")
+        self.appetite.setToolTip("Expected loss a year a single risk may have: the line of the appetite")
+        self.appetite.valueChanged.connect(self._appetite)
+        for w in (self.unit, self.after, self.units):
+            bar.addWidget(w)
+        bar.addStretch(1)
+        bar.addWidget(QLabel("Appetite per risk"))
+        bar.addWidget(self.appetite)
+        self.layout_.addLayout(bar)
+        split = QSplitter(Qt.Vertical)
+        self.chart = HeatMapChart()
+        self.chart.risk_clicked.connect(self.clicked)
+        self.profile = RiskProfile(svc)
+        self.profile.saved.connect(self.changed)
+        split.addWidget(self.chart)
+        split.addWidget(self.profile)
+        split.setSizes([480, 420])
+        self.layout_.addWidget(split, 1)
+        self.off_map = QLabel()
+        self.layout_.addWidget(self.off_map)
+
+    def points(self) -> List[Dict[str, Any]]:
+        result = self.svc.heatmap(residual=self.after.isChecked(), unit_id=self.unit.currentData())
+        points = [p for p in result["points"] if p["on_map"]]
+        left_out = len(result["points"]) - len(points)
+        self.off_map.setText(f"{left_out} risk(s) without events or loss are not on the map." if left_out else "")
+        if self.units.isChecked():
+            names = unit_names(self.svc)
+            by_unit: Dict[str, List[Dict[str, Any]]] = {}
+            for p in points:
+                by_unit.setdefault(p["business_unit_id"], []).append(p)
+            for uid, ps in by_unit.items():
+                events = sum(p["events_per_year"] for p in ps)
+                loss = sum(p["expected_annual_loss"] for p in ps)
+                points.append({"id": f"unit:{uid}", "name": names.get(uid, "?"), "kind": "unit",
+                               "events_per_year": events, "expected_annual_loss": loss,
+                               "mean_event_loss": loss / events if events else 0.0})
+        return points
+
+    def refresh(self) -> None:
+        unit_filter_combo(self.svc, self.unit)
+        self.profile.can_edit = self.can_edit
+        self.chart.set_points(self.points(), self.appetite.value() or None)
+        if self.profile.risk_id:
+            try:
+                self.svc.get_risk(self.profile.risk_id)
+                self.profile.load()
+            except Exception:  # the risk was deleted
+                self.profile.show_risk(None)
+
+    def _appetite(self, *_: Any) -> None:
+        self.chart.appetite = self.appetite.value() or None
+        self.chart.update()
+
+    def clicked(self, point_id: str) -> None:
+        if point_id.startswith("unit:"):
+            self.unit.setCurrentIndex(max(0, self.unit.findData(point_id[5:])))
+            return
+        self.profile.can_edit = self.can_edit
+        self.profile.show_risk(point_id)
+
+
+# ---------------------------------------------------------------------------
+
+GROUPS = (("Organisation", "unit"), ("Risk type", "category"), ("Risk", "risk"))
+
+
+class AggregationPage(Page):
+    """
+    Where the expected annual loss comes from (a treemap by organisation, risk type or risk; click an
+    organisation to go down into it), and the curve of the sum of the risks with a lognormal and a
+    gamma of the same mean and variance.
+    """
+
+    def __init__(self, svc, on_change):
+        super().__init__(svc, on_change)
+        self.layout_.addWidget(heading("Aggregation"))
+        bar = QHBoxLayout()
+        self.unit = QComboBox()
+        self.unit.currentIndexChanged.connect(self.refresh)
+        self.group = QComboBox()
+        for label, key in GROUPS:
+            self.group.addItem(f"By {label.lower()}", key)
+        self.group.currentIndexChanged.connect(self.refresh)
+        self.after = QCheckBox("After controls")
+        self.after.setChecked(True)
+        self.after.toggled.connect(self.refresh)
+        self.up = QPushButton("Up one level")
+        self.up.clicked.connect(self.go_up)
+        for w in (self.unit, self.group, self.after, self.up):
+            bar.addWidget(w)
+        bar.addStretch(1)
+        self.layout_.addLayout(bar)
+        split = QSplitter(Qt.Horizontal)
+        self.treemap = TreemapChart()
+        self.treemap.item_clicked.connect(self.clicked)
+        self.curve = LossCurveChart("Annual loss of the risks together")
+        split.addWidget(self.treemap)
+        split.addWidget(self.curve)
+        split.setSizes([500, 600])
+        self.layout_.addWidget(split, 1)
+        self.figures = Table(["", "Exact", "Lognormal", "Gamma"], numeric=[1, 2, 3])
+        self.figures.setMaximumHeight(170)
+        self.layout_.addWidget(self.figures)
+        self.note = QLabel("The risks are added up as independent: correlations and drivers' variation are "
+                           "left out here (the Analysis page includes them).")
+        self.note.setWordWrap(True)
+        self.layout_.addWidget(self.note)
+
+    def items(self, points: List[Dict[str, Any]]) -> List[Tuple[str, str, float]]:
+        key = self.group.currentData()
+        totals: Dict[str, float] = {}
+        labels: Dict[str, str] = {}
+        if key == "risk":
+            return [(p["id"], p["name"], p["expected_annual_loss"]) for p in points]
+        if key == "category":
+            for p in points:
+                c = p.get("category") or "(no category)"
+                totals[c] = totals.get(c, 0.0) + p["expected_annual_loss"]
+            return [(c, c, v) for c, v in totals.items()]
+        units = {u.id: u for u in self.svc.list_business_units()}
+        top = self.unit.currentData()
+        children = [u.id for u in units.values() if u.parent_id == top or (top is None and u.parent_id not in units)]
+        own = {p["business_unit_id"] for p in points}
+        while len(children) == 1 and top not in own:  # a single unit at the top: show what is under it
+            top = children[0]
+            children = [u.id for u in units.values() if u.parent_id == top]
+        if not children:
+            return [(p["id"], p["name"], p["expected_annual_loss"]) for p in points]
+
+        def branch(uid: Optional[str]) -> Optional[str]:
+            """The child of the selected unit that uid is under (None: the selected unit itself)."""
+            while uid is not None and uid not in children:
+                if uid == top:
+                    return None
+                uid = units[uid].parent_id if uid in units else None
+            return uid
+        for p in points:
+            b = branch(p["business_unit_id"])
+            k = b or f"own:{top}"
+            labels[k] = units[b].name if b else f"{units[top].name if top in units else ''} (own risks)"
+            totals[k] = totals.get(k, 0.0) + p["expected_annual_loss"]
+        return [(k, labels[k], v) for k, v in totals.items()]
+
+    def refresh(self) -> None:
+        unit_filter_combo(self.svc, self.unit)
+        residual, unit_id = self.after.isChecked(), self.unit.currentData()
+        self.up.setEnabled(unit_id is not None)
+        points = self.svc.heatmap(residual=residual, unit_id=unit_id)["points"]
+        self.treemap.set_items(self.items(points))
+        if not points:
+            self.curve.set_curves(None)
+            self.figures.fill([])
+            return
+        try:
+            c = self.svc.total_curves(residual, unit_id)
+        except Exception as e:
+            self.curve.message = str(e)
+            self.curve.set_curves(None)
+            self.figures.fill([])
+            return
+        self.curve.set_curves(c, fits=True)
+        ln, gm = c["lognormal"], c["gamma"]
+        self.figures.fill([
+            ["Expected annual loss", money(c["expected_annual_loss"]), money(c["expected_annual_loss"]),
+             money(c["expected_annual_loss"])],
+            ["Median (P50)", money(c["p50"]), money(ln.get("p50")), money(gm.get("p50"))],
+            ["Value at Risk at 10% (P90)", money(c["var_10"]), money(ln.get("p90")), money(gm.get("p90"))],
+            ["P99", "", money(ln.get("p99")), money(gm.get("p99"))],
+            ["Conditional Value at Risk at 10%", money(c["cvar_10"]), "", ""],
+        ])
+
+    def clicked(self, item_id: str) -> None:
+        index = self.unit.findData(item_id)  # an organisation: go down into it (risks have no index)
+        if self.group.currentData() == "unit" and index >= 0:
+            self.unit.setCurrentIndex(index)
+
+    def go_up(self) -> None:
+        uid = self.unit.currentData()
+        if uid is None:
+            return
+        parent = self.svc.get_business_unit(uid).parent_id
+        self.unit.setCurrentIndex(max(0, self.unit.findData(parent)))
+
+
+# ---------------------------------------------------------------------------
+
+class ConsequencesPage(Page):
+    """The scales of consequences that are not money, and what the risks would cost to avoid on them."""
+
+    def __init__(self, svc, on_change):
+        super().__init__(svc, on_change)
+        self.layout_.addWidget(heading("Non-monetary consequences"))
+        bar = QHBoxLayout()
+        self.scale = QComboBox()
+        self.scale.currentIndexChanged.connect(self.show_scale)
+        self.after = QCheckBox("After controls")
+        self.after.setChecked(True)
+        self.after.toggled.connect(self.refresh)
+        bar.addWidget(QLabel("Scale"))
+        bar.addWidget(self.scale)
+        bar.addWidget(self.after)
+        bar.addStretch(1)
+        for text, slot in (("New scale", self.add), ("Edit", self.edit), ("Delete", self.delete)):
+            b = QPushButton(text)
+            b.clicked.connect(slot)
+            self.edit_buttons.append(b)
+            bar.addWidget(b)
+        self.layout_.addLayout(bar)
+        top = QHBoxLayout()
+        self.levels = Table(["Description", "Level", "Amount to avoid it"], numeric=[1, 2])
+        self.level_bars = BarChart("Amount to avoid a consequence, by level", "Level", "Amount", percent=False)
+        top.addWidget(self.levels, 1)
+        top.addWidget(self.level_bars, 1)
+        self.layout_.addLayout(top, 1)
+        bottom = QHBoxLayout()
+        self.by_risk = Table(["Risk", "Scale", "Level", "Chance per event", "Events a year", "Expected a year"],
+                             numeric=[2, 3, 4, 5])
+        self.risk_bars = BarChart("Expected amount a year, by risk", "", "Amount a year", percent=False)
+        bottom.addWidget(self.by_risk, 1)
+        bottom.addWidget(self.risk_bars, 1)
+        self.layout_.addLayout(bottom, 1)
+        self.summary = QLabel()
+        self.summary.setWordWrap(True)
+        self.layout_.addWidget(self.summary)
+        self.views: Dict[str, Dict[str, Any]] = {}
+
+    def refresh(self) -> None:
+        current = self.scale.currentData()
+        self.views = {s.id: self.svc.scale_view(s) for s in self.svc.list_consequence_scales()}
+        self.scale.blockSignals(True)
+        self.scale.clear()
+        for sid, v in self.views.items():
+            self.scale.addItem(v["name"], sid)
+        self.scale.setCurrentIndex(max(0, self.scale.findData(current)))
+        self.scale.blockSignals(False)
+        self.show_scale()
+        try:
+            report = self.svc.non_monetary_report(residual=self.after.isChecked())
+        except Exception as e:  # e.g. no risks yet
+            self.by_risk.fill([])
+            self.risk_bars.set_bars([], [])
+            self.summary.setText(str(e))
+            return
+        rows, bars = [], []
+        for r in report["by_risk"]:
+            for c in r["consequences"]:
+                rows.append([r["name"], c["scale"], c["level"], f"{c['probability']:.0%}",
+                             f"{c['events_per_year']:.3g}", money(c["expected_annual"])])
+            bars.append((r["name"], r["expected_annual"]))
+        self.by_risk.fill(rows)
+        bars = bars[:12]
+        self.risk_bars.set_bars([n[:24] for n, _ in bars], [v for _, v in bars])
+        text = f"Non-monetary, expected a year: {money(report['expected_annual'])}"
+        if report.get("economic_expected_annual") is not None:
+            text += (f"   Economic expected loss: {money(report['economic_expected_annual'])}"
+                     f"   Total including both: {money(report['total_expected_annual'])}")
+        self.summary.setText(text + "\n" + report["note"])
+
+    def show_scale(self, *_: Any) -> None:
+        v = self.views.get(self.scale.currentData())
+        if not v:
+            self.levels.fill([])
+            self.level_bars.set_bars([], [])
+            return
+        self.levels.fill([[a["description"], a["level"], money(a["amount"])] for a in v["amounts"]])
+        self.level_bars.set_bars([str(a["level"]) for a in v["amounts"]], [a["amount"] for a in v["amounts"]])
+
+    def add(self) -> None:
+        d = ScaleDialog(self.svc, parent=self)
+        if d.exec():
+            v = d.values()
+            if guarded(self, lambda: self.svc.create_consequence_scale(**v)) is not None:
+                self.changed()
+
+    def edit(self) -> None:
+        sid = self.scale.currentData()
+        if not sid:
+            return
+        d = ScaleDialog(self.svc, self.svc.get_consequence_scale(sid), parent=self)
+        if d.exec():
+            with self.svc.context(reason=d.change_reason()):
+                if guarded(self, lambda: self.svc.update_consequence_scale(sid, **d.values())) is not None:
+                    self.changed()
+
+    def delete(self) -> None:
+        sid = self.scale.currentData()
+        if sid and QMessageBox.question(self, "Delete", f"Delete the scale '{self.scale.currentText()}'?")                 == QMessageBox.Yes:
+            if guarded(self, lambda: self.svc.delete_consequence_scale(sid) or True):
+                self.changed()
+
+
+for _name in ("add", "edit", "delete"):
+    setattr(ConsequencesPage, _name, _editor_only(getattr(ConsequencesPage, _name)))

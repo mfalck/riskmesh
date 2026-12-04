@@ -421,7 +421,7 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
             "control_event_types": m.CONTROL_EVENT_TYPES,
             "control_event_statuses": m.CONTROL_EVENT_STATUSES,
             "frequency_types": ["poisson", "bernoulli"],
-            "impact_distributions": ["lognorm_p10_p90", "pert", "triangular", "uniform", "fixed",
+            "impact_distributions": ["lognorm_p10_p90", "lognorm_min_p50_p90", "pert", "triangular", "uniform", "fixed",
                                      "primary_secondary"],
             "scoring": {"likelihood_bands": svc.scoring.likelihood_bands,
                         "impact_bands": svc.scoring.impact_bands},
