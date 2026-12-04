@@ -992,6 +992,23 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
         result["notes"] = notes
         return result
 
+    def heatmap(self, residual: bool = True, unit_id: Optional[str] = None, tail_level: Optional[float] = None,
+                n_trials: int = 100_000, seed: Optional[int] = 42) -> Dict[str, Any]:
+        """
+        The quantitative heat map: each risk by expected events a year and loss per event (log
+        scales), with lines of equal expected annual loss. With tail_level, also each risk's
+        contribution to the total's TVaR at that level (Monte Carlo, see tail_contributions).
+        """
+        from ..domain import heatmap
+        risks = self._scoped_risks(unit_id)
+        engine = self._scoped_engine(risks, unit_id) if risks else {}
+        tail = None
+        if tail_level is not None and engine:
+            t = self.tail_contributions(n_trials, seed, residual, unit_id, tail_level)
+            tail = {"level": t["level"], "tvar": t["tvar"], "n_trials": n_trials, "seed": seed,
+                    "tail_years": t["tail_years"], "contributions": {r["id"]: r["contribution"] for r in t["risks"]}}
+        return heatmap.build(engine, residual, tail, {u.id: u.name for u in self.repo.list(BusinessUnit)})
+
     def simulation_report(self, n_trials: int = 10_000, seed: Optional[int] = None,
                           residual: bool = True, unit_id: Optional[str] = None,
                           engine: str = "analytic") -> Dict[str, Any]:

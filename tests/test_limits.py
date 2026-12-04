@@ -220,7 +220,7 @@ def test_endpoints_that_change_data_stay_on_the_event_loop():
     from riskmesh.presentation import api
     source = inspect.getsource(api.create_app)
     in_threads = re.findall(r"@(?:api|app)\.(\w+)\(\"([^\"]+)\"[^\n]*\n(?:    @needs[^\n]*\n)?    @(?:analysis|figures)\n", source)
-    assert len(in_threads) == 37  # 34, the two reading endpoints of reference data, and the tail split
+    assert len(in_threads) == 38  # 34, the two reading endpoints of reference data, the tail split and the heat map
     assert re.findall(r"@(?:analysis|figures)[^(]*def (_[a-z_]+)[(]", source) == ["_reproduce_ordinary"]
     assert re.findall(r"(?:analysis|figures|closings)[.]start[(].*", source) == [
         "closings.start(lambda: _job(target, target.begin_reproduction(run_id),",

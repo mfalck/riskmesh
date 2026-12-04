@@ -1167,6 +1167,16 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
             raise ValidationError("n_trials must be between 100 and 1,000,000.")
         return svc.tail_contributions(n_trials, seed, residual, unit_id, level)
 
+    @api.get("/heatmap", tags=["analysis"])
+    @figures
+    def heatmap(residual: bool = True, unit_id: Optional[str] = None):
+        """
+        The quantitative heat map: each risk by expected events a year and loss per event (log
+        scales), and the lines of equal expected annual loss that cross the axes' ranges. The tail
+        version adds `POST /simulations/tail`'s contributions as y.
+        """
+        return svc.heatmap(residual, unit_id)
+
     # -- run register ---------------------------------------------------------
 
     @api.get("/runs", tags=["analysis"])
