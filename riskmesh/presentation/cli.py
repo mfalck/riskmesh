@@ -264,6 +264,33 @@ def print_heatmap(result: Dict[str, Any]) -> None:
     print("Per event = the median loss of one event; EAL = expected annual loss.")
 
 
+def _overlap(args, svc) -> int:
+    """riskmesh overlap: risks that may count twice, and giving a risk its scenarios."""
+    if args.risk or args.scenarios:
+        risk = _find(svc.list_risks(), args.risk) if args.risk else None
+        if risk is None or not args.scenarios:
+            print("Error: give an existing --risk and its --scenarios", file=sys.stderr)
+            return 1
+        svc.update_risk(risk.id, scenario_ids=[] if args.scenarios == ["-"] else args.scenarios)
+        print(f"{_plain(risk.name)}: scenarios {', '.join(svc.get_risk(risk.id).scenario_ids) or '-'}")
+    o = svc.scenario_overlap()
+
+    def names(rows: List[Dict[str, Any]]) -> str:
+        return "; ".join(f"{_plain(r['name'])} ({', '.join(_plain(s['id']) for s in r['scenarios'])})" for r in rows)
+
+    for x in o["same_scenario"]:
+        print(f"Same scenario {_plain(x['scenario']['id'])}: {names(x['risks'])}")
+    for g in o["groups"]:
+        keep = f", keep {_plain(g['keep'])}" if g["keep"] else ", no scenario to keep chosen"
+        print(f"Group {_plain(g['group'])} ({_plain(g['label'])}{keep}): {names(g['risks'])}")
+    for r in o["unknown"]:
+        print(f"Not in any reference data: {names([r])}")
+    if not o["same_scenario"] and not o["groups"]:
+        print(f"No risks may describe the same loss ({o['linked_risks']} risks have scenarios"
+              + ("" if o["reference_data"] else "; there is no reference data with scenarios") + ").")
+    return 0
+
+
 def _plain(text: Any) -> str:
     """Text from a file without control characters, which a terminal could act on."""
     return "".join(c if c.isprintable() else "?" for c in str(text))
@@ -1060,6 +1087,10 @@ def build_parser() -> argparse.ArgumentParser:
     own.add_argument("--risk", help="show (or with --set change) one risk's owners")
     own.add_argument("--set", nargs=2, metavar=("DIMENSION", "PERSON"),
                      help="name the risk's owner in a structure; PERSON '-' removes it")
+    ovl = sub.add_parser("overlap", help="risks that may describe the same loss (from their scenarios and the "
+                                         "scenario overlap reference data), so may count twice")
+    ovl.add_argument("--risk", help="with --scenarios: the risk to give scenarios")
+    ovl.add_argument("--scenarios", nargs="+", metavar="ID", help="the risk's scenario ids; '-' removes them")
     scl = sub.add_parser("scales", help="scales for consequences that are not money (safety, reputation ...)")
     scl.add_argument("--add", metavar="NAME", help="add a scale")
     scl.add_argument("--levels", nargs="+", help="a description of each level, lowest first")
@@ -1360,6 +1391,9 @@ def run(args, svc: RiskService) -> int:
 
     elif args.command in ("owners", "scales", "non-monetary"):
         return _accountability(args, svc)
+
+    elif args.command == "overlap":
+        return _overlap(args, svc)
 
     elif args.command == "export":
         with open(args.file, "w", encoding="utf-8") as f:

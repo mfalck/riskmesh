@@ -633,6 +633,27 @@ def test_owners_page_shows_the_gaps_and_the_dialog_names_an_owner(omin_window):
     assert svc.get_risk(rid).non_monetary[-1]["level"] == 3
 
 
+def test_owners_page_shows_risks_that_may_count_twice(omin_window):
+    w = omin_window
+    page = w.pages[w.PAGES.index("Owners")]
+    w.nav.setCurrentRow(w.PAGES.index("Owners"))
+    why = [page.overlap.item(i, 3).text() for i in range(page.overlap.rowCount())]
+    assert sum(t.startswith("The same scenario OM-HOST-1") for t in why) == 2
+    assert sum(t.startswith("Group HOST") for t in why) == 4 and sum("not decided" in t for t in why) == 2
+    assert any("typing error" in t for t in why) and "count twice" in page.overlap_status.text()
+
+    from riskmesh.gui.dialogs import RiskDialog
+    svc = w.svc
+    rid = next(r.id for r in svc.list_risks() if r.name == "Corruption in public contracts")
+    d = RiskDialog(svc, svc.get_risk(rid))
+    assert d.scenarios.text() == "OM-LEG-1"
+    d.scenarios.setText("")
+    svc.update_risk(rid, **d.values())
+    d.close()
+    page.refresh()
+    assert not any("typing error" in page.overlap.item(i, 3).text() for i in range(page.overlap.rowCount()))
+
+
 def test_tail_heat_map(omin_window):
     w = omin_window
     page = w.pages[w.PAGES.index("Heat map")]

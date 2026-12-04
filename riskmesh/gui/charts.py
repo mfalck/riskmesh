@@ -374,16 +374,40 @@ class HeatMapChart(ChartBase):
             else:
                 p.setBrush(QColor(PALETTE[0]) if q["id"] != self.selected else QColor("black"))
                 p.drawEllipse(QPointF(cx, cy), radius, radius)
-            if q["id"] in named or q["id"] == self.selected or q.get("kind") == "unit":
-                p.setPen(TEXT)
-                p.drawText(QPointF(cx + radius + 3, cy + 4), str(q.get("name") or "")[:28])
             self._hits.append((QRectF(cx - 10, cy - 10, 20, 20), q["id"]))
+        self._draw_labels(p, x, y, named)
         p.setBrush(Qt.NoBrush)
         if not self.tail:
             self.legend(p, [("Equal expected annual loss", QColor(30, 58, 138), True)]
                         + ([("Appetite", QColor("black"), False)] if self.appetite else []))
         p.end()
 
+
+    def _draw_labels(self, p: QPainter, x: Callable[[float], float], y: Callable[[float], float],
+                     named: set) -> None:
+        """Names right of their point, or left if that is taken by a name or a point; a name that
+        fits nowhere is left out (it is in the tooltip).
+
+        The selected risk and organisations go first, then the largest risks."""
+        fm = p.fontMetrics()
+        r = self.plot_rect()
+        placed: List[QRectF] = []
+        dots = [QRectF(x(q[self.keys[0]]) - 7, y(q[self.keys[1]]) - 7, 14, 14) for q in self.points]
+        order = sorted(
+            (q for q in self.points if q["id"] in named or q["id"] == self.selected or q.get("kind") == "unit"),
+            key=lambda q: (q["id"] != self.selected, q.get("kind") != "unit"))
+        p.setPen(TEXT)
+        for q in order:
+            text = str(q.get("name") or "")[:28]
+            cx, cy = x(q[self.keys[0]]), y(q[self.keys[1]])
+            radius = 10 if q["id"] == self.selected else 7
+            w, h = fm.horizontalAdvance(text), fm.height()
+            for left in (cx + radius + 3, cx - radius - 3 - w):
+                box = QRectF(left, cy - h / 2, w, h)
+                if r.contains(box) and not any(box.intersects(o) for o in placed + dots):
+                    placed.append(box)
+                    p.drawText(box, Qt.AlignLeft | Qt.AlignVCenter, text)
+                    break
     def mousePressEvent(self, event) -> None:
         for box, rid in self._hits:
             if box.contains(event.position()):

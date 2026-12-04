@@ -61,3 +61,21 @@ def test_service_curves_of_risks_events_and_totals():
     outage = next((r for r in svc.list_risks() if r.outage_hours), None)
     if outage is not None:
         assert svc.risk_curves(outage.id)["expected_annual_loss"] > 0
+
+
+def test_the_api_gives_the_curves_and_the_tail_heat_map():
+    pytest.importorskip("httpx")
+    from test_security import Api
+    api = Api()
+    unit = api.svc.create_business_unit("IT")
+    risk = api.svc.create_risk(unit.id, "Outage", {"type": "poisson", "rate": 0.5},
+                               {"dist": "lognorm_p10_p90", "p10": 10_000, "p90": 200_000})
+    assert api.client.get("/api/curves").status_code == 401
+    one = api.call("viewer", "GET", f"/api/risks/{risk.id}/curves").json()
+    assert len(one["x"]) == len(one["cdf"]) and one["p_no_loss"] == pytest.approx(math.exp(-0.5))
+    total = api.call("viewer", "GET", "/api/curves").json()
+    assert total["expected_annual_loss"] == pytest.approx(one["expected_annual_loss"])
+    tail = api.call("viewer", "GET", "/api/heatmap?tail_level=99&n_trials=1000").json()
+    assert tail["tail"]["level"] == 99 and tail["points"][0]["tail_contribution"] > 0
+    assert api.call("viewer", "GET", "/api/heatmap?tail_level=99&n_trials=10").status_code == 422
+    assert "tail_contribution" not in api.call("viewer", "GET", "/api/heatmap").json()["points"][0]

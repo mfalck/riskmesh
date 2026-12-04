@@ -11,7 +11,7 @@ import functools
 import logging
 from collections import Counter, defaultdict
 from datetime import date, datetime, timezone
-from typing import Any, Dict, List, Optional, Set, Tuple, cast
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple, cast
 
 import numpy as np
 
@@ -79,6 +79,10 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
                   Objectives, Decisions, Drivers,
                   Scenarios, CustomerReport, Significance, ExcelExchange, KrisFindings,
                   ReferenceData, Organisation, Accountability):
+
+    def as_one_change(self, work: Callable[[], Any]) -> Any:
+        """Runs work (calls of this service) as one write: all of it or nothing, stored once at the end."""
+        return work()
 
     def reset_all(self) -> None:
         """
@@ -283,6 +287,7 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
                     raise ValidationError(f"Risk '{e.name}': give a frequency and an impact, or an assessment method.")
             e.evidence_categories = list(dict.fromkeys(str(c).strip() for c in e.evidence_categories or []
                                                        if str(c).strip()))
+            e.scenario_ids = list(dict.fromkeys(str(c).strip() for c in e.scenario_ids or [] if str(c).strip()))
             try:
                 e.frequency = risk_model.normalise_frequency(e.frequency) or e.frequency
                 e.residual_frequency = risk_model.normalise_frequency(e.residual_frequency)
@@ -1558,7 +1563,7 @@ WRITE_METHODS = (
     "update_assessment_method",
     "create_control", "update_control", "delete_control", "create_risk_event", "update_risk_event",
     "delete_risk_event", "create_control_event", "update_control_event", "delete_control_event",
-    "import_data", "label_run", "reset_all", "_store_run",
+    "import_data", "label_run", "reset_all", "_store_run", "as_one_change",
 ) + (USER_WRITE_METHODS + ANCHOR_WRITE_METHODS + REPORTING_WRITE_METHODS + CLOSING_WRITE_METHODS
      + THIRD_PARTY_WRITE_METHODS
      + PORTFOLIO_WRITE_METHODS + INCIDENT_WRITE_METHODS

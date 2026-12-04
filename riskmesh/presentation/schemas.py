@@ -240,6 +240,7 @@ class RiskCreate(_In):
                                          description="duration of one event's outage, in hours")
     residual_outage_hours: Optional[Spec] = None
     evidence_categories: List[str] = []
+    scenario_ids: List[str] = []
     objective_ids: List[str] = []
     dimension_node_ids: List[str] = Field(
         [], description="its own place in the matrix, at most one value per dimension (else from its unit)")
@@ -272,6 +273,7 @@ class RiskUpdate(_In):
     outage_hours: Optional[Spec] = None
     residual_outage_hours: Optional[Spec] = None
     evidence_categories: Optional[List[str]] = None
+    scenario_ids: Optional[List[str]] = None
     objective_ids: Optional[List[str]] = None
     dimension_node_ids: Optional[List[str]] = None
     method: Optional[str] = None
@@ -323,6 +325,7 @@ class RiskOut(_Out):
     scores: RiskScoresOut
     control_ids: List[str] = []
     evidence_categories: List[str] = []
+    scenario_ids: List[str] = []
     objective_ids: List[str] = []
     dimension_node_ids: List[str] = []
     method: str = "quantitative"

@@ -75,3 +75,33 @@ def test_cli_loads_a_dataset(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("RISKMESH_JSON_PATH", str(tmp_path / "data.json"))
     assert main(["demo", "--dataset", "omin"]) == 0
     assert "Example data 'omin' loaded: 26 business units" in capsys.readouterr().out
+
+
+def test_a_dataset_is_written_to_disk_once_and_a_held_file_is_tried_again(tmp_path, monkeypatch):
+    """A sync client (OneDrive) may hold the file for a moment after each write: seeding writes it once,
+    and a refused replace is tried again."""
+    import os
+
+    from riskmesh.storage import JsonRepository, json_store
+    writes, refused = [], [2]
+    real = os.replace
+
+    def held(src, dst):
+        if refused[0]:
+            refused[0] -= 1
+            raise PermissionError(5, "Access is denied")
+        writes.append(dst)
+        real(src, dst)
+
+    monkeypatch.setattr(json_store.os, "replace", held)
+    monkeypatch.setattr(json_store.time, "sleep", lambda s: None)
+    svc = RiskService(JsonRepository(str(tmp_path / "d.json")))
+    seed(svc, "omin")
+    assert len(writes) == 1 and refused == [0]
+    assert len(RiskService(JsonRepository(str(tmp_path / "e.json"))).list_risks()) == 0
+    svc.repo.close()
+    assert len(RiskService(JsonRepository(str(tmp_path / "d.json"))).list_risks()) == 42
+
+    refused[0] = 99
+    with pytest.raises(PermissionError):
+        json_store._replace(str(tmp_path / "x"), str(tmp_path / "y"))

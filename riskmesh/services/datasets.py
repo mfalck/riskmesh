@@ -13,6 +13,7 @@ Every name, person, figure and identifier is invented (the companies are a nod t
 fiction films, nothing more); the LEIs have valid check digits but belong to no one, and the
 e-mail addresses use the reserved .example domain.
 """
+import json
 import re
 from datetime import datetime, timedelta
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
@@ -1026,6 +1027,37 @@ def seed_omin(svc: RiskService) -> None:
                           ("2026-09-30", 73.0, 2), ("2026-10-31", 81.0, 2)):
         svc.create_kri_reading(passing.id, month, pct)
         svc.create_kri_reading(pending.id, month, n)
+    _omin_scenarios(svc, b)
+
+
+def _omin_scenarios(svc: RiskService, b: _Builder) -> None:
+    """The risks' scenarios, and invented reference data saying which may describe the same loss: a cloud region
+    outage also takes the dispatch system down (the same scenario), and phishing is how ransomware gets in."""
+    scenarios = {
+        "OM-HOST-1": ("Loss of a cloud region or hosting site", ["region", "dispatch"]),
+        "OM-HOST-2": ("The hosting provider fails", ["concentration"]),
+        "OM-HOST-3": ("A data centre is destroyed", ["dcfire"]),
+        "OM-CYB-1": ("Account takeover", ["takeover"]),
+        "OM-CYB-2": ("Ransomware", ["ransom"]),
+        "OM-SUP-1": ("Malicious code from a supplier", ["backdoor"]),
+        "OM-SUP-2": ("Defective code from a supplier", ["firmware"]),
+        "OM-GDPR-1": ("Personal data transferred unlawfully", ["transfer"]),
+        "OM-GDPR-2": ("Processing without the required assessment", ["dpia"]),
+    }
+    for sid, (_, risks) in scenarios.items():
+        for key in risks:
+            svc.update_risk(b.risks[key], scenario_ids=[*svc.get_risk(b.risks[key]).scenario_ids, sid])
+    svc.update_risk(b.risks["bribery"], scenario_ids=["OM-LEG-1"])  # not in the reference data: a typing error?
+    catalogue = {"domain": "OM", "scenarios": [{"id": sid, "title": title} for sid, (title, _) in scenarios.items()]}
+    overlap = {"types": {"OM-HOST-1": "Loss", "OM-HOST-2": "Cause", "OM-HOST-3": "Loss", "OM-CYB-1": "Cause",
+                         "OM-CYB-2": "Loss", "OM-SUP-1": "Cause", "OM-SUP-2": "Cause", "OM-GDPR-1": "Loss",
+                         "OM-GDPR-2": "Cause"},
+               "groups": [{"id": "HOST", "label": "Hosting is lost", "members": ["OM-HOST-1", "OM-HOST-2", "OM-HOST-3"],
+                           "keep": "OM-HOST-1"},
+                          {"id": "INTRUSION", "label": "Phishing is how ransomware gets in",
+                           "members": ["OM-CYB-1", "OM-CYB-2"]}]}
+    for name, data in (("Omin scenarios", catalogue), ("Omin scenario overlap", overlap)):
+        svc.import_reference_data(json.dumps(data).encode(), f"{name}.json", name=name, source="Omin risk office")
 
 
 DATASETS: Dict[str, Any] = {}  # filled below: name -> (seed function, description)
@@ -1047,7 +1079,7 @@ def seed(svc: RiskService, name: str) -> None:
     """Replaces all data with the named example organisation."""
     if name not in DATASETS:
         raise ValueError(f"Unknown dataset '{name}'. Choose one of: {', '.join(DATASETS)}")
-    DATASETS[name][0](svc)
+    svc.as_one_change(lambda: DATASETS[name][0](svc))  # one write to disk, and all or nothing
 
 
 def dataset_names() -> List[str]:

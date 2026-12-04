@@ -57,7 +57,9 @@ invented:
   risks, 35 controls). Software development is outsourced to a vendor that uses
   a cloud provider; the health plans run in a hosting provider's own data centre
   with the cloud provider and a messaging company as sub-processors of personal
-  data, so the GDPR chain and the DORA extracts have something to show.
+  data, so the GDPR chain and the DORA extracts have something to show. Its
+  risks name their scenarios, with invented scenario and overlap reference
+  data, so some risks may count twice (and one scenario id is unknown).
 
 Export one with `py -m riskmesh export` or `py -m riskmesh excel export` to get
 it as a JSON file or a workbook.
@@ -159,11 +161,15 @@ sso = false                    # no single sign-on into this one
 
 `riskmesh gui` (or `riskmesh-gui`, or `py -m riskmesh.gui --config FILE`) opens
 a desktop window that works directly on the configured backend - no server
-needed. Pages: overview, organisation tree, risks (with a live preview of the
-derived scores while you edit), controls, analysis with run history and loss
-exceedance chart, and the audit log with integrity check. Changes are recorded
+needed. Pages: overview, organisation tree, objectives, risks (with a live
+preview of the derived scores while you edit), the quantitative views below,
+controls, incidents with their reporting deadlines, data and calibration
+(observed events and benchmarks), third parties, drivers, appetite, analysis
+with run history and loss exceedance chart, decisions, reports, and the audit
+log with integrity check. Changes are recorded
 with source `gui`, your configured name and an optional reason. File menu:
-import/export JSON, load demo data, open another configuration file.
+import/export JSON, load example data (the demo or one of the example
+organisations), open another configuration file.
 
 The quantitative views, drawn from the analytic engine (no simulation needed):
 
@@ -188,7 +194,9 @@ The quantitative views, drawn from the analytic engine (no simulation needed):
   level is worth avoiding, and the expected amounts by risk.
 - **Owners**: for each structure (line, and each accountable matrix dimension)
   how many risks have one owner, none, or more than one; select a structure to
-  list the gaps, and double-click a risk to name its owner.
+  list the gaps, and double-click a risk to name its owner. Below, the risks
+  that may count twice (from their scenarios and the scenario overlap
+  reference data).
 - The risk dialog edits the **events** under a risk and their consequences, its
   **owner in each accountable structure** (or none, to take it from its place
   there) and its **consequences that are not money** (scale, level, share of
@@ -196,8 +204,13 @@ The quantitative views, drawn from the analytic engine (no simulation needed):
   control dialog the events a control acts on and how much of it is **in place
   today**, showing its effect today against fully in place.
 
+The web app has the heat map (with its tail variant and a risk's profile), the
+aggregation and the owners page too. The API behind them:
+`GET /api/heatmap?tail_level=99`, `GET /api/risks/{id}/curves`, `GET /api/curves`,
+`GET /api/accountability` and `GET /api/scenario-overlap`.
+
 Requires `pip install "riskmesh[gui]"` (PySide6). Not yet in the desktop app:
-records of risk/control events (incidents that happened) and asset editing (use the web app, CLI or API).
+the register of risk events (near misses, audit findings) and control tests, and asset editing (use the web app, CLI or API).
 
 ## Describing a risk
 
@@ -720,8 +733,15 @@ became what, so risks and figures can be followed through a reorganisation.
   keeps doing so until they are removed. Deleting the person or the
   dimension removes the owner from the risk, recorded in the audit log. In
   Excel it is the column "Owners in structures" (`Function: Ann Example`).
-  Risks that may describe the same loss (from the scenario overlap reference
-  data) cannot be shown yet: risks do not have a scenario id.
+- **Nothing counted twice.** A risk can name the scenarios it describes
+  (`scenario_ids`: ids in the reference data, e.g. `OM-HOST-1`; in Excel the
+  column "Scenarios"). `riskmesh overlap`, `GET /api/scenario-overlap` and
+  the desktop *Owners* page then list the risks that may describe the same
+  loss, and so count twice in the totals: two risks with the same scenario,
+  and risks whose scenarios are in one group of the current scenario overlap
+  reference data (with the scenario the group keeps, if it says). A scenario
+  id that no reference data knows is listed too: it may be a typing error.
+  This is for review: nothing is merged or left out of any calculation.
 
 ```
 riskmesh org history IT                      # changes, what it came from and became
@@ -733,6 +753,8 @@ riskmesh org matrix Product
 riskmesh org place "Hand-over to operations" "Project/New portal"
 riskmesh owners                              # no owner, or owned twice, in each structure
 riskmesh owners --risk "Break-in" --set Function "Bo Example"   # '-' removes it
+riskmesh overlap                             # risks that may describe the same loss
+riskmesh overlap --risk "Break-in" --scenarios AA-1 AA-2        # '-' removes them
 ```
 
 **Upgrading.** Units from before this version get their number the first time

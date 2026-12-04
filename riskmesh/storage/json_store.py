@@ -7,6 +7,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 from contextlib import contextmanager
 from datetime import datetime
 from typing import Any, Dict, Iterator, List, Optional, Type
@@ -93,6 +94,21 @@ class MemoryRepository(Repository):
         """Hook for subclasses that persist."""
 
 
+def _replace(source: str, target: str, attempts: int = 10) -> None:
+    """
+    os.replace, tried again for a few seconds when Windows refuses it: a sync client (OneDrive,
+    Dropbox) or a virus scanner may hold the file open for a moment after it was written.
+    """
+    for attempt in range(attempts):
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(min(0.05 * 2 ** attempt, 1.0))
+
+
 class _ProcessLock:
     """An exclusive lock on '<file>.lock' for as long as the repository is open."""
 
@@ -159,7 +175,7 @@ class JsonRepository(MemoryRepository):
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(payload, f, indent=2)
-            os.replace(tmp, self.path)
+            _replace(tmp, self.path)
         except BaseException:
             if os.path.exists(tmp):
                 os.remove(tmp)

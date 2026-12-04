@@ -175,9 +175,11 @@ class RiskDialog(BaseDialog):
         self.description.setFixedHeight(50)
         self.evidence = QLineEdit(_csv(risk.evidence_categories) if risk else "")
         self.evidence.setPlaceholderText("observed event categories that count for this risk, e.g. data breach")
+        self.scenarios = QLineEdit(_csv(risk.scenario_ids) if risk else "")
+        self.scenarios.setPlaceholderText("ids of the scenarios it describes, in the reference data, e.g. AA-1")
         for label, w in (("Name", self.name), ("Organisation", self.unit), ("Risk type", self.category),
                          ("Risk owner", self.owner), ("Evidence categories", self.evidence),
-                         ("Description", self.description)):
+                         ("Scenarios", self.scenarios), ("Description", self.description)):
             self.form.addRow(label, w)
 
         events_box = QGroupBox("Events under this risk (optional)")
@@ -488,6 +490,7 @@ class RiskDialog(BaseDialog):
             **estimates,
             "service_ids": _checked(self.services),
             "supplier_ids": _checked(self.suppliers), "evidence_categories": _split(self.evidence.text()),
+            "scenario_ids": _split(self.scenarios.text()),
             "objective_ids": _checked(self.objectives),
             **self._accountability_values(),
             "outage_hours": self.outage.spec() if self.has_outage.isChecked() else None,

@@ -216,6 +216,7 @@ SHEETS: List[Tuple[str, Type[Entity], List[Col]]] = [
         Col("Services", "service_ids", "refs", ref=Service, width=26),
         Col("Suppliers", "supplier_ids", "refs", ref=Supplier, width=22),
         Col("Evidence categories", "evidence_categories", "list", width=24),
+        Col("Scenarios", "scenario_ids", "list", width=18, note="ids in the reference data"),
         Col("Threatens objectives", "objective_ids", "refs", ref=Objective, width=28),
         Col("Place in the matrix", "dimension_node_ids", "refs", ref=OrgNode, width=28),
         Col("Owners in structures (dimension: person; ...)", "structure_owner_ids", "owners", ref=OrgDimension,

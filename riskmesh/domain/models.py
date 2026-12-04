@@ -183,6 +183,9 @@ class Risk(Entity):
     # which categories of observed events and public benchmarks are evidence for this risk
     # (e.g. ["data breach", "phishing"]); the risk's own category always counts too
     evidence_categories: List[str] = field(default_factory=list)
+    # the scenarios (ids in the reference data) this risk describes; the scenario overlap reference data then
+    # shows risks that may describe the same loss and so count twice in the totals (for review only)
+    scenario_ids: List[str] = field(default_factory=list)
     objective_ids: List[str] = field(default_factory=list)   # objectives this risk threatens directly
     # its own place in the matrix, at most one value per dimension: e.g. the project where line and project
     # meet. It takes the place of the values the risk would otherwise have through its unit in that dimension.

@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from ..domain import reference as ref
 from ..domain.errors import ConflictError, ValidationError
-from ..domain.models import ImportFile
+from ..domain.models import BusinessUnit, ImportFile, Risk
 from .core import ServiceCore
 
 FILE_KIND = "reference_data"
@@ -192,6 +192,61 @@ class ReferenceData(ServiceCore):
                              {"type": identity.type, "name": name, "version": identity.version, "number": number})
         self._record_rows(file, identity.rows)
         return self.get_reference_data(file.id)
+
+    # -- risks and scenarios
+
+    def scenario_overlap(self) -> Dict[str, Any]:
+        """
+        Risks that may describe the same loss, and so count twice in the totals: two risks with the same
+        scenario, and risks whose scenarios are in the same group of the current scenario overlap reference
+        data. For review: nothing is merged or left out. Also the scenario ids of risks that no reference
+        data knows (they may be typing errors).
+        """
+        current = [(kind, v[-1]) for (kind, _), v in self._reference_versions().items() if kind in ref.WITH_SCENARIOS]
+        datas = [(kind, f, ref.read(self.import_file_content(f.id)[1])) for kind, f in current]
+        titles: Dict[str, str] = {}
+        known: set = set()
+        for kind, _, data in datas:
+            known |= ref.scenario_ids(data, kind)
+            if kind == ref.SCENARIOS:
+                for sc in data.get("scenarios") or []:
+                    if isinstance(sc, dict) and isinstance(sc.get("id"), str) and isinstance(sc.get("title"), str):
+                        titles[sc["id"].strip()] = sc["title"]
+        units = {u.id: u for u in self.repo.list(BusinessUnit)}
+        risks = sorted((r for r in self.repo.list(Risk) if r.scenario_ids), key=lambda r: r.name.casefold())
+        by_scenario: Dict[str, List[Risk]] = {}
+        for r in risks:
+            for sc in r.scenario_ids:
+                by_scenario.setdefault(sc, []).append(r)
+
+        def row(r: Risk, scenarios: List[str]) -> Dict[str, Any]:
+            unit = units.get(r.business_unit_id)
+            return {"id": r.id, "name": r.name, "business_unit": unit.name if unit else None,
+                    "scenarios": [{"id": sc, "title": titles.get(sc)} for sc in scenarios]}
+
+        same = [{"scenario": {"id": sc, "title": titles.get(sc)}, "risks": [row(r, [sc]) for r in rs]}
+                for sc, rs in sorted(by_scenario.items()) if len(rs) > 1]
+        groups = []
+        for kind, f, data in datas:
+            if kind != ref.OVERLAP:
+                continue
+            for g in data.get("groups") or []:
+                if not isinstance(g, dict):
+                    continue
+                group_id = g.get("id")
+                members = [m.strip() for m in g.get("members") or [] if isinstance(m, str) and m.strip()]
+                found: Dict[str, Tuple[Risk, List[str]]] = {}
+                for m in members:
+                    for r in by_scenario.get(m, []):
+                        found.setdefault(r.id, (r, []))[1].append(m)
+                if len(found) > 1:
+                    keep = g.get("keep") if isinstance(g.get("keep"), str) else None
+                    groups.append({"file": f.options.get("name"), "group": group_id, "label": g.get("label"),
+                                   "keep": keep, "members": members,
+                                   "risks": [row(r, scs) for r, scs in found.values()]})
+        unknown = [row(r, [sc for sc in r.scenario_ids if sc not in known]) for r in risks] if known else []
+        return {"linked_risks": len(risks), "reference_data": bool(datas),
+                "same_scenario": same, "groups": groups, "unknown": [u for u in unknown if u["scenarios"]]}
 
     @staticmethod
     def _reference_error(f: ImportFile) -> Optional[str]:

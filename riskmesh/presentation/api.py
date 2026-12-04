@@ -929,6 +929,12 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         """For the line and each accountable structure: the risks without an owner, and those owned twice."""
         return svc.accountability_overview()
 
+    @api.get("/scenario-overlap", tags=["accountability"])
+    async def scenario_overlap():
+        """Risks that may describe the same loss: the same scenario, or scenarios in one group of the scenario
+        overlap reference data. For review: nothing is merged or left out."""
+        return svc.scenario_overlap()
+
     @api.get("/consequence-scales", response_model=List[s.ConsequenceScaleOut], tags=["accountability"])
     async def list_consequence_scales():
         return [svc.scale_view(x) for x in svc.list_consequence_scales()]
@@ -1212,13 +1218,36 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
 
     @api.get("/heatmap", tags=["analysis"])
     @figures
-    def heatmap(residual: bool = True, unit_id: Optional[str] = None):
+    def heatmap(residual: bool = True, unit_id: Optional[str] = None, tail_level: Optional[float] = None,
+                n_trials: int = 50_000, seed: int = 42):
         """
         The quantitative heat map: each risk by expected events a year and loss per event (log
-        scales), and the lines of equal expected annual loss that cross the axes' ranges. The tail
-        version adds `POST /simulations/tail`'s contributions as y.
+        scales), and the lines of equal expected annual loss that cross the axes' ranges. With
+        `tail_level` (e.g. 99) also each risk's contribution to the total's CVaR at that level, from
+        `n_trials` simulated years, for the tail version (contribution against events a year).
         """
-        return svc.heatmap(residual, unit_id)
+        if tail_level is not None and not 100 <= n_trials <= 1_000_000:
+            raise ValidationError("n_trials must be between 100 and 1,000,000.")
+        return svc.heatmap(residual, unit_id, tail_level, n_trials, seed)
+
+    @api.get("/risks/{risk_id}/curves", tags=["analysis"])
+    @figures
+    def risk_curves(risk_id: str, residual: bool = True, event_id: Optional[str] = None):
+        """
+        The loss curve of a risk (or one of its events): the cumulative distribution of the annual loss,
+        the density of one event's loss, the chance of 0, 1, 2 ... events, and the expected annual loss,
+        VaR and CVaR. Exact (no simulation).
+        """
+        return svc.risk_curves(risk_id, residual, event_id)
+
+    @api.get("/curves", tags=["analysis"])
+    @figures
+    def total_curves(residual: bool = True, unit_id: Optional[str] = None):
+        """
+        The loss curve of all risks (or those under `unit_id`) added up as independent, with a lognormal
+        and a gamma of the same mean and variance. Correlations and drivers are left out.
+        """
+        return svc.total_curves(residual, unit_id)
 
     # -- run register ---------------------------------------------------------
 

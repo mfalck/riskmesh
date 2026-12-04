@@ -359,12 +359,21 @@ class OwnersPage(Page):
         self.summary.itemSelectionChanged.connect(self.show_gaps)
         self.layout_.addWidget(self.summary)
         self.gaps = Table(["Risk", "Organisation", "Gap", "Owners found"])
-        self.gaps.doubleClicked.connect(lambda *_: self.edit())
+        self.gaps.doubleClicked.connect(lambda *_: self.edit(self.gaps))
         self.layout_.addWidget(self.gaps, 1)
         hint = QLabel("Double-click a risk to name its owner. An owner in a structure is the owner of the risk's "
                       "place in it (or the place above), unless the risk names one of its own.")
         hint.setWordWrap(True)
         self.layout_.addWidget(hint)
+        title = QLabel("May count twice")
+        title.setStyleSheet("font-weight: bold; margin-top: 8px;")
+        self.layout_.addWidget(title)
+        self.overlap_status = QLabel()
+        self.overlap_status.setWordWrap(True)
+        self.layout_.addWidget(self.overlap_status)
+        self.overlap = Table(["Risk", "Organisation", "Its scenarios", "Why"])
+        self.overlap.doubleClicked.connect(lambda *_: self.edit(self.overlap))
+        self.layout_.addWidget(self.overlap, 1)
         self.overview: Dict[str, Any] = {"structures": []}
 
     def refresh(self) -> None:
@@ -380,6 +389,40 @@ class OwnersPage(Page):
         keys = [r["dimension_id"] or "line" for r in rows]
         self.summary.selectRow(keys.index(current) if current in keys else 0)
         self.show_gaps()
+        self.show_overlap()
+
+    def show_overlap(self) -> None:
+        """Risks that may describe the same loss (their scenarios and the scenario overlap reference data)."""
+        o = self.svc.scenario_overlap()
+        rows: List[List[Any]] = []
+        keys: List[str] = []
+
+        def add(risks: List[Dict[str, Any]], why: str) -> None:
+            for r in risks:
+                rows.append([r["name"], r["business_unit"] or "?",
+                             ", ".join(s["id"] + (f" {s['title']}" if s["title"] else "") for s in r["scenarios"]), why])
+                keys.append(r["id"])
+
+        for x in o["same_scenario"]:
+            add(x["risks"], f"The same scenario {x['scenario']['id']}")
+        for g in o["groups"]:
+            keep = f"; keep {g['keep']}" if g["keep"] else "; which to keep is not decided"
+            add(g["risks"], f"Group {g['group']}: {g['label'] or ''}{keep}")
+        for r in o["unknown"]:
+            add([r], "Scenario not in the reference data (a typing error?)")
+        self.overlap.fill(rows, keys=keys)
+        if rows:
+            text = ("These risks may describe the same loss, and so count twice in the totals. Check them: nothing "
+                    "is merged or left out. Double-click a risk to change its scenarios.")
+        elif not o["linked_risks"]:
+            text = ("No risk has scenarios yet. Give a risk the ids of the scenarios it describes (in the risk "
+                    "dialog); with scenario overlap reference data this shows risks that may count twice.")
+        elif not o["reference_data"]:
+            text = (f"{o['linked_risks']} risks have scenarios, but there is no reference data with scenarios "
+                    "to compare them with.")
+        else:
+            text = f"No two of the {o['linked_risks']} risks with scenarios seem to describe the same loss."
+        self.overlap_status.setText(text)
 
     def show_gaps(self) -> None:
         key = self.summary.selected_key()
@@ -394,8 +437,8 @@ class OwnersPage(Page):
         ids = [r["id"] for r in row["without_owner"]] + [r["id"] for r in row["owned_twice"]]
         self.gaps.fill(rows, keys=ids, colors={(i, 2): "#fecaca" for i in range(len(rows))})
 
-    def edit(self) -> None:
-        rid = self.gaps.selected_key()
+    def edit(self, table: Optional[Table] = None) -> None:
+        rid = (table or self.gaps).selected_key()
         if not rid:
             return
         from .dialogs import RiskDialog
