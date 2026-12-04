@@ -23,7 +23,7 @@ out (`tail_mean`) are counted as in the tail.
 Monte Carlo is only needed when risks are correlated, or drivers vary from year to year.
 """
 
-from typing import Any, Dict, Sequence, Tuple
+from typing import Any, Dict, List, Sequence, Tuple
 
 import numpy as np
 
@@ -72,14 +72,16 @@ def contributions(losses: Dict[str, LossDistribution], level: float = 99,
     h = max(float(total.x[-1]) - low, 1e-9) / (points - 1)
     size = 2 * points
 
-    grids, spectra, outside = {}, [], {}
+    grids: Dict[str, np.ndarray] = {}
+    spectra: List[np.ndarray] = []
+    outside: Dict[str, float] = {}
     for k in keys:
         p, m, beyond = _on_grid(losses[k], lows[k], h, points)
         grids[k] = m
         outside[k] = beyond
         spectra.append(np.fft.rfft(p, size))
     # products of the transforms of the risks before and after each risk
-    after = [np.ones(size // 2 + 1, dtype=complex)]
+    after: List[np.ndarray] = [np.ones(size // 2 + 1, dtype=complex)]
     for s in reversed(spectra):
         after.append(after[-1] * s)
     after.reverse()   # after[i]: the risks from i on
@@ -94,7 +96,7 @@ def contributions(losses: Dict[str, LossDistribution], level: float = 99,
     weight[at] = min(part, 1.0)
 
     out: Dict[str, Dict[str, float]] = {}
-    before = np.ones(size // 2 + 1, dtype=complex)
+    before: np.ndarray = np.ones(size // 2 + 1, dtype=complex)
     for i, k in enumerate(keys):
         others = before * after[i + 1]
         g = np.fft.irfft(np.fft.rfft(grids[k], size) * others, size)[:points]
