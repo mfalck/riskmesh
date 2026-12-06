@@ -256,8 +256,9 @@ class Exposure:
     def __init__(self, risks: Dict[str, Dict[str, Any]], ids: List[str], drivers: List[str], residual: bool):
         column = {d: j for j, d in enumerate(drivers)}
         k = len(drivers)
-        self.m, self.a, self.c = np.zeros(len(ids)), np.zeros((len(ids), k)), np.zeros(len(ids))
-        self.af, self.ai = np.zeros((len(ids), k)), np.zeros((len(ids), k))
+        self.m: np.ndarray = np.zeros(len(ids))
+        self.af: np.ndarray = np.zeros((len(ids), k))
+        self.ai: np.ndarray = np.zeros((len(ids), k))
         for r, rid in enumerate(ids):
             self.m[r] = analytic.annual_loss(analytic._specs(risks[rid], residual)).mean
             for link in varying_links(risks[rid]):
@@ -265,8 +266,8 @@ class Exposure:
                 ai = float(link.get("i") or 0.0) * float(link["sigma"])
                 self.af[r, column[link["id"]]] += af
                 self.ai[r, column[link["id"]]] += ai
-        self.a = self.af + self.ai
-        self.c = (self.af ** 2 / 2 + self.ai ** 2 / 2 + self.af * self.ai).sum(axis=1)
+        self.a: np.ndarray = self.af + self.ai
+        self.c: np.ndarray = (self.af ** 2 / 2 + self.ai ** 2 / 2 + self.af * self.ai).sum(axis=1)
 
     @property
     def spread(self) -> np.ndarray:
