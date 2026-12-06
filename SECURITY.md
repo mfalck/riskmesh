@@ -47,6 +47,10 @@ RiskMesh is safe only when it is set up as the README describes:
   the same computer unless `RISKMESH_BIND` says otherwise. Put a
   TLS-terminating reverse proxy in front of it before it can be reached from
   the internet.
+- **Use the database role the setup makes.** With `docker-compose.yml` the API
+  logs in to PostgreSQL as `riskmesh_app`, which is not a superuser. With your own
+  PostgreSQL, give RiskMesh a role of its own that owns its database and nothing
+  more, never a superuser.
 - **Keep the packages up to date.** Versions are locked, so take in
   Dependabot's proposals and run `python tools/lock.py` regularly.
 - **Protect the backups.** They contain password hashes and are not encrypted.

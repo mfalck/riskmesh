@@ -2014,7 +2014,7 @@ Single-sign-on accounts are for the web app.
 ## Running a server
 
 ```powershell
-copy .env.example .env      # set POSTGRES_PASSWORD and RISKMESH_ADMIN_PASSWORD
+copy .env.example .env      # set POSTGRES_PASSWORD, RISKMESH_DB_PASSWORD and RISKMESH_ADMIN_PASSWORD
 docker compose up -d --build
 ```
 
@@ -2034,10 +2034,22 @@ Imports and other changes still run one at a time in each worker, so a large imp
 delays that worker's other requests. If the data changes during an analysis, it is
 run again, so a stored run always fits its data.
 
+**The database role.** The API does not log in to PostgreSQL as the superuser
+the image creates (`riskmesh`), but as `riskmesh_app`: it owns the riskmesh
+database and RiskMesh's tables, and can create no roles or databases, nor run
+commands on the database server. The one-off service `db-setup`
+(`docker/db-setup.sh`) sets it up before the API starts, on every `up`; the
+superuser is only used by it and by the backups. **A setup from before this**
+needs `RISKMESH_DB_PASSWORD` in `.env`; the next `docker compose up -d` then
+moves the existing tables to the new role.
+
 **Packages.** The image has exactly the packages in `requirements.lock`, checked
 against their checksums. Images and CI actions are locked too. Locked versions get
 no security updates by themselves: take in Dependabot's proposals, run
-`python tools/lock.py` regularly, and let CI build and test the result.
+`python tools/lock.py` regularly, and let CI build and test the result. CI also
+looks up every locked version in the OSV database of known vulnerabilities
+(`tools/check_packages.py`) and scans the commits it is given for keys and tokens
+(`tools/check_secrets.py`); either fails the build.
 
 **Backups.** A backup is only saved once `pg_dump` has succeeded and the file is
 complete. Backups older than 30 days are deleted, but only after a new one has

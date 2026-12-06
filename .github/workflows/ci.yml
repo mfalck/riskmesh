@@ -23,6 +23,31 @@ jobs:
       - run: python -m mypy
       - run: python -m pytest -q -rf
 
+  # Known vulnerabilities in the locked packages, and keys or tokens in the commits that are pushed.
+  supply-chain:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Known vulnerabilities in requirements.lock (OSV)
+        run: python -I tools/check_packages.py requirements.lock
+      - name: Keys and tokens in the new commits
+        env:
+          BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          AFTER: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          if [ -z "$BEFORE" ] || ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            BEFORE=$(git merge-base origin/main "$AFTER")   # a new branch: what it adds to main
+          fi
+          if [ "$BEFORE" = "$AFTER" ]; then
+            BEFORE=$(git rev-list --max-parents=0 "$AFTER" | tail -1)   # main itself: all of it
+          fi
+          python -I tools/check_secrets.py "$BEFORE..$AFTER"
+
   # The same test suite against real PostgreSQL and Neo4j servers.
   databases:
     runs-on: ubuntu-latest
@@ -65,7 +90,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: Start the compose stack
         run: |
-          printf 'POSTGRES_PASSWORD=ci-db-password\nRISKMESH_ADMIN_PASSWORD=ci-admin-password\n' > .env
+          printf 'POSTGRES_PASSWORD=ci-db-password\nRISKMESH_DB_PASSWORD=ci-app-password\nRISKMESH_ADMIN_PASSWORD=ci-admin-password\n' > .env
           docker compose up -d --build --wait --wait-timeout 180 db api
       - name: Log in and call the API
         run: |
@@ -76,6 +101,20 @@ jobs:
             -H 'Content-Type: application/json' -d '{"name":"CI"}'
           test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/api/risks)" = "401"
           curl -fsS http://localhost:8000/api/audit-log/verify -H "Authorization: Bearer $token" | grep '"ok":true'
+      - name: The API's database role is not a superuser and owns RiskMesh's tables
+        run: |
+          sql() { docker compose exec -T db psql -U riskmesh -d riskmesh -Atc "$1"; }
+          test "$(sql "select rolsuper or rolcreaterole or rolcreatedb from pg_roles where rolname = 'riskmesh_app'")" = "f"
+          test "$(sql "select count(*) from pg_tables where schemaname = 'public' and tableowner <> 'riskmesh_app'")" = "0"
+          test "$(sql "select count(*) from pg_tables where schemaname = 'public'")" -gt 5
+          # a database from before: a table the superuser owns is moved to the role on the next start
+          sql "create table legacy_check (id int)"
+          docker compose run --rm db-setup
+          test "$(sql "select tableowner from pg_tables where tablename = 'legacy_check'")" = "riskmesh_app"
+          sql "drop table legacy_check"
+          docker compose restart api
+          docker compose up -d --wait --wait-timeout 120 api
+          curl -fsS http://localhost:8000/health
       - name: Make a backup and restore it
         run: |
           docker compose run --rm backup once

@@ -23,16 +23,32 @@ services:
       timeout: 5s
       retries: 20
 
+  # Gives the API a database role without superuser rights, also for a database made before
+  # (see docker/db-setup.sh). Runs once on every "up", before the API starts.
+  db-setup:
+    image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      RISKMESH_DB_PASSWORD: ${RISKMESH_DB_PASSWORD:?set RISKMESH_DB_PASSWORD in .env}
+    volumes:
+      - ./docker/db-setup.sh:/db-setup.sh:ro
+    entrypoint: ["/bin/sh", "/db-setup.sh"]
+
   api:
     build: .
     image: riskmesh:latest
     restart: unless-stopped
     depends_on:
-      db:
-        condition: service_healthy
+      db-setup:
+        condition: service_completed_successfully
     environment:
       RISKMESH_BACKEND: sql
-      RISKMESH_SQL_URL: postgresql+psycopg://riskmesh:${POSTGRES_PASSWORD}@db:5432/riskmesh
+      # riskmesh_app is not a superuser (see db-setup); the superuser is only for backups
+      RISKMESH_SQL_URL: postgresql+psycopg://riskmesh_app:${RISKMESH_DB_PASSWORD}@db:5432/riskmesh
       RISKMESH_AUTH_MODE: ${RISKMESH_AUTH_MODE:-local}
       RISKMESH_ADMIN_USER: ${RISKMESH_ADMIN_USER:-admin}
       RISKMESH_ADMIN_PASSWORD: ${RISKMESH_ADMIN_PASSWORD:?set RISKMESH_ADMIN_PASSWORD in .env}
