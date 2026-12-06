@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 from ..domain.errors import DomainError
 from ..services import RiskService
 from ..services.closing import PreparationStopped, UncertainFigures, describe_uncertain
+from . import theme
 from .dialogs import (
     AppetiteDialog,
     BenchmarkDialog,
@@ -48,6 +49,7 @@ from .dialogs import (
     UnitDialog,
 )
 from .profile import RiskProfile
+from .theme import role
 from .widgets import (
     LEVEL_COLORS,
     Background,
@@ -152,6 +154,7 @@ class OrganisationPage(Page):
         for text, slot in (("New unit", self.add), ("New sub-unit", self.add_child), ("Edit", self.edit),
                            ("Close", self.close_unit), ("Delete", self.delete)):
             b = QPushButton(text)
+            b.setProperty("primary", slot == self.add)  # the main action, in the accent colour
             b.clicked.connect(slot)
             self.edit_buttons.append(b)
             buttons.addWidget(b)
@@ -278,6 +281,7 @@ class RisksPage(Page):
         bar.addWidget(self.search, 1)
         for text, slot in (("New risk", self.add), ("Edit", self.edit), ("Delete", self.delete)):
             b = QPushButton(text)
+            b.setProperty("primary", slot == self.add)  # the main action, in the accent colour
             b.clicked.connect(slot)
             self.edit_buttons.append(b)
             bar.addWidget(b)
@@ -367,6 +371,7 @@ class ControlsPage(Page):
         bar.addStretch()
         for text, slot in (("New control", self.add), ("Edit", self.edit), ("Delete", self.delete)):
             b = QPushButton(text)
+            b.setProperty("primary", slot == self.add)  # the main action, in the accent colour
             b.clicked.connect(slot)
             self.edit_buttons.append(b)
             bar.addWidget(b)
@@ -451,7 +456,7 @@ def appetite_summary(report: Dict[str, Any]) -> str:
         worst = [p for p in a["points"] if p["breached"]]
         if worst:
             p = max(worst, key=lambda p: p["ratio"] or 0)
-            lines.append(f"<span style='color:#dc2626'>✗ <b>{a['name']}</b>: outside – "
+            lines.append(f"<span style='color:#b91c1c'>✗ <b>{a['name']}</b>: outside – "
                          f"{p['actual']:.1%} chance of losing more than {money(p['loss']).strip()}, "
                          f"accepted {p['tolerance']:.1%}</span>")
         else:
@@ -496,6 +501,7 @@ class AnalysisPage(Page):
         self.trials.setSuffix(" years")
         self.seed = defaults.get("seed", 42)
         run = QPushButton("Run")
+        run.setProperty("primary", True)
         run.clicked.connect(lambda: self.run(use_cache=True))
         recalc = QPushButton("Recalculate")
         recalc.clicked.connect(lambda: self.run(use_cache=False))
@@ -516,7 +522,7 @@ class AnalysisPage(Page):
         self.layout_.addWidget(self.appetite_info)
         self.margins = QLabel("")
         self.margins.setWordWrap(True)
-        self.margins.setStyleSheet("color: #64748b")
+        role(self.margins, "muted")
         self.layout_.addWidget(self.margins)
 
         split = QSplitter(Qt.Vertical)
@@ -610,7 +616,7 @@ class AnalysisPage(Page):
         y_axis.setLabelFormat("%d%%")
         chart.addAxis(x_axis, Qt.AlignBottom)
         chart.addAxis(y_axis, Qt.AlignLeft)
-        for key, name, color in (("inherent", "Without controls", "#f97316"), ("residual", "With controls", "#3b82f6")):
+        for key, name, color in (("inherent", "Without controls", theme.SERIES[3]), ("residual", "With controls", theme.ACCENT)):
             series = QLineSeries()
             series.setName(name)
             series.setPen(QPen(QColor(color), 2))
@@ -626,7 +632,7 @@ class AnalysisPage(Page):
                 continue  # only the appetite for exactly this scope belongs on this curve
             series = QLineSeries()
             series.setName(f"Appetite: {a['name']}")
-            pen = QPen(QColor("#dc2626"), 2)
+            pen = QPen(QColor(theme.DANGER), 2)
             pen.setStyle(Qt.DashLine)
             series.setPen(pen)
             for pt in a["points"]:
@@ -754,6 +760,7 @@ class ReportsPage(Page):
         self.note = QLineEdit()
         self.note.setPlaceholderText("Note (optional)")
         close = QPushButton("Close period")
+        close.setProperty("primary", True)
         close.clicked.connect(self.close_period)
         reopen = QPushButton("Reopen selected")
         reopen.clicked.connect(self.reopen_period)
@@ -785,7 +792,7 @@ class ReportsPage(Page):
         cmp_l.addLayout(cmp_bar)
         self.method_note = QLabel()
         self.method_note.setWordWrap(True)
-        self.method_note.setStyleSheet("color: #b45309")
+        role(self.method_note, "warning")
         cmp_l.addWidget(self.method_note)
         row = QHBoxLayout()
         self.bridge = Table(["Bridge (expected loss after controls)", "Amount"], numeric=[1])
@@ -962,6 +969,7 @@ class ThirdPartyPage(Page):
         bar.addWidget(stress)
         for text, slot in (("New", self.add), ("Edit", self.edit), ("Delete", self.delete)):
             b = QPushButton(text)
+            b.setProperty("primary", slot == self.add)  # the main action, in the accent colour
             b.clicked.connect(slot)
             self.edit_buttons.append(b)
             bar.addWidget(b)
@@ -1184,7 +1192,7 @@ class PortfolioPage(Page):
         bar = QHBoxLayout()
         bar.addWidget(QLabel("<b>Risk appetite</b> – checked with controls"))
         self.check_info = QLabel("")
-        self.check_info.setStyleSheet("color: #64748b")
+        role(self.check_info, "muted")
         self.check_info.setWordWrap(True)
         bar.addWidget(self.check_info, 1)
         self.full = DependenceBox(svc, self.refresh)
@@ -1334,6 +1342,7 @@ class IncidentsPage(Page):
         bar.addStretch()
         for text, slot in (("New", self.add), ("Edit", self.edit), ("Delete", self.delete)):
             b = QPushButton(text)
+            b.setProperty("primary", slot == self.add)  # the main action, in the accent colour
             b.clicked.connect(slot)
             self.edit_buttons.append(b)
             bar.addWidget(b)
@@ -1459,6 +1468,7 @@ class DriversPage(Page):
         for text, slot in (("New driver", self.add), ("Edit", self.edit), ("Delete", self.delete),
                            ("Add effect on a risk", self.add_effect)):
             b = QPushButton(text)
+            b.setProperty("primary", slot == self.add)  # the main action, in the accent colour
             b.clicked.connect(slot)
             self.edit_buttons.append(b)
             bar.addWidget(b)
@@ -1688,13 +1698,14 @@ class ObjectivesPage(Page):
         self.layout_.addWidget(intro)
         bar = QHBoxLayout()
         self.check_info = QLabel("")
-        self.check_info.setStyleSheet("color: #64748b")
+        role(self.check_info, "muted")
         self.check_info.setWordWrap(True)
         bar.addWidget(self.check_info, 1)
         self.full = DependenceBox(svc, self.refresh)
         bar.addWidget(self.full)
         for text, slot in (("New", self.add), ("Edit", self.edit), ("Delete", self.delete)):
             b = QPushButton(text)
+            b.setProperty("primary", slot == self.add)  # the main action, in the accent colour
             b.clicked.connect(slot)
             self.edit_buttons.append(b)
             bar.addWidget(b)
@@ -1807,6 +1818,7 @@ class EvidencePage(Page):
         bar.addWidget(self.apply_btn)
         for text, slot in (("New", self.add), ("Edit", self.edit), ("Delete", self.delete)):
             b = QPushButton(text)
+            b.setProperty("primary", slot == self.add)  # the main action, in the accent colour
             b.clicked.connect(slot)
             self.edit_buttons.append(b)
             bar.addWidget(b)

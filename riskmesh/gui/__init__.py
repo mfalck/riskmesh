@@ -23,7 +23,8 @@ def main(settings: Optional[Settings] = None, argv: Optional[List[str]] = None) 
 
     app = QApplication.instance() or QApplication(argv or sys.argv[:1])
     app.setApplicationName("RiskMesh")
-    app.setStyle("Fusion")
+    from .theme import apply_theme
+    apply_theme(app)
     try:
         window = open_window(settings or load_settings())
     except Exception as e:  # configuration or database problems: show them instead of a traceback

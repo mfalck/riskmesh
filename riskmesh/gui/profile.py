@@ -55,7 +55,7 @@ class RiskProfile(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         top = QHBoxLayout()
         self.caption = QLabel("Select a risk to see its profile")
-        self.caption.setStyleSheet("font-weight: bold; font-size: 13px;")
+        self.caption.setObjectName("SectionTitle")
         self.part = QComboBox()
         self.part.setSizeAdjustPolicy(QComboBox.AdjustToContents)
         self.part.currentIndexChanged.connect(self.load)

@@ -7,7 +7,6 @@ from contextlib import contextmanager
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -28,6 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..domain.errors import DomainError
+from .theme import tint
 
 LEVEL_COLORS = {"Very High": "#fecaca", "High": "#fed7aa", "Medium": "#fef08a", "Low": "#bbf7d0", "Very Low": "#bbf7d0"}
 
@@ -223,7 +223,12 @@ class Table(QTableWidget):
         self.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.setSelectionMode(QAbstractItemView.SingleSelection)
         self.setAlternatingRowColors(True)
+        self.setShowGrid(False)
+        self.setWordWrap(False)
         self.verticalHeader().setVisible(False)
+        self.verticalHeader().setDefaultSectionSize(30)
+        self.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self.horizontalHeader().setHighlightSections(False)
         self.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
         self.horizontalHeader().setStretchLastSection(False)
         self.numeric = set(numeric)
@@ -239,8 +244,10 @@ class Table(QTableWidget):
                 item = _NumericItem(text) if c in self.numeric else QTableWidgetItem(text)
                 if c in self.numeric:
                     item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
-                if colors and (r, c) in colors:
-                    item.setBackground(QColor(colors[(r, c)]))
+                if colors and colors.get((r, c)):
+                    background, foreground = tint(colors[(r, c)])
+                    item.setBackground(background)
+                    item.setForeground(foreground)
                 if c == 0 and keys is not None:
                     item.setData(Qt.UserRole, keys[r])
                 self.setItem(r, c, item)
@@ -261,18 +268,17 @@ class Card(QFrame):
 
     def __init__(self, caption: str, parent: Optional[QWidget] = None):
         super().__init__(parent)
-        self.setFrameShape(QFrame.StyledPanel)
-        self.setStyleSheet("Card { background: white; border: 1px solid #e5e7eb; border-radius: 8px; }")
+        self.setObjectName("Card")  # styled by theme.STYLE_SHEET
+        self.setAttribute(Qt.WA_StyledBackground, True)
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setSpacing(2)
         self.caption = QLabel(caption)
-        self.caption.setStyleSheet("color: #6b7280;")
+        self.caption.setObjectName("CardCaption")
         self.value = QLabel("–")
-        f = QFont()
-        f.setPointSize(18)
-        f.setBold(True)
-        self.value.setFont(f)
+        self.value.setObjectName("CardValue")
         self.hint = QLabel("")
-        self.hint.setStyleSheet("color: #6b7280; font-size: 11px;")
+        self.hint.setObjectName("CardHint")
         self.hint.setWordWrap(True)
         for w in (self.caption, self.value, self.hint):
             layout.addWidget(w)
@@ -283,11 +289,9 @@ class Card(QFrame):
 
 
 def heading(text: str) -> QLabel:
+    """The title of a page (styled by theme.STYLE_SHEET, like the web app's page header)."""
     label = QLabel(text)
-    f = QFont()
-    f.setPointSize(15)
-    f.setBold(True)
-    label.setFont(f)
+    label.setObjectName("PageTitle")
     return label
 
 

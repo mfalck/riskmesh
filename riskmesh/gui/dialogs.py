@@ -58,6 +58,7 @@ from ..domain.models import (
     Supplier,
 )
 from ..services import RiskService
+from .theme import role
 from .widgets import LEVEL_COLORS, FrequencyEditor, ImpactEditor, money, title
 
 RISK_CATEGORIES = ["strategic", "operational", "financial", "compliance", "reputation", "cyber", "hazard"]
@@ -980,7 +981,7 @@ class CorrelationDialog(BaseDialog):
         hint = QLabel("0.1-0.3 weak, 0.3-0.6 moderate, above 0.6 strong. Negative: one tends to be good "
                       "when the other is bad. Applied by the Monte Carlo engine.")
         hint.setWordWrap(True)
-        hint.setStyleSheet("color: #64748b")
+        role(hint, "muted")
         self.rationale = QPlainTextEdit((corr.rationale or "") if corr else "")
         self.rationale.setPlaceholderText("Why do they move together? e.g. same attackers, shared platform")
         self.rationale.setFixedHeight(60)
@@ -1306,7 +1307,7 @@ class DriverEffectDialog(BaseDialog):
         self.impact = _spin(0, 3, 0.1, e.impact_sensitivity if e else 0.0, 1)
         hint = QLabel("Sensitivity 1: the risk moves in proportion to the driver; 0.5 weaker, 2 stronger, 0 not at all.")
         hint.setWordWrap(True)
-        hint.setStyleSheet("color: #64748b")
+        role(hint, "muted")
         self.rationale = QLineEdit((e.rationale or "") if e else "")
         for label, w in (("Driver", self.driver), ("Risk", self.risk), ("Frequency sensitivity", self.freq),
                          ("Loss sensitivity", self.impact), ("", hint), ("Rationale", self.rationale)):
@@ -1337,7 +1338,7 @@ class LoginDialog(QDialog):
         form.addRow("Password", self.password)
         layout.addLayout(form)
         self.message = QLabel("")
-        self.message.setStyleSheet("color: #b91c1c;")
+        role(self.message, "error")
         layout.addWidget(self.message)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.button(QDialogButtonBox.Ok).setText("Sign in")
