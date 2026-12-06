@@ -243,6 +243,47 @@ class LossCurveChart(ChartBase):
         p.end()
 
 
+class EventChart(ChartBase):
+    """
+    The loss of one event as an estimate gives it (curves.event_preview): its density, with the
+    mean, the percentiles that were given and P99 marked, so the tail it assumes can be seen.
+    """
+    MARGINS = (56, 16, 40, 24)
+
+    def __init__(self, title: str = "", parent: Optional[QWidget] = None):
+        super().__init__(title, parent, height=170)
+        self.preview: Optional[Dict[str, Any]] = None
+        self.given: Sequence[Tuple[str, float]] = ()
+
+    def set_preview(self, preview: Optional[Dict[str, Any]], given: Sequence[Tuple[str, float]] = ()) -> None:
+        """given: the (label, amount) points the estimate was made from, e.g. [("P50", 40000)]."""
+        self.preview, self.given = preview, given
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        p = self.begin()
+        c = self.preview
+        if not c or len(c.get("x", [])) < 2:
+            self.empty(p)
+            p.end()
+            return
+        r = self.plot_rect()
+        xs = c["x"]
+        x = Axis(xs[0], xs[-1], r.left(), r.right())
+        y = Axis(0, (max(c["pdf"]) or 1.0) * 1.1, r.bottom(), r.top())
+        self.draw_x_axis(p, x, "Loss of one event")
+        self.line(p, xs, c["pdf"], x, y, QPen(LIGHT, 2.2))
+        marks = [*((label, value, DARK) for label, value in self.given), ("Mean", c["mean"], RED),
+                 ("P99", c["p99"], ORANGE)]
+        for i, (label, value, colour) in enumerate(marks):
+            if xs[0] <= value <= xs[-1]:
+                p.setPen(QPen(colour, 1, Qt.DotLine))
+                p.drawLine(QPointF(x(value), r.top()), QPointF(x(value), r.bottom()))
+                p.setPen(colour)
+                p.drawText(QRectF(x(value) + 3, r.top() + 2 + 13 * (i % 3), 80, 14), Qt.AlignLeft, label)
+        p.end()
+
+
 class BarChart(ChartBase):
     """Bars with a label under each: e.g. the chance of 0, 1, 2 ... events, or of each level of a scale."""
     MARGINS = (56, 34, 20, 48)

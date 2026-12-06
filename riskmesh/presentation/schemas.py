@@ -1019,6 +1019,11 @@ class AcceptedFigures(_In):
     reason: str = Field(..., min_length=10, max_length=1000)
 
 
+class ImpactPreview(_In):
+    impact: Spec = Field(..., examples=[{"dist": "lognorm_percentiles", "min": 0, "p_low": 50, "low": 40_000,
+                                          "p_high": 80, "high": 90_000}])
+
+
 class PeriodClose(_In):
     note: Optional[str] = Field(None, max_length=1000)
     accept: Optional[AcceptedFigures] = None

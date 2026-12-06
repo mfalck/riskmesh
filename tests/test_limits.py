@@ -221,8 +221,9 @@ def test_endpoints_that_change_data_stay_on_the_event_loop():
     source = inspect.getsource(api.create_app)
     in_threads = re.findall(r"@(?:api|app)\.(\w+)\(\"([^\"]+)\"[^\n]*\n(?:    @needs[^\n]*\n)?    @(?:analysis|figures)\n", source)
     # 34, the two reading endpoints of reference data, the tail split, the heat map, non-monetary,
-    # the loss curves of a risk and of the total, and the calculation modes (with the dependence)
-    assert len(in_threads) == 42
+    # the loss curves of a risk and of the total, the preview of one event's loss, and the calculation
+    # modes (with the dependence)
+    assert len(in_threads) == 43
     assert re.findall(r"@(?:analysis|figures)[^(]*def (_[a-z_]+)[(]", source) == ["_reproduce_ordinary"]
     assert re.findall(r"(?:analysis|figures|closings)[.]start[(].*", source) == [
         "closings.start(lambda: _job(target, target.begin_reproduction(run_id),",
@@ -230,7 +231,8 @@ def test_endpoints_that_change_data_stay_on_the_event_loop():
     assert set(re.findall(r"target[.]([a-z_]+)[(]", source)) == {
         "begin_reproduction", "run_reproduction_job", "begin_closing", "run_closing_job", "abandon_closing_job"}
     assert {path for method, path in in_threads if method != "get"} == {
-        "/simulations", "/simulations/compare", "/simulations/tail", "/drivers/what-if", "/scenarios/try"}
+        "/simulations", "/simulations/compare", "/simulations/tail", "/drivers/what-if", "/scenarios/try",
+        "/impact/preview"}
 
 
 # -- the size of a simulation ----------------------------------------------------------------------------

@@ -81,12 +81,15 @@ SEP = "; "
 MAX_ERRORS = 25
 
 # distribution model names in the workbook <-> spec keys
-MODELS = {"lognormal": "lognorm_p10_p90", "lognormal from min": "lognorm_min_p50_p90", "pert": "pert",
+MODELS = {"lognormal": "lognorm_p10_p90", "lognormal from min": "lognorm_min_p50_p90",
+          "lognormal from percentiles": "lognorm_percentiles", "pert": "pert",
           "triangular": "triangular", "uniform": "uniform", "fixed": "fixed"}
 MODEL_NAMES = {v: k for k, v in MODELS.items()}
 SPEC_COLUMNS = [("low P10", "p10"), ("high P90", "p90"), ("min", "min"), ("most likely", "mode"),
-                ("max", "max"), ("fixed", "value"), ("median P50", "p50")]
+                ("max", "max"), ("fixed", "value"), ("median P50", "p50"), ("lower percentile", "p_low"),
+                ("at lower", "low"), ("upper percentile", "p_high"), ("at upper", "high")]
 SPEC_FIELDS = {"lognorm_p10_p90": ("p10", "p90"), "lognorm_min_p50_p90": ("min", "p50", "p90"),
+               "lognorm_percentiles": ("min", "p_low", "low", "p_high", "high"),
                "pert": ("min", "mode", "max"),
                "triangular": ("min", "mode", "max"), "uniform": ("min", "max"), "fixed": ("value",)}
 

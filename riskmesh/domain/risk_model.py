@@ -10,6 +10,7 @@ A risk is described by two distributions:
 * impact - the loss of a single event (in money)
     {"dist": "lognorm_p10_p90", "p10": 50_000, "p90": 1_000_000}
     {"dist": "lognorm_min_p50_p90", "min": 0, "p50": 40_000, "p90": 100_000}   # shifted lognormal
+    {"dist": "lognorm_percentiles", "min": 0, "p_low": 50, "low": 40_000, "p_high": 80, "high": 90_000}
     {"dist": "pert", "min": 10_000, "mode": 50_000, "max": 400_000}
     {"dist": "triangular", "min": ..., "mode": ..., "max": ...}
     {"dist": "uniform", "min": ..., "max": ...}
@@ -357,6 +358,26 @@ class Sum:
         return out
 
 
+def lognorm_from_percentiles(spec: Dict[str, Any]):
+    """
+    The loss of one event from two of its percentiles, e.g. P50 and P80 (`p_low`, `low`, `p_high`,
+    `high`), as a lognormal shifted to start at `min`: below it no event costs anything. The two
+    points fix the curve, so the tail above the higher one (P99, the mean) is an assumption of the
+    lognormal, not something the estimate says. Never use it for the loss of a whole year: that
+    does not say how often events happen or what one costs.
+    """
+    _require(spec, "min", "p_low", "low", "p_high", "high")
+    lo, a, b = float(spec["min"]), float(spec["low"]), float(spec["high"])
+    pa, pb = float(spec["p_low"]), float(spec["p_high"])
+    if not 0 < pa < pb < 100:
+        raise ValueError("lognorm_percentiles requires 0 < p_low < p_high < 100 (percent)")
+    if not 0 <= lo < a < b:
+        raise ValueError("lognorm_percentiles requires 0 <= min < low < high")
+    za, zb = stats.norm.ppf(pa / 100), stats.norm.ppf(pb / 100)
+    sigma = (np.log(b - lo) - np.log(a - lo)) / (zb - za)
+    return stats.lognorm(s=sigma, loc=lo, scale=np.exp(np.log(a - lo) - sigma * za))
+
+
 def build_impact_distribution(spec: Dict[str, Any]):
     """
     Turns an impact spec into a frozen scipy distribution
@@ -369,9 +390,9 @@ def build_impact_distribution(spec: Dict[str, Any]):
         return Mixture(spec)
     if dist == "sum":
         return Sum(spec)
-    if isinstance(dist, str) and dist in ("lognorm_p10_p90", "lognorm_min_p50_p90", "pert", "triangular", "uniform",
-                                          "fixed"):
-        for name in ("p10", "p50", "p90", "min", "mode", "max", "value", "lambda"):
+    if isinstance(dist, str) and dist in ("lognorm_p10_p90", "lognorm_min_p50_p90", "lognorm_percentiles", "pert",
+                                          "triangular", "uniform", "fixed"):
+        for name in ("p10", "p50", "p90", "min", "mode", "max", "value", "lambda", "low", "high", "p_low", "p_high"):
             if spec.get(name) is not None:
                 _finite(spec[name], name)
     if dist == "lognorm_p10_p90":
@@ -390,6 +411,8 @@ def build_impact_distribution(spec: Dict[str, Any]):
         if not lo < p50 < p90:
             raise ValueError("lognorm_min_p50_p90 requires min < p50 < p90")
         return stats.lognorm(s=np.log((p90 - lo) / (p50 - lo)) / Z90, loc=lo, scale=p50 - lo)
+    if dist == "lognorm_percentiles":
+        return lognorm_from_percentiles(spec)
     if dist in ("pert", "triangular"):
         _require(spec, "min", "mode", "max")
         lo, mode, hi = float(spec["min"]), float(spec["mode"]), float(spec["max"])

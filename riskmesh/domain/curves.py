@@ -93,6 +93,19 @@ def risk_curves(frequency: Dict[str, Any], impact: Any, points: int = POINTS) ->
     }
 
 
+def event_preview(impact: Dict[str, Any], points: int = POINTS) -> Dict[str, Any]:
+    """
+    The loss of one event as an estimate gives it, to show while it is entered: the density, the
+    mean and the percentiles P50, P80, P90 and P99. For an estimate from two percentiles (e.g. P50
+    and P80) the mean and P99 come from the curve through them, so they show what it assumes about
+    the tail.
+    """
+    event = one_event(discretise(impact))
+    grid = _grid(event.quantile(0.995), points)
+    return {"x": [float(v) for v in grid], "pdf": _density(event, grid), "mean": event.mean,
+            **{f"p{q}": event.quantile(q / 100) for q in (50, 80, 90, 99)}}
+
+
 def sum_curves(specs: Sequence[Tuple[Dict[str, Any], Any]], points: int = POINTS) -> Dict[str, Any]:
     """The curves of a sum of independent risks ((frequency, impact) pairs), with the two fitted curves."""
     total = analytic.aggregate(list(specs))

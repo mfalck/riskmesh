@@ -76,6 +76,9 @@ def describe_impact(i: Optional[Dict[str, Any]]) -> str:
     d = i.get("dist")
     if d == "lognorm_p10_p90":
         return f"{compact(i['p10'])} – {compact(i['p90'])}"
+    if d == "lognorm_percentiles":
+        start = f"{compact(i['min'])} + " if i.get("min") else ""
+        return f"{start}P{i['p_low']:g} {compact(i['low'])}, P{i['p_high']:g} {compact(i['high'])}"
     if d == "lognorm_min_p50_p90":
         return f"{compact(i['min'])} + median {compact(i['p50'])}, P90 {compact(i['p90'])}"
     if d in ("pert", "triangular"):
@@ -308,6 +311,20 @@ def money_spin(value: float = 0.0) -> QDoubleSpinBox:
 HOURS_DEFAULTS = {"p10": 1, "p90": 24, "min": 1, "mode": 4, "max": 48, "value": 8}
 
 
+PERCENT_FIELDS = ("p_low", "p_high")
+
+
+def percent_spin(value: float = 50.0) -> QDoubleSpinBox:
+    """A percentile such as 50 or 80 (P50, P80)."""
+    spin = QDoubleSpinBox()
+    spin.setRange(1, 99)
+    spin.setDecimals(1)
+    spin.setSingleStep(5)
+    spin.setPrefix("P")
+    spin.setValue(value)
+    return spin
+
+
 def hours_spin(value: float = 0.0) -> QDoubleSpinBox:
     spin = QDoubleSpinBox()
     spin.setRange(0, 24 * 365)
@@ -369,6 +386,9 @@ IMPACT_FIELDS = {
     "lognorm_min_p50_p90": [("min", "Minimum", 0), ("p50", "Median (P50)", 40_000),
                             ("p90", "Downside (P90)", 100_000)],
     "lognorm_p10_p90": [("p10", "Low estimate (P10)", 50_000), ("p90", "High estimate (P90)", 1_000_000)],
+    "lognorm_percentiles": [("min", "Minimum (no event costs less)", 0), ("p_low", "Lower percentile", 50),
+                            ("low", "Loss at the lower percentile", 40_000), ("p_high", "Upper percentile", 80),
+                            ("high", "Loss at the upper percentile", 90_000)],
     "pert": [("min", "Minimum", 10_000), ("mode", "Most likely", 100_000), ("max", "Maximum", 1_000_000)],
     "triangular": [("min", "Minimum", 10_000), ("mode", "Most likely", 100_000), ("max", "Maximum", 1_000_000)],
     "uniform": [("min", "Minimum", 10_000), ("max", "Maximum", 100_000)],
@@ -377,6 +397,7 @@ IMPACT_FIELDS = {
 IMPACT_LABELS = {
     "lognorm_min_p50_p90": "Minimum, median and downside (lognormal)",
     "lognorm_p10_p90": "Range: low / high estimate (lognormal)",
+    "lognorm_percentiles": "Two percentiles, e.g. P50 and P80 (lognormal)",
     "pert": "Three-point estimate (PERT)",
     "triangular": "Three-point estimate (triangular)",
     "uniform": "Anywhere between min and max",
@@ -406,19 +427,59 @@ class ImpactEditor(QWidget):
             form.setContentsMargins(0, 0, 0, 0)
             self.fields[key] = {}
             for name, label, default in specs:
-                spin = hours_spin(HOURS_DEFAULTS.get(name, 4)) if hours else money_spin(default)
+                if name in PERCENT_FIELDS:
+                    spin = percent_spin(default)
+                else:
+                    spin = hours_spin(HOURS_DEFAULTS.get(name, 4)) if hours else money_spin(default)
                 spin.valueChanged.connect(self.changed)
                 form.addRow(label, spin)
                 self.fields[key][name] = spin
             self.pages.addWidget(page)
         layout.addWidget(self.pages)
+        # an estimate from two percentiles shows the curve through them at once: its mean and P99
+        # are what the lognormal assumes about the tail, which two points cannot confirm
+        self.preview: Optional[QWidget] = None
+        if not hours:
+            from .charts import EventChart
+            self.preview = QWidget()
+            box = QVBoxLayout(self.preview)
+            box.setContentsMargins(0, 4, 0, 0)
+            self.chart = EventChart()
+            self.figures = QLabel()
+            self.figures.setWordWrap(True)
+            box.addWidget(self.chart)
+            box.addWidget(self.figures)
+            layout.addWidget(self.preview)
+            self.changed.connect(self._preview)
         self.custom: Optional[Dict[str, Any]] = None
         self.kind.currentIndexChanged.connect(self._kind_changed)
+        self._preview()
 
     def _kind_changed(self, index: int) -> None:
         self.pages.setCurrentIndex(index)
         self.changed.emit()
 
+    def _preview(self) -> None:
+        if self.preview is None:
+            return
+        shown = self.custom is None and self.kind.currentData() == "lognorm_percentiles"
+        self.preview.setVisible(shown)
+        if not shown:
+            return
+        from ..domain.curves import event_preview
+        spec = self.spec()
+        given = [(f"P{spec['p_low']:g}", spec["low"]), (f"P{spec['p_high']:g}", spec["high"])]
+        try:
+            figures = event_preview(spec)
+        except (ValueError, ArithmeticError) as e:
+            self.chart.set_preview(None)
+            self.figures.setText(f"<span style='color:#b91c1c'>{e}</span>")
+            return
+        self.chart.set_preview(figures, given)
+        self.figures.setText(
+            f"Mean {compact(figures['mean'])} · P90 {compact(figures['p90'])} · P99 {compact(figures['p99'])}<br>"
+            "The curve goes through the two points; the tail above them is the lognormal's assumption, which "
+            "two points cannot confirm. Give the loss of one event, not of a whole year.")
     def set_spec(self, spec: Dict[str, Any]) -> None:
         key = spec.get("dist")
         if key not in IMPACT_FIELDS:  # e.g. a scipy distribution entered via the API: keep it untouched
@@ -429,7 +490,10 @@ class ImpactEditor(QWidget):
             return
         self.kind.setCurrentIndex(list(IMPACT_FIELDS).index(key))
         for name, spin in self.fields[key].items():
+            spin.blockSignals(True)
             spin.setValue(float(spec[name]))
+            spin.blockSignals(False)
+        self._preview()
 
     def spec(self) -> Dict[str, Any]:
         if self.custom is not None:

@@ -232,13 +232,29 @@ the register of risk events (near misses, audit findings) and control tests, and
 
 * **frequency** (events per year): `poisson` (`rate`) or `bernoulli` (`p`, at most one event).
 * **impact** (loss per event): `lognorm_p10_p90` (low/high estimate, 80% interval),
-  `pert` / `triangular` (`min`, `mode`, `max`), `uniform`, `fixed`, or any
+  `lognorm_min_p50_p90` (minimum, median and P90), `lognorm_percentiles` (any two
+  percentiles, see below), `pert` / `triangular` (`min`, `mode`, `max`), `uniform`, `fixed`, or any
   common continuous `scipy.stats` distribution with a finite mean via `{"dist": "gamma", "params": {...}}`
   (the allowed names are in `SCIPY_DISTRIBUTIONS` in `riskmesh/domain/risk_model.py`).
 * **residual_*** (optional): the same after controls. Simulations use them by
   default; `--inherent` / `"residual": false` ignores them.
 
 Risks are treated as independent of each other.
+
+**The loss of one event from P50 and P80.** Experts often find a typical loss
+(P50) and a bad one (P80) easier to give than a minimum and a maximum.
+`{"dist": "lognorm_percentiles", "min": 0, "p_low": 50, "low": 40000, "p_high": 80,
+"high": 90000}` is the lognormal through those two points, shifted to start at
+`min` (no event costs less). Any two percentiles can be used (`p_low` < `p_high`,
+in percent). Two points fix the curve, so the tail above them is an assumption
+of the lognormal, not something the estimate says: here P99 is 376,000 and the
+mean 64,000, and with P80 at 200,000 instead, P99 becomes 3.4 million. The
+desktop and web forms therefore draw the curve with its mean and P99 as soon as
+the two points are entered, and `POST /api/impact/preview` gives the same for
+any loss estimate. In the Excel workbook the model is *lognormal from
+percentiles*. A P50 or P80 of a **whole year's** loss is a different thing: it
+says neither how often events happen nor what one costs, so it is never used as
+the loss of one event.
 
 ### Events under a risk
 

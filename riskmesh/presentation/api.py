@@ -456,7 +456,7 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
             "control_event_types": m.CONTROL_EVENT_TYPES,
             "control_event_statuses": m.CONTROL_EVENT_STATUSES,
             "frequency_types": ["poisson", "bernoulli"],
-            "impact_distributions": ["lognorm_p10_p90", "lognorm_min_p50_p90", "pert", "triangular", "uniform", "fixed",
+            "impact_distributions": ["lognorm_p10_p90", "lognorm_min_p50_p90", "lognorm_percentiles", "pert", "triangular", "uniform", "fixed",
                                      "primary_secondary"],
             "scoring": {"likelihood_bands": svc.scoring.likelihood_bands,
                         "impact_bands": svc.scoring.impact_bands},
@@ -1309,6 +1309,17 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         VaR and CVaR. Exact (no simulation).
         """
         return svc.risk_curves(risk_id, residual, event_id)
+
+    @api.post("/impact/preview", tags=["analysis"])
+    @figures
+    def impact_preview(body: s.ImpactPreview):
+        """
+        The loss of one event as an estimate gives it, while it is entered: the density, the mean and
+        P50, P80, P90 and P99. For an estimate from two percentiles (`lognorm_percentiles`, e.g. P50
+        and P80) the mean and P99 come from the curve through them: two points cannot confirm the
+        tail. Nothing is stored.
+        """
+        return svc.impact_preview(body.impact)
 
     @api.get("/curves", tags=["analysis"])
     @figures

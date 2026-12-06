@@ -680,3 +680,18 @@ def test_tail_heat_map(omin_window):
     assert page.chart.picture().width() > 0
     page.mode.setCurrentIndex(0)
     assert not page.chart.tail and page.appetite.isEnabled()
+
+
+def test_impact_editor_shows_the_curve_through_two_percentiles(app):
+    from riskmesh.gui.widgets import ImpactEditor, describe_impact
+    spec = {"dist": "lognorm_percentiles", "min": 0, "p_low": 50, "low": 40_000, "p_high": 80, "high": 90_000}
+    editor = ImpactEditor()
+    editor.set_spec(spec)
+    assert editor.spec() == spec and editor.preview.isVisibleTo(editor)
+    assert "P99" in editor.figures.text() and editor.chart.preview is not None
+    editor.fields["lognorm_percentiles"]["high"].setValue(30_000)   # below the lower point
+    assert editor.chart.preview is None and "low < high" in editor.figures.text()
+    editor.kind.setCurrentIndex(0)
+    assert not editor.preview.isVisibleTo(editor)
+    assert describe_impact(spec) == "P50 40 t., P80 90 t."
+    assert ImpactEditor(hours=True).preview is None

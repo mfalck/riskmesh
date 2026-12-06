@@ -1174,6 +1174,17 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
         except analytic.AccuracyError as e:
             raise ValidationError(str(e)) from e
 
+    def impact_preview(self, impact: Dict[str, Any]) -> Dict[str, Any]:
+        """The loss of one event as `impact` gives it: its density, mean and percentiles (nothing is stored)."""
+        from ..domain import curves
+        try:
+            risk_model.check_impact(impact)
+            return curves.event_preview(impact)
+        except analytic.AccuracyError as e:
+            raise ValidationError(str(e)) from e
+        except (ValueError, TypeError, AttributeError, KeyError, ArithmeticError) as e:
+            raise ValidationError(f"The loss per event: {e}") from e
+
     def total_curves(self, residual: bool = True, unit_id: Optional[str] = None) -> Dict[str, Any]:
         """
         The loss curve of all risks (or those under unit_id) added up as independent, with a lognormal
