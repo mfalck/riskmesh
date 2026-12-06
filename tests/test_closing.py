@@ -38,7 +38,7 @@ def small(monkeypatch):
 # -- risks with many events ------------------------------------------------------------------------
 
 def test_other_simulations_give_exactly_the_same_losses_as_before():
-    """Each risk is still one call with its own random numbers, so the Monte Carlo engine version is unchanged."""
+    """Each risk is still one call with its own random numbers (unstratified, as a closing draws them)."""
     link = {"id": "d", "sigma": 0.3, "f": 1.0, "i": 0.5}
     outage = {"outage_hours": {"dist": "fixed", "value": 3.0}, "consequences": {"terms": [TERM]}}
     risks = {"plain": risk(poisson(2), LOGNORMAL), "driven": risk(poisson(1), LOGNORMAL, drivers=[link]),
@@ -57,7 +57,7 @@ def test_other_simulations_give_exactly_the_same_losses_as_before():
                                                         rng("outage"))[0],
         "both": risk_model.simulate_driven(poisson(1), severity["both"], 500, rng("both"), *multipliers)[0],
     }
-    result = risk_model.run_simulation(risks, UNITS, 500, seed=11)
+    result = risk_model.run_simulation(risks, UNITS, 500, seed=11, stratify=False)
     assert list(result.risk_losses) == list(risks)
     assert all(np.array_equal(result.risk_losses[k], want[k]) for k in risks)
     each = {}
@@ -80,7 +80,7 @@ def simulate_split(risks, years, seed, correlations=None, tick=None):
 def test_correlated_risks_come_last_and_are_the_same():
     risks = {k: risk(poisson(1), LOGNORMAL, k) for k in "abcd"}
     pairs = [("a", "c", 0.6)]
-    whole = risk_model.run_simulation(risks, UNITS, 2_000, seed=4, correlations=pairs)
+    whole = risk_model.run_simulation(risks, UNITS, 2_000, seed=4, correlations=pairs, stratify=False)
     order = []
     losses, _, done = simulate_split(risks, 2_000, 4, pairs)
     risk_model.simulate_each(risks, 2_000, 4, True, pairs, lambda k, x, parts: order.append(k), split=True)
@@ -204,7 +204,7 @@ def test_figures_are_those_of_all_the_years(small, monkeypatch):
     risks = {"a": risk(poisson(1), LOGNORMAL), "b": risk(poisson(1), LOGNORMAL, residual_frequency=poisson(0.2))}
     reports, _ = closing.simulate(risks, UNITS, [])
     for residual, basis in ((False, "inherent"), (True, "residual")):
-        x = np.sort(np.concatenate([risk_model.run_simulation(risks, UNITS, 2_000, seed=s, residual=residual)
+        x = np.sort(np.concatenate([risk_model.run_simulation(risks, UNITS, 2_000, seed=s, residual=residual, stratify=False)
                                     .total_losses() for s in (1, 2, 3)]))
         report = reports[basis]
         total = report["total"]

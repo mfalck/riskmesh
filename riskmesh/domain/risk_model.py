@@ -43,6 +43,8 @@ from .errors import ValidationError
 Z90 = stats.norm.ppf(0.9)  # ~1.2816
 DEFAULT_PERCENTILES = (50, 80, 90, 95, 99)
 ENGINE_VERSION = "monte_carlo-3"  # bump when results change, so stored runs are not reused
+SAMPLING = "stratified-1"   # how run_simulation draws (see stratified()); part of a run's settings. A closing
+                            # draws as before, so ENGINE_VERSION (in its settings) is unchanged
 # monte_carlo-3: correlations act on top of the drivers (see dependence.py); before, they removed what a shared
 # varying driver gave
 
@@ -611,20 +613,89 @@ def summarize_distribution(dist_type: str, **params) -> Dict[str, Any]:
 # Monte Carlo simulation
 # =========================================================================
 
+# Stratified sampling (Latin hypercube). A simulation's precision is limited by how far its random
+# draws happen to be from their distribution: 10,000 years of a 1-in-100 risk have 100 events, give
+# or take 10, and its 100 largest losses can be unusually large or small. Stratified, the years of a
+# batch (BATCHES batches, as for the standard errors) take each of n equal slices of probability once
+# (in random order): the number of events in a year, each event's loss and each driver's shock are
+# the inverse distribution function at (slice + uniform) / n. Each draw on its own is still
+# distributed exactly right, and different risks, drivers and batches are independent, so nothing
+# else changes; but within a batch the draws are spread evenly over their distribution, which makes
+# the totals (the tail especially) less noisy. Per batch, so that the batches stay independent and
+# their spread still measures the precision (sampling_errors). Where the inverse is not cheap (event
+# counts given a driver, which differ per year; losses of a non-standard distribution or with
+# consequences) the draws are as before.
+
+def batch_edges(n: int) -> np.ndarray:
+    """Where the batches of n years (or events) begin, and n at the end."""
+    if not n:
+        return np.zeros(1, dtype=int)
+    sizes = [len(b) for b in np.array_split(np.empty(n), min(BATCHES, n))]   # as sampling_errors splits them
+    return np.concatenate([[0], np.cumsum(sizes)]).astype(int)
+
+
+def stratified(edges: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """Uniforms: in each batch [edges[i], edges[i+1]) of m draws, one in each m-th of (0, 1), in random order."""
+    out = np.empty(int(edges[-1]))
+    for a, b in zip(edges[:-1], edges[1:]):
+        m = int(b - a)
+        if m:
+            out[a:b] = (rng.permutation(m) + rng.random(m)) / m
+    return out
+
+
+def _counts_at(spec: Dict[str, Any], u: np.ndarray) -> np.ndarray:
+    """The numbers of events at these probabilities (the inverse of their distribution function)."""
+    validate_frequency(spec)
+    if spec["type"] == "bernoulli":
+        return (u < float(spec["p"])).astype(np.int64)
+    if spec["type"] == "poisson":
+        dist = stats.poisson(float(spec["rate"]))
+    else:
+        if float(spec["rate"]) == 0:
+            return np.zeros(len(u), dtype=np.int64)
+        dist = stats.nbinom(*negbin_params(spec))
+    top = int(dist.ppf(1 - 1e-15)) + 1
+    table = dist.cdf(np.arange(top + 1))
+    return np.minimum(np.searchsorted(table, u, side="right"), top).astype(np.int64)
+
+
+def _cheap_inverse(dist: Any) -> bool:
+    """Whether the loss distribution has its own inverse (scipy's generic one solves for each value)."""
+    family = getattr(dist, "dist", None)
+    return isinstance(family, stats.rv_continuous) and type(family)._ppf is not stats.rv_continuous._ppf
+
+
+def _losses_at(spec: Dict[str, Any], counts: np.ndarray, year_edges: np.ndarray, rng: np.random.Generator):
+    """The losses of the events of these years, stratified per batch of years where that is cheap."""
+    n = int(counts.sum())
+    dist = build_impact_distribution(spec) if n else None
+    if n == 0 or dist is None or not _cheap_inverse(dist):
+        return sample_impact(spec, n, rng)
+    ends = np.cumsum(counts)
+    edges = np.unique(np.concatenate([[0], ends[year_edges[1:] - 1]]))
+    return np.asarray(dist.ppf(stratified(edges, rng)), dtype=float)
+
+
 def simulate_annual_loss(frequency: Dict[str, Any], impact: Dict[str, Any],
-                         n_trials: int, rng: np.random.Generator) -> np.ndarray:
+                         n_trials: int, rng: np.random.Generator, stratify: bool = False) -> np.ndarray:
     """
     Simulates the annual loss of one risk. Returns an array of length
-    n_trials, one total loss per simulated year.
+    n_trials, one total loss per simulated year. With stratify, see stratified().
     """
-    counts = sample_frequency(frequency, n_trials, rng)
-    impacts = sample_impact(impact, int(counts.sum()), rng)
+    if stratify:
+        edges = batch_edges(n_trials)
+        counts = _counts_at(frequency, stratified(edges, rng))
+        impacts = _losses_at(impact, counts, edges, rng)
+    else:
+        counts = sample_frequency(frequency, n_trials, rng)
+        impacts = sample_impact(impact, int(counts.sum()), rng)
     trial_index = np.repeat(np.arange(n_trials), counts)
     return np.bincount(trial_index, weights=impacts, minlength=n_trials)
 
 
 def simulate_driven(frequency: Dict[str, Any], severity, n_trials: int, rng: np.random.Generator,
-                    freq_mult: np.ndarray, impact_mult: np.ndarray):
+                    freq_mult: np.ndarray, impact_mult: np.ndarray, stratify: bool = False):
     """
     Like simulate_with_consequences, but each simulated year has its own multiplier on the
     frequency and on the loss per event (from the drivers behind the risk). `severity` is an
@@ -644,6 +715,8 @@ def simulate_driven(frequency: Dict[str, Any], severity, n_trials: int, rng: np.
     scale = impact_mult[trial_index]
     if hasattr(severity, "sample"):
         losses, parts = severity.sample(n, rng)
+    elif stratify:
+        losses, parts = _losses_at(severity, counts, batch_edges(n_trials), rng), {}
     else:
         losses, parts = sample_impact(severity, n, rng), {}
     total = np.bincount(trial_index, weights=losses * scale, minlength=n_trials)
@@ -672,9 +745,10 @@ def driver_multipliers(links: List[Dict[str, Any]], shocks: Dict[str, np.ndarray
 
 
 def simulate_with_consequences(frequency: Dict[str, Any], severity, n_trials: int,
-                               rng: np.random.Generator):
+                               rng: np.random.Generator, stratify: bool = False):
     """Like simulate_annual_loss for a consequences.Severity; also returns the annual loss per term key."""
-    counts = sample_frequency(frequency, n_trials, rng)
+    counts = (_counts_at(frequency, stratified(batch_edges(n_trials), rng)) if stratify
+              else sample_frequency(frequency, n_trials, rng))
     losses, parts = severity.sample(int(counts.sum()), rng)
     trial_index = np.repeat(np.arange(n_trials), counts)
     total = np.bincount(trial_index, weights=losses, minlength=n_trials)
@@ -708,13 +782,21 @@ BATCHES = 20   # batches for the standard errors of simulated percentiles
 
 
 def sampling_errors(losses: np.ndarray, percentiles: Iterable[float] = DEFAULT_PERCENTILES,
-                    tail_level: float = 99, batches: int = BATCHES) -> Dict[str, Optional[float]]:
+                    tail_level: float = 99, batches: int = BATCHES,
+                    stratified_draws: bool = False) -> Dict[str, Optional[float]]:
     """
     The standard error of each figure of `loss_statistics` that comes from a sample: how far it may
     be from the figure an endless simulation would give. The mean's is std / sqrt(n); a percentile's
     and the TVaR's come from batch means: the years are split into `batches` groups, the figure is
     worked out in each, and the spread of those (divided by sqrt(batches)) is the error of the figure
     from all the years. A batch must hold some tail years, so with too few years a figure gets None.
+
+    With stratified_draws (see stratified(): the batches are then the strata's batches), a batch's
+    own percentile is spread less than the percentile of all the years, and the batches' spread
+    understates the error (by a quarter at P99, in tests). So the larger of that and a linearised
+    error is given: the spread over the batches of the share of years at or below the percentile of
+    all the years, divided by the density there (and for the TVaR, of the mean of VaR + (loss -
+    VaR)+ / (1 - level)). The mean's (std / sqrt(n)) is then on the safe side.
     """
     losses = np.asarray(losses, dtype=float)
     n = losses.size
@@ -724,15 +806,34 @@ def sampling_errors(losses: np.ndarray, percentiles: Iterable[float] = DEFAULT_P
         enough = len(groups) and n / batches * (1 - p / 100) >= 5
         out[f"p{p:g}"] = (float(np.std([np.percentile(g, p) for g in groups], ddof=1) / np.sqrt(batches))
                           if enough else None)
+        if enough and stratified_draws:
+            out[f"p{p:g}"] = max(out[f"p{p:g}"] or 0.0, _linearised(losses, groups, p / 100))
     if len(groups) and n / batches * (1 - tail_level / 100) >= 5:
         tvars = []
         for g in groups:
             var = np.percentile(g, tail_level)
             tvars.append(g[g >= var].mean())
         out[f"tvar{tail_level:g}"] = float(np.std(tvars, ddof=1) / np.sqrt(batches))
+        if stratified_draws:
+            q = tail_level / 100
+            var = float(np.percentile(losses, tail_level))
+            beyond = [float(np.mean(var + np.maximum(g - var, 0.0) / (1 - q))) for g in groups]
+            out[f"tvar{tail_level:g}"] = max(out[f"tvar{tail_level:g}"] or 0.0,
+                                             float(np.std(beyond, ddof=1) / np.sqrt(batches)))
     else:
         out[f"tvar{tail_level:g}"] = None
     return out
+
+
+def _linearised(losses: np.ndarray, groups: List[np.ndarray], q: float) -> float:
+    """The standard error of the q-quantile from the batches' shares at or below it, over the density there."""
+    at = float(np.quantile(losses, q))
+    d = min((1 - q) / 2, q / 2, 0.02)
+    width = float(np.quantile(losses, q + d) - np.quantile(losses, q - d))
+    if not width > 0:   # an atom (e.g. no loss at all): the percentile does not move
+        return 0.0
+    shares = [float(np.mean(g <= at)) for g in groups]
+    return float(np.std(shares, ddof=1) / np.sqrt(len(groups))) * width / (2 * d)
 
 
 def tail_contributions(parts: Dict[str, np.ndarray], level: float = 99) -> Dict[str, Any]:
@@ -839,8 +940,9 @@ class SimulationResult:
                  business_units: Dict[str, Dict[str, Any]],
                  term_losses: Optional[Dict[str, np.ndarray]] = None,
                  term_info: Optional[Dict[str, Dict[str, Any]]] = None,
-                 correlation: Optional[Dict[str, Any]] = None):
+                 correlation: Optional[Dict[str, Any]] = None, stratified_draws: bool = False):
         self.correlation = correlation  # what was applied (pairs with achieved loss correlation)
+        self.stratified_draws = stratified_draws   # see stratified()
         self.term_losses = term_losses or {}   # annual consequence losses per customer/service key
         self.term_info = term_info or {}
         self.n_trials = n_trials
@@ -927,7 +1029,7 @@ class SimulationResult:
             "seed": self.seed,
             "total": total_stats,
             # how far each total figure may be from an endless simulation's (see sampling_errors)
-            "total_std_errors": sampling_errors(total, percentiles),
+            "total_std_errors": sampling_errors(total, percentiles, stratified_draws=self.stratified_draws),
             "diversification_benefit_p99": standalone_p99 - total_stats["p99"],
             "loss_exceedance_curve": loss_exceedance_curve(total),
             "risks": per_risk,
@@ -1017,14 +1119,15 @@ def check_simulation_size(risks: Dict[str, Dict[str, Any]], n_trials: int, resid
 
 
 def _simulate_years(frequency: Dict[str, Any], impact: Dict[str, Any], severity, n: int, rng: np.random.Generator,
-                    multipliers: Optional[Tuple[np.ndarray, np.ndarray]]):
+                    multipliers: Optional[Tuple[np.ndarray, np.ndarray]], stratify: bool = False):
     """One risk: (annual losses, {term key: annual losses})."""
     if multipliers is not None:
-        return simulate_driven(frequency, severity if severity.has_consequences else impact, n, rng, *multipliers)
+        return simulate_driven(frequency, severity if severity.has_consequences else impact, n, rng, *multipliers,
+                               stratify=stratify)
     if severity.has_consequences:
-        return simulate_with_consequences(frequency, severity, n, rng)
+        return simulate_with_consequences(frequency, severity, n, rng, stratify)
     # unchanged path, so risks without consequences keep exactly the same random numbers
-    return simulate_annual_loss(frequency, impact, n, rng), {}
+    return simulate_annual_loss(frequency, impact, n, rng, stratify), {}
 
 
 PIECE_EVENTS = 5_000_000   # events simulated at a time when the years are split
@@ -1046,7 +1149,8 @@ def _pieces(events: float, n: int, frequency_multiplier: Optional[np.ndarray]) -
 def simulate_each(risks: Dict[str, Dict[str, Any]], n_trials: int, seed: Optional[int], residual: bool,
                   correlations: Optional[Sequence[Tuple[str, str, float]]],
                   use: Callable[[str, np.ndarray, Dict[str, np.ndarray]], None],
-                  split: bool = False, tick: Optional[Callable[[], None]] = None) -> Optional[Dict[str, Any]]:
+                  split: bool = False, tick: Optional[Callable[[], None]] = None,
+                  stratify: bool = False) -> Optional[Dict[str, Any]]:
     """
     Simulates one risk at a time and gives its annual losses to `use` (risk id, losses, {term key:
     losses}), which need not keep them. Risks with correlations come last, because their years are
@@ -1055,7 +1159,8 @@ def simulate_each(risks: Dict[str, Dict[str, Any]], n_trials: int, seed: Optiona
 
     With `split`, risks with more than PIECE_EVENTS events are simulated some years at a time, so
     the events take no more memory. The others get the same losses either way. `tick` is called
-    after each piece and each risk, and can raise an exception to stop.
+    after each piece and each risk, and can raise an exception to stop. With `stratify`, the
+    draws are stratified (see stratified()); a closing does not, so its figures stay as they were.
     """
     shared_rng = np.random.default_rng(seed)
     severities, _ = term_index(risks, residual)
@@ -1069,7 +1174,8 @@ def simulate_each(risks: Dict[str, Dict[str, Any]], n_trials: int, seed: Optiona
             if link["id"] not in shocks and float(link.get("sigma") or 0) > 0:
                 d_rng = (np.random.default_rng([seed, _stable_key("driver:" + link["id"])])
                          if seed is not None else shared_rng)
-                shocks[link["id"]] = d_rng.standard_normal(n_trials)
+                shocks[link["id"]] = (stats.norm.ppf(stratified(batch_edges(n_trials), d_rng)) if stratify
+                                      else d_rng.standard_normal(n_trials))
     for risk_id, risk in risks.items():
         freq = (residual and risk.get("residual_frequency")) or risk["frequency"]
         imp = (residual and risk.get("residual_impact")) or risk["impact"]
@@ -1087,13 +1193,13 @@ def simulate_each(risks: Dict[str, Dict[str, Any]], n_trials: int, seed: Optiona
             edges = _pieces(events, n_trials, multipliers[0] if multipliers else None)
             for a, b in zip(edges[:-1], edges[1:]):
                 here = (multipliers[0][a:b], multipliers[1][a:b]) if multipliers is not None else None
-                losses[a:b], some = _simulate_years(freq, imp, severities[risk_id], int(b - a), rng, here)
+                losses[a:b], some = _simulate_years(freq, imp, severities[risk_id], int(b - a), rng, here, stratify)
                 for key, values in some.items():  # a piece without events has none
                     parts.setdefault(key, np.zeros(n_trials))[a:b] = values
                 if tick:
                     tick()
         else:
-            losses, parts = _simulate_years(freq, imp, severities[risk_id], n_trials, rng, multipliers)
+            losses, parts = _simulate_years(freq, imp, severities[risk_id], n_trials, rng, multipliers, stratify)
         if risk_id in correlated:
             waiting[risk_id], waiting_parts[risk_id] = losses, parts
         else:
@@ -1130,7 +1236,8 @@ def run_simulation(risks: Dict[str, Dict[str, Any]],
                    business_units: Dict[str, Dict[str, Any]],
                    n_trials: int = 10_000, seed: Optional[int] = None,
                    residual: bool = True,
-                   correlations: Optional[List[Tuple[str, str, float]]] = None) -> SimulationResult:
+                   correlations: Optional[List[Tuple[str, str, float]]] = None,
+                   stratify: bool = True) -> SimulationResult:
     """
     Simulates every risk on its own; with `correlations` (risk a, risk b,
     coefficient) the annual losses are then reordered across trials so that
@@ -1139,7 +1246,7 @@ def run_simulation(risks: Dict[str, Dict[str, Any]],
 
     With residual=True a risk's `residual_frequency` / `residual_impact`
     (after controls) is used when present, otherwise the inherent
-    `frequency` / `impact`.
+    `frequency` / `impact`. The draws are stratified (see stratified()) unless stratify=False.
     """
     if n_trials <= 0:
         raise ValueError("n_trials must be positive")
@@ -1150,10 +1257,10 @@ def run_simulation(risks: Dict[str, Dict[str, Any]],
     def keep(risk_id: str, losses: np.ndarray, parts: Dict[str, np.ndarray]) -> None:
         found[risk_id] = losses, parts
 
-    correlation = simulate_each(risks, n_trials, seed, residual, correlations, keep)
+    correlation = simulate_each(risks, n_trials, seed, residual, correlations, keep, stratify=stratify)
     losses = {risk_id: found[risk_id][0] for risk_id in risks}  # in the order of the risks, so sums are always the same
     terms: Dict[str, np.ndarray] = {}
     for risk_id in risks:
         for key, v in found[risk_id][1].items():
             terms[key] = terms.get(key, 0) + v
-    return SimulationResult(n_trials, seed, losses, risks, business_units, terms, info, correlation)
+    return SimulationResult(n_trials, seed, losses, risks, business_units, terms, info, correlation, stratify)

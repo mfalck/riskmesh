@@ -87,6 +87,7 @@ cors_origins = ["http://localhost:8080"]
 engine = "analytic"                 # or monte_carlo (n_trials, seed)
 interactive = "exact"               # pages one clicks through: exact (fast) or full
 reports = "full"                    # customer reports: full (simulates dependence) or exact
+prepare = true                      # the API calculates the full figures in the background
 
 [scoring]
 likelihood_bands = [0.05, 0.20, 0.50, 0.80]
@@ -496,6 +497,28 @@ standard errors). With 50,000 years on the Omin example, P90 is within about
 how uncertain the inputs are. A figure gets `null` when a group would hold
 fewer than five years beyond it.
 
+**Stratified draws.** Much of a simulation's noise is luck in its draws:
+10,000 years of a 1-in-50 risk have 200 events give or take 14, and its
+largest losses can happen to be unusually large. So each group of years takes
+each of its n equal slices of probability once, in random order, for the
+number of events in a year, each event's loss and each driver's shock (Latin
+hypercube sampling). Each draw is still distributed exactly right, and risks,
+drivers and groups stay independent, so the figures are the same on average;
+they just vary less. In tests P90 varied about half as much and P99 between
+two-thirds and less than half as much: as precise as 2-5 times as many years,
+at little extra cost. Where the inverse distribution is not cheap (the
+events of a driven risk, which differ per year, or losses with outage
+consequences or of a non-standard distribution) the draws are as before. With
+stratified draws a group's own percentile varies less than the percentile of
+all the years, so the batch means alone would understate the error; the
+standard error is then the larger of that and a linearised one (the spread of
+the share of each group's years at or below the percentile, over the density
+there), which was on the safe side or close in tests. The mean's standard
+error stays the plain one, which is then on the safe side. Closing a period
+does not stratify, so its figures are unchanged. A Monte Carlo run records
+`sampling: "stratified-1"`: the same seed now gives other figures, and stored
+runs made before are not reused.
+
 **Accuracy of the analytic engine.** A percentile is within 0.5% of the exact
 amount. Where the curve is so flat that the amount is not well-defined, the
 probability of exceeding it is within 1% of the right one instead (1.00%
@@ -539,13 +562,14 @@ is wrong with it, and look again at decisions based on affected figures.
 ### Fast while browsing, full for reports
 
 The analytic engine adds risks up exactly, but as if they were independent.
-Drivers that vary from year to year can be included exactly too, at some
-cost (see *Drivers that vary, without simulation*); correlations only count
-in Monte Carlo. So there are two modes, set in `[analysis]`:
+Drivers that vary from year to year, and correlations that are not too strong
+or too tangled, can be included exactly too, at some cost (see *Drivers that
+vary, without simulation*); otherwise only Monte Carlo includes them. So there
+are two modes, set in `[analysis]`:
 
 | | `exact` | `full` |
 |---|---|---|
-| What | The analytic engine; the dependence is left out, and a note says what | Drivers that vary: the analytic engine with their variation. Correlations (or drivers too strong for that): Monte Carlo. Independent risks: the analytic engine |
+| What | The analytic engine; the dependence is left out, and a note says what | The analytic engine with the drivers' variation and the correlations where it can include them; otherwise Monte Carlo. Independent risks: the analytic engine |
 | Speed (Omin, 42 risks) | About 2-3 s for a full report | About 4-5 s with the drivers' variation; Monte Carlo seconds, more with many years |
 
 `interactive` (default `exact`) is for the pages one clicks through: the
@@ -562,6 +586,24 @@ period is a calculation of its own (see below), with both engines.
 depend on each other (`dependence`, null when nothing does) and how a full
 calculation is done here (`full`: engine, `vary_drivers`, note);
 `/api/objectives/overview?full=true` does one.
+
+**Ready before you ask.** A heavy figure is remembered once calculated: the
+same tail split, report or simulation asked for again (another page, the
+same page again, a customer report after browsing) comes back at once
+(`riskmesh/services/memo.py`). It is remembered under a fingerprint of what
+was asked, exactly the data it reads and the engines' versions, so changed
+data simply gives a new calculation and a remembered figure is always the one
+the calculation would give now. Monte Carlo without a seed is never
+remembered. The API server also prepares the full figures in the background:
+a few seconds after the last change in a workspace, and when the web app is
+opened (`POST /api/analysis/prepare`), it calculates the heat map's tail
+split, the objectives' and the appetite's figures with dependence, and the
+whole portfolio's figures of the customer reports. A page that asks while
+that runs waits for it instead of starting again. One background thread for
+all workspaces, so requests keep theirs; nothing is stored or audited.
+Only when something makes the risks depend on each other (otherwise the full
+figures are the quick exact ones). `[analysis] prepare = false` switches it
+off; `/api/analysis/calculation` says whether it is on (`prepare`).
 
 ### Drivers that vary, without simulation
 
@@ -589,7 +631,28 @@ figures. It costs: a full report on Omin takes about 4-5 s instead of 2-3 s.
 (analytic only), a run made with it is a run of its own, and
 `report.drivers.variation_applied` says it. Closing a period still uses the
 drivers' levels only, as before. In the tail split, `engine=auto` uses it
-when only drivers make the risks depend on each other.
+whenever it can.
+
+**Correlations.** Monte Carlo gives correlated risks' bad years together by
+the order of normal scores with the given correlations (a Gaussian copula, see
+*Correlation* below). The analytic engine does the same without simulating:
+the correlations are written as a few common factors (1 for a pair, at most
+3), and given the factors each risk's annual loss is its own distribution
+with its rank moved, so the risks are independent again. The factors are
+integrated over like the drivers' shocks, and drivers inside that, for each
+level of the factors. Each risk alone keeps its exact annual loss. The number
+of levels is the fewest with which each risk's chance of its worst 10%, 1% and
+0.1% comes out within 1%, and two risks' chance of being there together
+within 2% (exact bivariate normal). A pair with a coefficient of 0.6 needs 12
+levels, one of 0.5 with drivers 8. A tangle of strong correlations, such as
+the demo's chain of four risks (three factors of 12 levels), needs more than
+300 levels and goes to Monte Carlo, with a note. It agrees with a million
+simulated years within their sampling error, for the total and the tail
+contributions; where a risk's driver is in its extreme years the exact figure
+is slightly higher, because there Monte Carlo can only apply the correlation
+among the few years of a stratum (see *Correlation*). With one pair in the
+demo, a full report takes about 2-3 s. `report.correlation` then has
+`applied: true` and the factors used.
 
 ### Stored results and the run register
 
@@ -644,12 +707,14 @@ tail, worked out with the fast Fourier transform on each risk's exact
 distribution from the analytic engine. It agrees with a million simulated
 years within their sampling error, and takes under a second for 42 risks.
 With correlations between risks, or drivers that vary from year to year, it
-is simulated instead, and a note says why. `engine` chooses:
+is exact where the analytic engine can include them (see *Drivers that vary,
+without simulation*), and otherwise simulated, with a note that says why.
+`engine` chooses:
 
 | `engine` | |
 |---|---|
-| `auto` (default) | Exact if the risks are independent, otherwise Monte Carlo |
-| `analytic` | Exact; refused when the risks depend on each other |
+| `auto` (default) | Exact where it can be, otherwise Monte Carlo |
+| `analytic` | Exact; refused when the dependence cannot be included exactly |
 | `independent` | Exact, as if the risks were independent: the dependence is left out, and a note says what |
 | `monte_carlo` | Always simulated, with the correlations and drivers' variation |
 
@@ -1450,7 +1515,9 @@ and higher when the two risks share a driver.
 The analytic engine adds up independent risks. With correlations set it still
 calculates, but the report carries
 `"correlation": {"applied": false, ...}` and the GUI and web app say so and
-offer Monte Carlo.
+offer Monte Carlo. With `vary_drivers` (the `full` mode) it includes the same
+copula exactly where it can, through common factors (see *Drivers that vary,
+without simulation*), and then says `"applied": true`.
 
 ### Risk appetite: a tolerance curve
 

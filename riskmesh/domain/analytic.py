@@ -90,7 +90,8 @@ def analyse(risks: Dict[str, Dict[str, Any]], business_units: Dict[str, Dict[str
             percentiles: Iterable[float] = DEFAULT_PERCENTILES,
             appetites: Optional[List[Dict[str, Any]]] = None,
             correlated: int = 0, objectives: Optional[List[Dict[str, Any]]] = None,
-            tick: Optional[Callable[[], None]] = None, vary_drivers: bool = False) -> Dict[str, Any]:
+            tick: Optional[Callable[[], None]] = None, vary_drivers: bool = False,
+            correlations: Optional[Sequence[Tuple[str, str, float]]] = None) -> Dict[str, Any]:
     """
     Same report structure as the Monte Carlo SimulationResult.report(),
     plus `engine` and grid information. The analytic engine adds up
@@ -100,7 +101,8 @@ def analyse(risks: Dict[str, Dict[str, Any]], business_units: Dict[str, Dict[str
 
     vary_drivers: the drivers' variation from year to year counts too, still without simulation
     (conditional.py): the risks of a driver have their bad years together. Otherwise only the
-    drivers' levels count (as in a closing).
+    drivers' levels count (as in a closing). With vary_drivers, `correlations` (risk a, risk b,
+    coefficient) count as well, as in Monte Carlo (conditional.py); then `correlated` is not needed.
     """
     from .conditional import Joint
     percentiles = tuple(percentiles)
@@ -108,11 +110,11 @@ def analyse(risks: Dict[str, Dict[str, Any]], business_units: Dict[str, Dict[str
     joint: Optional[Joint] = None
     if vary_drivers:
         try:
-            joint = Joint(risks, residual)
+            joint = Joint(risks, residual, correlations or ())
         except AccuracyError as e:
-            raise AccuracyError(f"The analytic engine cannot include the drivers' variation: {e}. "
-                                "Use Monte Carlo instead.") from e
-        if not joint.groups:
+            what = "the drivers' variation and the correlations" if correlations else "the drivers' variation"
+            raise AccuracyError(f"The analytic engine cannot include {what}: {e}. Use Monte Carlo instead.") from e
+        if not joint.dependent:
             joint = None
     losses = {}
     for rid, r in risks.items():
@@ -168,7 +170,7 @@ def analyse(risks: Dict[str, Dict[str, Any]], business_units: Dict[str, Dict[str
         "risks": per_risk,
         "business_units": per_unit,
     }
-    if joint:
+    if joint and joint.groups:
         report["drivers"] = {"varying": True, "groups": joint.describe(),
                              "note": "The drivers' variation from year to year is included, without simulation: "
                                      "each group of drivers is integrated over its shocks."}
@@ -180,7 +182,14 @@ def analyse(risks: Dict[str, Dict[str, Any]], business_units: Dict[str, Dict[str
                      if any(t["key"] == key for t in sev.terms)]
             stats_by_key[key] = aggregate(parts).statistics(percentiles)
         report["consequences"] = consequence_report(stats_by_key, info)
-    if correlated:
+    if joint and joint.components:
+        report["correlation"] = {"applied": True, "pair_count": len(joint.pairs), "groups": joint.describe_correlations(),
+                                 "adjusted": joint.adjusted,
+                                 "pairs": [{"risk_a_id": a, "risk_b_id": b, "coefficient": rho,
+                                            "achieved": joint.loss_correlation(a, b)} for a, b, rho in joint.pairs],
+                                 "note": "The correlations are included, without simulation: the risks' bad luck is "
+                                         "written as common factors, which are integrated over."}
+    elif correlated:
         report["correlation"] = {"applied": False, "pair_count": correlated,
                                  "note": "The analytic engine treats risks as independent; "
                                          "use Monte Carlo to apply the correlations."}

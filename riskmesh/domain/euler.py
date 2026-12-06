@@ -20,7 +20,8 @@ TVaR it gives is checked against the analytic engine's, and a difference larger 
 raises AccuracyError (Monte Carlo can then be used). Losses so rare that a risk's points leave them
 out (`tail_mean`) are counted as in the tail.
 
-Monte Carlo is only needed when risks are correlated, or drivers vary from year to year.
+Risks that depend on each other through drivers that vary, or correlations, are split the same way
+when the dependence can be integrated out (nested(), see domain/conditional.py).
 """
 
 from typing import Any, Dict, List, Sequence, Tuple
@@ -133,60 +134,102 @@ def _products(spectra: Sequence[np.ndarray], length: int) -> Tuple[List[np.ndarr
     return before, after
 
 
-def with_drivers(independent: Dict[str, LossDistribution],
-                 groups: Sequence[Tuple[Any, Sequence[Dict[str, LossDistribution]]]],
-                 total: LossDistribution, level: float = 99, points: int = POINTS) -> Dict[str, Any]:
+# A tree of annual losses for nested(): ("leaf", key, annual loss or a function giving it),
+# ("sum", [independent parts]) or ("mix", weights, [parts]): with probability weights[j], parts[j].
+Tree = Tuple[Any, ...]
+SMALL = 64   # a sum with at most this many leaves keeps their transforms while it is split
+
+
+def _leaves(node: Tree) -> int:
+    return 1 if node[0] == "leaf" else sum(_leaves(c) for c in node[-1])
+
+
+def _dist(node: Tree) -> LossDistribution:
+    d = node[2]
+    return d() if callable(d) else d
+
+
+def nested(tree: Tree, total: LossDistribution, level: float = 99, points: int = POINTS) -> Dict[str, Any]:
     """
-    As contributions(), for risks that share drivers that vary (domain/conditional.py): `groups`
-    are (weights, [{risk: annual loss at that shock level}]) per group of drivers, `total` the
-    exact total. Given its group's shocks, a risk is independent of the rest of its group, and
-    the other groups and risks are independent of it anyway; so its contribution is the weighted
-    sum over its group's shock levels of contributions as above, all on one grid, with the tail
-    weight of the whole total.
+    As contributions(), for risks that depend on each other through common shocks that are
+    integrated out (domain/conditional.py). `tree` is a sum of independent parts and mixtures
+    over a shock's levels, each level again a sum (see Tree); `total` the exact total. Given the
+    shocks above it, a risk is independent of everything beside it in the tree, and a mixture's
+    shocks act only on the parts below it. So a risk's contribution is, for each path of shock
+    levels down to it, the weight of the path times its expected loss in the tail (as in
+    contributions(), with the transform of everything else given those shocks), all on one grid
+    with the tail weight of the whole total. Losses are computed again when needed rather than
+    kept, so the memory does not grow with the number of shock levels.
     """
     if not 0 < level < 100:
         raise ValueError("level must be between 0 and 100")
     q = level / 100
-    lows = {k: float(min(d.x.min(), 0.0)) for k, d in independent.items()}
-    for _, nodes in groups:
-        for k in nodes[0]:
-            lows[k] = float(min(min(node[k].x.min() for node in nodes), 0.0))
+    lows: Dict[str, float] = {}
+
+    def find_lows(node: Tree) -> None:
+        if node[0] == "leaf":
+            lows[node[1]] = min(lows.get(node[1], 0.0), float(_dist(node).x.min()))
+        else:
+            for c in node[-1]:
+                find_lows(c)
+    find_lows(tree)
     if not lows:
         raise ValueError("there is nothing to allocate")
     low = sum(lows.values())
     h = max(float(total.x[-1]) - low, 1e-9) / (points - 1)
     size, length = 2 * points, points + 1
 
-    def placed(k: str, d: LossDistribution) -> Tuple[np.ndarray, np.ndarray, float]:
-        p, m, beyond = _on_grid(d, lows[k], h, points)
+    def placed(node: Tree) -> Tuple[np.ndarray, np.ndarray, float]:
+        p, m, beyond = _on_grid(_dist(node), lows[node[1]], h, points)
         return np.fft.rfft(p, size), m, beyond
 
-    alone = {k: placed(k, d) for k, d in independent.items()}
-    nodes_placed = []
-    components = [spectrum for spectrum, _, _ in alone.values()]
-    for weights, nodes in groups:
-        here = [(float(w), {k: placed(k, d) for k, d in node.items()}) for w, node in zip(weights, nodes)]
-        mixture = np.zeros(length, dtype=complex)
-        for w, node in here:
-            mixture += w * np.prod([spectrum for spectrum, _, _ in node.values()], axis=0)
-        nodes_placed.append(here)
-        components.append(mixture)
-    before, after = _products(components, length)
-    weight = _tail_weight(after[0], size, points, q)
+    def expand(node: Tree) -> Tuple[np.ndarray, Any]:
+        """(transform, what is below it): for a leaf its placed loss, otherwise the children expanded."""
+        if node[0] == "leaf":
+            info = placed(node)
+            return info[0], info
+        below = [expand(c) for c in node[-1]]
+        if node[0] == "sum":
+            return np.prod([b[0] for b in below], axis=0), below
+        mixed: np.ndarray = np.zeros(length, dtype=complex)
+        for w, b in zip(node[1], below):
+            mixed = mixed + float(w) * b[0]
+        return mixed, below
 
-    def tail_part(m: np.ndarray, others: np.ndarray, beyond: float) -> float:
-        return (float(np.dot(np.fft.irfft(np.fft.rfft(m, size) * others, size)[:points], weight)) + beyond) / (1 - q)
+    def transform(node: Tree) -> np.ndarray:
+        if node[0] == "leaf":
+            return placed(node)[0]
+        if node[0] == "sum":
+            out = np.ones(length, dtype=complex)
+            for c in node[1]:
+                out = out * transform(c)
+            return out
+        mixture: np.ndarray = np.zeros(length, dtype=complex)
+        for w, c in zip(node[1], node[2]):
+            mixture = mixture + float(w) * transform(c)
+        return mixture
 
+    weight = _tail_weight(transform(tree), size, points, q)
     out: Dict[str, Dict[str, float]] = {}
-    for i, (k, (_, m, beyond)) in enumerate(alone.items()):
-        out[k] = {"contribution": tail_part(m, before[i] * after[i + 1], beyond)}
-    for gi, here in enumerate(nodes_placed):
-        c = len(alone) + gi
-        rest = before[c] * after[c + 1]
-        for w, node in here:
-            keys = list(node)
-            b, a = _products([node[k][0] for k in keys], length)
-            for j, k in enumerate(keys):
-                _, m, beyond = node[k]
-                out.setdefault(k, {"contribution": 0.0})["contribution"] += w * tail_part(m, rest * b[j] * a[j + 1], beyond)
+
+    def contribute(node: Tree, rest: np.ndarray, scale: float, known: Any = None) -> None:
+        if node[0] == "leaf":
+            _, m, beyond = known if known is not None else placed(node)
+            g = np.fft.irfft(np.fft.rfft(m, size) * rest, size)[:points]
+            c = out.setdefault(node[1], {"contribution": 0.0})
+            c["contribution"] += scale * (float(np.dot(g, weight)) + beyond) / (1 - q)
+            return
+        if node[0] == "mix":
+            for j, (w, c) in enumerate(zip(node[1], node[2])):
+                contribute(c, rest, scale * float(w), known[j][1] if known is not None else None)
+            return
+        children = node[1]
+        if known is None and _leaves(node) <= SMALL:
+            known = expand(node)[1]
+        spectra = [k[0] for k in known] if known is not None else [transform(c) for c in children]
+        before, after = _products(spectra, length)
+        for i, c in enumerate(children):
+            contribute(c, rest * before[i] * after[i + 1], scale, known[i][1] if known is not None else None)
+
+    contribute(tree, np.ones(length, dtype=complex), 1.0)
     return _finish(out, total, level)

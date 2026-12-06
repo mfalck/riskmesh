@@ -27,9 +27,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# opentelemetry-api 1.46 breaks every request in fastapi 0.165 (its telemetry no longer sees that
-# OpenTelemetry is unconfigured and calls get_logger the old way); lift when fastapi is fixed
-api = ["fastapi>=0.110", "opentelemetry-api<1.46", "uvicorn[standard]>=0.29", "httpx>=0.27", "PyJWT[crypto]>=2.8", "asn1crypto>=1.5"]
+# fastapi 0.165.0 breaks every request with opentelemetry-api 1.46 (fixed in 0.165.1)
+api = ["fastapi>=0.110,!=0.165.0", "uvicorn[standard]>=0.29", "httpx>=0.27", "PyJWT[crypto]>=2.8", "asn1crypto>=1.5"]
 sql = ["sqlalchemy>=2.0"]
 postgres = ["sqlalchemy>=2.0", "psycopg[binary]>=3.1"]
 neo4j = ["neo4j>=5.0"]

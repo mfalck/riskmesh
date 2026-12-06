@@ -33,6 +33,13 @@ def quick_closing(request, monkeypatch):
         monkeypatch.setattr(closing, name, value)
 
 
+@pytest.fixture(autouse=True)
+def forget_remembered_figures():
+    """Each test calculates its own figures: the memory of heavy results (services/memo.py) is per process."""
+    from riskmesh.services.memo import MEMO
+    MEMO.clear()
+
+
 @pytest.fixture(params=BACKENDS)
 def repo(request, tmp_path):
     kind = request.param

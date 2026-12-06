@@ -69,6 +69,7 @@ cors_origins = []                   # e.g. ["https://riskmesh.lovable.app", "htt
 engine = "analytic"                 # analytic | monte_carlo
 interactive = "exact"               # pages one clicks through: exact (fast, risks as if independent) | full
 reports = "full"                    # customer reports: full (simulates when risks depend on each other) | exact
+prepare = true                      # the API calculates the full figures in the background after changes
 n_trials = 50000                    # Monte Carlo only
 seed = 42                           # Monte Carlo only
 
@@ -154,6 +155,7 @@ class Settings:
     engine: str = "analytic"
     interactive: str = "exact"     # see RiskService.calculation
     reports: str = "full"
+    prepare: bool = False          # see presentation/prepare.py; on by default in a loaded config (load_settings)
     n_trials: int = 50_000
     seed: Optional[int] = 42
     likelihood_bands: Tuple[float, ...] = (0.05, 0.20, 0.50, 0.80)
@@ -237,6 +239,8 @@ class Settings:
         for key in ("interactive", "reports"):
             if getattr(self, key) not in ("exact", "full"):
                 raise ValueError(f"analysis.{key} must be exact or full (got {getattr(self, key)!r})")
+        if not isinstance(self.prepare, bool):
+            raise ValueError(f"analysis.prepare must be true or false (got {self.prepare!r})")
         for name in ("likelihood_bands", "impact_bands"):
             bands = list(getattr(self, name))
             if len(bands) != 4 or bands != sorted(bands) or len(set(bands)) != 4:
@@ -317,6 +321,7 @@ def _env(name: str) -> Optional[str]:
 def load_settings(path: Optional[str] = None) -> Settings:
     """Defaults <- config file <- environment variables."""
     s = Settings()
+    s.prepare = True   # a server prepares the full figures unless switched off
     config = find_config(path)
     ws_tables: Dict[str, Any] = {}
     base = Path.cwd()
@@ -355,6 +360,7 @@ def load_settings(path: Optional[str] = None) -> Settings:
         s.engine = analysis.get("engine", s.engine)
         s.interactive = analysis.get("interactive", s.interactive)
         s.reports = analysis.get("reports", s.reports)
+        s.prepare = analysis.get("prepare", s.prepare)
         s.n_trials = int(analysis.get("n_trials", s.n_trials))
         s.seed = analysis.get("seed", s.seed)
         s.likelihood_bands = tuple(scoring.get("likelihood_bands", s.likelihood_bands))

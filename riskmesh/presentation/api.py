@@ -57,6 +57,7 @@ from .body_limit import BodyLimitMiddleware
 from .headers import SecurityHeadersMiddleware
 from .heavy import HeavyWork
 from .oidc import STATE_TTL, PendingLogin
+from .prepare import Preparer
 
 
 def _changes(model) -> Dict[str, Any]:
@@ -112,10 +113,12 @@ class _CurrentService:
 class WorkspaceMiddleware:
     """Reads X-Workspace (or ?workspace=) and makes it the request's workspace; unknown ones get 404."""
 
-    def __init__(self, app, workspaces: Workspaces, current: "ContextVar[str]"):
+    def __init__(self, app, workspaces: Workspaces, current: "ContextVar[str]",
+                 changed: Optional[Callable[[str], None]] = None):
         self.app = app
         self.workspaces = workspaces
         self.current = current
+        self.changed = changed   # called with the workspace after a request that changed data
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
@@ -128,11 +131,30 @@ class WorkspaceMiddleware:
             response = JSONResponse(status_code=404, content={"detail": f"Unknown workspace {wid!r}"})
             return await response(scope, receive, send)
         token = self.current.set(wid)
+        status = 0
+
+        async def sending(message):
+            nonlocal status
+            if message["type"] == "http.response.start":
+                status = message["status"]
+            await send(message)
         try:
             with request_context():  # who is calling is kept per request, never on the shared service
-                await self.app(scope, receive, send)
+                await self.app(scope, receive, sending if self.changed else send)
         finally:
             self.current.reset(token)
+        if self.changed and status < 400 and _changes_data(scope):
+            self.changed(wid)
+
+
+# requests with these methods change data, except under these paths (calculations, logins)
+_WRITES = ("POST", "PUT", "PATCH", "DELETE")
+_READS = ("/api/simulations", "/api/analysis", "/api/auth", "/api/runs", "/api/closing")
+
+
+def _changes_data(scope) -> bool:
+    path = scope.get("path") or ""
+    return scope.get("method") in _WRITES and path.startswith("/api/") and not path.startswith(_READS)
 
 
 def _bootstrap_admin(svc: RiskService) -> None:
@@ -171,10 +193,22 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
 
     stopping = threading.Event()  # stops a calculation that could otherwise take minutes more
 
+    def prepare(wid: str) -> None:
+        """The full calculations of a workspace, in the background (see presentation/prepare.py)."""
+        token = current_ws.set(wid)
+        try:
+            with request_context(actor="system", source="prepare"):
+                svc.prepare_figures()
+        finally:
+            current_ws.reset(token)
+    preparer = Preparer(prepare) if settings.prepare else None
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         yield
         stopping.set()
+        if preparer:
+            preparer.close()
         closings.close()
         analysis.close()
         figures.close()
@@ -191,7 +225,8 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         description="Enterprise risk management with quantitative (Monte Carlo) risk analysis.",
     )
     app.state.workspaces = workspaces  # e.g. for creating a workspace's first admin in tests
-    app.add_middleware(WorkspaceMiddleware, workspaces=workspaces, current=current_ws)
+    app.add_middleware(WorkspaceMiddleware, workspaces=workspaces, current=current_ws,
+                       changed=preparer.soon if preparer else None)
     app.add_middleware(BodyLimitMiddleware, larger={
         "/api/import": MAX_IMPORT_BYTES, "/api/import.xlsx": MAX_UPLOAD_BYTES,
         "/api/findings/import": MAX_UPLOAD_BYTES, "/api/vulnerabilities/import": MAX_UPLOAD_BYTES,
@@ -1197,7 +1232,19 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         """
         engine, note, vary = svc.engine_for("interactive", unit_id, full=True)
         return {**svc.calculation, "dependence": svc.dependence(unit_id),
-                "full": {"engine": engine, "vary_drivers": vary, "note": note}}
+                "full": {"engine": engine, "vary_drivers": vary, "note": note}, "prepare": preparer is not None}
+
+    @api.post("/analysis/prepare", tags=["analysis"], status_code=202)
+    @needs("viewer")
+    async def prepare_now():
+        """
+        Calculates the full figures (pages with dependence, customer reports) in the background now,
+        so they are ready when asked for; the server also does it after changes. Nothing is stored.
+        "preparing": false when it is switched off ([analysis] prepare = false).
+        """
+        if preparer:
+            preparer.soon(current_ws.get(), 0.0)
+        return {"preparing": preparer is not None}
 
     @api.post("/simulations", tags=["analysis"])
     @needs("viewer")

@@ -671,6 +671,12 @@ def add_up(losses: Sequence[LossDistribution]) -> LossDistribution:
     """The sum of independent annual losses."""
     none = float(np.prod([d.prob_no_event for d in losses])) if losses else 1.0
     losses = [d for d in losses if np.any(d.x) or d.mean]
+    if any(not np.any(d.x) for d in losses):
+        # losses all too rare for points (only a mean, in tail_mean): nothing to add on the grids
+        rare = [d for d in losses if not np.any(d.x)]
+        out = add_up([d for d in losses if np.any(d.x)])
+        return LossDistribution(out.x, out.pmf, out.mean + sum(d.mean for d in rare), out.var + sum(d.var for d in rare),
+                                none, out.tail_mean + sum(d.tail_mean for d in rare))
     if len(losses) < 2:
         out = losses[0] if losses else nothing()
         return LossDistribution(out.x, out.pmf, out.mean, out.var, none, out.tail_mean)
