@@ -670,6 +670,43 @@ among the few years of a stratum (see *Correlation*). With one pair in the
 demo, a full report takes about 2-3 s. `report.correlation` then has
 `applied: true` and the factors used.
 
+### Reference cases with known answers
+
+`tests/test_known_answers.py` holds small portfolios whose figures follow
+from formulas written out in the test, independently of the engines. Each
+is entered through the service as a user would, and the analytic engine,
+Monte Carlo and the closing method (`closing-3`) must all give the formula's
+answer: the analytic engine to its stated accuracy, Monte Carlo within its
+sampling error, and closing exactly where losses are whole amounts, otherwise
+within its 99.9% interval. They run in CI with the other tests (about 15 s).
+
+| Case | Known answer |
+|---|---|
+| Poisson, negative binomial and Bernoulli events with a fixed loss | every percentile, mean, standard deviation and TVaR from the count distribution |
+| A rare event with a lognormal loss | P90 = 0, P99 = the loss's P80, TVaR from the lognormal's partial mean |
+| Three controls, one that fails a quarter of the time | frequency x 0.5 x (1 - 0.4 x 0.75), loss x 0.8; the figures before controls unchanged |
+| A driver's level | Poisson(1) at level 2 is Poisson(2) |
+| A driver that varies the frequency | a mixed Poisson: its variance, and the chance of no event by numerical integration |
+| A driver that varies the loss | P99 from the lognormal multiplier |
+| Two correlated rare events (0 and 0.6) | the chance of both from the bivariate normal; P95, P99 and TVaR of the total |
+| ISO 27005, Poisson and Bernoulli | the chance of at least one event is the middle of the likelihood band; the mean |
+| FAIR with a secondary loss | the mean and standard deviation from the PERTs' moments |
+| NIS2 significance | the expected significant incidents and the chance of at least one |
+| P50/P80 as input (`tests/test_percentile_input.py`) | the curve through the points, its mean and P99 |
+
+**What they found.** Two cases do not hold yet, and are kept as expected
+failures until they are corrected:
+
+* **The analytic engine with a driver that varies the loss.** The shock is
+  integrated at a few points chosen so that the moments are right. With a
+  narrow loss per event (a fixed amount here) the percentiles come out coarse:
+  P99 is 15% too low, while the mean is right. Monte Carlo and closing agree
+  with the formula. Frequency drivers and wide losses smooth it out.
+* **Monte Carlo's TVaR** is the mean of the years at or above P99, not of
+  exactly the worst 1% as in the analytic engine and closing. Where many years
+  have the same loss (whole amounts, a single possible loss) it is too high or
+  too low; with continuous losses the difference is negligible.
+
 ### Stored results and the run register
 
 Every analysis is stored as a numbered **run** with a SHA-256 fingerprint of

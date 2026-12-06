@@ -1,0 +1,277 @@
+"""
+Reference cases with known answers: small portfolios whose figures follow from formulas, through the
+whole chain (estimate -> risk -> unit -> total), for every method and engine.
+
+Each case is built through the service, as a user would enter it, and every engine must give the
+formula's answer: the analytic engine (FFT, also with drivers that vary and correlations, see
+domain/conditional.py) to its stated accuracy, Monte Carlo within its sampling error, and the
+closing method (closing-3) exactly where the loss can only take whole amounts, otherwise within
+its 99.9% interval. The formulas are written out here, independently of the engines.
+
+Percentiles: P90 is the smallest loss that at least 90% of the years do not exceed (where the
+distribution function first reaches 0.9). TVaR 99 is the mean of exactly the worst 1% of the years.
+"""
+
+import math
+
+import numpy as np
+import pytest
+from scipy import integrate, stats
+
+from riskmesh.domain.risk_model import Z90
+from riskmesh.services import RiskService
+from riskmesh.storage import MemoryRepository
+
+REAL_CLOSING = True   # the released closing method (see conftest.py); these portfolios are small
+TRIALS, SEED = 400_000, 7
+PERCENTILES = (50, 80, 90, 95, 99)
+
+
+def portfolio(*risks, correlation=None, driver=None):
+    """
+    A service with one unit and the given risks ((name, frequency, impact) or a dict of
+    create_risk arguments). `correlation`: a coefficient between the first two; `driver`:
+    (level, uncertainty, frequency sensitivity, impact sensitivity), linked to the first.
+    """
+    svc = RiskService(MemoryRepository())
+    unit = svc.create_business_unit(name="Unit")
+    ids = []
+    for r in risks:
+        if isinstance(r, dict):
+            ids.append(svc.create_risk(unit.id, **r).id)
+        else:
+            name, frequency, impact = r
+            ids.append(svc.create_risk(unit.id, name, frequency=frequency, impact=impact).id)
+    if correlation is not None:
+        svc.create_correlation(ids[0], ids[1], correlation)
+    if driver is not None:
+        level, uncertainty, f, i = driver
+        d = svc.create_driver("Driver", level=level, uncertainty=uncertainty)
+        svc.create_driver_effect(d.id, ids[0], frequency_sensitivity=f, impact_sensitivity=i)
+    return svc, ids
+
+
+def analytic(svc, residual=True):
+    return svc.simulation_report(engine="analytic", vary_drivers=True, residual=residual)["total"]
+
+
+def monte_carlo(svc, residual=True):
+    return svc.simulation_report(TRIALS, SEED, engine="monte_carlo", residual=residual)["total"]
+
+
+def closed(svc, residual=True):
+    return svc.calculate_closing()["residual" if residual else "inherent"]["total"]
+
+
+def discrete_tvar(dist, scale: float, level: float = 0.99) -> float:
+    """Mean of exactly the worst (1 - level) of a whole-number distribution, times scale."""
+    var = dist.ppf(level)
+    beyond = dist.sf(var)                                   # the years above the percentile
+    n = np.arange(var + 1, dist.ppf(1 - 1e-15) + 1)
+    above = float((n * dist.pmf(n)).sum())
+    return scale * (above + var * (1 - level - beyond)) / (1 - level)
+
+
+def lognormal(p10, p90):
+    mu, sigma = (math.log(p10) + math.log(p90)) / 2, (math.log(p90) - math.log(p10)) / (2 * Z90)
+    return mu, sigma
+
+
+# -- 1. Events per year with a fixed loss: whole numbers of events ------------------------------------------
+
+POISSON = stats.poisson(2.0)
+NEGBIN = stats.nbinom(1.5, 1.5 / 3.5)   # mean 2, shape 1.5: a Poisson whose rate is a gamma
+
+
+@pytest.mark.parametrize("frequency, count", [
+    ({"type": "poisson", "rate": 2.0}, POISSON),
+    ({"type": "negbin", "rate": 2.0, "shape": 1.5}, NEGBIN),
+    ({"type": "bernoulli", "p": 0.3}, stats.bernoulli(0.3)),
+], ids=["poisson", "negative binomial", "bernoulli"])
+@pytest.mark.parametrize("engine", [analytic, monte_carlo, closed], ids=["analytic", "monte carlo", "closing"])
+def test_events_with_a_fixed_loss(frequency, count, engine):
+    svc, _ = portfolio(("R", frequency, {"dist": "fixed", "value": 1000}))
+    total = engine(svc)
+    for q in PERCENTILES:
+        assert total[f"p{q}"] == pytest.approx(1000 * count.ppf(q / 100), abs=1e-6), q
+    sampled = engine is not analytic
+    assert total["mean"] == pytest.approx(1000 * count.mean(), rel=0.01 if sampled else 1e-9)
+    assert total["std"] == pytest.approx(1000 * count.std(), rel=0.01 if sampled else 1e-4)
+    if engine is not monte_carlo:   # see test_monte_carlo_tvar_is_the_mean_of_the_worst_one_percent
+        assert total["tvar99"] == pytest.approx(discrete_tvar(count, 1000), rel=0.03 if sampled else 1e-3)
+
+
+@pytest.mark.xfail(strict=True, reason="Monte Carlo's TVaR 99 is the mean of the years at or above P99, not of "
+                                       "exactly the worst 1%: higher where many years have the same loss")
+def test_monte_carlo_tvar_is_the_mean_of_the_worst_one_percent():
+    svc, _ = portfolio(("R", {"type": "poisson", "rate": 2.0}, {"dist": "fixed", "value": 1000}))
+    assert monte_carlo(svc)["tvar99"] == pytest.approx(discrete_tvar(POISSON, 1000), rel=0.01)
+
+
+# -- 2. A rare event with a lognormal loss: the percentiles of the loss itself ------------------------------
+
+def test_a_rare_event_with_a_lognormal_loss():
+    p, p10, p90 = 0.05, 1e4, 1e6
+    mu, sigma = lognormal(p10, p90)
+    svc, _ = portfolio(("R", {"type": "bernoulli", "p": p}, {"dist": "lognorm_p10_p90", "p10": p10, "p90": p90}))
+    # P(L <= x) = 1 - p + p F(x): P99 is where F = 0.8, P90 is 0
+    p99 = math.exp(mu + sigma * stats.norm.ppf(0.8))
+    tail = math.exp(mu + sigma ** 2 / 2) * stats.norm.cdf((mu + sigma ** 2 - math.log(p99)) / sigma)  # E[X; X > P99]
+    expected = {"mean": p * math.exp(mu + sigma ** 2 / 2), "p90": 0.0, "p99": p99, "tvar99": p * tail / 0.01}
+    a, m, c = analytic(svc), monte_carlo(svc), closed(svc)
+    for key, value in expected.items():
+        # the mean of the worst 1% of a lognormal this wide rests on few years: about 5% sampling error
+        sampled = 0.15 if key == "tvar99" else 0.03
+        assert a[key] == pytest.approx(value, rel=2e-3, abs=1e-6), key
+        assert m[key] == pytest.approx(value, rel=sampled, abs=1e-6), key
+        assert c[key] == pytest.approx(value, rel=sampled, abs=1e-6), key
+    low, high = c["interval"]["p99"]
+    assert low <= p99 <= high and "p99" not in c["uncertain"]
+
+
+# -- 3. Controls: 1 - product of what each prevents, for the share of the time it works -------------------
+
+def test_controls_combine_as_one_minus_the_product():
+    svc, (rid,) = portfolio(("R", {"type": "poisson", "rate": 2.0}, {"dist": "fixed", "value": 1000}))
+    unit = svc.list_risks()[0].business_unit_id
+    for name, effect in (("Halves", {"frequency_reduction": 0.5}),
+                         ("Fails a quarter of the time", {"frequency_reduction": 0.4, "failure_rate": 0.25}),
+                         ("Smaller losses", {"impact_reduction": 0.2})):
+        c = svc.create_control(unit, name, risk_ids=[rid], **effect)
+        svc.implement_control(c.id)
+    after = stats.poisson(2.0 * 0.5 * (1 - 0.4 * 0.75))      # 0.7 events a year
+    for engine in (analytic, closed):
+        before, now = engine(svc, residual=False), engine(svc)
+        assert before["p99"] == 1000 * POISSON.ppf(0.99)     # before controls: unchanged
+        for q in PERCENTILES:
+            assert now[f"p{q}"] == pytest.approx(800 * after.ppf(q / 100), abs=1e-6), q
+        assert now["mean"] == pytest.approx(800 * 0.7, rel=1e-3 if engine is analytic else 0.01)
+
+
+# -- 4. Drivers: a level scales, variation from year to year mixes ------------------------------------------
+
+def test_a_drivers_level_scales_the_frequency():
+    svc, _ = portfolio(("R", {"type": "poisson", "rate": 1.0}, {"dist": "fixed", "value": 1000}), driver=(2.0, 1.0, 1.0, 0.0))
+    for engine in (analytic, monte_carlo, closed):
+        total = engine(svc)
+        for q in PERCENTILES:   # Poisson(1) at level 2 with sensitivity 1 is Poisson(2)
+            assert total[f"p{q}"] == pytest.approx(1000 * POISSON.ppf(q / 100), abs=1e-6), (engine.__name__, q)
+
+
+def test_a_driver_that_varies_mixes_the_frequency():
+    rate, uncertainty = 1.0, 2.0
+    a = math.log(uncertainty) / Z90   # the shock's spread; the multiplier exp(aZ - a^2/2) has mean 1
+    svc, _ = portfolio(("R", {"type": "poisson", "rate": rate}, {"dist": "fixed", "value": 1000}),
+                       driver=(1.0, uncertainty, 1.0, 0.0))
+
+    def no_event(z):   # P(no event | Z = z), weighted by the shock's density
+        return math.exp(-rate * math.exp(a * z - a * a / 2)) * stats.norm.pdf(z)
+    p_none = integrate.quad(no_event, -12, 12, epsabs=1e-13)[0]
+    std = 1000 * math.sqrt(rate + rate ** 2 * (math.exp(a * a) - 1))   # a mixed Poisson's variance
+    t, m = analytic(svc), monte_carlo(svc)
+    assert t["mean"] == pytest.approx(1000 * rate, rel=1e-4) and m["mean"] == pytest.approx(1000 * rate, rel=0.01)
+    assert t["std"] == pytest.approx(std, rel=1e-3) and m["std"] == pytest.approx(std, rel=0.02)
+    assert t["prob_any_loss"] == pytest.approx(1 - p_none, abs=1e-4)
+    assert m["prob_any_loss"] == pytest.approx(1 - p_none, abs=0.003)
+
+
+def _loss_driver():
+    p, amount, uncertainty = 0.05, 1e6, 2.0
+    a = math.log(uncertainty) / Z90
+    svc, _ = portfolio(("R", {"type": "bernoulli", "p": p}, {"dist": "fixed", "value": amount}),
+                       driver=(1.0, uncertainty, 0.0, 1.0))
+    # the loss is the amount times exp(aZ - a^2/2) in a year with the event: P99 is where that is at its P80
+    return svc, p * amount, amount * math.exp(-a * a / 2 + a * stats.norm.ppf(0.8))
+
+
+@pytest.mark.parametrize("engine", [monte_carlo, closed], ids=["monte carlo", "closing"])
+def test_a_driver_that_varies_scales_the_loss(engine):
+    svc, mean, p99 = _loss_driver()
+    total = engine(svc)
+    assert total["p99"] == pytest.approx(p99, rel=0.02) and total["mean"] == pytest.approx(mean, rel=0.02)
+
+
+@pytest.mark.xfail(strict=True, reason="the analytic engine integrates a driver's shock at a few points chosen "
+                                       "by moments, so with a narrow loss its percentiles are coarse (P99 15% low)")
+def test_the_analytic_engine_scales_the_loss_by_a_varying_driver():
+    svc, mean, p99 = _loss_driver()
+    total = analytic(svc)
+    assert total["mean"] == pytest.approx(mean, rel=1e-4)
+    assert total["p99"] == pytest.approx(p99, rel=0.01)
+
+
+# -- 5. Correlations: a Gaussian copula of the annual losses -----------------------------------------------
+
+@pytest.mark.parametrize("rho", [0.0, 0.6])
+def test_two_correlated_rare_events(rho):
+    p = 0.05
+    z = stats.norm.ppf(1 - p)
+    both = float(stats.multivariate_normal([0, 0], [[1, rho], [rho, 1]]).cdf([-z, -z]))  # upper orthant
+    either = 2 * p - both
+    svc, _ = portfolio(*((n, {"type": "bernoulli", "p": p}, {"dist": "fixed", "value": 1000}) for n in "AB"),
+                       correlation=rho if rho else None)
+    # the total is 0, 1000 or 2000; with rho = 0.6 both happen in 1.55% of the years, independently in 0.25%
+    expected = {"p90": 0.0, "p95": 1000.0, "p99": 2000.0 if both > 0.01 else 1000.0,
+                "tvar99": 2000.0 if both > 0.01 else (2000 * both + 1000 * (0.01 - both)) / 0.01}
+    assert rho == 0 or 0.015 < both < 0.016
+    for engine in (analytic, monte_carlo, closed):
+        total = engine(svc)
+        assert total["mean"] == pytest.approx(2 * p * 1000, rel=0.02 if engine is not analytic else 1e-4)
+        assert total["prob_any_loss"] == pytest.approx(either, abs=0.002 if engine is not analytic else 1e-3)
+        for key, value in expected.items():
+            if (engine, key) != (monte_carlo, "tvar99"):   # see test_monte_carlo_tvar_is_the_mean_of_the_worst_one_percent
+                assert total[key] == pytest.approx(value, rel=0.01, abs=1e-6), (engine.__name__, key)
+
+
+# -- 6. The assessment methods -------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("model", ["poisson", "bernoulli"])
+def test_iso_27005_levels(model):
+    svc, _ = portfolio({"name": "R", "method": "iso27005",
+                             "method_inputs": {"likelihood": 3, "consequence": 3, "frequency_model": model}})
+    lb, ib = svc.scoring.likelihood_bands, svc.scoring.impact_bands
+    chance = math.sqrt(lb[1] * lb[2])          # the middle (geometric) of the likelihood band 20-50%
+    mu, sigma = lognormal(ib[1], ib[2])        # the consequence band 250,000 - 1,000,000 as P10-P90
+    rate = -math.log(1 - chance) if model == "poisson" else chance
+    total = analytic(svc)
+    assert total["prob_any_loss"] == pytest.approx(chance, rel=1e-5)   # the same chance of at least one
+    assert total["mean"] == pytest.approx(rate * math.exp(mu + sigma ** 2 / 2), rel=1e-4)
+
+
+def _pert_moments(r, shape=4.0):
+    lo, mode, hi = r["min"], r["mode"], r["max"]
+    a = 1 + shape * (mode - lo) / (hi - lo)
+    b = 1 + shape * (hi - mode) / (hi - lo)
+    d = stats.beta(a, b, loc=lo, scale=hi - lo)
+    return d.mean(), d.moment(2)
+
+
+def test_fair():
+    tef, vuln = {"min": 2, "mode": 5, "max": 12}, {"min": 0.1, "mode": 0.3, "max": 0.6}
+    primary, secondary, p_sec = {"min": 1e4, "mode": 5e4, "max": 4e5}, {"min": 1e5, "mode": 2e5, "max": 1e6}, 0.25
+    svc, _ = portfolio({"name": "R", "method": "fair", "method_inputs": {
+        "tef": tef, "vulnerability": vuln, "primary_loss": primary,
+        "secondary_probability": p_sec, "secondary_loss": secondary}})
+    (t1, t2), (v1, v2) = _pert_moments(tef), _pert_moments(vuln)
+    (x1, x2), (s1, s2) = _pert_moments(primary), _pert_moments(secondary)
+    rate, rate_var = t1 * v1, t2 * v2 - (t1 * v1) ** 2           # TEF and vulnerability independent
+    loss1 = x1 + p_sec * s1                                       # one event: primary, maybe secondary
+    loss2 = x2 + 2 * p_sec * x1 * s1 + p_sec * s2
+    mean = rate * loss1
+    std = math.sqrt(rate * loss2 + rate_var * loss1 ** 2)        # a Poisson with an uncertain rate
+    a, m = analytic(svc), monte_carlo(svc)
+    assert a["mean"] == pytest.approx(mean, rel=1e-4) and m["mean"] == pytest.approx(mean, rel=0.01)
+    assert a["std"] == pytest.approx(std, rel=1e-3) and m["std"] == pytest.approx(std, rel=0.02)
+
+
+# -- 7. NIS2: how often one incident is significant ---------------------------------------------------------
+
+def test_nis2_significant_incidents():
+    rate, p10, p90, threshold = 3.0, 1e4, 1e6, 5e5
+    mu, sigma = lognormal(p10, p90)
+    svc, _ = portfolio(("R", {"type": "poisson", "rate": rate}, {"dist": "lognorm_p10_p90", "p10": p10, "p90": p90}))
+    share = stats.norm.sf((math.log(threshold) - mu) / sigma)    # an event's chance to cost more
+    report = svc.significance_report(loss=threshold)["total"]
+    error = 4 * math.sqrt(share * (1 - share) / 20_000)           # its share is from 20,000 drawn events
+    assert report["expected_per_year"] == pytest.approx(rate * share, abs=rate * error)
+    assert report["prob_at_least_one"] == pytest.approx(1 - math.exp(-rate * share), abs=rate * error)
