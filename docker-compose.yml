@@ -9,7 +9,7 @@
 
 services:
   db:
-    image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
+    image: postgres:19@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e
     restart: unless-stopped
     environment:
       POSTGRES_DB: riskmesh
@@ -26,7 +26,7 @@ services:
   # Gives the API a database role without superuser rights, also for a database made before
   # (see docker/db-setup.sh). Runs once on every "up", before the API starts.
   db-setup:
-    image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
+    image: postgres:19@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e
     restart: "no"
     depends_on:
       db:
@@ -70,7 +70,7 @@ services:
   #   docker compose run --rm backup once     # make one now
   #   docker compose run --rm backup check    # restore the newest one into a temporary database
   backup:
-    image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
+    image: postgres:19@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e
     restart: unless-stopped
     depends_on:
       db:
