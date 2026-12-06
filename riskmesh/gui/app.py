@@ -6,7 +6,7 @@ import os
 from typing import Optional
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QAction, QFont
+from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QStackedWidget,
+    QVBoxLayout,
     QWidget,
 )
 
@@ -41,6 +42,7 @@ from .pages import (
     RisksPage,
     ThirdPartyPage,
 )
+from .theme import NAV_ROW, brand_pixmap
 from .views import AggregationPage, ConsequencesPage, HeatMapPage, OwnersPage
 from .widgets import DependenceBox, guarded
 
@@ -66,15 +68,9 @@ class MainWindow(QMainWindow):
 
         central = QWidget()
         layout = QHBoxLayout(central)
-        self.nav = QListWidget()
-        self.nav.setFixedWidth(170)
-        font = QFont()
-        font.setPointSize(11)
-        self.nav.setFont(font)
-        self.nav.addItems(self.PAGES)
-        self.nav.setStyleSheet("QListWidget { border: none; background: #f8fafc; } "
-                               "QListWidget::item { padding: 8px; } "
-                               "QListWidget::item:selected { background: #dbeafe; color: black; }")
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        sidebar = self._build_sidebar()
         self.stack = QStackedWidget()
         defaults = {"engine": settings.engine, "n_trials": settings.n_trials, "seed": settings.seed}
         self.pages = [DashboardPage(self.svc, self.refresh_all), OrganisationPage(self.svc, self.refresh_all),
@@ -91,14 +87,59 @@ class MainWindow(QMainWindow):
                       AuditPage(self.svc, self.refresh_all)]
         for p in self.pages:
             self.stack.addWidget(p)
-        layout.addWidget(self.nav)
-        layout.addWidget(self.stack, 1)
+        body = QWidget()
+        body_layout = QVBoxLayout(body)
+        body_layout.setContentsMargins(20, 14, 20, 10)
+        body_layout.addWidget(self.stack)
+        layout.addWidget(sidebar)
+        layout.addWidget(body, 1)
         self.setCentralWidget(central)
         self.nav.currentRowChanged.connect(self._show_page)
         self._build_menu()
         self._build_status()
         self._apply_role()
         self.nav.setCurrentRow(0)
+
+    def _build_sidebar(self) -> QWidget:
+        """The dark sidebar: the RiskMesh mark and name, the pages, the version at the bottom."""
+        sidebar = QWidget()
+        sidebar.setObjectName("Sidebar")
+        sidebar.setAttribute(Qt.WA_StyledBackground, True)
+        sidebar.setFixedWidth(200)
+        column = QVBoxLayout(sidebar)
+        column.setContentsMargins(0, 14, 0, 10)
+        column.setSpacing(10)
+        brand = QHBoxLayout()
+        brand.setContentsMargins(16, 0, 12, 4)
+        brand.setSpacing(9)
+        mark = QLabel()
+        mark.setPixmap(brand_pixmap(56))
+        mark.setFixedSize(28, 28)
+        mark.setScaledContents(True)
+        names = QVBoxLayout()
+        names.setSpacing(0)
+        name = QLabel("RiskMesh")
+        name.setObjectName("Brand")
+        sub = QLabel("Quantitative ERM")
+        sub.setObjectName("BrandSub")
+        names.addWidget(name)
+        names.addWidget(sub)
+        brand.addWidget(mark)
+        brand.addLayout(names, 1)
+        column.addLayout(brand)
+        self.nav = QListWidget()
+        self.nav.setObjectName("Nav")
+        self.nav.addItems(self.PAGES)
+        for i in range(self.nav.count()):
+            self.nav.item(i).setSizeHint(NAV_ROW)
+        self.nav.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.nav.setFocusPolicy(Qt.NoFocus)
+        column.addWidget(self.nav, 1)
+        footer = QLabel(f"Version {__version__}")
+        footer.setObjectName("SidebarFooter")
+        footer.setContentsMargins(18, 0, 0, 0)
+        column.addWidget(footer)
+        return sidebar
 
     # -- navigation / refresh ------------------------------------------------
 

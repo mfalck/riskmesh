@@ -13,17 +13,19 @@ from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QImage, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
-DARK = QColor("#1e3a8a")       # cumulative curves
-LIGHT = QColor("#38bdf8")      # densities
-GRID = QColor("#e5e7eb")
-AXIS = QColor("#6b7280")
-TEXT = QColor("#111827")
-ORANGE = QColor("#f59e0b")
+from . import theme
+
+DARK = QColor(theme.NAVY)       # cumulative curves
+LIGHT = QColor(theme.ACCENT)     # densities
+GRID = QColor(theme.BORDER)
+AXIS = QColor(theme.MUTED)
+TEXT = QColor(theme.TEXT)
+ORANGE = QColor(theme.SERIES[3])
 GREEN = QColor("#16a34a")
-RED = QColor("#dc2626")
+RED = QColor(theme.DANGER)
 Z90 = 1.645  # a 90% interval is this many standard errors either side
-PALETTE = ["#1e3a8a", "#f59e0b", "#0ea5e9", "#16a34a", "#dc2626", "#7c3aed", "#0d9488", "#db2777", "#65a30d",
-           "#ea580c", "#475569", "#a16207"]
+# categorical series: the same order as the web app's charts
+PALETTE = list(theme.SERIES)
 
 
 def short(value: float) -> str:
@@ -90,12 +92,17 @@ class ChartBase(QWidget):
     def begin(self) -> QPainter:
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        p.fillRect(self.rect(), QColor("white"))
+        # a white card on the page background, like the web app's chart cards
+        p.fillRect(self.rect(), self.palette().window())
+        p.setPen(QPen(QColor(theme.BORDER), 1))
+        p.setBrush(QColor(theme.SURFACE))
+        p.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 8, 8)
+        p.setBrush(Qt.NoBrush)
         font = QFont(self.font())
-        font.setBold(True)
+        font.setWeight(QFont.DemiBold)
         p.setFont(font)
-        p.setPen(TEXT)
-        p.drawText(QRectF(0, 6, self.width(), 22), Qt.AlignHCenter, self.title)
+        p.setPen(QColor(theme.INK))
+        p.drawText(QRectF(12, 7, self.width() - 24, 22), Qt.AlignLeft | Qt.AlignVCenter, self.title)
         p.setFont(self.font())
         return p
 
@@ -335,9 +342,9 @@ class HeatMapChart(ChartBase):
         y = Axis(y0, y1, r.bottom(), r.top(), log=True)
         # the background: green where little is lost a year, red where much is (it follows the diagonals)
         gradient = QLinearGradient(r.bottomLeft(), r.topLeft() if self.tail else r.topRight())
-        gradient.setColorAt(0.0, QColor("#4ade80"))
-        gradient.setColorAt(0.5, QColor("#facc15"))
-        gradient.setColorAt(1.0, QColor("#ef4444"))
+        gradient.setColorAt(0.0, QColor("#86efac"))
+        gradient.setColorAt(0.5, QColor("#fde68a"))
+        gradient.setColorAt(1.0, QColor("#fca5a5"))
         p.fillRect(r, QBrush(gradient))
         if self.tail:
             self.draw_x_axis(p, x, "Events a year", fmt=lambda v: f"{v:g}")

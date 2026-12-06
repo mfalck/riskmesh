@@ -260,6 +260,7 @@ class ConsequencesPage(Page):
         bar.addStretch(1)
         for text, slot in (("New scale", self.add), ("Edit", self.edit), ("Delete", self.delete)):
             b = QPushButton(text)
+            b.setProperty("primary", slot == self.add)  # the main action, in the accent colour
             b.clicked.connect(slot)
             self.edit_buttons.append(b)
             bar.addWidget(b)
@@ -378,7 +379,7 @@ class OwnersPage(Page):
         hint.setWordWrap(True)
         self.layout_.addWidget(hint)
         title = QLabel("May count twice")
-        title.setStyleSheet("font-weight: bold; margin-top: 8px;")
+        title.setObjectName("SectionTitle")
         self.layout_.addWidget(title)
         self.overlap_status = QLabel()
         self.overlap_status.setWordWrap(True)
