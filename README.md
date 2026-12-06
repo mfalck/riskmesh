@@ -475,6 +475,9 @@ py -m riskmesh --config workshop-analysis.toml tail        # keep working on it
 
 ### Two calculation engines
 
+*How the model works from estimate to total, with its assumptions and
+limitations, is explained in [docs/MODEL.md](docs/MODEL.md).*
+
 Both engines use the same model of a year. A risk has a number of events a
 year (Poisson for a rate, or Bernoulli for a probability: then at most one
 event a year), and each event has a loss of its own, drawn from the risk's

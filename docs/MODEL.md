@@ -1,0 +1,411 @@
+# The RiskMesh model: from estimate to total
+
+This document explains how RiskMesh turns the estimates in a risk register
+into annual loss figures: what is assumed at each step, what each engine
+calculates and how exactly, and where the model stops. It is meant for the
+people who must trust the figures: risk managers, auditors, a model
+validation function. The README says how to use the features. This document
+says what they mean.
+
+Each step names the module that implements it. The formulas here are
+checked against the code and against `tests/test_known_answers.py`, whose
+cases follow from formulas written out independently of the engines.
+
+## Contents
+
+1. [The year](#1-the-year)
+2. [From estimate to distribution](#2-from-estimate-to-distribution)
+3. [Controls: before and after](#3-controls-before-and-after)
+4. [Drivers: common causes](#4-drivers-common-causes)
+5. [Outages: one event, many losses](#5-outages-one-event-many-losses)
+6. [Dependence between risks](#6-dependence-between-risks)
+7. [The figures](#7-the-figures)
+8. [The engines](#8-the-engines)
+9. [Closing a period](#9-closing-a-period)
+10. [Assumptions](#10-assumptions)
+11. [Limitations](#11-limitations)
+12. [How the model is verified](#12-how-the-model-is-verified)
+13. [Versions](#13-versions)
+
+---
+
+## 1. The year
+
+The unit of everything is **one year's loss**. A risk has a number of
+events a year, N, and each event has a loss of its own, X1, X2, ...,
+drawn independently from the risk's loss distribution. The year's loss of
+the risk is
+
+```
+S = X1 + X2 + ... + XN          (S = 0 in a year without events)
+```
+
+This is a compound distribution, not "probability times impact". A risk
+with 0.5 events a year has years with two or three events, each with its
+own loss. Everything that follows is about getting the distribution of N,
+the distribution of X and the way risks depend on each other right, and
+then reading figures from the distribution of the total.
+
+The expected annual loss is E[S] = E[N] x E[X]. It is exact by a formula and
+never depends on the engine. Percentiles and TVaR need the whole
+distribution, which is what the engines calculate.
+
+The total of a unit, or of the organisation, is the sum of its risks' annual
+losses in the same year. Unless something makes them depend on each other
+(sections 4-6), they are independent.
+
+## 2. From estimate to distribution
+
+### The number of events
+
+| Estimate | Distribution of N | Meaning |
+|---|---|---|
+| `poisson`, `rate` | Poisson(rate) | events happen independently at a constant rate; repeats in a year are possible |
+| `bernoulli`, `p` | 0 or 1 | at most one event a year, with probability p |
+| `negbin`, `rate`, `rate_p90` | Poisson with a gamma-distributed rate (negative binomial) | "typically `rate`, up to `rate_p90`": the rate itself is uncertain, so more years have many events. The mean is `rate`; the shape follows from the two figures |
+
+### The loss of one event
+
+| Estimate | Distribution of X |
+|---|---|
+| `lognorm_p10_p90` (`p10`, `p90`) | lognormal with these as its 10th and 90th percentiles |
+| `lognorm_min_p50_p90` | lognormal shifted to start at `min`, through the median and P90 |
+| `lognorm_percentiles` (`min`, `p_low`, `low`, `p_high`, `high`) | lognormal shifted to start at `min`, through any two percentiles, e.g. P50 and P80 |
+| `pert`, `triangular` (`min`, `mode`, `max`) | PERT (shape 4, as classic PERT) or triangular |
+| `uniform`, `fixed` | as named |
+| a `scipy.stats` name with parameters | that distribution (continuous, finite mean) |
+
+Two points fix a lognormal. Everything above them, including P99 of a single
+event and therefore much of the annual tail, is an **assumption of the
+lognormal**, not something the expert said. With P50 = 40,000 and
+P80 = 90,000, one event's P99 is 376,000; move P80 to 200,000 and it is 3.4
+million. The forms therefore draw the curve with its mean and P99 as soon as
+two points are entered (`POST /api/impact/preview`).
+
+A P50 or P80 of a **whole year's** loss is never used as the loss of one
+event: it says neither how often events happen nor what one costs.
+
+### Several kinds of events, several consequences
+
+- **Events under a risk** (`events`) are independent kinds of events with their
+  own frequency and loss. With Poisson rates their sum is exactly a Poisson
+  with the summed rate and a loss that is a mixture of the events' losses,
+  weighted by their rates. With uncertain rates (`negbin`) the combined risk has
+  the same mean and variance as the sum.
+- **Several consequences per event** (`consequences`) happen together: the
+  event's loss is their sum (`sum`), never separate events. The expected loss
+  is the same either way, but the bad years are worse.
+
+### Assessment methods
+
+A method translates its own inputs into the same frequency and loss
+(`riskmesh/domain/methods.py`); from there on nothing differs.
+
+- **ISO/IEC 27005.** A likelihood level becomes the middle (geometric) of its
+  band, as a Poisson rate with the same chance of at least one event a year (or
+  a Bernoulli probability with `frequency_model: "bernoulli"`). A consequence
+  level becomes a lognormal with its band as P10-P90. The figures are
+  indicative: they are as precise as the bands.
+- **FAIR.** Threat event frequency (TEF) and vulnerability are three-point
+  estimates (PERT), unknown but constant within a year and independent of
+  each other. The number of loss events is a Poisson with the uncertain rate
+  TEF x vulnerability, represented as a negative binomial with its exact mean
+  and variance. Each event has the primary loss and, with probability
+  P(secondary), also the secondary loss, each a PERT.
+
+## 3. Controls: before and after
+
+Every risk has figures **before controls** (inherent) and **after controls**
+(residual). The residual estimates are either given directly or derived
+from the controls' effects:
+
+- A control reduces the frequency and/or the loss per event by a share.
+  Several controls on the same events combine as 1 - (1 - a)(1 - b), so they
+  never remove more than all of it.
+- A control that fails part of the time (`failure_rate`) has its effect
+  multiplied by the share of the time it works.
+- A control that is partly in place (`in_place`) is partly in today's
+  estimates already; only the rest counts when it is implemented.
+- With `estimates_after_controls`, the experts' figures are today's, and the
+  figures before controls are derived from them by undoing the controls'
+  effects.
+
+A control on the loss scales the loss distribution. Where a distribution
+cannot be scaled that way, the change is refused rather than ignored.
+
+## 4. Drivers: common causes
+
+A driver is a cause behind several risks (patch hygiene, the economic
+climate, a hosting platform). Each risk follows it with a frequency
+sensitivity f and a loss sensitivity i (elasticities: 1 = in proportion).
+
+**Level.** A driver at level L multiplies the risk's frequency by L^f and its
+loss per event by L^i. This is how an intervention or a scenario is tried
+out. The stored estimates do not change.
+
+**Variation from year to year.** A driver with `uncertainty` u (the multiplier
+in a 1-in-10 bad year) has one standard normal shock Z per year, shared by all
+the risks it drives, with spread sigma = ln(u) / 1.2816. In that year a driven
+risk has
+
+```
+frequency x exp(af Z - af^2/2)
+loss of every event x exp(ai Z - ai^2/2 - af ai)       af = f sigma, ai = i sigma
+```
+
+(`risk_model.driver_multipliers`). The corrections make the multipliers
+average 1, frequency times loss together, so **the expected annual loss stays
+the estimate**: the variation only makes bad years come together, for a
+reason one can name. Given the shocks, the risks are independent.
+
+All the events of a year share the year's loss multiplier. A driver is a
+condition of the year, not of the event.
+
+## 5. Outages: one event, many losses
+
+A risk can take services down for a duration D (a distribution in hours).
+One event then costs
+
+```
+loss of the event + sum over services of cost/hour x D
+                  + sum over customers of min(cap, penalty/hour x max(0, D - grace))
+```
+
+with **one** D per event, shared by every service and customer it hits,
+including through suppliers and subcontractors. That is a common shock: the
+penalties of three customers of the same supplier come together in one event,
+and the tail shows the concentration instead of averaging it away.
+
+## 6. Dependence between risks
+
+Three things make risks depend on each other:
+
+1. **Drivers that vary** (section 4): a shared shock scales them together.
+2. **Outages** (section 5): one duration hits many services and customers.
+3. **Correlations**: a coefficient between two risks' bad years, with a
+   rationale.
+
+A correlation is a **Gaussian copula on the risks' annual losses**: each
+risk's annual loss keeps its own distribution exactly, and their ranks are
+joined through normal scores with the given correlations. The correlation is
+between ranks of the annual losses, not between the losses themselves. A risk
+with many loss-free years has a lower correlation of losses than its
+coefficient (the zeros tie).
+
+**A correlation comes on top of the drivers.** It joins the risks' own bad
+luck, given their drivers; a coefficient of 0 leaves the risks as their
+drivers make them. Pairwise coefficients that do not fit together are replaced
+by the nearest consistent set, and the report says so (`adjusted`).
+
+Everything else is independent: risks without a shared driver, outage or
+correlation; events under a risk; the losses of the events in a year (given
+the year's driver shocks).
+
+## 7. The figures
+
+All figures are read from the distribution of the annual loss of a risk, a
+unit or the total, before or after controls.
+
+| Figure | Definition |
+|---|---|
+| Expected loss | E[S] |
+| Standard deviation | of S |
+| P50, P80, P90, P95, P99 | the q-th percentile: the **smallest loss that at least q of the years do not exceed**. It is always a loss that can occur, never an amount between two. Where the losses jump (a fixed amount, a single possible loss), it is one of the two amounts at the jump |
+| TVaR 99 | the mean of **exactly the worst 1% of the years**. Years at P99 count with the share that is needed to make up 1% |
+| Exceedance curve | P(S > x) for a range of x |
+| Max | the loss exceeded once in a million years (analytic) or the largest simulated year |
+| Tail contribution | each risk's share of TVaR 99: its expected loss in the worst 1% of the years of the total. The contributions add up to TVaR |
+
+P50 and P80 (the typical and the bad year) are the robust figures; P99 and
+TVaR rest on the least certain parts of the estimates (the tails of the loss
+distributions and the drivers' uncertainty) and should be read as such.
+
+The same definitions hold in every engine (Monte Carlo since
+`statistics: worst-share-1`, see section 13).
+
+## 8. The engines
+
+### Analytic (`riskmesh/domain/compound.py`)
+
+The annual loss of each risk is calculated without simulation: the loss of one
+event is put on a grid, and the compound distribution is obtained with the fast
+Fourier transform of its probability generating function. Independent risks
+are added up the same way.
+
+- **Accuracy.** The mean and standard deviation are exact. Every percentile is
+  within 0.5% of the exact amount; where the curve is so flat that the amount
+  is not well defined, the probability of exceeding it is within 1% instead.
+  A series of grids, each ten times finer than the one before, covers small
+  and very large losses together. Each result is calculated twice with
+  different steps, and the grids' mean and variance are compared with the
+  exact ones; if they do not agree, finer grids are used. **If that is not
+  enough, the calculation stops** with an error naming the risk, instead of
+  returning a figure that may be wrong.
+- **Repeatability.** No randomness: the same data always gives the same
+  figures.
+
+### Analytic with dependence (`riskmesh/domain/conditional.py`)
+
+Given the drivers' shocks, risks are independent; given a few common factors,
+so are correlated risks. So the engine calculates the total at a set of shock
+levels and weighs the results together (a mixture), which is exact apart from
+the integration over the shocks:
+
+- **Drivers.** Gauss-Hermite quadrature over each group of drivers that act
+  together, with the fewest levels (6 to 32 per driver, at most 300
+  combinations) that integrate the group's expected loss given the shocks, and
+  its square and cube, within 0.01% of their closed forms. Where a driver
+  scales the loss, each level stands for its cell of the shocks, split into
+  sub-cells as finely as the risk needs: a narrow loss times a multiplier at a
+  few levels would be a staircase, and its percentiles would fall on the
+  steps. The split is halved until the risk's percentiles (P50 to P99.9) move
+  by less than 0.5%.
+- **Correlations.** The correlation matrix is written as at most three common
+  factors (within 0.005 of the given coefficients). Given the factors, each
+  correlated risk's annual loss is its own distribution with its rank moved,
+  and the risks are independent. The factors are integrated like the shocks,
+  with enough levels that each risk's chance of its worst 10%, 1% and 0.1% is
+  within 1%, and two risks' chance of being there together within 2%.
+- **When it cannot.** Too many drivers acting together, or correlations too
+  strong or tangled for 300 levels, raise an error and the analysis goes to
+  Monte Carlo, with a note.
+
+### Monte Carlo (`riskmesh/domain/risk_model.py`)
+
+Simulates many years. Each year draws each risk's number of events, each
+event's loss and each driver's shock; correlated risks are then reordered
+(Iman-Conover, the same Gaussian copula), among years where their drivers'
+multipliers are almost the same, so the drivers' dependence is kept.
+
+- **Accuracy.** Sampling error, which shrinks with the number of years. Each
+  report gives the standard error of every total figure (batch means over 20
+  groups of years, with a linearised estimate where it is larger). The draws
+  are stratified (Latin hypercube) where the inverse distribution is cheap,
+  which reduces the error at no cost to correctness.
+- **Repeatability.** The same seed gives the same figures.
+- **Correlations in extreme years.** A correlated risk is only reordered
+  among years with almost the same driver shock, so in a driver's most extreme
+  years (the worst 0.1-1%) the strata are small and the correlation acts
+  less: in tests, TVaR came out up to 0.4% too low.
+
+### Which engine is used
+
+| Where | Engine |
+|---|---|
+| Pages one clicks through (`exact`) | analytic, independent risks; a note says what is left out |
+| Reports (`full`) | analytic with dependence where it can, otherwise Monte Carlo |
+| Analysis page, `riskmesh simulate` | the one chosen |
+| Scenarios | analytic, with drivers' levels but not their variation |
+| Closing a period | its own method (section 9) |
+
+## 9. Closing a period
+
+Closed figures are frozen and must stand up later, so nobody chooses the
+engine, the number of years or the random numbers (`closing-3`):
+
+- Monte Carlo with the correlations and the drivers' variation gives P50-P99
+  and TVaR, from 1 million years before and after controls, more (up to 5
+  million) while a figure that must be accepted is uncertain. The random
+  numbers are the same in every period.
+- Every percentile gets a 99.9% interval from the ranks of the years. It
+  assumes nothing about the losses, so it holds where they jump.
+- An uncertain P99 of the total or a unit, or an uncertain P50 or P90 of the
+  total after controls, stops the closing unless an administrator accepts
+  exactly those figures with a reason (kept with the run and in the audit log).
+- The analytic engine and a separate simulation without dependence must agree
+  on P50, P90 and P99; if they do not, the period cannot be closed and nobody
+  can override that.
+- A closing run can be calculated again from its stored settings and compared
+  with what was closed.
+
+## 10. Assumptions
+
+Each of these is a modelling choice. Where it is wrong, the figures are wrong
+in a known direction.
+
+1. **Events within a risk happen independently**, at a constant rate within
+   the year (Poisson), or at most once (Bernoulli). Clusters of events beyond
+   what an uncertain rate (`negbin`) or a driver gives are not modelled.
+2. **The losses of the events in a year are independent** and identically
+   distributed, given the year's driver shocks.
+3. **The tail of a loss distribution beyond the estimated points is the
+   tail of the chosen family.** For a lognormal, two points fix it. P99 and
+   TVaR of the year depend strongly on it.
+4. **Risks are independent** unless a driver, an outage or a correlation
+   joins them. Unmodelled common causes make the total's tail too light.
+5. **A correlation is a Gaussian copula.** It has no tail dependence: in the
+   most extreme years, correlated risks are less likely to be bad together
+   than under a copula with tail dependence (e.g. Student t). A driver with
+   variation gives tail dependence for a reason that can be named, and is the
+   preferred way to model a shared cause.
+6. **A driver's shock is lognormal**, with its spread given by the 1-in-10
+   multiplier. The multipliers average 1, so the expected loss is the estimate.
+7. **Controls act as multipliers** on frequency and loss per event, combine
+   multiplicatively, and fail independently of the events.
+8. **Method translations** (ISO 27005 bands, FAIR's PERTs) are as precise as
+   the method's inputs; qualitative assessments give indicative figures.
+9. **Figures are for one year**, with today's estimates. Nothing is
+   discounted, and a period's figures do not depend on the previous period's
+   losses.
+10. **Consequences that are not money** are kept apart: they are priced by
+    their scale and shown next to the economic figures, never added to them.
+
+## 11. Limitations
+
+- **Estimates, not data.** The engines calculate the consequences of the
+  estimates exactly (analytic) or with a stated sampling error (Monte Carlo).
+  Neither says whether the estimates are right. The intervals in a closing are
+  about the simulation only. Calibration against observed events and public
+  benchmarks is available (README, *Data and calibration*) but optional.
+- **Parameter uncertainty is partial.** An uncertain rate (`negbin`, FAIR) is
+  included in the distribution. Uncertainty about a loss distribution's
+  parameters is not: a lognormal's P10 and P90 are taken as known.
+- **The analytic engine's dependence is limited.** It includes drivers and
+  correlations only up to 300 levels (in practice, up to three drivers acting
+  on one risk and moderately tangled correlations); beyond that, Monte Carlo is
+  used. Its checks are numerical estimates of the error, not a proof.
+- **A probability cannot exceed 1.** A Bernoulli risk whose probability is
+  scaled by a driver level or shock is capped at 1, so with a strong driver on
+  a likely event the expected loss is slightly below the estimate.
+- **Loss distributions that can also be extreme gains**, and very frequent
+  events (a few hundred million a year, except fixed losses), can exceed the
+  analytic engine's grids; it then stops and Monte Carlo must be used.
+- **Monte Carlo's tail figures need many years.** With 50,000 years on the
+  Omin example, P99 is within about 4% and TVaR 99 within 6-7% (90%
+  intervals). Correlations act among years of similar driver shocks only, which
+  weakens them slightly in a driver's most extreme years.
+- **Figures closed with earlier versions keep what was reported.** Known
+  errors in earlier versions, and which periods they affect, are listed in the
+  README (`analytic-3`, `closing-3`, FAIR version 2, and the reference cases'
+  findings).
+
+## 12. How the model is verified
+
+- **Reference cases with known answers** (`tests/test_known_answers.py`, run in
+  CI): small portfolios whose figures follow from formulas in the test
+  (fixed losses with Poisson, negative binomial and Bernoulli counts, a rare
+  lognormal event, controls, a driver's level, a driver varying frequency or
+  loss, correlated rare events, ISO 27005, FAIR and NIS2). The analytic engine,
+  Monte Carlo and the closing method must each give the formula's answer within
+  their stated accuracy. They found two errors, both corrected (section 13).
+- **Engine against engine.** The analytic engine is tested against exact
+  solutions and simulation (`tests/test_compound.py`), the dependence engine
+  against a million simulated years (`tests/test_conditional.py`), FAIR against
+  an independent FAIR simulation, and correlated Monte Carlo against an
+  independent calculation of the same copula.
+- **At every closing**, the analytic engine and a separate simulation must
+  agree before the period can be closed.
+
+## 13. Versions
+
+Every stored run records the versions of what calculated it, and a run made
+with another version is not reused.
+
+| Version | What changed |
+|---|---|
+| `analytic-3` | a series of grids instead of one per risk; earlier small losses could be rounded to 0 or up |
+| `monte_carlo-3`, `closing-3` | correlated risks reordered only among years with almost the same driver shock; earlier a correlation removed the dependence a shared driver gives |
+| `stratified-1` | stratified draws in Monte Carlo |
+| `worst-share-1` | Monte Carlo percentiles are losses that can occur (no interpolation) and TVaR is exactly the worst 1%; earlier, with many equal years, P99 could be an impossible amount and TVaR too high or too low |
+| `conditional-3` | the analytic engine splits the shocks of a driver that scales the loss as finely as the risk needs; earlier, with a narrow loss, P99 could be 15% too low |
+| FAIR version 2 | primary and secondary loss kept apart, and the frequency's uncertainty included; earlier the mean could be too high and the tail too low |
