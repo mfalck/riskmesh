@@ -236,7 +236,9 @@ def test_two_correlated_rare_events(rho):
         assert total["mean"] == pytest.approx(2 * p * 1000, rel=0.02 if engine is not analytic else 1e-4)
         assert total["prob_any_loss"] == pytest.approx(either, abs=0.002 if engine is not analytic else 1e-3)
         for key, value in expected.items():
-            assert total[key] == pytest.approx(value, rel=0.01, abs=1e-6), (engine.__name__, key)
+            # with rho = 0, simulated TVaR rests on the 0.25% of the years with both: about 0.6% sampling error
+            rel = 0.03 if key == "tvar99" and engine is not analytic else 0.01
+            assert total[key] == pytest.approx(value, rel=rel, abs=1e-6), (engine.__name__, key)
 
 
 # -- 6. The assessment methods -------------------------------------------------------------------------------
