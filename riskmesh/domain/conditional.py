@@ -16,6 +16,16 @@ several of them drive) gets its own quadrature, and the groups are added up as i
 A group with several drivers needs points in each direction, so the number of points per driver
 is less; a group too large for that raises AccuracyError (use Monte Carlo).
 
+A driver that scales the loss needs more than a few shock levels: a narrow loss (a fixed amount,
+say) times the multiplier at a few levels is a staircase, and its percentiles fall on the steps.
+So each level stands for its share of the shocks (the Gauss-Hermite weights split the normal
+distribution into cells, each around its level), and where a risk's loss is scaled, that cell is
+split into sub-cells of equal probability, close enough that the multiplier changes by at most a
+step (log) within one: the coarsest of SPLIT_STEPS with which the risk's annual loss over the
+shocks is the same as with half of it (a wide loss needs few sub-cells, a narrow one many). At a sub-cell the frequency is the one at the level (one
+compound distribution for all its sub-cells) and the loss multiplier its exact mean over the
+sub-cell. A driver that only scales frequency keeps its Gauss-Hermite levels as they are.
+
 The quadrature is the only new approximation (each distribution is checked by compound.py). It
 uses the fewest points per driver that integrate the group's expected loss given the shocks, and
 its square and cube, within TOLERANCE of their exact values (closed forms, as the shocks are
@@ -46,10 +56,11 @@ from scipy import integrate
 from scipy.special import ndtr, ndtri
 
 from . import analytic
-from .compound import YEAR_EPS, AccuracyError, LossDistribution, _merge, add_up
+from .compound import CHECK_AT, YEAR_EPS, AccuracyError, LossDistribution, _merge, add_up
+from .compound import TOLERANCE as COMPOUND_TOLERANCE
 from .decisions import scale_frequency
 
-VERSION = "conditional-2"        # bump when results change, so stored runs are not reused
+VERSION = "conditional-3"        # bump when results change, so stored runs are not reused
 STEPS = (6, 8, 12, 16, 24, 32)   # points per driver tried, fewest first
 MOST_POINTS = 300                # points (combinations of shock levels) for a group of drivers; more: simulate
 TOLERANCE = 1e-4                 # the quadrature's moments are this close to the exact ones (share)
@@ -60,6 +71,11 @@ PROBABILITY_TOLERANCE = 0.01     # a risk's tail probabilities from the quadratu
 JOINT_TOLERANCE = 0.02           # two risks in their tails together (share)
 ALONE_LEVELS = (0.9, 0.99, 0.999)
 JOINT_LEVELS = (0.9, 0.99)
+SPLIT_STEPS = (0.64, 0.32, 0.16, 0.08, 0.04, 0.02, 0.01, 0.005)  # how much a loss multiplier may change
+                                 # (log) within a sub-cell, tried coarsest first (see Joint._split_step)
+MOST_SPLIT = 256                 # sub-cells of one cell in one direction at most
+MOST_LEVELS = 2000               # levels (sub-cells) of a group at most; more: the sub-cells get wider
+FAR = 6.0                        # shocks this far out count for the width of a cell in the tail
 RARE = 1e-7                      # levels of the factors less likely than this are left out (see _factor_grid)
 
 Pair = Tuple[str, str, float]
@@ -121,6 +137,89 @@ def _nodes(k: int, per_driver: int) -> Tuple[np.ndarray, np.ndarray]:
     return _grid([per_driver] * k)
 
 
+def _edge(below: float, above: float) -> float:
+    """The shock with probability `below` under it and `above` over it (accurate in both tails)."""
+    if below <= 0:
+        return -math.inf
+    if above <= 0:
+        return math.inf
+    return float(ndtri(below)) if below < 0.5 else -float(ndtri(above))
+
+
+def _between(lo: float, hi: float) -> float:
+    """P(lo < Z < hi) for a standard normal Z (accurate in both tails)."""
+    return float(ndtr(-lo) - ndtr(-hi)) if lo > 0 else float(ndtr(hi) - ndtr(lo))
+
+
+def _cells(n: int, spread: float, step: float) -> List[List[Tuple[float, float, float]]]:
+    """
+    For the n-point rule in one direction: each level's cell, split into sub-cells of equal
+    probability so that exp(spread Z) changes by about `step` (log) within one: [(lo, hi, share)].
+    """
+    _, w = hermegauss(n)
+    w = w / w.sum()
+    below = np.concatenate([[0.0], np.cumsum(w)])
+    above = np.concatenate([np.cumsum(w[::-1])[::-1], [0.0]])
+    z, _ = hermegauss(n)
+    out = []
+    for i in range(n):
+        lo, hi = _edge(below[i], above[i]), _edge(below[i + 1], above[i + 1])
+        width = min(hi, FAR) - max(lo, -FAR) if max(lo, -FAR) < min(hi, FAR) else 1.0
+        parts = int(min(max(math.ceil(spread * width / step), 1), MOST_SPLIT)) if spread > 0 else 1
+        edges = [_edge(below[i] + w[i] * t / parts, above[i + 1] + w[i] * (parts - t) / parts) for t in range(parts + 1)]
+        edges[0], edges[-1] = lo, hi
+        out.append([(edges[t], edges[t + 1], 1.0 / parts) for t in range(parts)])
+    return out
+
+
+Levels = Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]
+
+
+def _levels(n: int, spread: np.ndarray, step: float) -> Levels:
+    """
+    A group's levels with n points per driver: for each, its point's shocks (where the frequency
+    is taken), its weight, its sub-cell (lo and hi in each direction), over which a loss
+    multiplier is integrated, and its point's number (as in _nodes). spread: per driver, the
+    largest loss sensitivity on it; step: how much a loss multiplier may change within a sub-cell.
+    """
+    k = len(spread)
+    z, w = hermegauss(n)
+    w = w / w.sum()
+    scale = 1.0
+    while True:
+        cells = [_cells(n, float(s) * scale, step) for s in spread]
+        count = sum(math.prod(len(cells[d][i[d]]) for d in range(k)) for i in np.ndindex(*([n] * k)))
+        if count <= MOST_LEVELS or scale < 1e-3:
+            break
+        scale /= 2
+    shocks, weights, lo, hi, points = [], [], [], [], []
+    for number, i in enumerate(np.ndindex(*([n] * k))):
+        point = [float(z[d]) for d in i]
+        weight = math.prod(float(w[d]) for d in i)
+        for sub in np.ndindex(*[len(cells[d][i[d]]) for d in range(k)]):
+            parts = [cells[d][i[d]][sub[d]] for d in range(k)]
+            shocks.append(point)
+            weights.append(weight * math.prod(p[2] for p in parts))
+            lo.append([p[0] for p in parts])
+            hi.append([p[1] for p in parts])
+            points.append(number)
+    return (np.array(shocks).reshape(-1, k), np.array(weights), np.array(lo).reshape(-1, k),
+            np.array(hi).reshape(-1, k), np.array(points))
+
+
+def _close(a: float, b: float, mean: float) -> bool:
+    """Two percentiles that agree within compound.TOLERANCE (or are both negligible)."""
+    return abs(a - b) <= COMPOUND_TOLERANCE * max(abs(a), abs(b), 1e-9 * abs(mean))
+
+
+def _cell_mean(a: float, lo: float, hi: float) -> float:
+    """E[exp(aZ - a^2/2) | lo < Z < hi] for a standard normal Z."""
+    if a == 0:
+        return 1.0
+    inside = _between(lo, hi)
+    return _between(lo - a, hi - a) / inside if inside > 0 else math.exp(a * (lo if math.isfinite(lo) else hi) - a * a / 2)
+
+
 def _scaled(d: LossDistribution, k: float) -> LossDistribution:
     """The annual loss with every loss times k."""
     return LossDistribution(d.x * k, d.pmf, d.mean * k, d.var * k * k, d.prob_no_event, d.tail_mean * k)
@@ -147,29 +246,56 @@ def _one(risk: Dict[str, Any], residual: bool, kf: float, ki: float) -> LossDist
     return _scaled(d, ki) if abs(ki - 1) > 1e-12 else d
 
 
-def _exposure(risks: Dict[str, Dict[str, Any]], ids: List[str], drivers: List[str], residual: bool
-              ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+class Exposure:
     """
     For the check: each risk's expected annual loss m, and its expected loss given the shocks as
-    m exp(a.z - c) (frequency times loss multiplier), as rows a and numbers c.
+    m exp(a.z - c) (frequency times loss multiplier), as rows a and numbers c; and each risk's
+    sensitivities of frequency (af) and loss (ai) to each driver, times its sigma.
     """
-    column = {d: j for j, d in enumerate(drivers)}
-    m, a, c = np.zeros(len(ids)), np.zeros((len(ids), len(drivers))), np.zeros(len(ids))
-    for r, rid in enumerate(ids):
-        m[r] = analytic.annual_loss(analytic._specs(risks[rid], residual)).mean
-        for link in varying_links(risks[rid]):
-            af = float(link.get("f") or 0.0) * float(link["sigma"])
-            ai = float(link.get("i") or 0.0) * float(link["sigma"])
-            a[r, column[link["id"]]] += af + ai
-            c[r] += af * af / 2 + ai * ai / 2 + af * ai
-    return m, a, c
+
+    def __init__(self, risks: Dict[str, Dict[str, Any]], ids: List[str], drivers: List[str], residual: bool):
+        column = {d: j for j, d in enumerate(drivers)}
+        k = len(drivers)
+        self.m, self.a, self.c = np.zeros(len(ids)), np.zeros((len(ids), k)), np.zeros(len(ids))
+        self.af, self.ai = np.zeros((len(ids), k)), np.zeros((len(ids), k))
+        for r, rid in enumerate(ids):
+            self.m[r] = analytic.annual_loss(analytic._specs(risks[rid], residual)).mean
+            for link in varying_links(risks[rid]):
+                af = float(link.get("f") or 0.0) * float(link["sigma"])
+                ai = float(link.get("i") or 0.0) * float(link["sigma"])
+                self.af[r, column[link["id"]]] += af
+                self.ai[r, column[link["id"]]] += ai
+        self.a = self.af + self.ai
+        self.c = (self.af ** 2 / 2 + self.ai ** 2 / 2 + self.af * self.ai).sum(axis=1)
+
+    @property
+    def spread(self) -> np.ndarray:
+        """Per driver, the largest loss sensitivity on it."""
+        return np.abs(self.ai).max(axis=0)
 
 
-def _moments_agree(m: np.ndarray, a: np.ndarray, c: np.ndarray, shocks: np.ndarray, weights: np.ndarray) -> bool:
+def _level_multipliers(af: np.ndarray, ai: np.ndarray, shocks: np.ndarray, weights: np.ndarray,
+                       lo: np.ndarray, hi: np.ndarray) -> np.ndarray:
+    """
+    At each level (with these weights): the multipliers on frequency and on loss (rows 0 and 1) for
+    these sensitivities. The loss multiplier is scaled so that their product has mean 1 over the
+    levels, as it has over the shocks: the frequency is taken at the level's point, not over its
+    sub-cell, which the means would otherwise notice a little.
+    """
+    kf = np.exp(shocks @ af - float(af @ af) / 2)
+    ki = np.ones(len(shocks))
+    for d in np.flatnonzero(ai):
+        ki *= np.array([_cell_mean(float(ai[d]), float(lo_), float(hi_)) for lo_, hi_ in zip(lo[:, d], hi[:, d])])
+    return np.vstack([kf, ki / float(weights @ (kf * ki))])
+
+
+def _moments_agree(e: Exposure, shocks: np.ndarray, weights: np.ndarray) -> bool:
     """
     Whether the quadrature integrates the group's expected loss given the shocks, M(z), and its
-    square and cube exactly enough: E[M^k] has a closed form, as the shocks are normal.
+    square and cube exactly enough: E[M^k] has a closed form, as the shocks are normal. (At the
+    points; the sub-cells of a loss multiplier only make it finer.)
     """
+    m, a, c = e.m, e.a, e.c
     at = np.exp(shocks @ a.T - c) @ m            # M at each point
     if not at.any():
         return True
@@ -185,27 +311,24 @@ def _moments_agree(m: np.ndarray, a: np.ndarray, c: np.ndarray, shocks: np.ndarr
     return True
 
 
-def points_for(k: int, m: np.ndarray, a: np.ndarray, c: np.ndarray) -> int:
+def points_for(k: int, e: Exposure) -> int:
     """The fewest points per driver whose quadrature is exact enough (AccuracyError if none is)."""
     for n in STEPS:
         if n ** k > MOST_POINTS:
             break
-        if _moments_agree(m, a, c, *_nodes(k, n)):
+        if _moments_agree(e, *_nodes(k, n)):
             return n
     raise AccuracyError(f"{k} drivers act together through their risks, with too strong an effect to "
                         "calculate without simulation")
 
 
-def _multipliers(risk: Dict[str, Any], column: Dict[str, int], z: np.ndarray) -> Tuple[float, float]:
-    """The risk's multipliers on frequency and loss at these shocks (as risk_model.driver_multipliers)."""
-    log_f = log_i = 0.0
+def _sensitivities(risk: Dict[str, Any], column: Dict[str, int]) -> Tuple[np.ndarray, np.ndarray]:
+    """The risk's sensitivities of frequency and loss to each driver of its group, times its sigma."""
+    af, ai = np.zeros(len(column)), np.zeros(len(column))
     for link in varying_links(risk):
-        af = float(link.get("f") or 0.0) * float(link["sigma"])
-        ai = float(link.get("i") or 0.0) * float(link["sigma"])
-        s = float(z[column[link["id"]]])
-        log_f += af * s - af * af / 2
-        log_i += ai * s - ai * ai / 2 - af * ai
-    return math.exp(log_f), math.exp(log_i)
+        af[column[link["id"]]] += float(link.get("f") or 0.0) * float(link["sigma"])
+        ai[column[link["id"]]] += float(link.get("i") or 0.0) * float(link["sigma"])
+    return af, ai
 
 
 # ---------------------------------------------------------------------------------------------
@@ -331,11 +454,24 @@ def given(d: LossDistribution, shift: float, own: float) -> LossDistribution:
 # ---------------------------------------------------------------------------------------------
 
 class Group:
-    """Drivers that act together, their risks, and the shock levels with their weights."""
+    """
+    Drivers that act together, their risks, and the shock levels with their weights: at each, the
+    point where the frequency is taken and the sub-cell over which a loss multiplier is (see the module).
+    """
 
-    def __init__(self, drivers: List[str], ids: List[str], shocks: np.ndarray, weights: np.ndarray):
-        self.drivers, self.ids, self.shocks, self.weights = drivers, ids, shocks, weights
+    def __init__(self, drivers: List[str], ids: List[str], shocks: np.ndarray, weights: np.ndarray,
+                 lo: np.ndarray, hi: np.ndarray, point: np.ndarray):
+        self.drivers, self.ids, self.shocks, self.weights, self.lo, self.hi = drivers, ids, shocks, weights, lo, hi
+        self.point = point   # levels with the same point share their frequency
         self.column = {d: j for j, d in enumerate(drivers)}
+        self._multipliers: Dict[str, np.ndarray] = {}
+
+    def multipliers(self, rid: str, risk: Dict[str, Any]) -> np.ndarray:
+        """The risk's multipliers on frequency and loss at each level (rows 0 and 1)."""
+        if rid not in self._multipliers:
+            af, ai = _sensitivities(risk, self.column)
+            self._multipliers[rid] = _level_multipliers(af, ai, self.shocks, self.weights, self.lo, self.hi)
+        return self._multipliers[rid]
 
 
 class Component:
@@ -365,9 +501,13 @@ class Joint:
         self.pairs = [(a, b, float(r)) for a, b, r in correlations or ()
                       if a in risks and b in risks and a != b and float(r) != 0]
         self.groups: List[Group] = []
+        self._at_point: Dict[Tuple[str, int], LossDistribution] = {}
         for drivers, ids in driver_groups(risks):
-            n = points_for(len(drivers), *_exposure(risks, ids, drivers, residual))
-            self.groups.append(Group(drivers, ids, *_nodes(len(drivers), n)))
+            e = Exposure(risks, ids, drivers, residual)
+            n = points_for(len(drivers), e)
+            column = {d: j for j, d in enumerate(drivers)}
+            step = min([self._split_step(rid, column, n) for rid in ids] + [math.inf])
+            self.groups.append(Group(drivers, ids, *_levels(n, e.spread, step)))
         self.group_of = {rid: g for g in self.groups for rid in g.ids}
         self.components: List[Component] = []
         self.loading: Dict[str, np.ndarray] = {}
@@ -377,6 +517,37 @@ class Joint:
         self._at: Dict[Tuple[str, int], LossDistribution] = {}
         self._plain: Dict[str, LossDistribution] = {}
         self._sums: Dict[Tuple[Any, ...], LossDistribution] = {}   # sums over the shocks, by their risks
+
+    def _point(self, rid: str, number: int, kf: float) -> LossDistribution:
+        """The risk's annual loss at the given point of its group's drivers (frequency only)."""
+        key = (rid, number)
+        if key not in self._at_point:
+            self._at_point[key] = _one(self.risks[rid], self.residual, kf, 1.0)
+        return self._at_point[key]
+
+    def _split_step(self, rid: str, column: Dict[str, int], n: int) -> float:
+        """
+        How finely the risk's loss multiplier must be split (see the module): halved from
+        SPLIT_STEPS[0] until the risk's annual loss over the shocks is the same, within
+        compound.TOLERANCE at compound.CHECK_AT, as with half the step (inf: no split needed).
+        """
+        af, ai = _sensitivities(self.risks[rid], column)
+        if not ai.any():
+            return math.inf
+        spread = np.abs(ai)
+
+        def over_shocks(step: float) -> LossDistribution:
+            shocks, weights, lo, hi, points = _levels(n, spread, step)
+            kf, ki = _level_multipliers(af, ai, shocks, weights, lo, hi)
+            return mix([_scaled(self._point(rid, int(points[j]), float(kf[j])), float(ki[j]))
+                        for j in range(len(weights))], weights)
+        coarse = over_shocks(SPLIT_STEPS[0])
+        for step in SPLIT_STEPS[1:]:
+            fine = over_shocks(step)
+            if all(_close(fine.quantile(q), coarse.quantile(q), fine.mean) for q in CHECK_AT):
+                return step
+            coarse = fine
+        return SPLIT_STEPS[-1]
 
     def _factors(self) -> None:
         """The correlated risks' components, loadings and factor levels."""
@@ -436,8 +607,9 @@ class Joint:
         """The risk's annual loss at the j-th shock level of its group."""
         if (rid, j) not in self._at:
             g = self.group_of[rid]
-            kf, ki = _multipliers(self.risks[rid], g.column, g.shocks[j])
-            self._at[(rid, j)] = _one(self.risks[rid], self.residual, kf, ki)
+            kf, ki = g.multipliers(rid, self.risks[rid])[:, j]
+            d = self._point(rid, int(g.point[j]), float(kf))
+            self._at[(rid, j)] = _scaled(d, float(ki)) if abs(ki - 1) > 1e-12 else d
         return self._at[(rid, j)]
 
     def _given(self, rid: str, j: Optional[int], comp: Optional[Component], m: Optional[int]) -> LossDistribution:

@@ -13,8 +13,6 @@ from collections import Counter, defaultdict
 from datetime import date, datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple, cast
 
-import numpy as np
-
 from ..domain import analytic, audit, decisions, methods, risk_model
 from ..domain import events as risk_events
 from ..domain.consequences import Severity
@@ -1052,7 +1050,7 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
             "kind": kind, "params": params, "unit_id": unit_id, "inputs": self._analysis_inputs(unit_id),
             "objectives": self.objective_specs(), "categories": {rid: d.get("category") for rid, d in engine.items()},
             "versions": [analytic.ENGINE_VERSION, analytic.DEFAULT_POINTS, risk_model.ENGINE_VERSION, risk_model.SAMPLING,
-                         conditional.VERSION, _package_version()]})
+                         risk_model.STATISTICS, conditional.VERSION, _package_version()]})
         return MEMO.get(key, calculate)
 
     def prepare_figures(self) -> List[str]:
@@ -1232,7 +1230,7 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
             sim = self.simulate(n_trials, seed, residual, unit_id)
             total = sim.total_losses()
             row = {"mean": float(total.mean()), "std": float(total.std())}
-            row.update({f"p{q}": float(np.percentile(total, q)) for q in approximation.PERCENTILES})
+            row.update({f"p{q}": risk_model.sample_percentile(total, q) for q in approximation.PERCENTILES})
             var99 = row["p99"]
             row["tvar99"] = float(total[total >= var99].mean())
             result["monte_carlo"] = {**row, "n_trials": n_trials, "seed": seed}
@@ -1383,7 +1381,7 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
             params["residual"] = residual
         if engine == "monte_carlo":
             params.update(n_trials=n_trials, seed=seed, engine_version=risk_model.ENGINE_VERSION,
-                          sampling=risk_model.SAMPLING)
+                          sampling=risk_model.SAMPLING, statistics=risk_model.STATISTICS)
         else:
             params.update(grid_points=analytic.DEFAULT_POINTS, engine_version=analytic.ENGINE_VERSION)
         return params

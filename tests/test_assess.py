@@ -2,9 +2,9 @@
 import io
 import json
 
-import numpy as np
 import pytest
 
+from riskmesh.domain import risk_model
 from riskmesh.domain.errors import ValidationError
 from riskmesh.services import RiskService, assess
 from riskmesh.storage import JsonRepository
@@ -144,7 +144,7 @@ def test_the_analysis(tmp_path):
     assert first.method == "fair" and first.category == "ACC" and "row 5, confidence 2" in first.description
     assert svc.verify_audit()["ok"]
     again = svc.simulate(20_000, 3)
-    assert np.percentile(again.total_losses(), 95) == pytest.approx(result["total"]["p95"])
+    assert risk_model.sample_percentile(again.total_losses(), 95) == pytest.approx(result["total"]["p95"])
     svc.repo.close()
     with pytest.raises(ValidationError, match="already exists"):
         assess.assess(workbook(), "risks.xlsx", str(out), n_trials=1_000)

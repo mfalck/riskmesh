@@ -46,6 +46,8 @@ DEFAULT_PERCENTILES = (50, 80, 90, 95, 99)
 ENGINE_VERSION = "monte_carlo-3"  # bump when results change, so stored runs are not reused
 SAMPLING = "stratified-1"   # how run_simulation draws (see stratified()); part of a run's settings. A closing
                             # draws as before, so ENGINE_VERSION (in its settings) is unchanged
+STATISTICS = "worst-share-1"  # how figures are read from the simulated years (sample_percentile, worst_share);
+                              # part of a run's settings. A closing reads its own (closing.py)
 # monte_carlo-3: correlations act on top of the drivers (see dependence.py); before, they removed what a shared
 # varying driver gave
 
@@ -778,6 +780,31 @@ def simulate_with_consequences(frequency: Dict[str, Any], severity, n_trials: in
     return total, {k: np.bincount(trial_index, weights=v, minlength=n_trials) for k, v in parts.items()}
 
 
+def sample_percentile(losses: np.ndarray, p: float) -> float:
+    """
+    The p-th percentile of simulated years as the analytic engine and closing define it: the smallest
+    simulated loss that at least p% of the years do not exceed. Always a loss that was simulated,
+    never a value between two (which at a jump would be an amount that cannot occur).
+    """
+    return float(np.percentile(losses, p, method="inverted_cdf"))
+
+
+def worst_share(total: np.ndarray, level: float) -> Tuple[float, np.ndarray, float]:
+    """
+    (VaR, weights, years) for exactly the worst (100 - level)% of the years: each year above the VaR
+    counts fully, and the years at the VaR share what is left, so that the weights add up to
+    `years` = n (1 - level/100) even when many years have the same loss. TVaR = weights . total / years.
+    """
+    total = np.asarray(total, dtype=float)
+    years = total.size * (1 - level / 100)
+    var = sample_percentile(total, level)
+    above, at = total > var, total == var
+    weights = above.astype(float)
+    if at.any():
+        weights[at] = max(years - float(above.sum()), 0.0) / float(at.sum())
+    return var, weights, years
+
+
 def loss_statistics(losses: np.ndarray,
                     percentiles: Iterable[float] = DEFAULT_PERCENTILES,
                     tail_level: float = 99) -> Dict[str, float]:
@@ -794,10 +821,9 @@ def loss_statistics(losses: np.ndarray,
         "prob_any_loss": float((losses > 0).mean()),
     }
     for p in percentiles:
-        result[f"p{p:g}"] = float(np.percentile(losses, p))
-    var = np.percentile(losses, tail_level)
-    tail = losses[losses >= var]
-    result[f"tvar{tail_level:g}"] = float(tail.mean()) if tail.size else float(var)
+        result[f"p{p:g}"] = sample_percentile(losses, p)
+    var, weights, years = worst_share(losses, tail_level)   # the mean of exactly the worst years
+    result[f"tvar{tail_level:g}"] = float(weights @ losses / years) if years > 0 else var
     return result
 
 
@@ -827,19 +853,19 @@ def sampling_errors(losses: np.ndarray, percentiles: Iterable[float] = DEFAULT_P
     groups = np.array_split(losses, batches) if n >= batches else []
     for p in percentiles:
         enough = len(groups) and n / batches * (1 - p / 100) >= 5
-        out[f"p{p:g}"] = (float(np.std([np.percentile(g, p) for g in groups], ddof=1) / np.sqrt(batches))
+        out[f"p{p:g}"] = (float(np.std([sample_percentile(g, p) for g in groups], ddof=1) / np.sqrt(batches))
                           if enough else None)
         if enough and stratified_draws:
             out[f"p{p:g}"] = max(out[f"p{p:g}"] or 0.0, _linearised(losses, groups, p / 100))
     if len(groups) and n / batches * (1 - tail_level / 100) >= 5:
         tvars = []
         for g in groups:
-            var = np.percentile(g, tail_level)
-            tvars.append(g[g >= var].mean())
+            _, weights, years = worst_share(g, tail_level)
+            tvars.append(weights @ g / years)
         out[f"tvar{tail_level:g}"] = float(np.std(tvars, ddof=1) / np.sqrt(batches))
         if stratified_draws:
             q = tail_level / 100
-            var = float(np.percentile(losses, tail_level))
+            var = sample_percentile(losses, tail_level)
             beyond = [float(np.mean(var + np.maximum(g - var, 0.0) / (1 - q))) for g in groups]
             out[f"tvar{tail_level:g}"] = max(out[f"tvar{tail_level:g}"] or 0.0,
                                              float(np.std(beyond, ddof=1) / np.sqrt(batches)))
@@ -862,9 +888,9 @@ def _linearised(losses: np.ndarray, groups: List[np.ndarray], q: float) -> float
 def tail_contributions(parts: Dict[str, np.ndarray], level: float = 99) -> Dict[str, Any]:
     """
     Euler allocation of TVaR (expected shortfall) at `level`: each part's contribution is its
-    average loss in the tail years, the years where the total is at or above its VaR. The tail
-    is the same set of years as in `loss_statistics`, so the contributions add up exactly to the
-    total's TVaR. A part with no losses in the tail contributes nothing, however large its own
+    average loss in the tail years, exactly the worst (100 - level)% of the years (worst_share: the
+    years at the total's VaR count with the share that is left). The tail is the same as in
+    `loss_statistics`, so the contributions add up exactly to the total's TVaR. A part with no losses in the tail contributes nothing, however large its own
     tail is. Each contribution comes with its standard error, from the tail years alone.
     """
     if not 0 < level < 100:
@@ -872,17 +898,19 @@ def tail_contributions(parts: Dict[str, np.ndarray], level: float = 99) -> Dict[
     if not parts:
         raise ValueError("there is nothing to allocate")
     total = np.sum(list(parts.values()), axis=0)
-    var = float(np.percentile(total, level))
-    tail = total >= var
+    var, weights, share = worst_share(total, level)
+    tail = weights > 0
     years = int(tail.sum())
+    w = weights[tail]
     contributions = {}
     for key, losses in parts.items():
         in_tail = np.asarray(losses, dtype=float)[tail]
+        mean = float(w @ in_tail / share)
         contributions[key] = {
-            "contribution": float(in_tail.mean()),
-            "std_error": float(in_tail.std(ddof=1) / np.sqrt(years)) if years > 1 else None,
+            "contribution": mean,
+            "std_error": float(np.sqrt(w @ (in_tail - mean) ** 2 / share) / np.sqrt(share)) if years > 1 else None,
         }
-    return {"level": level, "var": var, "tvar": float(total[tail].mean()), "tail_years": years,
+    return {"level": level, "var": var, "tvar": float(w @ total[tail] / share), "tail_years": years,
             "contributions": contributions}
 
 
@@ -1045,7 +1073,7 @@ class SimulationResult:
 
         total = self.total_losses()
         # Diversification: sum of stand-alone P99s vs. P99 of the total
-        standalone_p99 = sum(float(np.percentile(x, 99)) for x in self.risk_losses.values())
+        standalone_p99 = sum(sample_percentile(x, 99) for x in self.risk_losses.values())
         total_stats = loss_statistics(total, percentiles)
         report: Dict[str, Any] = {
             "n_trials": self.n_trials,

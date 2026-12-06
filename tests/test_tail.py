@@ -11,16 +11,16 @@ from riskmesh.storage import MemoryRepository
 
 
 def test_by_hand():
-    # ten years; the total is at or above its P80 (= 46) in years 9 and 10
+    # ten years; P80 is 8 (8 of the 10 years are at most that), the worst 20% are years 9 and 10
     a = np.array([0, 0, 0, 0, 0, 0, 0, 0, 10, 40], dtype=float)
     b = np.array([1, 2, 3, 4, 5, 6, 7, 8, 40, 10], dtype=float)
     c = np.zeros(10)
     out = risk_model.tail_contributions({"a": a, "b": b, "c": c}, level=80)
-    assert out["var"] == pytest.approx(np.percentile(a + b, 80))
-    assert out["tail_years"] == 2 and out["tvar"] == 50
-    assert {k: v["contribution"] for k, v in out["contributions"].items()} == {"a": 25, "b": 25, "c": 0}
+    assert out["var"] == 8 == risk_model.sample_percentile(a + b, 80)
+    assert out["tail_years"] == 2 and out["tvar"] == pytest.approx(50)
+    assert {k: v["contribution"] for k, v in out["contributions"].items()} == pytest.approx({"a": 25, "b": 25, "c": 0})
     assert out["contributions"]["c"]["std_error"] == 0
-    assert out["tvar"] == risk_model.loss_statistics(a + b + c, (), tail_level=80)["tvar80"]
+    assert out["tvar"] == pytest.approx(risk_model.loss_statistics(a + b + c, (), tail_level=80)["tvar80"])
 
 
 def test_one_year_in_the_tail_has_no_standard_error():

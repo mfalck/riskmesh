@@ -16,7 +16,7 @@ import math
 
 import numpy as np
 import pytest
-from scipy import integrate, stats
+from scipy import integrate, optimize, stats
 
 from riskmesh.domain.risk_model import Z90
 from riskmesh.services import RiskService
@@ -97,15 +97,22 @@ def test_events_with_a_fixed_loss(frequency, count, engine):
     sampled = engine is not analytic
     assert total["mean"] == pytest.approx(1000 * count.mean(), rel=0.01 if sampled else 1e-9)
     assert total["std"] == pytest.approx(1000 * count.std(), rel=0.01 if sampled else 1e-4)
-    if engine is not monte_carlo:   # see test_monte_carlo_tvar_is_the_mean_of_the_worst_one_percent
-        assert total["tvar99"] == pytest.approx(discrete_tvar(count, 1000), rel=0.03 if sampled else 1e-3)
+    assert total["tvar99"] == pytest.approx(discrete_tvar(count, 1000), rel=0.03 if sampled else 1e-3)
 
 
-@pytest.mark.xfail(strict=True, reason="Monte Carlo's TVaR 99 is the mean of the years at or above P99, not of "
-                                       "exactly the worst 1%: higher where many years have the same loss")
 def test_monte_carlo_tvar_is_the_mean_of_the_worst_one_percent():
     svc, _ = portfolio(("R", {"type": "poisson", "rate": 2.0}, {"dist": "fixed", "value": 1000}))
     assert monte_carlo(svc)["tvar99"] == pytest.approx(discrete_tvar(POISSON, 1000), rel=0.01)
+
+
+@pytest.mark.parametrize("p", [0.0098, 0.01, 0.0102])
+def test_a_percentile_is_a_loss_that_can_occur(p):
+    """At a jump, a percentile is one of the two losses, never an amount between them."""
+    svc, _ = portfolio(("R", {"type": "bernoulli", "p": p}, {"dist": "fixed", "value": 1e6}))
+    for engine in (analytic, monte_carlo, closed):
+        total = engine(svc)
+        assert all(total[f"p{q}"] in (0.0, 1e6) for q in PERCENTILES), engine.__name__
+        assert total["tvar99"] == pytest.approx(min(p / 0.01, 1) * 1e6, rel=0.05), engine.__name__
 
 
 # -- 2. A rare event with a lognormal loss: the percentiles of the loss itself ------------------------------
@@ -175,13 +182,22 @@ def test_a_driver_that_varies_mixes_the_frequency():
     assert m["prob_any_loss"] == pytest.approx(1 - p_none, abs=0.003)
 
 
-def _loss_driver():
+def _loss_driver(model="bernoulli"):
     p, amount, uncertainty = 0.05, 1e6, 2.0
     a = math.log(uncertainty) / Z90
-    svc, _ = portfolio(("R", {"type": "bernoulli", "p": p}, {"dist": "fixed", "value": amount}),
-                       driver=(1.0, uncertainty, 0.0, 1.0))
+    freq = {"type": "bernoulli", "p": p} if model == "bernoulli" else {"type": "poisson", "rate": -math.log(1 - p)}
+    svc, _ = portfolio(("R", freq, {"dist": "fixed", "value": amount}), driver=(1.0, uncertainty, 0.0, 1.0))
     # the loss is the amount times exp(aZ - a^2/2) in a year with the event: P99 is where that is at its P80
-    return svc, p * amount, amount * math.exp(-a * a / 2 + a * stats.norm.ppf(0.8))
+    # (with Poisson, two events in a year - 0.12% of the years - all lie above it, and change it little)
+    if model == "bernoulli":
+        return svc, p * amount, amount * math.exp(-a * a / 2 + a * stats.norm.ppf(0.8))
+    rate = -math.log(1 - p)
+    k = np.arange(0, 12)
+    pk = stats.poisson.pmf(k, rate)
+
+    def over(x):
+        return float(sum(pk[n] * stats.norm.sf((math.log(x / (n * amount)) + a * a / 2) / a) for n in k[1:]))
+    return svc, rate * amount, float(optimize.brentq(lambda x: over(x) - 0.01, amount * 0.5, amount * 10))
 
 
 @pytest.mark.parametrize("engine", [monte_carlo, closed], ids=["monte carlo", "closing"])
@@ -191,10 +207,10 @@ def test_a_driver_that_varies_scales_the_loss(engine):
     assert total["p99"] == pytest.approx(p99, rel=0.02) and total["mean"] == pytest.approx(mean, rel=0.02)
 
 
-@pytest.mark.xfail(strict=True, reason="the analytic engine integrates a driver's shock at a few points chosen "
-                                       "by moments, so with a narrow loss its percentiles are coarse (P99 15% low)")
-def test_the_analytic_engine_scales_the_loss_by_a_varying_driver():
-    svc, mean, p99 = _loss_driver()
+@pytest.mark.parametrize("model", ["bernoulli", "poisson"])
+def test_the_analytic_engine_scales_the_loss_by_a_varying_driver(model):
+    # a fixed amount times a multiplier: at a few shock levels its percentiles would fall on steps (15% low)
+    svc, mean, p99 = _loss_driver(model)
     total = analytic(svc)
     assert total["mean"] == pytest.approx(mean, rel=1e-4)
     assert total["p99"] == pytest.approx(p99, rel=0.01)
@@ -219,8 +235,7 @@ def test_two_correlated_rare_events(rho):
         assert total["mean"] == pytest.approx(2 * p * 1000, rel=0.02 if engine is not analytic else 1e-4)
         assert total["prob_any_loss"] == pytest.approx(either, abs=0.002 if engine is not analytic else 1e-3)
         for key, value in expected.items():
-            if (engine, key) != (monte_carlo, "tvar99"):   # see test_monte_carlo_tvar_is_the_mean_of_the_worst_one_percent
-                assert total[key] == pytest.approx(value, rel=0.01, abs=1e-6), (engine.__name__, key)
+            assert total[key] == pytest.approx(value, rel=0.01, abs=1e-6), (engine.__name__, key)
 
 
 # -- 6. The assessment methods -------------------------------------------------------------------------------

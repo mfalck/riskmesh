@@ -638,6 +638,18 @@ the shocks are normal). If no number of levels up to 300 combinations does,
 for example with four drivers on one risk, the calculation says so and Monte
 Carlo is used.
 
+A driver that varies the loss per event needs more than that. A narrow loss
+(a fixed amount, say) times the multiplier at a few levels is a staircase, and
+its percentiles fall on the steps: P99 came out 15% too low in a reference case.
+So each level stands for its share of the shocks, and where a risk's loss is
+scaled, that share is split into sub-levels of equal probability. The frequency
+is still taken at the level, and the loss multiplier is its exact mean over the
+sub-level; each risk's mean stays exact. How fine the split is follows from the
+risk itself: the step is halved until the risk's percentiles (P50 to P99.9)
+no longer move by more than 0.5%. A wide loss needs a few sub-levels, a fixed
+amount hundreds; a driver that only varies the frequency needs none
+(`conditional-3`).
+
 It agrees with a million simulated years within their sampling error. That
 holds for P50 to TVaR 99 and for each risk's tail contribution, also with
 strong drivers (a 1-in-10 year three times the estimate) and two drivers on
@@ -694,18 +706,25 @@ within its 99.9% interval. They run in CI with the other tests (about 15 s).
 | NIS2 significance | the expected significant incidents and the chance of at least one |
 | P50/P80 as input (`tests/test_percentile_input.py`) | the curve through the points, its mean and P99 |
 
-**What they found.** Two cases do not hold yet, and are kept as expected
-failures until they are corrected:
+**What they found.** Two things, both corrected:
 
-* **The analytic engine with a driver that varies the loss.** The shock is
+* **The analytic engine with a driver that varies the loss.** The shock was
   integrated at a few points chosen so that the moments are right. With a
-  narrow loss per event (a fixed amount here) the percentiles come out coarse:
-  P99 is 15% too low, while the mean is right. Monte Carlo and closing agree
-  with the formula. Frequency drivers and wide losses smooth it out.
-* **Monte Carlo's TVaR** is the mean of the years at or above P99, not of
-  exactly the worst 1% as in the analytic engine and closing. Where many years
-  have the same loss (whole amounts, a single possible loss) it is too high or
-  too low; with continuous losses the difference is negligible.
+  narrow loss per event (a fixed amount here) the percentiles came out coarse:
+  P99 was 15% too low, while the mean was right. Each point now stands for its
+  share of the shocks, split as finely as the risk needs (see *Drivers that
+  vary, without simulation*); P99 is within 0.2% of the formula, with Bernoulli
+  and Poisson frequencies (`conditional-3`).
+* **Monte Carlo's figures where many years have the same loss.** TVaR was the
+  mean of the years at or above P99, not of exactly the worst 1%; with whole
+  amounts or a single possible loss it was too high or too low. And percentiles
+  were interpolated between two simulated years, so P99 could be an amount that
+  no year can have (half of a fixed loss). Monte Carlo now reads its figures as
+  closing does: a percentile is the smallest simulated loss that at least that
+  share of the years do not exceed, and TVaR is the mean of exactly the worst
+  1% (years at P99 count with the share that is needed). The tail split uses the
+  same years, so it still adds up to TVaR. Runs record it as
+  `statistics: worst-share-1`. With continuous losses the figures hardly change.
 
 ### Stored results and the run register
 
