@@ -372,3 +372,130 @@ def test_downloads_from_a_sandbox_say_so_in_their_names(api):
         disposition = c.get(url, headers=there).headers["content-disposition"]
         assert 'filename="SANDBOX-project-x-riskmesh-' in disposition, url
         assert "SANDBOX" not in c.get(url, headers=eve).headers["content-disposition"]
+
+
+# -- moving results back --------------------------------------------------------------------------------
+
+FREQ, IMPACT = {"type": "poisson", "rate": 0.2}, {"dist": "fixed", "value": 100_000}
+
+
+@pytest.fixture
+def pair(ws):
+    main = ws.service()
+    create_sandbox(main, ws.settings, "S", "2030-01-31", source="copy")
+    return main, ws.service("default~s")
+
+
+def test_a_preview_changes_nothing_and_says_what_would_happen(pair):
+    main, sandbox = pair
+    first, second, third = sandbox.list_risks()[:3]
+    sandbox.update_risk(first.id, description="better in the sandbox")
+    main.update_risk(second.id, description="changed meanwhile")
+    sandbox.update_risk(second.id, description="also changed here")
+    before = main.export_data()
+    preview = main.promotion_preview(sandbox, [first.id, second.id, third.id])
+    status = {i["id"]: i for i in preview["items"]}
+    assert status[first.id]["status"] == "update" and list(status[first.id]["changes"]) == ["description"]
+    assert status[second.id]["status"] == "conflict" and "changed in the main analysis" in status[second.id]["reason"]
+    assert status[third.id]["status"] == "unchanged"
+    assert not preview["ok"] and main.export_data() == before
+    with pytest.raises(ConflictError, match="conflicts or missing"):
+        main.promote_from(sandbox, [first.id, second.id, third.id], preview["preview_hash"])
+
+
+def test_moving_records_the_sandbox_as_the_source(pair):
+    main, sandbox = pair
+    risk = sandbox.list_risks()[0]
+    sandbox.update_risk(risk.id, description="better in the sandbox")
+    preview = main.promotion_preview(sandbox, [risk.id])
+    result = main.promote_from(sandbox, [risk.id], preview["preview_hash"])
+    assert result["moved"] == 1 and main.get_risk(risk.id).description == "better in the sandbox"
+    entries = [e for e in main.repo.list(AuditEntry) if e.source == "sandbox:default~s"]
+    assert any(e.entity_id == risk.id and e.action == "UPDATE" for e in entries)
+    assert all(result["fingerprint"][:16] in (e.reason or "") for e in entries)
+    info = sandbox.sandbox_info()
+    assert len(info.promotions) == 1 and info.promotions[0]["by"] == "ada"
+    # moved once: the same item is unchanged now, and a later change in the sandbox is an update again
+    assert main.promotion_preview(sandbox, [risk.id])["items"][0]["status"] == "unchanged"
+    sandbox.update_risk(risk.id, description="even better")
+    assert main.promotion_preview(sandbox, [risk.id])["items"][0]["status"] == "update"
+    assert main.verify_audit()["ok"] and sandbox.verify_audit()["ok"]
+
+
+def test_what_is_new_must_bring_what_it_refers_to_or_be_mapped(pair):
+    main, sandbox = pair
+    unit = sandbox.create_business_unit("Target company")
+    risk = sandbox.create_risk(unit.id, "Integration fails", FREQ, IMPACT)
+    preview = main.promotion_preview(sandbox, [risk.id])
+    assert preview["items"][0]["status"] == "new" and not preview["ok"]
+    assert preview["missing"] == [{"kind": "business_unit", "id": unit.id, "name": "Target company",
+                                   "needed_by": ["Integration fails"]}]
+    # move the unit too ...
+    both = main.promotion_preview(sandbox, [risk.id, unit.id])
+    assert both["ok"]
+    main.promote_from(sandbox, [risk.id, unit.id], both["preview_hash"])
+    assert main.get_risk(risk.id).business_unit_id == unit.id
+    # ... or map it to one in the main analysis
+    other = sandbox.create_risk(sandbox.create_business_unit("Another").id, "Other", FREQ, IMPACT)
+    it = next(u for u in main.list_business_units() if u.name == "IT")
+    mapped = main.promotion_preview(sandbox, [other.id], {other.business_unit_id: it.id})
+    assert mapped["ok"]
+    main.promote_from(sandbox, [other.id], mapped["preview_hash"], {other.business_unit_id: it.id})
+    assert main.get_risk(other.id).business_unit_id == it.id
+
+
+def test_a_conflict_can_be_moved_as_new(pair):
+    main, sandbox = pair
+    risk = sandbox.list_risks()[0]
+    main.delete_risk(risk.id)
+    preview = main.promotion_preview(sandbox, [risk.id])
+    assert preview["items"][0]["status"] == "conflict" and "deleted" in preview["items"][0]["reason"]
+    again = main.promotion_preview(sandbox, [], as_new=[risk.id])
+    assert again["ok"] and again["items"][0]["status"] == "new"
+    main.promote_from(sandbox, [], again["preview_hash"], as_new=[risk.id])
+    moved = [r for r in main.list_risks() if r.name == risk.name]
+    assert len(moved) == 1 and moved[0].id == again["items"][0]["new_id"] != risk.id
+
+
+def test_a_change_after_the_preview_is_refused(pair):
+    main, sandbox = pair
+    risk = sandbox.list_risks()[0]
+    sandbox.update_risk(risk.id, description="v1")
+    preview = main.promotion_preview(sandbox, [risk.id])
+    sandbox.update_risk(risk.id, description="v2")
+    with pytest.raises(ConflictError, match="changed since the preview"):
+        main.promote_from(sandbox, [risk.id], preview["preview_hash"])
+    assert main.get_risk(risk.id).description != "v2"
+
+
+def test_promoting_through_the_api_and_cli(api, tmp_path, monkeypatch, capsys):
+    c, login, spaces = api
+    seed(spaces.service("default"), "demo")
+    eve, val = login("eve"), login("val")
+    c.post("/api/sandboxes", json={"title": "S", "expires_on": "2030-01-31", "source": "copy"}, headers=eve)
+    sandbox = spaces.service("default~s")
+    risk = sandbox.list_risks()[0]
+    sandbox.update_risk(risk.id, description="from the sandbox")
+    body = {"ids": [risk.id]}
+    assert c.post("/api/sandboxes/s/promote/preview", json=body, headers=val).status_code == 403
+    preview = c.post("/api/sandboxes/s/promote/preview", json=body, headers=eve).json()
+    assert preview["ok"] and preview["items"][0]["status"] == "update"
+    r = c.post("/api/sandboxes/s/promote", json={**body, "preview_hash": preview["preview_hash"]}, headers=eve)
+    assert r.status_code == 200 and r.json()["moved"] == 1
+    assert c.get(f"/api/risks/{risk.id}", headers=eve).json()["description"] == "from the sandbox"
+    assert c.post("/api/sandboxes/nope/promote/preview", json=body, headers=eve).status_code == 404
+
+
+def test_promoting_from_the_cli(tmp_path, monkeypatch, capsys):
+    from riskmesh.presentation.cli import main as cli
+    for name in ("RISKMESH_CONFIG", "RISKMESH_WORKSPACE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("RISKMESH_BACKEND", "json")
+    monkeypatch.setenv("RISKMESH_JSON_PATH", str(tmp_path / "data.json"))
+    assert cli(["demo"]) == 0
+    assert cli(["sandbox", "create", "S", "--copy", "--expires", "2030-01-31"]) == 0
+    capsys.readouterr()
+    assert cli(["sandbox", "promote", "s", "Ransomware attack"]) == 0
+    assert "unchanged" in capsys.readouterr().out
+    assert cli(["sandbox", "promote", "s", "No such thing"]) == 1

@@ -954,6 +954,15 @@ def build_parser() -> argparse.ArgumentParser:
     sb_ext.add_argument("expires", help="YYYY-MM-DD")
     sb_arc = sbs.add_parser("archive", help="read-only for good; the data is kept")
     sb_arc.add_argument("slug")
+    sb_pro = sbs.add_parser("promote", help="move chosen results to the workspace: shows a preview; --apply moves them")
+    sb_pro.add_argument("slug")
+    sb_pro.add_argument("items", nargs="+", metavar="ITEM", help="risks, controls or other entities in the sandbox "
+                                                               "(name or id)")
+    sb_pro.add_argument("--map", action="append", default=[], metavar="SANDBOX=MAIN",
+                        help="refer to this one in the workspace instead (names or ids); repeatable")
+    sb_pro.add_argument("--as-new", action="append", default=[], metavar="ITEM",
+                        help="move this one as new, with a new id (e.g. after a conflict); repeatable")
+    sb_pro.add_argument("--apply", action="store_true", help="move them (only if the preview has no problems)")
     sb_del = sbs.add_parser("delete", help="delete a sandbox's data for good (the register keeps its fingerprint)")
     sb_del.add_argument("slug")
     sb_del.add_argument("--yes", action="store_true", help="confirm: the data cannot be recovered")
@@ -1397,6 +1406,8 @@ def _sandbox(args, settings) -> int:
             elif cmd == "archive":
                 record = bootstrap.archive_sandbox(svc, settings, args.slug)
                 print(f"Sandbox '{record.slug}' is archived: read-only, and its data is kept.")
+            elif cmd == "promote":
+                return _promote(args, svc, settings)
             elif cmd == "delete":
                 if not args.yes:
                     print(f"Deleting sandbox '{args.slug}' removes its data for good. Run again with --yes to confirm.",
@@ -1411,6 +1422,41 @@ def _sandbox(args, settings) -> int:
     except DomainError as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1
+
+
+def _promote(args, svc: RiskService, settings) -> int:
+    from ..services.sandboxes import MOVABLE
+    sandbox = bootstrap.open_sandbox(svc, settings, args.slug, args.user, "cli")
+    with sandbox.repo:
+        def find(where: RiskService, text: str) -> str:
+            hits = [e.id for cls in MOVABLE for e in where.repo.list(cls)
+                    if text in (e.id, getattr(e, "name", None), getattr(e, "title", None))]
+            if len(hits) != 1:
+                raise NotFoundError(f"'{text}': {'not found' if not hits else 'more than one has that name; use the id'}.")
+            return hits[0]
+        ids = [find(sandbox, x) for x in args.items]
+        mapping = {}
+        for pair in args.map:
+            left, _, right = pair.partition("=")
+            mapping[find(sandbox, left)] = find(svc, right)
+        as_new = [find(sandbox, x) for x in args.as_new]
+        ids += [i for i in as_new if i not in ids]
+        preview = svc.promotion_preview(sandbox, ids, mapping, as_new)
+        for item in preview["items"]:
+            detail = item.get("reason") or ", ".join(item.get("changes", {}))
+            print(f"  {item['status']:<10} {item['kind']:<14} {item['name']}" + (f"  ({detail})" if detail else ""))
+        for gap in preview["missing"]:
+            print(f"  missing    {gap['kind']:<14} {gap['name'] or gap['id']}  (needed by {', '.join(gap['needed_by'])}): "
+                  "move it too, or --map it to one in the workspace")
+        if not preview["ok"]:
+            print("Nothing moved: resolve the conflicts and missing references first.", file=sys.stderr)
+            return 1
+        if not args.apply:
+            print("Preview only. Run again with --apply to move them.")
+            return 0
+        result = svc.promote_from(sandbox, ids, preview["preview_hash"], mapping, as_new)
+        print(f"Moved {result['moved']} to workspace '{settings.workspace}' (sandbox export {result['fingerprint'][:16]}).")
+        return 0
 
 
 def run(args, svc: RiskService) -> int:

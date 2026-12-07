@@ -1545,6 +1545,25 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
             log.error("The file of deleted sandbox %s could not be removed: %s", address, error)
         return {**svc.sandbox_view(record), "file_removed": error is None}
 
+    @api.post("/sandboxes/{slug}/promote/preview", tags=["sandboxes"])
+    async def promotion_preview(slug: str, body: s.PromotionRequest):
+        """
+        What moving chosen results of the sandbox to this workspace would do: new, update, unchanged or
+        conflict for each, and what they refer to that is missing here. Nothing is changed.
+        """
+        return svc.promotion_preview(_sandbox(slug), body.ids, body.mapping, body.as_new)
+
+    @api.post("/sandboxes/{slug}/promote", tags=["sandboxes"])
+    async def promote(slug: str, body: s.PromotionApply):
+        """Moves them as previewed, in one change recorded with the sandbox as its source."""
+        return svc.promote_from(_sandbox(slug), body.ids, body.preview_hash, body.mapping, body.as_new)
+
+    def _sandbox(slug: str) -> RiskService:
+        address = f"{current_ws.get()}~{slug}"
+        if address not in workspaces:
+            raise NotFoundError(f"Sandbox '{slug}' not found.")
+        return workspaces.service(address)
+
     @api.get("/sandbox", tags=["sandboxes"])
     async def sandbox_info():
         """In a sandbox, what it is: clients show `notice` on every page. Elsewhere sandbox is false."""

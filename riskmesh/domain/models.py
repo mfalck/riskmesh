@@ -876,6 +876,7 @@ class SandboxInfo(Entity):
     unit_ids: List[str] = field(default_factory=list)
     copied_at: Optional[str] = None
     origins: Dict[str, str] = field(default_factory=dict)
+    promotions: List[Dict[str, Any]] = field(default_factory=list)  # results moved to the main analysis
 
 
 # Data entities in dependency order (referenced types first)

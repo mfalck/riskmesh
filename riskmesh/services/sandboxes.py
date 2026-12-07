@@ -16,6 +16,7 @@ import copy
 import re
 from datetime import date
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple, Type
+from uuid import NAMESPACE_URL, uuid5
 
 from ..domain import audit
 from ..domain.errors import ConflictError, NotFoundError, ValidationError
@@ -28,6 +29,7 @@ from ..domain.models import (
     BusinessUnit,
     Control,
     Correlation,
+    DatasetInfo,
     Entity,
     ImportFile,
     Kri,
@@ -37,7 +39,7 @@ from ..domain.models import (
     SandboxRecord,
     nested_ids,
 )
-from .core import _is_optional
+from .core import _is_optional, _now
 from .users import USER_WRITE_METHODS
 
 # never copied into a sandbox: the raw archive of imported files, the organisation's history, and the
@@ -338,4 +340,177 @@ class Sandboxes:
                             setattr(entity, name, kept_list)
 
 
-__all__ = ["NOT_COPIED", "NOT_IN_SANDBOX", "SANDBOX_WRITE_METHODS", "Sandboxes", "slug_for"]
+
+
+# =========================================================================
+# Moving results back (promote): preview, then apply in one change
+# =========================================================================
+
+MOVABLE = tuple(cls for cls in DATA_TYPES if cls not in NOT_COPIED and cls is not DatasetInfo)
+
+
+class Promotion:
+    """
+    Moves chosen entities of a sandbox to the main analysis (the methods are on the main analysis's
+    service; `sandbox` is the sandbox's). Each chosen entity is:
+
+    - new: made in the sandbox (or chosen to be moved as new): created;
+    - update: copied, its original unchanged since: replaced by the sandbox's version;
+    - unchanged: nothing to move;
+    - conflict: copied, but its original changed (or was deleted) since: refused, unless moved as new.
+
+    Anything a moved entity refers to must exist in the main analysis, be moved as well, or be
+    mapped to one there; otherwise it is listed as missing and nothing is moved.
+    """
+
+    if TYPE_CHECKING:
+        repo: Any
+        actor: str
+        def sandbox_info(self) -> Optional[SandboxInfo]: ...
+        def import_data(self, data: Dict[str, Any], replace: bool = True) -> Dict[str, int]: ...
+        def context(self, actor: Optional[str] = None, source: Optional[str] = None,
+                    reason: Optional[str] = None) -> Any: ...
+        def as_one_change(self, work: Any) -> Any: ...
+
+    def promotion_preview(self, sandbox: Any, ids: List[str], mapping: Optional[Dict[str, str]] = None,
+                          as_new: Optional[List[str]] = None) -> Dict[str, Any]:
+        """What moving `ids` from the sandbox would do; nothing is changed."""
+        return self._promotion(sandbox, ids, mapping or {}, as_new or [])[0]
+
+    def promote_from(self, sandbox: Any, ids: List[str], preview_hash: str, mapping: Optional[Dict[str, str]] = None,
+                     as_new: Optional[List[str]] = None) -> Dict[str, Any]:
+        """
+        Moves the entities as previewed, in one change of the main analysis, recorded with the sandbox as
+        its source. Refused if the preview has conflicts or missing references, or if either side
+        changed since the preview (preview_hash).
+        """
+        preview, data, moved = self._promotion(sandbox, ids, mapping or {}, as_new or [])
+        if preview["preview_hash"] != preview_hash:
+            raise ConflictError("The main analysis or the sandbox changed since the preview: preview again.")
+        if not preview["ok"]:
+            raise ConflictError("The preview has conflicts or missing references: resolve them first.")
+        info = sandbox.sandbox_info()
+        fingerprint = audit.sha256(sandbox.export_data())
+        if any(data.values()):
+            with self.context(source=f"sandbox:{info.parent}~{info.slug}",
+                              reason=f"moved from sandbox '{info.title}' (export {fingerprint[:16]})"):
+                self.import_data(data, replace=False)
+        # the sandbox remembers what it moved, and that the main analysis now holds its versions
+        origins = dict(info.origins)
+        for cls, sandbox_id, main_id in moved:
+            stored = self.repo.get(cls, main_id)
+            if sandbox_id == main_id and stored is not None:
+                origins[f"{cls.kind}:{main_id}"] = audit.state_hash(stored) or ""
+        record = {"at": _now(), "by": self.actor, "items": [i for i in preview["items"] if i["status"] != "unchanged"],
+                  "fingerprint": fingerprint}
+        sandbox._sync_sandbox_info(origins=origins, promotions=[*info.promotions, record])
+        return {**preview, "moved": len(moved), "fingerprint": fingerprint}
+
+    def _promotion(self, sandbox: Any, ids: List[str], mapping: Dict[str, str],
+                   as_new: List[str]) -> Tuple[Dict[str, Any], Dict[str, Any], List[Tuple[Any, str, str]]]:
+        info = sandbox.sandbox_info()
+        if info is None:
+            raise ConflictError("Results are only moved from a sandbox.")
+        if self.sandbox_info() is not None:
+            raise ConflictError("Results are moved to the main analysis, not to another sandbox.")
+        if not ids and not as_new:
+            raise ValidationError("Choose what to move.")
+        where: Dict[str, Any] = {}  # sandbox id -> its type
+        theirs: Dict[str, Entity] = {}
+        for cls in MOVABLE:
+            for entity in sandbox.repo.list(cls):
+                where[entity.id] = cls
+                theirs[entity.id] = entity
+        for entity_id in [*ids, *as_new]:
+            if entity_id not in where:
+                raise NotFoundError(f"'{entity_id}' is not something in the sandbox that can be moved.")
+        for source_id, target_id in mapping.items():
+            kind = where.get(source_id)
+            if kind is None or self.repo.get(kind, target_id) is None:
+                raise NotFoundError(f"Cannot map '{source_id}' to '{target_id}': both must exist, of the same kind.")
+        chosen = list(dict.fromkeys([*ids, *as_new]))
+        # a new id the preview shows and the move then uses: the same for the same sandbox and move
+        new_ids = {i: (str(uuid5(NAMESPACE_URL, f"riskmesh:{info.parent}~{info.slug}:{len(info.promotions)}:{i}"))
+                       if i in as_new else i) for i in chosen}
+        items: List[Dict[str, Any]] = []
+        moved: List[Tuple[Any, str, str]] = []
+        copies: Dict[Any, List[Entity]] = {cls: [] for cls in MOVABLE}
+        states: Dict[str, Any] = {}
+        for entity_id in chosen:
+            cls, mine = where[entity_id], theirs[entity_id]
+            current = self.repo.get(cls, entity_id)
+            origin = info.origins.get(f"{cls.kind}:{entity_id}")
+            states[entity_id] = [audit.state_hash(mine), audit.state_hash(current) if current else None]
+            item: Dict[str, Any] = {"kind": cls.kind, "id": entity_id, "name": getattr(mine, "name", None)
+                                    or getattr(mine, "title", None) or entity_id}
+            if entity_id in as_new:
+                item["status"], item["new_id"] = "new", new_ids[entity_id]
+            elif origin is None and current is None:
+                item["status"] = "new"
+            elif current is None:
+                item.update(status="conflict", reason="deleted in the main analysis since it was copied")
+            elif origin is None or audit.state_hash(current) != origin:
+                item.update(status="conflict", reason="changed in the main analysis since it was copied",
+                            differences=audit.diff(current, mine))
+            elif not audit.diff(current, mine):
+                item["status"] = "unchanged"
+            else:
+                item.update(status="update", changes=audit.diff(current, mine))
+            items.append(item)
+            if item["status"] in ("new", "update"):
+                moved.append((cls, entity_id, new_ids[entity_id]))
+                copies[cls].append(mine)
+        missing: Dict[str, Dict[str, Any]] = {}
+        renamed = {**mapping, **{k: v for k, v in new_ids.items() if k != v}}
+        out: Dict[Any, List[Entity]] = {cls: [] for cls in MOVABLE}
+        for cls, items_of in copies.items():
+            for mine in items_of:
+                entity = copy.deepcopy(mine)
+                entity.id = new_ids[mine.id]
+                self._promote_refs(entity, mine, chosen, renamed, missing, theirs)
+                out[cls].append(entity)
+        ok = not missing and all(i["status"] != "conflict" for i in items)
+        preview = {"sandbox": info.slug, "items": items, "missing": list(missing.values()), "ok": ok}
+        preview["preview_hash"] = audit.sha256({"states": states, "mapping": mapping, "as_new": sorted(as_new),
+                                                "ids": chosen,
+                                                "refs": sorted(missing)})
+        data = {cls.kind + "s": [e.to_dict() for e in entities] for cls, entities in out.items() if entities}
+        return preview, data, moved
+
+    def _promote_refs(self, entity: Entity, mine: Entity, chosen: List[str], renamed: Dict[str, str],
+                      missing: Dict[str, Dict[str, Any]], theirs: Dict[str, Entity]) -> None:
+        """Points the references of a moved entity at the main analysis; lists what is not there."""
+        def resolve(target_cls: Any, target: str) -> str:
+            if target in renamed:
+                return renamed[target]
+            if target in chosen or self.repo.get(target_cls, target) is not None:
+                return target
+            gone = theirs.get(target)
+            entry = missing.setdefault(target, {
+                "kind": target_cls.kind, "id": target,
+                "name": (getattr(gone, "name", None) or getattr(gone, "title", None)) if gone else None,
+                "needed_by": []})
+            entry["needed_by"].append(getattr(mine, "name", None) or mine.id)
+            return target
+        for src, name, dst, is_list, _ in REFERENCES:
+            if not isinstance(entity, src):
+                continue
+            value = getattr(entity, name)
+            if is_list:
+                setattr(entity, name, [resolve(dst, v) for v in value or []])
+            elif value:
+                setattr(entity, name, resolve(dst, value))
+        for src, name, where, dst in NESTED_REFERENCES:
+            if not isinstance(entity, src):
+                continue
+            value = getattr(entity, name)
+            if where == "key":
+                setattr(entity, name, {resolve(dst, k): v for k, v in (value or {}).items()})
+            elif where == "value":
+                setattr(entity, name, {k: resolve(dst, v) if v else v for k, v in (value or {}).items()})
+            else:
+                setattr(entity, name, [{**d, where: resolve(dst, d[where])} if isinstance(d, dict) and d.get(where)
+                                       else d for d in value or []])
+
+
+__all__ = ["MOVABLE", "NOT_COPIED", "NOT_IN_SANDBOX", "SANDBOX_WRITE_METHODS", "Promotion", "Sandboxes", "slug_for"]

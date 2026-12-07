@@ -221,6 +221,7 @@ riskmesh sandbox create "What if IT moves" --unit IT     # IT, the units below i
 riskmesh -w default~q3-acquisition risks                  # work in it
 riskmesh sandbox list
 riskmesh sandbox extend q3-acquisition 2027-06-30
+riskmesh sandbox promote q3-acquisition "Ransomware attack" "Target company"   # preview; add --apply to move
 riskmesh sandbox archive q3-acquisition                   # read-only for good, data kept
 riskmesh sandbox delete q3-acquisition --yes              # data gone, fingerprint kept
 ```
@@ -264,8 +265,22 @@ riskmesh sandbox delete q3-acquisition --yes              # data gone, fingerpri
 - **The mark goes with the data.** A sandbox's export is only imported into
   empty storage, where it stays a sandbox: never into a workspace with data,
   which would otherwise become one.
+- **Moving results back.** Choose risks, controls or anything else in the
+  sandbox. A preview says, for each, whether it is **new** (made in the
+  sandbox), an **update** (copied, and its original is unchanged since),
+  **unchanged**, or a **conflict** (its original was changed or deleted in the
+  workspace since it was copied). What they refer to must exist in the
+  workspace, be moved too, or be mapped to one there (`--map SANDBOX=MAIN`);
+  otherwise it is listed as missing. Nothing moves while there are conflicts or
+  missing references; a conflict can be moved as new instead (`--as-new`). The
+  move is one change of the workspace, recorded with `source =
+  sandbox:<workspace>~<slug>` and the fingerprint of the sandbox's export, and
+  it is refused if either side changed since the preview. The sandbox records
+  what it moved, also when it has expired.
 - **API.** `GET/POST /api/sandboxes`, `GET/PATCH/DELETE /api/sandboxes/{slug}`,
-  `POST /api/sandboxes/{slug}/archive`, `GET /api/sandbox`.
+  `POST /api/sandboxes/{slug}/archive`, `POST /api/sandboxes/{slug}/promote/preview`,
+  `POST /api/sandboxes/{slug}/promote` (with the preview's `preview_hash`),
+  `GET /api/sandbox`.
 
 ## Desktop application
 

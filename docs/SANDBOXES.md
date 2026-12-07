@@ -1,6 +1,6 @@
 # Sandboxes: temporary, independent analyses - design draft
 
-Status: **approved; being built.** Steps 1 and 2 of the order of work (section 9) are done.
+Status: **approved; being built.** Steps 1-3 of the order of work (section 9) are done.
 
 A sandbox is a risk analysis that does not affect the overall picture: a project, an acquisition
 target, a proposed change or a workshop's what-if. It starts empty or as a copy of the main analysis

@@ -1049,6 +1049,17 @@ class SandboxCreate(_In):
     unit_ids: List[str] = Field(default_factory=list, max_length=1000)
 
 
+class PromotionRequest(_In):
+    ids: List[str] = Field(..., min_length=1, max_length=5000, description="what to move: ids in the sandbox")
+    mapping: Dict[str, str] = Field(default_factory=dict, description="sandbox id -> the main analysis's id of the "
+                                                                      "same kind, to refer to instead")
+    as_new: List[str] = Field(default_factory=list, max_length=5000, description="move these as new, with new ids")
+
+
+class PromotionApply(PromotionRequest):
+    preview_hash: str = Field(..., min_length=64, max_length=64)
+
+
 class SandboxUpdate(_In):
     expires_on: str = Field(..., description="a new last day (YYYY-MM-DD)")
 
