@@ -1,4 +1,4 @@
-# Made by tools/lock.py for the Docker image (Linux, Python 3.12). Do not edit by hand.
+# Made by tools/lock.py for the Docker image (Linux, Python 3.15). Do not edit by hand.
 annotated-doc==0.0.7 \
     --hash=sha256:0a30ef8f5322a4173720ae6712dc9a5e58f5a19868f3f167b4b5778db066c2b5 \
     --hash=sha256:6bc31bbbec6dfaaedc1676dbc11dbda96fe22a2b5c400e9ebad113fec44a9dc6
