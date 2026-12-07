@@ -8,6 +8,9 @@ from typing import Optional
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
+    QApplication,
+    QDialog,
+    QDialogButtonBox,
     QFileDialog,
     QHBoxLayout,
     QInputDialog,
@@ -15,6 +18,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QMainWindow,
     QMessageBox,
+    QProgressDialog,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -63,6 +67,7 @@ class MainWindow(QMainWindow):
         title = f"RiskMesh {__version__}"
         if len(settings.workspace_ids()) > 1:
             title += f" - {settings.workspace_title}"
+        self.base_title = title
         self.setWindowTitle(title)
         self.resize(1280, 820)
 
@@ -90,6 +95,12 @@ class MainWindow(QMainWindow):
         body = QWidget()
         body_layout = QVBoxLayout(body)
         body_layout.setContentsMargins(20, 14, 20, 10)
+        self.demo_banner = QLabel()  # shown on demo data, on every page
+        self.demo_banner.setObjectName("DemoBanner")
+        self.demo_banner.setWordWrap(True)
+        self.demo_banner.setStyleSheet("background: #fef3c7; color: #78350f; border: 1px solid #b45309; "
+                                       "border-radius: 6px; padding: 6px 10px; font-weight: 600;")
+        body_layout.addWidget(self.demo_banner)
         body_layout.addWidget(self.stack)
         layout.addWidget(sidebar)
         layout.addWidget(body, 1)
@@ -98,6 +109,7 @@ class MainWindow(QMainWindow):
         self._build_menu()
         self._build_status()
         self._apply_role()
+        self._show_demo()
         self.nav.setCurrentRow(0)
 
     def _build_sidebar(self) -> QWidget:
@@ -149,7 +161,46 @@ class MainWindow(QMainWindow):
 
     def refresh_all(self) -> None:
         """After a change: refresh the visible page now; others refresh when opened."""
+        self._show_demo()  # an import or loading an example can change it
         guarded(self, self.stack.currentWidget().refresh)
+
+    def _show_demo(self) -> None:
+        """Demo data says so on every page and in the title bar."""
+        notice = self.svc.demo_notice()
+        self.demo_banner.setText((notice or "") + ("  ·  Help > Guided tour shows what to look at." if notice else ""))
+        self.demo_banner.setVisible(bool(notice))
+        self.setWindowTitle(self.base_title + (" - DEMO DATA" if notice else ""))
+        if hasattr(self, "tour_action"):
+            self.tour_action.setEnabled(bool(notice))
+
+    def show_tour(self) -> None:
+        """The guided tour: the steps worked out from the demo data; double-click one to go there."""
+        steps = guarded(self, self.svc.demo_tour) or []
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Guided tour of the demo data")
+        dialog.resize(720, 520)
+        column = QVBoxLayout(dialog)
+        intro = QLabel("What to look at, step by step. Double-click a step to open its page "
+                       "(steps marked 'web app' are only in the web app).")
+        intro.setWordWrap(True)
+        column.addWidget(intro)
+        listing = QListWidget()
+        listing.setWordWrap(True)
+        for n, step in enumerate(steps, 1):
+            place = step["gui"] or "web app"
+            listing.addItem(f"{n}. {step['title']}  [{place}]\n{step['text']}")
+        column.addWidget(listing, 1)
+
+        def go(row: int) -> None:
+            page = steps[row]["gui"]
+            if page in self.PAGES:
+                self.nav.setCurrentRow(self.PAGES.index(page))
+                dialog.accept()
+        listing.itemDoubleClicked.connect(lambda item: go(listing.row(item)))
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        buttons.rejected.connect(dialog.reject)
+        column.addWidget(buttons)
+        dialog.exec()
 
     # -- menus ---------------------------------------------------------------------
 
@@ -195,6 +246,9 @@ class MainWindow(QMainWindow):
         calc_menu.addAction(self.full_action)
         calc_menu.setToolTipsVisible(True)
         help_menu = self.menuBar().addMenu("&Help")
+        self.tour_action = QAction("Guided tour of the demo data", self)
+        self.tour_action.triggered.connect(self.show_tour)
+        help_menu.addAction(self.tour_action)
         about = QAction("About RiskMesh", self)
         about.triggered.connect(lambda: QMessageBox.about(
             self, "RiskMesh", f"<b>RiskMesh {__version__}</b><br>Open source quantitative enterprise risk "
@@ -309,11 +363,28 @@ class MainWindow(QMainWindow):
         if not ok:
             return
         name = choice.split(":", 1)[0]
-        if QMessageBox.warning(self, "Load example data", "This deletes ALL data, including the audit log, and loads "
-                               f"the example organisation '{name}'. Continue?",
-                               QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
-            guarded(self, lambda: seed_dataset(self.svc, name))
-            self.refresh_all()
+        if QMessageBox.warning(self, "Load example data", "This deletes ALL data in this workspace, including the "
+                               f"audit log, and loads the invented example organisation '{name}', marked as demo "
+                               "data. It is refused if the workspace holds real data: use a workspace of its own. "
+                               "Continue?", QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        progress = QProgressDialog("Loading the example data…", "", 0, 0, self)
+        progress.setWindowTitle("Load example data")
+        progress.setCancelButton(None)
+        progress.setWindowModality(Qt.WindowModal)
+        progress.setMinimumDuration(0)
+        progress.show()
+
+        def report(text: str) -> None:
+            progress.setLabelText(text + "…")
+            QApplication.processEvents()
+        try:
+            loaded = guarded(self, lambda: seed_dataset(self.svc, name, progress=report) or True)
+        finally:
+            progress.close()
+        self.refresh_all()
+        if loaded and self.svc.is_demo:
+            self.statusBar().showMessage("Demo data loaded. Help > Guided tour shows what to look at.", 10000)
 
     def _apply_role(self) -> None:
         """Viewers see everything but cannot change it; data-wide actions need admin."""

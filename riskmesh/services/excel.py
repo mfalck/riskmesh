@@ -498,6 +498,7 @@ class ExcelExchange(ServiceCore):
     """Mixin for RiskService."""
 
     if TYPE_CHECKING:  # members of other service areas this one uses
+        def demo_notice(self) -> Optional[str]: ...
         def _affected(self, incident: Incident, g: Dict[str, Any]) -> Dict[str, Any]: ...
         def _graph(self) -> Dict[str, Any]: ...
         def customer_profile(self, customer_id: str) -> Dict[str, Any]: ...
@@ -594,12 +595,16 @@ class ExcelExchange(ServiceCore):
         wb = Workbook()
         ws = wb.active
         ws.title = "Read me"
+        notice = self.demo_notice()
+        if notice:
+            append_row(ws, [notice])
+            ws["A1"].font = Font(bold=True, size=14, color="B45309")
         for line in (f"Information for {names[Customer][customer_id]}", f"Prepared {date.today().isoformat()}.", "",
                      "Your agreement, and basic information about the services you receive, the suppliers",
                      "behind them, the risks to them and the controls on those risks.",
                      "Lists are separated by ';'."):
             append_row(ws, [line])
-        ws["A1"].font = Font(bold=True, size=14)
+        ws.cell(row=2 if notice else 1, column=1).font = Font(bold=True, size=14)
         ws.column_dimensions["A"].width = 100
         for title, cls, headers in CUSTOMER_SHEETS:
             ws = wb.create_sheet(title)
@@ -639,11 +644,14 @@ class ExcelExchange(ServiceCore):
         wb = Workbook()
         ws = wb.active
         ws.title = "Read me"
+        notice = self.demo_notice()
+        if notice:
+            append_row(ws, [notice])
         if internal_analysis_for:
             append_row(ws, ["INTERNAL - do not send this workbook to the customer"])
         for line in README:
             append_row(ws, [line])
-        ws["A1"].font = Font(bold=True, size=14)
+        ws["A1"].font = Font(bold=True, size=14, color="B45309" if notice else None)
         ws.column_dimensions["A"].width = 110
 
         lists = wb.create_sheet("Lists")  # names for the drop-downs of single references

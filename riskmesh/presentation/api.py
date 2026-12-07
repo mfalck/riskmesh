@@ -294,6 +294,10 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     api = APIRouter(prefix="/api", dependencies=[Depends(authorize)])
     auth = APIRouter(prefix="/api/auth", tags=["auth"])
 
+    def _demo_prefix() -> str:
+        """Files made from demo data say so in their names too."""
+        return "DEMO-" if svc.is_demo else ""
+
     @auth.get("/config")
     async def auth_config():
         """What the login page should offer."""
@@ -301,7 +305,7 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         sso = settings.oidc_login and here.workspace_sso
         return {"mode": settings.auth_mode, "local": settings.local_login, "oidc": sso,
                 "oidc_login_url": f"/api/auth/oidc/login?workspace={quote(here.workspace)}" if sso else None,
-                "workspace": {"id": here.workspace, "title": here.workspace_title},
+                "workspace": {"id": here.workspace, "title": here.workspace_title, "demo": svc.is_demo},
                 "default_workspace": workspaces.default,
                 "workspaces": workspaces.info() if settings.list_workspaces else []}
 
@@ -326,11 +330,12 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     @auth.get("/me")
     async def me(authorization: Optional[str] = Header(None), x_api_key: Optional[str] = Header(None)):
         if not auth_on:
-            return {"username": "anonymous", "role": "admin", "auth_mode": "none"}
+            return {"username": "anonymous", "role": "admin", "auth_mode": "none", "demo": svc.is_demo}
         user = svc.resolve_token(_token_from(authorization, x_api_key))
         if user is None:
             raise AuthenticationError("Please log in.")
-        return {**svc.user_view(user), "auth_mode": settings.auth_mode, "workspace": current_ws.get()}
+        return {**svc.user_view(user), "auth_mode": settings.auth_mode, "workspace": current_ws.get(),
+                "demo": svc.is_demo}
 
     @auth.post("/password")
     async def change_own_password(body: s.PasswordChange, request: Request,
@@ -880,7 +885,7 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         safe = re.sub(r"[^A-Za-z0-9]+", "-", name).strip("-") or "customer"
         return Response(svc.export_customer_workbook(customer_id),
                         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                        headers={"Content-Disposition": f'attachment; filename="riskmesh-{safe}.xlsx"'})
+                        headers={"Content-Disposition": f'attachment; filename="{_demo_prefix()}riskmesh-{safe}.xlsx"'})
 
     @api.get("/customers/{customer_id}/report", tags=["third parties"])
     @figures
@@ -1459,8 +1464,20 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         """All frozen period figures as CSV (for Excel / Power BI)."""
         from ..services.reporting import facts_to_csv
         facts = svc.period_facts()
-        return Response(facts_to_csv(facts, svc.period_details(), svc.facts_certainty(facts)), media_type="text/csv; charset=utf-8",
-                        headers={"Content-Disposition": 'attachment; filename="riskmesh-period-facts.csv"'})
+        return Response(facts_to_csv(facts, svc.period_details(), svc.facts_certainty(facts), svc.demo_notice()), media_type="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="{_demo_prefix()}riskmesh-period-facts.csv"'})
+
+    @api.get("/demo", tags=["meta"])
+    async def demo_info():
+        """Whether the data is an invented example: clients show `notice` on every page."""
+        info = svc.dataset_info()
+        return {"demo": svc.is_demo, "notice": svc.demo_notice(), "dataset": info.to_dict() if info else None}
+
+    @api.get("/demo/tour", tags=["meta"])
+    @figures
+    def demo_tour():
+        """The guided tour of the demo data: what to look at, and where (empty for real data)."""
+        return svc.demo_tour()
 
     @api.get("/reports/trend", tags=["reports"])
     async def trend(metric: str = "eal_residual", level: str = "total", entity_id: Optional[str] = None,
@@ -1499,7 +1516,7 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         return Response(svc.export_excel(),
                         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                         headers={"Content-Disposition":
-                                 f'attachment; filename="riskmesh-{_date.today().isoformat()}.xlsx"'})
+                                 f'attachment; filename="{_demo_prefix()}riskmesh-{_date.today().isoformat()}.xlsx"'})
 
     @api.post("/import.xlsx", tags=["data"])
     async def import_excel(request: Request, replace: bool = False, dry_run: bool = False):

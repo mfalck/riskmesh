@@ -1,7 +1,8 @@
 """
 Command line interface (local presentation tier).
 
-  py -m riskmesh demo [--dataset NAME]    load an example organisation
+  py -m riskmesh demo [--dataset NAME]    load an example organisation (demo data, in its own workspace)
+  py -m riskmesh tour                     what to look at in the demo data
   py -m riskmesh tree                     show the organisation
   py -m riskmesh risks                    list risks with expected annual loss
   py -m riskmesh simulate [--compare]     Monte Carlo report
@@ -768,7 +769,7 @@ def _period(args, svc: RiskService) -> int:
         from ..services.reporting import facts_to_csv
         with open(args.file, "w", encoding="utf-8", newline="") as f:
             facts = svc.period_facts()
-            f.write(facts_to_csv(facts, svc.period_details(), svc.facts_certainty(facts)))
+            f.write(facts_to_csv(facts, svc.period_details(), svc.facts_certainty(facts), svc.demo_notice()))
         print(f"Period facts written to {args.file}")
     elif cmd == "accuracy":
         _period_accuracy(svc)
@@ -924,9 +925,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("workspaces", help="the configured workspaces (independent analyses) and where each is stored")
 
-    demo = sub.add_parser("demo", help="replace all data with an example organisation")
+    demo = sub.add_parser("demo", help="load an invented example organisation (only where there is no real data)")
     demo.add_argument("--dataset", choices=dataset_names(), default="demo",
-                      help="demo (small), wayland-yatani (subsidiaries) or omin (matrix, outsourcing, GDPR chain)")
+                      help="demo (small, quick), demo-history (2-3 years, closed periods; takes minutes), "
+                           "demo-large (about 500 risks), wayland-yatani (subsidiaries) or omin (matrix, "
+                           "outsourcing, GDPR chain)")
+    sub.add_parser("tour", help="what to look at in the demo data, step by step")
 
     xl = sub.add_parser("excel", help="download or upload all data as an Excel workbook")
     xl_sub = xl.add_subparsers(dest="excel_command", required=True)
@@ -1316,6 +1320,9 @@ def main(argv=None) -> int:
         svc = make_service(settings, actor=args.user, source="cli")
         with svc.repo:
             svc.reason = args.reason
+            notice = svc.demo_notice()
+            if notice and args.command != "demo":
+                print(f"*** {notice} ***", file=sys.stderr)  # on stderr: output for other programs is unchanged
             return run(args, svc)
     except DomainError as e:
         print(f"Error: {e}", file=sys.stderr)
@@ -1324,10 +1331,20 @@ def main(argv=None) -> int:
 
 def run(args, svc: RiskService) -> int:
     if args.command == "demo":
-        seed_dataset(svc, args.dataset)
+        seed_dataset(svc, args.dataset, progress=lambda text: print(f"  {text} ...", file=sys.stderr, flush=True))
         c = svc.dashboard_summary()["counts"]
         print(f"Example data '{args.dataset}' loaded: {c['business_units']} business units, {c['assets']} assets, "
               f"{c['persons']} persons, {c['risks']} risks.")
+        print(f"*** {svc.demo_notice()} ***")
+        print("See what to look at: riskmesh tour")
+
+    elif args.command == "tour":
+        steps = svc.demo_tour()
+        if not steps:
+            print("The guided tour is for the demo data: load it with `riskmesh demo --dataset demo-history` "
+                  "in a workspace of its own.")
+        for n, step in enumerate(steps, 1):
+            print(f"{n}. {step['title']}\n   {step['text']}\n   Where: {step['where']}")
 
     elif args.command == "tree":
         print_tree(svc.organisation_tree())

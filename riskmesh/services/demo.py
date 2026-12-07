@@ -1,13 +1,78 @@
-"""Example organisation with quantified risks, used by `riskmesh demo`."""
+"""
+Example organisations for `riskmesh demo`, all invented. Their dates are relative to the day they
+are loaded, so they never go out of date, and the data is otherwise the same every time:
 
-from datetime import datetime, timedelta
+* `demo`: a small company as it is today (7 risks), quick to load; used by the tests.
+* `demo-history`: the same company over 2-3 years (demo_history.py).
+* `demo-large`: about 500 risks, for measuring performance (demo_history.py).
+
+Everything is marked as demo data (DatasetInfo), and is only loaded in a workspace without real data.
+"""
+
+import calendar
+from datetime import date, datetime, timedelta
+from typing import Optional
 
 from .risk_service import RiskService
 
+# The day the dates in this file were written for. Loaded on another day, every date moves by the
+# whole months in between, so month-ends stay month-ends and nothing that was past becomes future.
+REFERENCE = date(2026, 11, 25)
 
-def seed_demo(svc: RiskService) -> None:
-    """Replaces all data with the demo organisation."""
+
+class Dates:
+    """Turns the dates written in the examples into dates relative to the day they are loaded."""
+
+    def __init__(self, today: Optional[date] = None, reference: date = REFERENCE):
+        self.today = today or date.today()
+        months = (self.today.year - reference.year) * 12 + self.today.month - reference.month
+        if self.today.day < reference.day:
+            months -= 1
+        self.months = months
+
+    def shift(self, d: date, months: Optional[int] = None) -> date:
+        n = d.year * 12 + d.month - 1 + (self.months if months is None else months)
+        y, m = divmod(n, 12)
+        last = calendar.monthrange(y, m + 1)[1]
+        day = last if d.day == calendar.monthrange(d.year, d.month)[1] else min(d.day, last)
+        return date(y, m + 1, day)
+
+    def __call__(self, written: str) -> str:
+        """'2026-10-21' or '2026-10-21T07:40', moved."""
+        day, rest = written[:10], written[10:]
+        return self.shift(date.fromisoformat(day)).isoformat() + rest
+
+    def us(self, written: str) -> str:
+        """A date as a US scanner writes it, '9/2/2026', moved."""
+        m, d, y = (int(x) for x in written.split("/"))
+        moved = self.shift(date(y, m, d))
+        return f"{moved.month}/{moved.day}/{moved.year}"
+
+    def year(self, written: int) -> int:
+        """A year in a name or a plan, moved with the rest."""
+        return self.shift(date(written, 7, 1)).year
+
+    @staticmethod
+    def hours_ago(hours: float) -> str:
+        """For what is happening right now: relative to the moment of loading, not to the day."""
+        return (datetime.now() - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M")
+
+
+def start_example(svc: RiskService, name: str, title: str, today: Optional[date], description: str) -> None:
+    """
+    Checks that nothing real is lost, empties the workspace and marks it as demo data. `today` is the
+    day its dates are relative to (None for an example with fixed dates).
+    """
+    svc.check_can_load_example()
     svc.reset_all()
+    svc.mark_dataset(name, title, today.isoformat() if today else None, description)
+
+
+def seed_demo(svc: RiskService, today: Optional[date] = None) -> None:
+    """Replaces all data with the small demo company (only where no real data would be lost)."""
+    D = Dates(today)
+    start_example(svc, "demo", "Demo Company (small)", D.today,
+                  "A small invented company as it is today: 7 risks, its suppliers, customers and controls")
 
     hq = svc.create_business_unit("Headquarters", "The main office", code="HQ", organization_type="COMPANY",
                                   lei="DEMO00RISKMESH000138", country="DK")  # fictitious LEI
@@ -39,14 +104,14 @@ def seed_demo(svc: RiskService) -> None:
                                      data_locations=["DE"], certifications=["ISO 27001"],
                                      lei="DEMO00HYPERSCALEDC02", parent_company="Hyperscale Group SE")
     hosting = svc.create_supplier("Nordic Cloud A/S", tier="CRITICAL", country="DK", owner_id=jane.id,
-                                  description="Hosting of production systems", contract_start="2024-01-01",
-                                  contract_end="2027-12-31", next_review="2026-06-30",
+                                  description="Hosting of production systems", contract_start=D("2024-01-01"),
+                                  contract_end=D("2027-12-31"), next_review=D("2026-06-30"),
                                   processes_personal_data=True, data_locations=["DK", "DE"],
                                   certifications=["ISO 27001", "ISAE 3402 type 2"],
                                   subcontractor_ids=[datacenter.id], lei="DEMO00NORDICCLOUD134",
                                   company_number="DK12345678")
     mail = svc.create_supplier("SecureMail ApS", tier="IMPORTANT", country="DK", owner_id=jane.id,
-                               description="E-mail and notification service", next_review="2027-03-01",
+                               description="E-mail and notification service", next_review=D("2027-03-01"),
                                processes_personal_data=True, data_locations=["EU"], exit_plan=True,
                                certifications=["ISO 27001"], company_number="DK87654321")
     portal = svc.create_service(dev.id, "Citizen self-service portal", criticality="CRITICAL",
@@ -61,7 +126,7 @@ def seed_demo(svc: RiskService) -> None:
     payroll = svc.create_service(finance.id, "Payroll processing", criticality="MEDIUM", owner_id=john.id)
     svc.create_customer("North Municipality", sector="municipal", regulations=["NIS2_IMPORTANT", "GDPR"],
                         service_ids=[portal.id, payroll.id], contract_value=1_800_000, notification_hours=24,
-                        audit_rights=True, account_owner_id=robert.id, contract_end="2028-06-30",
+                        audit_rights=True, account_owner_id=robert.id, contract_end=D("2028-06-30"),
                         penalty_per_hour=2_500, penalty_grace_hours=8, penalty_cap=150_000)
     svc.create_customer("South Energy Grid", sector="energy", regulations=["NIS2_ESSENTIAL", "CER"],
                         service_ids=[metering.id], contract_value=3_200_000, notification_hours=12,
@@ -132,8 +197,8 @@ def seed_demo(svc: RiskService) -> None:
                          tolerance_loss=750_000, tolerance_probability=0.10)
     svc.create_objective("Correct and timely payroll", criticality="IMPORTANT", service_ids=[payroll.id],
                          owner_id=john.id)
-    growth = svc.create_objective("Grow sales 10% in 2027", criticality="IMPORTANT", business_unit_id=sales.id,
-                                  owner_id=robert.id, kpi="Revenue growth", target_date="2027-12-31")
+    growth = svc.create_objective(f"Grow sales 10% in {D.year(2027)}", criticality="IMPORTANT", business_unit_id=sales.id,
+                                  owner_id=robert.id, kpi="Revenue growth", target_date=D("2027-12-31"))
     svc.update_risk(churn.id, objective_ids=[growth.id])
     svc.update_risk(breach.id, objective_ids=[growth.id])
 
@@ -166,7 +231,7 @@ def seed_demo(svc: RiskService) -> None:
     svc.create_scenario("Data centre down for two days", likelihood="once in 20 years",
                         description="Power and cooling failure at the data centre behind Nordic Cloud",
                         outage_supplier_id=datacenter.id, outage_hours=48)
-    svc.create_scenario("Patch programme delivered", likelihood="our plan for 2027",
+    svc.create_scenario("Patch programme delivered", likelihood=f"our plan for {D.year(2027)}",
                         description="Automated patching and privileged access management in place",
                         driver_levels={hygiene.id: 0.6})
 
@@ -185,35 +250,35 @@ def seed_demo(svc: RiskService) -> None:
                         statement="IT losses above 2m at most once in 50 years.")
 
     # Incidents: one handled last month, one running now (its deadlines run from the moment the demo is loaded)
-    svc.create_incident("Hosting outage, portal down 6 hours", "2026-10-21T07:40", status="CLOSED",
-                        supplier_ids=[hosting.id], nis2_significant=False, resolved_at="2026-10-21T13:45",
+    svc.create_incident("Hosting outage, portal down 6 hours", D("2026-10-21T07:40"), status="CLOSED",
+                        supplier_ids=[hosting.id], nis2_significant=False, resolved_at=D("2026-10-21T13:45"),
                         owner_id=jane.id, root_cause="Failed storage firmware update at the hosting provider",
                         financial_impact=48_000,
-                        notifications={f"customer:{c.id}": "2026-10-21T09:15" for c in svc.list_customers()
+                        notifications={f"customer:{c.id}": D("2026-10-21T09:15") for c in svc.list_customers()
                                        if portal.id in c.service_ids})
-    started = (datetime.now() - timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M")
+    started = D.hours_ago(5)
     svc.create_incident("Data centre power loss", started, status="CONTAINED", supplier_ids=[datacenter.id],
                         nis2_significant=True, owner_id=jane.id,
                         description="Power loss at the data centre behind Nordic Cloud; portal and meter hub down",
-                        notifications={"nis2:early_warning": (datetime.now() - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")})
+                        notifications={"nis2:early_warning": D.hours_ago(1)})
 
-    # Evidence: what we have recorded since January 2025, and public figures (illustrative only:
+    # Evidence: what we have recorded in the last two years, and public figures (illustrative only:
     # replace them with real sources such as a national statistics office or the data protection authority)
-    for d, n, loss in (("2025-02-11", 1, 18_000), ("2025-05-03", 2, 41_000), ("2025-09-22", 1, 9_500),
-                       ("2026-01-15", 1, 64_000), ("2026-04-08", 1, 12_000), ("2026-08-30", 1, 27_000)):
+    for d, n, loss in ((D("2025-02-11"), 1, 18_000), (D("2025-05-03"), 2, 41_000), (D("2025-09-22"), 1, 9_500),
+                       (D("2026-01-15"), 1, 64_000), (D("2026-04-08"), 1, 12_000), (D("2026-08-30"), 1, 27_000)):
         svc.create_observation(d, "hosting outage", count=n, loss=loss, supplier_id=hosting.id,
                                source="Incident log")
-    svc.create_observation("2025-06-17", "data breach", loss=85_000, business_unit_id=dev.id, source="Incident log",
+    svc.create_observation(D("2025-06-17"), "data breach", loss=85_000, business_unit_id=dev.id, source="Incident log",
                            description="Customer data exposed through a misconfigured API")
-    svc.create_observation("2025-03-12", "payment fraud", loss=35_000, business_unit_id=finance.id,
+    svc.create_observation(D("2025-03-12"), "payment fraud", loss=35_000, business_unit_id=finance.id,
                            source="Insurance claims")
-    svc.create_observation("2026-08-02", "payment fraud", loss=60_000, business_unit_id=finance.id,
+    svc.create_observation(D("2026-08-02"), "payment fraud", loss=60_000, business_unit_id=finance.id,
                            source="Insurance claims")
     svc.create_benchmark("Illustrative: data breaches in mid-size companies", "data breach",
-                         source="Example figure - replace with a real source", year=2025,
+                         source="Example figure - replace with a real source", year=D.year(2025),
                          events_per_year=0.12, loss_p10=40_000, loss_p90=1_200_000, weight=2)
     svc.create_benchmark("Illustrative: ransomware against mid-size companies", "ransomware",
-                         source="Example figure - replace with a real source", year=2025,
+                         source="Example figure - replace with a real source", year=D.year(2025),
                          events_per_year=0.04, loss_p10=250_000, loss_p90=4_000_000, weight=3)
 
     # Controls and their tests
@@ -250,13 +315,13 @@ def seed_demo(svc: RiskService) -> None:
                        risk_ids=[ransomware.id, breach.id], implementation_cost=10_000, annual_cost=30_000,
                        frequency_reduction=0.25)
 
-    svc.create_control_event(edr.id, "2026-09-15", event_type="TEST", status="PASSED",
+    svc.create_control_event(edr.id, D("2026-09-15"), event_type="TEST", status="PASSED",
                              description="Quarterly EDR coverage check: 99.6% of endpoints")
-    svc.create_control_event(backups.id, "2026-10-02", event_type="TEST", status="PARTIAL",
+    svc.create_control_event(backups.id, D("2026-10-02"), event_type="TEST", status="PARTIAL",
                              description="Restore test succeeded, but took 30 hours (target 24)")
-    svc.create_control_event(pentest.id, "2026-06-20", event_type="AUDIT", status="PASSED",
+    svc.create_control_event(pentest.id, D("2026-06-20"), event_type="AUDIT", status="PASSED",
                              description="External penetration test, no critical findings")
-    svc.create_control_event(four_eyes.id, "2026-08-11", event_type="REVIEW", status="FAILED",
+    svc.create_control_event(four_eyes.id, D("2026-08-11"), event_type="REVIEW", status="FAILED",
                              description="3 of 40 sampled payments approved by one person only")
 
     # The matrix: products across the line organisation (finance works for both, so its risk is shared)
@@ -270,18 +335,18 @@ def seed_demo(svc: RiskService) -> None:
 
     # KRIs and findings: a vulnerability scan (archived as received), audit and pentest findings,
     # and indicators that tell the "Patch and access hygiene" driver where it stands
-    svc.import_scan(_demo_scan(), "qualys-2026-11-15.csv", source="Qualys (demo)", scan_date="2026-11-15")
+    svc.import_scan(_demo_scan(D), f"qualys-{D('2026-11-15')}.csv", source="Qualys (demo)", scan_date=D("2026-11-15"))
     for title, found, sev, iso, status, due, closed, src, ref in (
-            ("Critical patches not installed within the policy's 14 days", "2025-04-10", "HIGH", "A.8.8",
-             "CLOSED", "2025-07-01", "2025-06-20", "ISAE3402", "ISAE-2024-02"),
-            ("Critical patches not installed within the policy's 14 days", "2026-03-15", "HIGH", "A.8.8",
-             "OPEN", "2026-06-30", None, "ISAE3402", "ISAE-2025-01"),
-            ("Restore tests are not documented", "2026-03-15", "MEDIUM", "A.8.13", "CLOSED", "2026-09-30",
-             "2026-10-02", "ISAE3402", "ISAE-2025-02"),
-            ("Outdated TLS configuration on the customer portal", "2026-06-20", "HIGH", "A.8.24", "IN_PROGRESS",
-             "2026-12-31", None, "PENTEST", "PT-2026-04"),
-            ("Shared admin account on the payment server", "2026-06-20", "CRITICAL", "A.5.16", "OPEN",
-             "2026-08-31", None, "PENTEST", "PT-2026-01")):
+            ("Critical patches not installed within the policy's 14 days", D("2025-04-10"), "HIGH", "A.8.8",
+             "CLOSED", D("2025-07-01"), D("2025-06-20"), "ISAE3402", f"ISAE-{D.year(2024)}-02"),
+            ("Critical patches not installed within the policy's 14 days", D("2026-03-15"), "HIGH", "A.8.8",
+             "OPEN", D("2026-06-30"), None, "ISAE3402", f"ISAE-{D.year(2025)}-01"),
+            ("Restore tests are not documented", D("2026-03-15"), "MEDIUM", "A.8.13", "CLOSED", D("2026-09-30"),
+             D("2026-10-02"), "ISAE3402", f"ISAE-{D.year(2025)}-02"),
+            ("Outdated TLS configuration on the customer portal", D("2026-06-20"), "HIGH", "A.8.24", "IN_PROGRESS",
+             D("2026-12-31"), None, "PENTEST", f"PT-{D.year(2026)}-04"),
+            ("Shared admin account on the payment server", D("2026-06-20"), "CRITICAL", "A.5.16", "OPEN",
+             D("2026-08-31"), None, "PENTEST", f"PT-{D.year(2026)}-01")):
         svc.create_finding(title, found, severity=sev, iso_control=iso, status=status, due_at=due,
                            closed_at=closed, source_type=src, reference=ref)
     svc.create_kri("Critical patches within 14 days", "patched_within_days", params={"window": 120},
@@ -291,25 +356,25 @@ def seed_demo(svc: RiskService) -> None:
     svc.create_kri("Findings past their due date", "overdue_findings", green=0, red=3, owner_id=mike.id)
     phishing = svc.create_kri("Phishing simulation click rate", unit="%", green=3, red=8, driver_id=hygiene.id,
                               driver_at_green=0.9, driver_at_red=1.3, owner_id=mike.id)
-    for month, value in (("2026-06-30", 9.5), ("2026-07-31", 8.0), ("2026-08-31", 7.1), ("2026-09-30", 6.0),
-                         ("2026-10-31", 5.2)):
+    for month, value in ((D("2026-06-30"), 9.5), (D("2026-07-31"), 8.0), (D("2026-08-31"), 7.1), (D("2026-09-30"), 6.0),
+                         (D("2026-10-31"), 5.2)):
         svc.create_kri_reading(phishing.id, month, value)
 
     # Loss events
-    svc.create_risk_event(fraud.id, "CEO-fraud attempt", "2026-03-04", event_type="NEAR_MISS",
+    svc.create_risk_event(fraud.id, "CEO-fraud attempt", D("2026-03-04"), event_type="NEAR_MISS",
                           status="CLOSED", description="Fake invoice detected by the bank",
                           financial_impact=0)
-    svc.create_risk_event(fraud.id, "Duplicate supplier payment", "2026-08-02", event_type="INCIDENT",
+    svc.create_risk_event(fraud.id, "Duplicate supplier payment", D("2026-08-02"), event_type="INCIDENT",
                           status="CLOSED", description="Invoice paid twice, partly recovered",
                           impact_description="Net loss after recovery", financial_impact=18_500)
-    svc.create_risk_event(ransomware.id, "Phishing with malware attachment", "2026-10-21",
+    svc.create_risk_event(ransomware.id, "Phishing with malware attachment", D("2026-10-21"),
                           event_type="INCIDENT", status="INVESTIGATING",
                           description="One laptop infected, isolated by EDR", financial_impact=4_200)
 
 
-def _demo_scan() -> bytes:
+def _demo_scan(D: Dates) -> bytes:
     """A small Qualys-style export: report header, then one row per vulnerability."""
-    lines = ['"Scan Results","Demo Company A/S"', '"Scan date","11/15/2026"', "",
+    lines = ['"Scan Results","Demo Company A/S"', f'"Scan date","{D.us("11/15/2026")}"', "",
              '"IP","DNS","QID","Title","Severity","Vuln Status","First Detected","Last Detected","Date Last Fixed"']
     rows = [  # (host, qid, title, severity, first found, fixed)
         ("srv-web01", "38170", "OpenSSL buffer overflow", 5, "9/2/2026", "9/9/2026"),
@@ -325,6 +390,7 @@ def _demo_scan() -> bytes:
     ]
     for host, qid, title, sev, first, fixed in rows:
         status = "Fixed" if fixed else "Active"
-        last = fixed or "11/15/2026"
+        first, fixed = D.us(first), D.us(fixed) if fixed else ""
+        last = fixed or D.us("11/15/2026")
         lines.append(f'"10.0.0.1","{host}","{qid}","{title}","{sev}","{status}","{first}","{last}","{fixed}"')
     return ("\n".join(lines) + "\n").encode()

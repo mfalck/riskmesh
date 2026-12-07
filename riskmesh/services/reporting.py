@@ -724,11 +724,12 @@ class Reporting(ServiceCore):
 
 
 def facts_to_csv(facts: List[PeriodFact], details: Optional[Dict[str, Dict[str, Any]]] = None,
-                 certainty: Optional[List[Dict[str, Optional[bool]]]] = None) -> str:
+                 certainty: Optional[List[Dict[str, Optional[bool]]]] = None, demo_notice: Optional[str] = None) -> str:
     """
     All facts as CSV (UTF-8 with BOM, so Excel shows æøå correctly). With the details of the
     periods and the certainty of the facts (see period_details and facts_certainty), also the
-    method and which figures are uncertain: true, false, or empty when it is not known.
+    method and which figures are uncertain: true, false, or empty when it is not known. On demo data
+    (demo_notice) every row starts with a column that says so.
     """
     import csv
     import io
@@ -738,12 +739,13 @@ def facts_to_csv(facts: List[PeriodFact], details: Optional[Dict[str, Dict[str, 
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\r\n")
     extra = details is not None and certainty is not None
-    writer.writerow([*columns, *(["method", *(f"{field}_uncertain" for field in CERTAINTY)] if extra else [])])
+    writer.writerow([*(["demo_data"] if demo_notice else []), *columns,
+                     *(["method", *(f"{field}_uncertain" for field in CERTAINTY)] if extra else [])])
     for n, f in enumerate(facts):
         row = [getattr(f, c) for c in columns]
         if details is not None and certainty is not None:
             row += [details.get(f.period_key, {}).get("method"), *certainty[n].values()]
-        writer.writerow([csv_value(v) for v in row])
+        writer.writerow([*([demo_notice] if demo_notice else []), *(csv_value(v) for v in row)])
     return "\ufeff" + buf.getvalue()
 
 

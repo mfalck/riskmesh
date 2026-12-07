@@ -31,7 +31,7 @@ Data can be moved between backends with `export` / `import` (IDs are kept).
 ```powershell
 py -m pip install -e ".[all]"       # or: -r requirements.txt
 py -m riskmesh config init          # writes a commented riskmesh.toml in this folder
-py -m riskmesh demo                 # example organisation with 7 risks
+py -m riskmesh demo                 # example organisation with 7 risks (demo data)
 py -m riskmesh gui                  # desktop application
 py -m riskmesh tree
 py -m riskmesh risks
@@ -40,12 +40,59 @@ py -m riskmesh serve                # API on http://127.0.0.1:8000/docs
 py -m pytest                        # tests
 ```
 
-### Example organisations
+### Demo data
 
-Besides the small demo there are two complete, synthetic organisations to try
-everything with (`py -m riskmesh demo --dataset NAME`, or *File > Load example
-data* in the desktop app). Both replace all data, and every name and figure is
-invented:
+The example data is invented from start to finish: no real companies, people,
+domains or vulnerabilities at a named organisation. Load it with
+`py -m riskmesh demo --dataset NAME`, or *File > Load example data* in the
+desktop app. There are three sizes of the same demo company:
+
+- `demo` (default): the company as it is today - 7 risks, its suppliers,
+  customers, controls, a scan, findings and KRIs. Quick; the tests use it.
+- `demo-history`: the company over 2-3 years. Sales and Marketing is split in
+  two, IT and Software Development merge into Technology, customers and
+  suppliers come along, controls are rolled out, and there are incidents, near
+  misses, control tests, quarterly vulnerability scans, audit and pentest
+  findings, and monthly KRI readings with trends. The last two whole years and
+  the last four whole quarters are closed with the released closing method as
+  they ended, so each period has the figures of the data as it was then (about
+  a minute to load). There are problems to find: the IT risk tolerance is
+  exceeded, a pentest finding is long overdue, one hosting provider is behind
+  most services, and an incident is running.
+- `demo-large`: a group of 8 divisions, 49 units and 500 risks, with controls,
+  drivers, correlations, incidents and findings, for measuring performance. No
+  periods are closed.
+
+The dates are relative to the day the data is loaded (the history starts on 1
+January two years before), so it never goes out of date; otherwise it is the
+same every time. Demo data:
+
+- **is marked wherever it goes.** The mark is part of the data, so exports and
+  backups keep it. The desktop app shows a banner and *DEMO DATA* in the title
+  bar, the web app a banner on every page and on the login page, the CLI a line
+  on stderr (so output for other programs is unchanged), and reports say it
+  too: the customer assurance report (in its fingerprinted content), the Excel
+  workbooks (on *Read me*), the period CSV (a `demo_data` column) and the names
+  of downloaded files (`DEMO-...`). `GET /api/demo` tells clients.
+- **is only loaded where nothing real can be lost:** in a workspace without
+  data, or one that already holds demo data. Give it a workspace of its own:
+
+  ```toml
+  [workspaces.demo]
+  title = "Demo"
+  json_path = "demo.json"
+  ```
+
+  and load it with `py -m riskmesh -w demo demo --dataset demo-history`.
+- **has a guided tour:** the steps are worked out from the data, so they name
+  the unit, risk, finding or supplier that shows each point. *Guided tour* in
+  the web app's banner opens it beside the pages, *Help > Guided tour* in the
+  desktop app, `py -m riskmesh tour` in a terminal, `GET /api/demo/tour`.
+
+### Other example organisations
+
+Two further synthetic organisations, with fixed dates, are marked and loaded
+the same way:
 
 - `wayland-yatani`: a space conglomerate with a traditional structure - a parent
   company, group functions and five subsidiaries with their departments (25

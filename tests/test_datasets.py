@@ -62,7 +62,7 @@ def test_wayland_yatani_is_a_tree_of_subsidiaries():
 
 
 def test_registry_and_lei():
-    assert set(DATASETS) == {"demo", "wayland-yatani", "omin"}
+    assert set(DATASETS) == {"demo", "demo-history", "demo-large", "wayland-yatani", "omin"}
     assert lei_is_valid(lei("ANYTHING")) and len(lei("ANYTHING")) == 20
     with pytest.raises(ValueError):
         seed(RiskService(MemoryRepository()), "nope")

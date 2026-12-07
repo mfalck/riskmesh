@@ -814,11 +814,26 @@ class KriReading(Entity):
     note: Optional[str] = None
 
 
+@dataclass
+class DatasetInfo(Entity):
+    """
+    Says that the data is an invented example (`riskmesh demo`). It is part of the data, so it goes
+    along with exports and backups: wherever the data ends up, every client and report shows that
+    it is not real. Importing a file without it, replacing everything, removes it.
+    """
+    kind: ClassVar[str] = "dataset_info"
+    name: str                            # the dataset, e.g. "demo-history"
+    title: str
+    demo: bool = True
+    loaded_on: Optional[str] = None      # the day its dates are relative to (ISO date)
+    description: Optional[str] = None
+
+
 # Data entities in dependency order (referenced types first)
 DATA_TYPES = (Person, ConsequenceScale, OrgDimension, OrgNode, BusinessUnit, Asset, Supplier, Service, Customer, Objective, Risk, Driver, DriverEffect,
               Scenario, Correlation, Appetite, Control,
               RiskEvent, ControlEvent, Incident, Observation, Benchmark, ImportFile, Finding, Kri, KriReading,
-              OrgEvent)
+              OrgEvent, DatasetInfo)
 # Vulnerability is derived from the archived scans (ImportFile), so it is not a data type of its own
 ENTITY_TYPES = DATA_TYPES + (AuditEntry, AnalysisRun, User, ApiToken, AuditAnchor, ReportingPeriod, PeriodFact,
                              Vulnerability, NumberSeries, ClosingJob)

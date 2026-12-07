@@ -72,7 +72,7 @@ Built in this order:
 - **Reference cases with known answers - done** (`tests/test_known_answers.py`, see the README). They found two things, both corrected: the analytic engine's percentiles with a driver that varies a narrow loss (P99 was 15% low in the case; now split as finely as the risk needs, `conditional-3`), and Monte Carlo's TVaR and percentiles where many years have the same loss (now the worst 1% exactly and never an amount between two years, `worst-share-1`).
 - **A document that explains the model from the estimate to the total - done** ([docs/MODEL.md](docs/MODEL.md)): the year, the estimates, controls, drivers, outages, dependence, the figures, the engines and closing, with the assumptions, limitations, verification and versions.
 
-**Realistic demo data**, for people to explore and for testing.
+**Realistic demo data - done** (`riskmesh demo --dataset demo-history`, see the README), for people to explore and for testing.
 
 - A fictional organisation with a coherent story over 2-3 years: departments that are split and merged, suppliers and customers, risks assessed with different methods, controls and tests, incidents and near misses, scans, findings, KRIs with trends, and closed periods. It includes problems to find, such as a risk above appetite, an overdue finding and a supplier that many services depend on.
 - Everything is invented: no real companies, people, domains, addresses or vulnerabilities at a named organisation. It is clearly marked as demo data in every client and report, and kept in its own workspace so it is never mixed with real data.

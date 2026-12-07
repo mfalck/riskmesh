@@ -13,10 +13,11 @@ Every name, person, figure and identifier is invented (the companies are a nod t
 fiction films, nothing more); the LEIs have valid check digits but belong to no one, and the
 e-mail addresses use the reserved .example domain.
 """
+import functools
 import json
 import re
-from datetime import datetime, timedelta
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from datetime import date, datetime, timedelta
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .risk_service import RiskService
 
@@ -162,7 +163,9 @@ class _Builder:
 
 def seed_wayland_yatani(svc: RiskService) -> None:
     """Replaces all data with Wayland-Yatani Corporation (parent company, group functions, subsidiaries)."""
-    svc.reset_all()
+    from .demo import start_example
+    start_example(svc, "wayland-yatani", "Wayland-Yatani Corporation", None,
+                  "An invented group: parent company, group functions and subsidiaries")
     b = _Builder(svc, "wayland-yatani.example")
     for key, name, title in (
             ("ceo", "Margaret Okonkwo-Hale", "Chief Executive Officer"), ("cfo", "Daniel Achterberg", "Group CFO"),
@@ -571,7 +574,9 @@ def seed_omin(svc: RiskService) -> None:
     Replaces all data with Omin Consumer Products: legal entities across business areas, geographies,
     functions and programmes, outsourced software development and sub-processors of personal data.
     """
-    svc.reset_all()
+    from .demo import start_example
+    start_example(svc, "omin", "Omin Consumer Products", None,
+                  "An invented matrix organisation with outsourced development and a GDPR chain")
     b = _Builder(svc, "omin-cp.example")
     for key, name, title in (
             ("chair", "Richard Vale", "Chairman"), ("svp", "Desmond Kray", "Senior Vice President, Security Concepts"),
@@ -1061,12 +1066,16 @@ def _omin_scenarios(svc: RiskService, b: _Builder) -> None:
 
 
 DATASETS: Dict[str, Any] = {}  # filled below: name -> (seed function, description)
+RELATIVE = ("demo", "demo-history", "demo-large")  # dates relative to the day they are loaded
 
 
 def _register() -> None:
     from .demo import seed_demo
+    from .demo_history import seed_demo_history, seed_demo_large
     DATASETS.update({
-        "demo": (seed_demo, "The small demo company"),
+        "demo": (seed_demo, "The small demo company as it is today (quick; used by the tests)"),
+        "demo-history": (seed_demo_history, "The demo company over 2-3 years, with closed periods (takes minutes)"),
+        "demo-large": (seed_demo_large, "A large demo group with about 500 risks, for measuring performance"),
         "wayland-yatani": (seed_wayland_yatani, "Wayland-Yatani Corporation: parent, group functions, subsidiaries"),
         "omin": (seed_omin, "Omin Consumer Products: a matrix with outsourced development and a GDPR chain"),
     })
@@ -1075,11 +1084,18 @@ def _register() -> None:
 _register()
 
 
-def seed(svc: RiskService, name: str) -> None:
-    """Replaces all data with the named example organisation."""
+def seed(svc: RiskService, name: str, today: Optional[date] = None,
+         progress: Optional[Callable[[str], None]] = None) -> None:
+    """
+    Replaces all data with the named example organisation, marked as demo data. Refused in a workspace
+    that holds real data. `today`: the day the dates are relative to (default: today).
+    """
     if name not in DATASETS:
         raise ValueError(f"Unknown dataset '{name}'. Choose one of: {', '.join(DATASETS)}")
-    svc.as_one_change(lambda: DATASETS[name][0](svc))  # one write to disk, and all or nothing
+    svc.check_can_load_example()  # before anything is calculated
+    fn = DATASETS[name][0]
+    args = (svc, today) if name == "demo" else (svc, today, progress) if name in RELATIVE else (svc,)
+    svc.as_one_change(functools.partial(fn, *args))  # one write to disk, and all or nothing
 
 
 def dataset_names() -> List[str]:

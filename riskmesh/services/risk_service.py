@@ -36,6 +36,7 @@ from ..domain.models import (
     BusinessUnit,
     Control,
     ControlEvent,
+    DatasetInfo,
     Entity,
     ImportFile,
     OrgEvent,
@@ -65,6 +66,7 @@ from .reporting import REPORTING_WRITE_METHODS, Reporting
 from .scenarios import SCENARIO_WRITE_METHODS, Scenarios
 from .significance import Significance
 from .third_party import THIRD_PARTY_WRITE_METHODS, ThirdParty
+from .tour import Tour
 from .users import USER_WRITE_METHODS, UserAdmin
 
 log = logging.getLogger(__name__)
@@ -76,7 +78,7 @@ CONTROL_TEST_SCORE = {"PASSED": 1.0, "PARTIAL": 0.5, "FAILED": 0.0}
 class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfolio, Incidents, DoraExtract, Evidence,
                   Objectives, Decisions, Drivers,
                   Scenarios, CustomerReport, Significance, ExcelExchange, KrisFindings,
-                  ReferenceData, Organisation, Accountability):
+                  ReferenceData, Organisation, Accountability, Tour):
 
     # How much to calculate (analysis.interactive / analysis.reports in the config): "exact" adds the
     # risks up exactly with the analytic engine and leaves their dependence out (said in a note);
@@ -102,6 +104,49 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
             self.repo.save(t)
         for u in users:
             self._save(u, "CREATE", details=f"{u.username} (kept when the data was reset)", stamp=False)
+
+    # =====================================================================
+    # Example data: marked as such wherever it goes (riskmesh demo)
+    # =====================================================================
+
+    def dataset_info(self) -> Optional[DatasetInfo]:
+        """What the data is, if it is an example: None for real data."""
+        found = self.repo.list(DatasetInfo)
+        return found[0] if found else None
+
+    @property
+    def is_demo(self) -> bool:
+        info = self.dataset_info()
+        return bool(info and info.demo)
+
+    def demo_notice(self) -> Optional[str]:
+        """The line every client and report shows on example data; None for real data."""
+        info = self.dataset_info()
+        if not (info and info.demo):
+            return None
+        return (f"DEMO DATA - {info.title}: an invented organisation, not real figures"
+                + (f" (dates relative to {info.loaded_on})" if info.loaded_on else ""))
+
+    def check_can_load_example(self) -> None:
+        """
+        Example data replaces everything, so it is only loaded where nothing real can be lost: in a
+        workspace without data, or one that already holds example data.
+        """
+        if self.is_demo:
+            return
+        if any(self.repo.list(cls) for cls in DATA_TYPES if cls is not DatasetInfo):
+            raise ConflictError(
+                "This workspace holds data that is not example data, and loading an example would delete it. "
+                "Load the example in a workspace of its own: add one to the configuration, e.g. "
+                "[workspaces.demo] with its own storage, and use `riskmesh -w demo demo`.")
+
+    def mark_dataset(self, name: str, title: str, loaded_on: Optional[str] = None,
+                     description: Optional[str] = None) -> DatasetInfo:
+        """Marks the data as an example. Only for data that was just loaded by `riskmesh demo`."""
+        for old in self.repo.list(DatasetInfo):
+            self._delete(DatasetInfo, old.id)
+        return self._create(DatasetInfo, name=name, title=title, demo=True, loaded_on=loaded_on,
+                            description=description)
 
     # =====================================================================
     # Backup and restore (everything, including the audit trail)
@@ -1790,7 +1835,7 @@ WRITE_METHODS = (
     "update_assessment_method",
     "create_control", "update_control", "delete_control", "create_risk_event", "update_risk_event",
     "delete_risk_event", "create_control_event", "update_control_event", "delete_control_event",
-    "import_data", "label_run", "reset_all", "_store_run", "as_one_change",
+    "import_data", "label_run", "reset_all", "_store_run", "as_one_change", "mark_dataset",
 ) + (USER_WRITE_METHODS + ANCHOR_WRITE_METHODS + REPORTING_WRITE_METHODS + CLOSING_WRITE_METHODS
      + THIRD_PARTY_WRITE_METHODS
      + PORTFOLIO_WRITE_METHODS + INCIDENT_WRITE_METHODS
