@@ -131,9 +131,10 @@ def test_the_tour_points_at_what_there_is_to_find(history):
     assert "Nordic Cloud A/S" in text["concentration"]["title"]
     assert "Shared admin account" in text["findings"]["text"]
     assert all(s["web"].startswith("/") for s in steps)
+    assert RiskService(MemoryRepository()).demo_tour() == []  # real data has no tour
+    pytest.importorskip("PySide6")  # the desktop app is optional
     from riskmesh.gui.app import MainWindow
     assert all(s["gui"] is None or s["gui"] in MainWindow.PAGES for s in steps)
-    assert RiskService(MemoryRepository()).demo_tour() == []  # real data has no tour
 
 
 def test_the_large_set_has_500_risks_and_loads_quickly():
