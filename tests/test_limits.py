@@ -222,8 +222,8 @@ def test_endpoints_that_change_data_stay_on_the_event_loop():
     in_threads = re.findall(r"@(?:api|app)\.(\w+)\(\"([^\"]+)\"[^\n]*\n(?:    @needs[^\n]*\n)?    @(?:analysis|figures)\n", source)
     # 34, the two reading endpoints of reference data, the tail split, the heat map, non-monetary,
     # the loss curves of a risk and of the total, the preview of one event's loss, and the calculation
-    # modes (with the dependence)
-    assert len(in_threads) == 43
+    # modes (with the dependence), and the demo tour
+    assert len(in_threads) == 44
     assert re.findall(r"@(?:analysis|figures)[^(]*def (_[a-z_]+)[(]", source) == ["_reproduce_ordinary"]
     assert re.findall(r"(?:analysis|figures|closings)[.]start[(].*", source) == [
         "closings.start(lambda: _job(target, target.begin_reproduction(run_id),",

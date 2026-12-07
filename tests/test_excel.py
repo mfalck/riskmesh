@@ -49,7 +49,8 @@ def test_round_trip_changes_nothing(svc):
     assert _strip(svc.export_data()) == before and svc.organisation_history() == history
     empty = RiskService(MemoryRepository())
     empty.import_excel(content)
-    assert _strip(empty.export_data()) == before
+    # the demo mark is not one of the workbook's sheets (it would mark real data an import goes into)
+    assert _strip(empty.export_data()) == {**before, "dataset_infos": []}
 
 
 def test_edit_add_and_reference_by_name(svc):

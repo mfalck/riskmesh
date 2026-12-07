@@ -133,7 +133,7 @@ def test_the_header_picks_the_workspace():
         assert r.status_code == 404 and "Unknown workspace" in r.json()["detail"]
         assert c.get("/health", headers={"X-Workspace": "bank"}).json()["workspace"] == "bank"
         cfg = c.get("/api/auth/config", headers={"X-Workspace": "acme"}).json()
-        assert cfg["workspace"] == {"id": "acme", "title": "ACME"} and cfg["default_workspace"] == "default"
+        assert cfg["workspace"] == {"id": "acme", "title": "ACME", "demo": False} and cfg["default_workspace"] == "default"
         assert [w["id"] for w in cfg["workspaces"]] == ["default", "acme", "bank"]
     with TestClient(create_app(settings=memory_settings(list_workspaces=False))) as c:
         assert c.get("/api/auth/config").json()["workspaces"] == []  # names not shown before login
