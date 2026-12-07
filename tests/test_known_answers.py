@@ -207,7 +207,11 @@ def _loss_driver(model="bernoulli"):
 def test_a_driver_that_varies_scales_the_loss(engine):
     svc, mean, p99 = _loss_driver()
     total = engine(svc)
-    assert total["p99"] == pytest.approx(p99, rel=0.02) and total["mean"] == pytest.approx(mean, rel=0.02)
+    # the mean rests on the 5% of years with the event: its standard error is about 0.8% with 400,000 years
+    # (sqrt((exp(a^2)/p - 1)/n)); 4 standard errors. P99's is about 0.6% (measured): 2% is over 3.
+    a = math.log(2.0) / Z90
+    sampled = max(0.02, 4 * math.sqrt((math.exp(a * a) / 0.05 - 1) / TRIALS))
+    assert total["p99"] == pytest.approx(p99, rel=0.02) and total["mean"] == pytest.approx(mean, rel=sampled)
 
 
 @pytest.mark.parametrize("model", ["bernoulli", "poisson"])
