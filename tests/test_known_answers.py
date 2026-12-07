@@ -127,9 +127,11 @@ def test_a_rare_event_with_a_lognormal_loss():
     expected = {"mean": p * math.exp(mu + sigma ** 2 / 2), "p90": 0.0, "p99": p99, "tvar99": p * tail / 0.01}
     a, m, c = analytic(svc), monte_carlo(svc), closed(svc)
     for key, value in expected.items():
-        # the mean of the worst 1% of a lognormal this wide rests on few years: about 5% sampling error;
-        # the mean itself has about 3.6% with 400,000 years (sqrt((exp(sigma^2)/p - 1)/n)): 4 standard errors
-        sampled = {"tvar99": 0.15, "mean": 4 * math.sqrt((math.exp(sigma ** 2) / p - 1) / TRIALS)}.get(key, 0.03)
+        # the mean of the worst 1% of a lognormal this wide rests on few years: about 4% sampling error, skewed
+        # upwards (+15% in one run of a thousand; each risk draws from a stream of its own id, so runs differ):
+        # 0.25 is six standard errors. The mean itself has about 3.6% with 400,000 years
+        # (sqrt((exp(sigma^2)/p - 1)/n)): 4 standard errors
+        sampled = {"tvar99": 0.25, "mean": 4 * math.sqrt((math.exp(sigma ** 2) / p - 1) / TRIALS)}.get(key, 0.03)
         assert a[key] == pytest.approx(value, rel=2e-3, abs=1e-6), key
         assert m[key] == pytest.approx(value, rel=sampled, abs=1e-6), key
         assert c[key] == pytest.approx(value, rel=sampled, abs=1e-6), key
