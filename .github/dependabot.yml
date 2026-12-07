@@ -11,3 +11,10 @@ updates:
   - package-ecosystem: docker-compose
     directory: /
     schedule: {interval: weekly}
+    ignore:
+      # A new major version of PostgreSQL cannot open the data of the old one: it needs a dump and a
+      # restore (or pg_upgrade), and from 18 the image keeps its data in another directory. So it is
+      # done as a planned upgrade with instructions, not as a routine update. Updates within the
+      # major version (security fixes) still come.
+      - dependency-name: postgres
+        update-types: ["version-update:semver-major"]
