@@ -8,6 +8,7 @@ Command line interface (local presentation tier).
   py -m riskmesh simulate [--compare]     Monte Carlo report
   py -m riskmesh export FILE / import FILE
   py -m riskmesh serve [--port 8000]      start the REST API
+  py -m riskmesh sandbox create TITLE     a temporary analysis; work in it with -w <workspace>~<sandbox>
 
 The backend is chosen with RISKMESH_BACKEND or --backend (json, sql, neo4j).
 """
@@ -22,6 +23,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List
 
+from .. import bootstrap
 from ..bootstrap import make_service
 from ..config import FILE_NAME, load_settings, user_config_dir, write_template
 from ..domain import closing, heatmap, reference, risk_model
@@ -920,7 +922,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-v", "--verbose", action="store_true")
     p.add_argument("--reason", help="why you make this change (recorded in the audit log)")
     p.add_argument("--user", help="name recorded in the audit log (default: [user] name or login name)")
-    p.add_argument("-w", "--workspace", help="which workspace to work in (default: RISKMESH_WORKSPACE or default)")
+    p.add_argument("-w", "--workspace", help="which workspace to work in, or <workspace>~<sandbox> "
+                                             "(default: RISKMESH_WORKSPACE or default)")
     sub = p.add_subparsers(dest="command", required=True)
 
     sub.add_parser("workspaces", help="the configured workspaces (independent analyses) and where each is stored")
@@ -931,6 +934,28 @@ def build_parser() -> argparse.ArgumentParser:
                            "demo-large (about 500 risks), wayland-yatani (subsidiaries) or omin (matrix, "
                            "outsourcing, GDPR chain)")
     sub.add_parser("tour", help="what to look at in the demo data, step by step")
+
+    sb = sub.add_parser("sandbox", help="temporary analyses of the workspace that do not affect its overall risk "
+                                        "picture; work in one with -w <workspace>~<sandbox>")
+    sbs = sb.add_subparsers(dest="sandbox_command", required=True)
+    sb_list = sbs.add_parser("list", help="the workspace's sandboxes and their state")
+    sb_list.add_argument("--all", action="store_true", help="include deleted ones")
+    sb_new = sbs.add_parser("create", help="a new sandbox: empty, a copy of everything, or of chosen units")
+    sb_new.add_argument("title")
+    sb_new.add_argument("--purpose")
+    sb_new.add_argument("--expires", help="the last day it can be changed (YYYY-MM-DD; default: in 90 days)")
+    how = sb_new.add_mutually_exclusive_group()
+    how.add_argument("--copy", action="store_true", help="start as a copy of the whole workspace")
+    how.add_argument("--unit", action="append", default=[], metavar="UNIT",
+                     help="start as a copy of this business unit (name or id) and those below it; repeatable")
+    sb_ext = sbs.add_parser("extend", help="a new expiry date (owner or administrator)")
+    sb_ext.add_argument("slug")
+    sb_ext.add_argument("expires", help="YYYY-MM-DD")
+    sb_arc = sbs.add_parser("archive", help="read-only for good; the data is kept")
+    sb_arc.add_argument("slug")
+    sb_del = sbs.add_parser("delete", help="delete a sandbox's data for good (the register keeps its fingerprint)")
+    sb_del.add_argument("slug")
+    sb_del.add_argument("--yes", action="store_true", help="confirm: the data cannot be recovered")
 
     xl = sub.add_parser("excel", help="download or upload all data as an Excel workbook")
     xl_sub = xl.add_subparsers(dest="excel_command", required=True)
@@ -1311,6 +1336,9 @@ def main(argv=None) -> int:
             shutil.rmtree(folder, ignore_errors=True)
         return 0
 
+    if args.command == "sandbox":
+        return _sandbox(args, settings)
+
     args.engine = getattr(args, "engine", None) or settings.engine
     args.trials = getattr(args, "trials", None) or settings.n_trials
     if getattr(args, "seed", None) is None:
@@ -1323,7 +1351,62 @@ def main(argv=None) -> int:
             notice = svc.demo_notice()
             if notice and args.command != "demo":
                 print(f"*** {notice} ***", file=sys.stderr)  # on stderr: output for other programs is unchanged
+            if svc.is_sandbox:
+                print(f"*** {svc.sandbox_notice()} ***", file=sys.stderr)
             return run(args, svc)
+    except DomainError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+
+
+def _sandbox(args, settings) -> int:
+    """riskmesh sandbox ...: the register is in the workspace, so this runs there."""
+    if settings.sandbox:
+        print(f"Error: run 'riskmesh sandbox' in the workspace (-w {settings.workspace}), not in a sandbox.",
+              file=sys.stderr)
+        return 1
+    try:
+        svc = make_service(settings, actor=args.user, source="cli")
+        with svc.repo:
+            svc.reason = args.reason
+            cmd = args.sandbox_command
+            if cmd == "list":
+                found = svc.list_sandboxes(include_deleted=args.all)
+                if not found:
+                    print("No sandboxes. Make one with: riskmesh sandbox create \"<title>\" [--copy | --unit UNIT]")
+                for r in found:
+                    view = svc.sandbox_view(r)
+                    print(f"{settings.workspace}~{r.slug:<24} {view['state']:<9} expires {r.expires_on}  "
+                          f"owner {r.owner:<12} {r.title}")
+                return 0
+            if cmd == "create":
+                units = []
+                for name in args.unit:
+                    unit = _find(svc.list_business_units(), name)
+                    if unit is None:
+                        raise NotFoundError(f"Business unit '{name}' not found.")
+                    units.append(unit.id)
+                source = "units" if units else "copy" if args.copy else "empty"
+                record = bootstrap.create_sandbox(svc, settings, args.title, args.expires, args.purpose, source, units)
+                print(f"Sandbox '{record.title}' made ({source}), expires {record.expires_on}.")
+                print(f"Work in it with: riskmesh -w {settings.workspace}~{record.slug} <command>")
+            elif cmd == "extend":
+                record = bootstrap.extend_sandbox(svc, settings, args.slug, args.expires)
+                print(f"Sandbox '{record.slug}' now expires {record.expires_on}.")
+            elif cmd == "archive":
+                record = bootstrap.archive_sandbox(svc, settings, args.slug)
+                print(f"Sandbox '{record.slug}' is archived: read-only, and its data is kept.")
+            elif cmd == "delete":
+                if not args.yes:
+                    print(f"Deleting sandbox '{args.slug}' removes its data for good. Run again with --yes to confirm.",
+                          file=sys.stderr)
+                    return 1
+                record, error = bootstrap.delete_sandbox(svc, settings, args.slug)
+                print(f"Sandbox '{record.slug}' deleted. Fingerprint of its last export: {record.deleted_fingerprint}")
+                if error:
+                    print(f"Warning: its file could not be removed: {error}", file=sys.stderr)
+                    return 1
+            return 0
     except DomainError as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1

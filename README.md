@@ -207,6 +207,62 @@ sso = false                    # no single sign-on into this one
   `[workspaces] list = false` to hide them; users then follow a link such as
   `https://riskmesh.example.com/login?workspace=acme`.
 
+### Sandboxes: temporary analyses
+
+A sandbox is an analysis that does not affect the overall risk picture: a
+project, an acquisition target, a proposed change or a workshop's what-if. It
+is a workspace of its own, made while RiskMesh runs, so nothing in it can touch
+the main analysis: not its data, closed periods, appetite, KRIs or audit trail.
+See [docs/SANDBOXES.md](docs/SANDBOXES.md) for the design.
+
+```
+riskmesh sandbox create "Q3 acquisition" --copy --expires 2027-03-31
+riskmesh sandbox create "What if IT moves" --unit IT     # IT, the units below it, their risks and what they refer to
+riskmesh -w default~q3-acquisition risks                  # work in it
+riskmesh sandbox list
+riskmesh sandbox extend q3-acquisition 2027-06-30
+riskmesh sandbox archive q3-acquisition                   # read-only for good, data kept
+riskmesh sandbox delete q3-acquisition --yes              # data gone, fingerprint kept
+```
+
+- **Where.** Each sandbox is a SQLite file in `<path>/<workspace>/` (needs
+  `riskmesh[sql]`), whatever the workspace's own backend. The register of a
+  workspace's sandboxes is in the workspace itself, so making, extending,
+  archiving and deleting one are in its audit trail. File names are made by
+  RiskMesh, never from a title.
+
+  ```toml
+  [sandboxes]
+  path = "sandboxes"   # a folder of its own, relative to the configuration file
+  max = 20             # active and archived sandboxes per workspace
+  # enabled = false
+  ```
+
+- **Address.** `<workspace>~<sandbox>`, e.g. `-w acme~q3-acquisition` or the
+  header `X-Workspace: acme~q3-acquisition`.
+- **Start.** Empty, a copy of the whole workspace (`--copy`), or of chosen
+  units (`--unit`, repeatable). Users, the audit log, closed periods, runs,
+  anchors, the raw archive and the organisation's history are never copied.
+  A copy remembers the fingerprint of each original, for moving results back
+  later.
+- **Access.** A sandbox has the users of its workspace, with their role there:
+  log in to the workspace and use the sandbox's address. Its owner or an
+  administrator extends, archives or deletes it. Users and API tokens are
+  managed in the workspace.
+- **Not in a sandbox.** Closing periods, anchors, example data and sandboxes of
+  its own.
+- **Marked.** Every CLI command in a sandbox says so on stderr, and
+  `GET /api/sandbox` gives the notice for clients to show.
+- **Expiry.** After its expiry date (default: in 90 days) a sandbox is
+  read-only until it is extended; reading, reports and analyses still work.
+  Nothing is deleted automatically. Deleting keeps the record, with who, when
+  and the SHA-256 of its last full export.
+- **The mark goes with the data.** A sandbox's export is only imported into
+  empty storage, where it stays a sandbox: never into a workspace with data,
+  which would otherwise become one.
+- **API.** `GET/POST /api/sandboxes`, `GET/PATCH/DELETE /api/sandboxes/{slug}`,
+  `POST /api/sandboxes/{slug}/archive`, `GET /api/sandbox`.
+
 ## Desktop application
 
 `riskmesh gui` (or `riskmesh-gui`, or `py -m riskmesh.gui --config FILE`) opens

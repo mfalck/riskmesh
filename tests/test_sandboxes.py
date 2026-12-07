@@ -1,0 +1,335 @@
+"""
+Sandboxes: temporary analyses of a workspace in storage of their own (docs/SANDBOXES.md). They start
+empty or as a copy, never change the main analysis, use its users, become read-only when they expire
+or are archived, and keep a fingerprint when deleted.
+"""
+
+import json
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from riskmesh import bootstrap
+from riskmesh.bootstrap import Workspaces, archive_sandbox, create_sandbox, delete_sandbox, extend_sandbox
+from riskmesh.config import Settings, load_settings
+from riskmesh.domain import audit
+from riskmesh.domain.errors import ConflictError, NotFoundError, PermissionDenied, ValidationError
+from riskmesh.domain.models import AuditEntry
+from riskmesh.presentation.api import create_app
+from riskmesh.services import RiskService
+from riskmesh.services import sandboxes as sandbox_rules
+from riskmesh.services.datasets import seed
+from riskmesh.storage import MemoryRepository
+
+pytest.importorskip("sqlalchemy")
+PW = "correct horse battery"
+
+
+def settings(tmp_path, **extra) -> Settings:
+    workspaces = {"default": {"title": "Default", "backend": "memory"},
+                  "acme": {"title": "ACME", "backend": "memory"}}
+    return Settings(backend="memory", workspaces=workspaces, sandbox_path=str(tmp_path / "sandboxes"),
+                    **extra).validate()
+
+
+@pytest.fixture
+def ws(tmp_path):
+    spaces = Workspaces(settings(tmp_path), actor="ada", source="test")
+    seed(spaces.service(), "demo")
+    yield spaces
+    spaces.close()
+
+
+def without_register(data):
+    return {k: v for k, v in data.items() if k != "sandbox_records"}
+
+
+# -- making one -----------------------------------------------------------------------------------------
+
+def test_a_copy_never_changes_the_main_analysis(ws):
+    main = ws.service()
+    before = main.export_data()
+    record = create_sandbox(main, ws.settings, "Q3 acquisition", "2030-01-31", "What if we buy", "copy")
+    assert (record.slug, record.owner, record.status, record.file) == (
+        "q3-acquisition", "ada", "active", "default/q3-acquisition.db")
+    sandbox = ws.service("default~q3-acquisition")
+    assert sorted(r.name for r in sandbox.list_risks()) == sorted(r.name for r in main.list_risks())
+    sandbox.create_business_unit("Target company")
+    sandbox.delete_risk(sandbox.list_risks()[0].id)
+    assert without_register(main.export_data()) == without_register(before)
+    assert not main.is_sandbox and sandbox.is_sandbox
+    assert main.verify_audit()["ok"] and sandbox.verify_audit()["ok"]
+    # the main audit trail records the sandbox; its own changes are only in its own log
+    assert any(e.entity_type == "sandbox_record" for e in main.repo.list(AuditEntry))
+    assert not any(e.details == "Target company" for e in main.repo.list(AuditEntry))
+
+
+def test_a_copy_knows_its_originals(ws):
+    main = ws.service()
+    create_sandbox(main, ws.settings, "Copy", "2030-01-31", source="copy")
+    info = ws.service("default~copy").sandbox_info()
+    for risk in main.list_risks():
+        assert info.origins[f"risk:{risk.id}"] == audit.state_hash(risk)
+
+
+def test_an_empty_one_and_one_of_chosen_units(ws):
+    main = ws.service()
+    create_sandbox(main, ws.settings, "Blank", "2030-01-31")
+    assert ws.service("default~blank").list_risks() == []
+    units = {u.name: u for u in main.list_business_units()}
+    create_sandbox(main, ws.settings, "IT only", "2030-01-31", source="units", unit_ids=[units["IT"].id])
+    it = ws.service("default~it-only")
+    below = {units["IT"].id, units["Software Development"].id}
+    expected = {r.name for r in main.list_risks() if r.business_unit_id in below}
+    assert {r.name for r in it.list_risks()} == expected
+    copied = {r.id for r in it.list_risks()}
+    assert all(c.risk_a_id in copied and c.risk_b_id in copied for c in it.list_correlations())
+    assert all(set(c.risk_ids) <= copied for c in it.list_controls())
+    assert it.verify_audit()["ok"]
+
+
+def test_requests_are_checked_before_anything_is_made(ws, tmp_path):
+    main = ws.service()
+    for kwargs, error in ((dict(title=""), ValidationError), (dict(expires_on="2001-01-01"), ValidationError),
+                          (dict(expires_on="soon"), ValidationError), (dict(source="all"), ValidationError),
+                          (dict(source="units", unit_ids=[]), ValidationError),
+                          (dict(source="units", unit_ids=["nope"]), NotFoundError)):
+        args = {"title": "T", "expires_on": "2030-01-31", **kwargs}
+        with pytest.raises(error):
+            create_sandbox(main, ws.settings, **args)
+    assert (main.list_sandboxes() == [] and not (tmp_path / "sandboxes" / "default").exists()) or \
+        not any((tmp_path / "sandboxes" / "default").iterdir())
+
+
+def test_names_are_addresses_never_paths(ws, tmp_path):
+    main = ws.service()
+    record = create_sandbox(main, ws.settings, "../../Ætt? x", "2030-01-31")
+    assert record.slug == "tt-x" and record.file == "default/tt-x.db"
+    assert (tmp_path / "sandboxes" / "default" / "tt-x.db").is_file()
+    assert create_sandbox(main, ws.settings, "../../Ætt? x", "2030-01-31").slug == "tt-x-2"
+    assert create_sandbox(main, ws.settings, "!!!", "2030-01-31").slug == "sandbox"
+    # the register is data: a file outside the folder is never opened
+    main._update_sandbox_record("tt-x", file="../../outside.db")
+    with pytest.raises(ConflictError, match="outside the sandboxes folder"):
+        bootstrap.open_sandbox(main, ws.settings, "tt-x")
+
+
+def test_a_limit_per_workspace(tmp_path):
+    spaces = Workspaces(settings(tmp_path, sandbox_max=2), actor="ada")
+    main = spaces.service()
+    create_sandbox(main, spaces.settings, "One", "2030-01-31")
+    record = create_sandbox(main, spaces.settings, "Two", "2030-01-31")
+    with pytest.raises(ConflictError, match=r"sandboxes\.max"):
+        create_sandbox(main, spaces.settings, "Three", "2030-01-31")
+    delete_sandbox(main, spaces.settings, record.slug, close=lambda: spaces.forget(f"default~{record.slug}"))
+    create_sandbox(main, spaces.settings, "Three", "2030-01-31")
+    spaces.close()
+
+
+def test_turned_off(tmp_path):
+    spaces = Workspaces(settings(tmp_path, sandboxes_enabled=False), actor="ada")
+    with pytest.raises(ConflictError, match="turned off"):
+        create_sandbox(spaces.service(), spaces.settings, "One", "2030-01-31")
+    spaces.close()
+
+
+# -- what a sandbox is not ------------------------------------------------------------------------------
+
+def test_no_periods_users_or_sandboxes_in_a_sandbox(ws):
+    main = ws.service()
+    create_sandbox(main, ws.settings, "S", "2030-01-31", source="copy")
+    sandbox = ws.service("default~s")
+    for attempt in (lambda: sandbox.close_period("2026-11"), lambda: sandbox.create_user("bo", "admin", PW),
+                    lambda: sandbox.reset_all(), lambda: seed(sandbox, "demo")):
+        with pytest.raises(ConflictError):
+            attempt()
+    with pytest.raises(ConflictError, match="cannot have sandboxes"):
+        create_sandbox(sandbox, ws.settings, "Inner", "2030-01-31")
+    assert sandbox.list_periods() == []
+
+
+def test_the_mark_stays_and_never_spreads(ws):
+    main = ws.service()
+    create_sandbox(main, ws.settings, "S", "2030-01-31", source="copy")
+    sandbox = ws.service("default~s")
+    exported = json.loads(json.dumps(sandbox.export_data()))
+    with pytest.raises(ConflictError, match="export of the sandbox"):
+        main.import_data(exported)  # the main analysis would become a sandbox
+    sandbox.import_data({k: v for k, v in exported.items() if k != "sandbox_infos"})
+    assert sandbox.is_sandbox  # a sandbox stays one
+    elsewhere = RiskService(MemoryRepository())
+    elsewhere.import_data(exported)  # empty storage: the mark comes along
+    assert elsewhere.is_sandbox and "TEMPORARY" in elsewhere.sandbox_notice()
+
+
+# -- expiry, archiving and deleting ---------------------------------------------------------------------
+
+def test_expired_means_read_only_until_extended(ws, monkeypatch):
+    main = ws.service()
+    create_sandbox(main, ws.settings, "S", "2030-01-31", source="copy")
+    sandbox = ws.service("default~s")
+    monkeypatch.setattr(sandbox_rules, "_today", lambda: "2030-02-01")
+    assert sandbox.sandbox_state() == "expired" and "EXPIRED" in sandbox.sandbox_notice()
+    assert main.sandbox_view(main.get_sandbox("s"))["state"] == "expired"
+    with pytest.raises(ConflictError, match="expired on 2030-01-31"):
+        sandbox.create_business_unit("x")
+    assert sandbox.simulation_report(n_trials=500, seed=1)["total"]  # reading and analyses still work
+    extend_sandbox(main, ws.settings, "s", "2030-06-30")
+    assert sandbox.sandbox_state() == "active"
+    sandbox.create_business_unit("x")
+
+
+def test_only_the_owner_or_an_admin_manages_it(ws):
+    main = ws.service()
+    create_sandbox(main, ws.settings, "S", "2030-01-31")
+    with main.context(actor="bo"):
+        with pytest.raises(PermissionDenied):
+            extend_sandbox(main, ws.settings, "s", "2030-06-30", role="editor")
+        extend_sandbox(main, ws.settings, "s", "2030-06-30", role="admin")
+    extend_sandbox(main, ws.settings, "s", "2030-07-31", role="editor")  # ada owns it
+
+
+def test_archived_is_read_only_for_good(ws):
+    main = ws.service()
+    create_sandbox(main, ws.settings, "S", "2030-01-31", source="copy")
+    archive_sandbox(main, ws.settings, "s")
+    sandbox = ws.service("default~s")
+    assert "ARCHIVED" in sandbox.sandbox_notice() and sandbox.list_risks()
+    with pytest.raises(ConflictError, match="archived"):
+        sandbox.create_business_unit("x")
+    for again in (lambda: extend_sandbox(main, ws.settings, "s", "2030-06-30"),
+                  lambda: archive_sandbox(main, ws.settings, "s")):
+        with pytest.raises(ConflictError):
+            again()
+
+
+def test_deleting_removes_the_data_and_keeps_a_fingerprint(ws, tmp_path):
+    main = ws.service()
+    create_sandbox(main, ws.settings, "S", "2030-01-31", source="copy")
+    sandbox = ws.service("default~s")
+    fingerprint = audit.sha256(sandbox.export_data())
+    record, error = delete_sandbox(main, ws.settings, "s", close=lambda: ws.forget("default~s"))
+    assert error is None and record.status == "deleted" and record.deleted_fingerprint == fingerprint
+    assert record.deleted_by == "ada" and record.deleted_at
+    assert not (tmp_path / "sandboxes" / "default" / "s.db").exists()
+    assert "default~s" not in ws and main.list_sandboxes() == []
+    assert [r.slug for r in main.list_sandboxes(include_deleted=True)] == ["s"]
+    with pytest.raises(NotFoundError, match="deleted"):
+        bootstrap.open_sandbox(main, ws.settings, "s")
+    assert create_sandbox(main, ws.settings, "S", "2030-01-31").slug == "s-2"  # the name stays taken
+    assert main.verify_audit()["ok"]
+
+
+# -- the API: the workspace's users, roles and addresses -------------------------------------------------
+
+@pytest.fixture
+def api(tmp_path):
+    app = create_app(settings=settings(tmp_path, auth_mode="local"))
+    spaces = app.state.workspaces
+    main = spaces.service("default")
+    for name, role in (("ada", "admin"), ("eve", "editor"), ("bo", "editor"), ("val", "viewer")):
+        main.create_user(name, role, PW)
+    spaces.service("acme").create_user("anna", "admin", PW)
+    with TestClient(app) as client:
+        def login(name, workspace="default"):
+            r = client.post("/api/auth/login", json={"username": name, "password": PW},
+                            headers={"X-Workspace": workspace})
+            return {"Authorization": f"Bearer {r.json()['token']}"}
+        yield client, login, spaces
+
+
+def test_the_api_reaches_a_sandbox_with_the_workspaces_logins(api):
+    c, login, _ = api
+    eve, val = login("eve"), login("val")
+    r = c.post("/api/sandboxes", json={"title": "Project X", "expires_on": "2030-01-31"}, headers=eve)
+    assert r.status_code == 201 and r.json()["workspace"] == "default~project-x" and r.json()["owner"] == "eve"
+    there = {"X-Workspace": "default~project-x"}
+    assert c.post("/api/business-units", json={"name": "Project"}, headers={**eve, **there}).status_code == 201
+    assert [u["name"] for u in c.get("/api/business-units", headers={**val, **there}).json()] == ["Project"]
+    assert c.get("/api/business-units", headers=val).json() == []  # not in the main analysis
+    assert c.post("/api/business-units", json={"name": "No"}, headers={**val, **there}).status_code == 403
+    info = c.get("/api/sandbox", headers={**val, **there}).json()
+    assert info["sandbox"] and info["state"] == "active" and "TEMPORARY" in info["notice"]
+    assert "origins" not in info["info"]
+    assert c.get("/api/auth/me", headers={**val, **there}).json()["sandbox"] == "active"
+    cfg = c.get("/api/auth/config", headers=there).json()
+    assert cfg["workspace"] == {"id": "default~project-x", "title": "Project X", "demo": False, "sandbox": "active"}
+    assert c.get("/api/sandbox", headers=val).json() == {"sandbox": False, "state": None, "notice": None,
+                                                          "info": None}
+    # logging in at the sandbox's address is logging in to its workspace
+    assert c.get("/api/risks", headers={**login("val", "default~project-x"), **there}).status_code == 200
+    assert c.get("/api/users", headers={**login("ada"), **there}).status_code == 409
+
+
+def test_the_api_keeps_workspaces_and_owners_apart(api):
+    c, login, _ = api
+    eve, bo, ada, anna = login("eve"), login("bo"), login("ada"), login("anna", "acme")
+    c.post("/api/sandboxes", json={"title": "Project X", "expires_on": "2030-01-31"}, headers=eve)
+    there = {"X-Workspace": "default~project-x"}
+    assert c.get("/api/risks", headers={**anna, **there}).status_code == 401  # acme's login
+    assert c.get("/api/risks", headers=there).status_code == 401
+    assert c.get("/api/risks", headers={**anna, "X-Workspace": "acme~project-x"}).status_code == 404
+    assert c.get("/api/risks", headers={**eve, "X-Workspace": "default~nope"}).status_code == 404
+    assert c.patch("/api/sandboxes/project-x", json={"expires_on": "2030-06-30"}, headers=bo).status_code == 403
+    assert c.delete("/api/sandboxes/project-x", headers=bo).status_code == 403
+    assert c.post("/api/sandboxes/project-x/archive", headers=ada).status_code == 200
+    assert c.post("/api/business-units", json={"name": "No"}, headers={**eve, **there}).status_code == 409
+    r = c.delete("/api/sandboxes/project-x", headers=eve)
+    assert r.status_code == 200 and r.json()["state"] == "deleted" and r.json()["file_removed"]
+    assert c.get("/api/risks", headers={**eve, **there}).status_code == 404
+    listed = c.get("/api/sandboxes?include_deleted=true", headers=eve).json()
+    assert [(x["slug"], x["state"]) for x in listed] == [("project-x", "deleted")] and "file" not in listed[0]
+
+
+def test_a_copy_through_the_api(api):
+    c, login, spaces = api
+    seed(spaces.service("default"), "demo")
+    eve = login("eve")
+    r = c.post("/api/sandboxes", json={"title": "Copy", "expires_on": "2030-01-31", "source": "copy"}, headers=eve)
+    assert r.status_code == 201
+    risks = c.get("/api/risks", headers={**eve, "X-Workspace": "default~copy"}).json()
+    assert len(risks) == len(spaces.service("default").list_risks())
+
+
+# -- configuration and the CLI --------------------------------------------------------------------------
+
+def test_configuration(tmp_path, monkeypatch):
+    for name in ("RISKMESH_CONFIG", "RISKMESH_BACKEND", "RISKMESH_JSON_PATH", "RISKMESH_WORKSPACE"):
+        monkeypatch.delenv(name, raising=False)
+    cfg = tmp_path / "riskmesh.toml"
+    cfg.write_text('[storage]\nbackend = "json"\njson_path = "data.json"\n\n'
+                   '[sandboxes]\npath = "temp"\nmax = 5\n', encoding="utf-8")
+    s = load_settings(str(cfg))
+    assert Path(s.sandbox_path) == (tmp_path / "temp").resolve() and s.sandbox_max == 5
+    monkeypatch.setenv("RISKMESH_WORKSPACE", "default~q3")
+    s = load_settings(str(cfg))
+    assert (s.workspace, s.sandbox, s.address, s.backend) == ("default", "q3", "default~q3", "json")
+    assert s.for_workspace("default").sandbox is None
+    monkeypatch.delenv("RISKMESH_WORKSPACE")
+    cfg.write_text('[storage]\nbackend = "json"\njson_path = "temp/data.json"\n\n[sandboxes]\npath = "temp"\n',
+                   encoding="utf-8")
+    with pytest.raises(ValueError, match="holds the storage"):
+        load_settings(str(cfg))
+
+
+def test_the_cli(tmp_path, monkeypatch, capsys):
+    from riskmesh.presentation.cli import main as cli
+    for name in ("RISKMESH_CONFIG", "RISKMESH_WORKSPACE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("RISKMESH_BACKEND", "json")
+    monkeypatch.setenv("RISKMESH_JSON_PATH", str(tmp_path / "data.json"))
+    assert cli(["demo"]) == 0
+    assert cli(["sandbox", "create", "What if IT", "--unit", "IT", "--expires", "2030-01-31"]) == 0
+    assert "riskmesh -w default~what-if-it" in capsys.readouterr().out
+    assert cli(["-w", "default~what-if-it", "risks"]) == 0
+    out = capsys.readouterr()
+    assert "TEMPORARY" in out.err and "Ransomware attack" in out.out and "TEMPORARY" not in out.out
+    assert cli(["sandbox", "list"]) == 0 and "default~what-if-it" in capsys.readouterr().out
+    assert cli(["-w", "default~what-if-it", "sandbox", "list"]) == 1
+    assert cli(["sandbox", "delete", "what-if-it"]) == 1  # needs --yes
+    assert (tmp_path / "sandboxes" / "default" / "what-if-it.db").is_file()
+    assert cli(["sandbox", "delete", "what-if-it", "--yes"]) == 0
+    assert not (tmp_path / "sandboxes" / "default" / "what-if-it.db").exists()
+    assert cli(["-w", "default~what-if-it", "risks"]) == 1

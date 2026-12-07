@@ -44,6 +44,7 @@ from ..domain.models import (
     Person,
     Risk,
     RiskEvent,
+    SandboxRecord,
     User,
 )
 from .accountability import ACCOUNTABILITY_WRITE_METHODS, Accountability
@@ -63,6 +64,7 @@ from .organisation import ORGANISATION_WRITE_METHODS, Organisation
 from .portfolio import PORTFOLIO_WRITE_METHODS, Portfolio
 from .reference import REFERENCE_WRITE_METHODS, ReferenceData
 from .reporting import REPORTING_WRITE_METHODS, Reporting
+from .sandboxes import SANDBOX_WRITE_METHODS, Sandboxes
 from .scenarios import SCENARIO_WRITE_METHODS, Scenarios
 from .significance import Significance
 from .third_party import THIRD_PARTY_WRITE_METHODS, ThirdParty
@@ -78,7 +80,7 @@ CONTROL_TEST_SCORE = {"PASSED": 1.0, "PARTIAL": 0.5, "FAILED": 0.0}
 class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfolio, Incidents, DoraExtract, Evidence,
                   Objectives, Decisions, Drivers,
                   Scenarios, CustomerReport, Significance, ExcelExchange, KrisFindings,
-                  ReferenceData, Organisation, Accountability, Tour):
+                  ReferenceData, Organisation, Accountability, Tour, Sandboxes):
 
     # How much to calculate (analysis.interactive / analysis.reports in the config): "exact" adds the
     # risks up exactly with the analytic engine and leaves their dependence out (said in a note);
@@ -132,6 +134,8 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
         Example data replaces everything, so it is only loaded where nothing real can be lost: in a
         workspace without data, or one that already holds example data.
         """
+        if self.is_sandbox:
+            raise ConflictError("Example data is not loaded into a sandbox: load it in a workspace of its own.")
         if self.is_demo:
             return
         if any(self.repo.list(cls) for cls in DATA_TYPES if cls is not DatasetInfo):
@@ -1709,6 +1713,9 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
                 risk.events = current_risk.events  # a file from before risks had events keeps them
         if OrgEvent.kind + "s" not in data:
             batch[OrgEvent] = self.repo.list(OrgEvent)  # a file without history does not erase it
+        if SandboxRecord.kind + "s" not in data:
+            batch[SandboxRecord] = self.repo.list(SandboxRecord)  # nor one without the register of sandboxes
+        self._sandbox_import(batch, replace)
 
         with self._accountability_batch(batch, replace):  # owners and levels as they are in the file
             for items in batch.values():
@@ -1842,14 +1849,16 @@ WRITE_METHODS = (
      + EVIDENCE_WRITE_METHODS + OBJECTIVE_WRITE_METHODS
      + DECISION_WRITE_METHODS + DRIVER_WRITE_METHODS
      + SCENARIO_WRITE_METHODS + KRI_WRITE_METHODS + REFERENCE_WRITE_METHODS
-     + ORGANISATION_WRITE_METHODS + ACCOUNTABILITY_WRITE_METHODS)
+     + ORGANISATION_WRITE_METHODS + ACCOUNTABILITY_WRITE_METHODS + SANDBOX_WRITE_METHODS)
 
 
 def _write(method):
     @functools.wraps(method)
     def wrapper(self, *args, **kwargs):
         if self._tx_depth:  # already inside a write (nested call)
+            self._check_writable(method.__name__, nested=True)  # e.g. inside as_one_change
             return method(self, *args, **kwargs)
+        self._check_writable(method.__name__)  # a sandbox: never some writes, and none once it is read-only
         with self.repo.transaction():
             self._tx_depth += 1
             self._head = None  # another process may have appended: re-read under the lock

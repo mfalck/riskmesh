@@ -36,6 +36,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 
 from .. import __version__
+from .. import bootstrap as sandboxes
 from ..bootstrap import Workspaces
 from ..config import Settings, load_settings
 from ..domain import audit, reference
@@ -94,13 +95,19 @@ def required_role(method: str, endpoint: Optional[Callable[..., Any]]) -> str:
 
 
 class _CurrentService:
-    """Stands for the service of the workspace the current request works on."""
+    """
+    Stands for the service of the workspace the current request works on. With people=True: where
+    its users, sessions and tokens are (for a sandbox, its workspace).
+    """
 
-    def __init__(self, workspaces: Workspaces, current: "ContextVar[str]"):
+    def __init__(self, workspaces: Workspaces, current: "ContextVar[str]", people: bool = False):
         object.__setattr__(self, "_workspaces", workspaces)
         object.__setattr__(self, "_current", current)
+        object.__setattr__(self, "_people", people)
 
     def _target(self) -> RiskService:
+        if self._people:
+            return self._workspaces.people(self._current.get())
         return self._workspaces.service(self._current.get())
 
     def __getattr__(self, name: str) -> Any:
@@ -172,6 +179,8 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     current_ws: ContextVar[str] = ContextVar("riskmesh_workspace", default=workspaces.default)
     # every endpoint uses `svc`; it is the service of the request's workspace
     svc = cast(RiskService, _CurrentService(workspaces, current_ws))
+    # logins, users and tokens: a sandbox has those of its workspace
+    people = cast(RiskService, _CurrentService(workspaces, current_ws, people=True))
     auth_on = settings.auth_mode != "none"
     if auth_on:
         _bootstrap_admin(svc)
@@ -278,8 +287,8 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
                 raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Missing or invalid X-API-Key header")
             svc.actor = unquote(x_user_id or "anonymous")[:100] or "anonymous"
             return None
-        user = svc.resolve_token(_token_from(authorization, x_api_key))
-        svc.require_role(user, required_role(request.method, request.scope.get("endpoint")))
+        user = people.resolve_token(_token_from(authorization, x_api_key))
+        people.require_role(user, required_role(request.method, request.scope.get("endpoint")))
         assert user is not None  # require_role refuses anonymous callers
         svc.actor = user.username
         request.state.user = user
@@ -288,11 +297,17 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     def _may_replace(request: Request, replace: bool) -> None:
         """Replacing deletes what is not in the file: for admins. Uses the value the import itself uses."""
         if replace and auth_on:
-            svc.require_role(getattr(request.state, "user", None), "admin")
+            people.require_role(getattr(request.state, "user", None), "admin")
 
     # every /api route (except /api/auth/*) goes through authorize()
     api = APIRouter(prefix="/api", dependencies=[Depends(authorize)])
     auth = APIRouter(prefix="/api/auth", tags=["auth"])
+
+    def _users_not_here() -> None:
+        """Users and tokens of a sandbox are those of its workspace, and are managed there."""
+        parent, slug = workspaces.split(current_ws.get())
+        if slug is not None:
+            raise ConflictError(f"Users and API tokens are managed in the workspace '{parent}', not in its sandbox.")
 
     def _demo_prefix() -> str:
         """Files made from demo data say so in their names too."""
@@ -305,7 +320,8 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         sso = settings.oidc_login and here.workspace_sso
         return {"mode": settings.auth_mode, "local": settings.local_login, "oidc": sso,
                 "oidc_login_url": f"/api/auth/oidc/login?workspace={quote(here.workspace)}" if sso else None,
-                "workspace": {"id": here.workspace, "title": here.workspace_title, "demo": svc.is_demo},
+                "workspace": {"id": current_ws.get(), "title": here.workspace_title, "demo": svc.is_demo,
+                              "sandbox": svc.sandbox_state()},
                 "default_workspace": workspaces.default,
                 "workspaces": workspaces.info() if settings.list_workspaces else []}
 
@@ -313,41 +329,42 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     async def login(body: s.LoginRequest, request: Request):
         if not settings.local_login:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Password login is not enabled")
-        attempt = attempts.begin(current_ws.get(), body.username, request.client.host if request.client else "")
-        user = svc.authenticate(body.username, body.password)
+        attempt = attempts.begin(workspaces.split(current_ws.get())[0], body.username, request.client.host if request.client else "")
+        user = people.authenticate(body.username, body.password)
         attempts.succeeded(attempt)
-        with svc.context(actor=user.username, source="api"):
-            token, record = svc.issue_token(user.id, "session", hours=settings.session_hours)
-        return {"token": token, "expires_at": record.expires_at, "user": svc.user_view(user)}
+        with people.context(actor=user.username, source="api"):
+            token, record = people.issue_token(user.id, "session", hours=settings.session_hours)
+        return {"token": token, "expires_at": record.expires_at, "user": people.user_view(user)}
 
     @auth.post("/logout")
     async def logout(authorization: Optional[str] = Header(None), x_api_key: Optional[str] = Header(None)):
         token = _token_from(authorization, x_api_key)
         if token and auth_on:
-            svc.logout(token)
+            people.logout(token)
         return {"ok": True}
 
     @auth.get("/me")
     async def me(authorization: Optional[str] = Header(None), x_api_key: Optional[str] = Header(None)):
         if not auth_on:
-            return {"username": "anonymous", "role": "admin", "auth_mode": "none", "demo": svc.is_demo}
-        user = svc.resolve_token(_token_from(authorization, x_api_key))
+            return {"username": "anonymous", "role": "admin", "auth_mode": "none", "demo": svc.is_demo,
+                    "sandbox": svc.sandbox_state()}
+        user = people.resolve_token(_token_from(authorization, x_api_key))
         if user is None:
             raise AuthenticationError("Please log in.")
-        return {**svc.user_view(user), "auth_mode": settings.auth_mode, "workspace": current_ws.get(),
-                "demo": svc.is_demo}
+        return {**people.user_view(user), "auth_mode": settings.auth_mode, "workspace": current_ws.get(),
+                "demo": svc.is_demo, "sandbox": svc.sandbox_state()}
 
     @auth.post("/password")
     async def change_own_password(body: s.PasswordChange, request: Request,
                                   authorization: Optional[str] = Header(None)):
-        user = svc.resolve_token(_token_from(authorization, None))
+        user = people.resolve_token(_token_from(authorization, None))
         if user is None:
             raise AuthenticationError("Please log in.")
-        attempt = attempts.begin(current_ws.get(), user.username, request.client.host if request.client else "")
-        svc.authenticate(user.username, body.current_password)
+        attempt = attempts.begin(workspaces.split(current_ws.get())[0], user.username, request.client.host if request.client else "")
+        people.authenticate(user.username, body.current_password)
         attempts.succeeded(attempt)
-        with svc.context(actor=user.username, source="api"):
-            left = svc.set_password(user.id, body.new_password, body.revoke_api_tokens)
+        with people.context(actor=user.username, source="api"):
+            left = people.set_password(user.id, body.new_password, body.revoke_api_tokens)
         return {"ok": True, "api_tokens_active": left}
 
     @auth.get("/oidc/login")
@@ -390,10 +407,10 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
             if not here.workspace_sso:
                 raise AuthenticationError("Single sign-on is not enabled for this workspace.")
             ident = oidc.identity(oidc.complete(code or "", pending), here)
-            with svc.context(actor=ident["username"], source="api:oidc"):
-                user = svc.upsert_external_user(ident["external_id"], ident["username"], ident["role"],
+            with people.context(actor=ident["username"], source="api:oidc"):
+                user = people.upsert_external_user(ident["external_id"], ident["username"], ident["role"],
                                                 ident["display_name"], ident["email"])
-                token, _ = svc.issue_token(user.id, "session", hours=settings.session_hours)
+                token, _ = people.issue_token(user.id, "session", hours=settings.session_hours)
         except AuthenticationError as e:
             return back(error=str(e), **own)
         finally:
@@ -405,44 +422,52 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     @api.get("/users", tags=["users"])
     @needs("admin")
     async def list_users():
-        return [svc.user_view(u) for u in svc.list_users()]
+        _users_not_here()
+        return [people.user_view(u) for u in people.list_users()]
 
     @api.post("/users", status_code=201, tags=["users"])
     @needs("admin")
     async def create_user(body: s.UserCreate):
-        return svc.user_view(svc.create_user(body.username, body.role, body.password, body.display_name, body.email))
+        _users_not_here()
+        return people.user_view(people.create_user(body.username, body.role, body.password, body.display_name, body.email))
 
     @api.patch("/users/{user_id}", tags=["users"])
     @needs("admin")
     async def update_user(user_id: str, body: s.UserUpdate):
-        return svc.user_view(svc.update_user(user_id, **_changes(body)))
+        _users_not_here()
+        return people.user_view(people.update_user(user_id, **_changes(body)))
 
     @api.put("/users/{user_id}/password", tags=["users"])
     @needs("admin")
     async def set_user_password(user_id: str, body: s.PasswordSet):
-        return {"ok": True, "api_tokens_active": svc.set_password(user_id, body.password, body.revoke_api_tokens)}
+        _users_not_here()
+        return {"ok": True, "api_tokens_active": people.set_password(user_id, body.password, body.revoke_api_tokens)}
 
     @api.delete("/users/{user_id}", status_code=204, tags=["users"])
     @needs("admin")
     async def delete_user(user_id: str):
-        svc.delete_user(user_id)
+        _users_not_here()
+        people.delete_user(user_id)
 
     @api.get("/users/{user_id}/tokens", tags=["users"])
     @needs("admin")
     async def list_tokens(user_id: str):
-        return [{k: v for k, v in t.to_dict().items() if k != "token_hash"} for t in svc.list_tokens(user_id)]
+        _users_not_here()
+        return [{k: v for k, v in t.to_dict().items() if k != "token_hash"} for t in people.list_tokens(user_id)]
 
     @api.post("/users/{user_id}/tokens", status_code=201, tags=["users"])
     @needs("admin")
     async def create_token(user_id: str, body: s.TokenCreate):
+        _users_not_here()
         """An API token for scripts. The token is shown only in this response."""
-        token, record = svc.issue_token(user_id, "api", body.name, hours=body.days * 24 if body.days else None)
+        token, record = people.issue_token(user_id, "api", body.name, hours=body.days * 24 if body.days else None)
         return {"token": token, **{k: v for k, v in record.to_dict().items() if k != "token_hash"}}
 
     @api.delete("/tokens/{token_id}", status_code=204, tags=["users"])
     @needs("admin")
     async def revoke_token(token_id: str):
-        svc.revoke_token(token_id)
+        _users_not_here()
+        people.revoke_token(token_id)
 
     @api.get("/meta", tags=["meta"])
     async def meta():
@@ -1466,6 +1491,64 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         facts = svc.period_facts()
         return Response(facts_to_csv(facts, svc.period_details(), svc.facts_certainty(facts), svc.demo_notice()), media_type="text/csv; charset=utf-8",
                         headers={"Content-Disposition": f'attachment; filename="{_demo_prefix()}riskmesh-period-facts.csv"'})
+
+    # -- sandboxes: temporary analyses of the workspace (docs/SANDBOXES.md) ----------------------
+
+    def _role(request: Request) -> Optional[str]:
+        user = getattr(request.state, "user", None)
+        return user.role if user is not None else None
+
+    def _here() -> Settings:
+        return workspaces.settings_for(workspaces.split(current_ws.get())[0])
+
+    @api.get("/sandboxes", tags=["sandboxes"])
+    async def list_sandboxes(include_deleted: bool = False):
+        """The workspace's sandboxes, with their state (active, expired, archived or deleted)."""
+        return [svc.sandbox_view(r) for r in svc.list_sandboxes(include_deleted)]
+
+    @api.post("/sandboxes", status_code=201, tags=["sandboxes"])
+    async def create_sandbox(body: s.SandboxCreate):
+        """
+        A new sandbox: empty, a copy of everything, or of chosen units. Reach it with the header
+        X-Workspace: <workspace>~<slug>.
+        """
+        record = sandboxes.create_sandbox(svc, _here(), body.title, body.expires_on, body.purpose, body.source,
+                                          body.unit_ids)
+        return {**svc.sandbox_view(record), "workspace": f"{current_ws.get()}~{record.slug}"}
+
+    @api.get("/sandboxes/{slug}", tags=["sandboxes"])
+    async def get_sandbox(slug: str):
+        return svc.sandbox_view(svc.get_sandbox(slug))
+
+    @api.patch("/sandboxes/{slug}", tags=["sandboxes"])
+    async def extend_sandbox(slug: str, body: s.SandboxUpdate, request: Request):
+        """A new expiry date (its owner or an administrator)."""
+        return svc.sandbox_view(sandboxes.extend_sandbox(svc, _here(), slug, body.expires_on, _role(request)))
+
+    @api.post("/sandboxes/{slug}/archive", tags=["sandboxes"])
+    async def archive_sandbox(slug: str, request: Request):
+        """Read-only for good; the data is kept (its owner or an administrator)."""
+        return svc.sandbox_view(sandboxes.archive_sandbox(svc, _here(), slug, _role(request)))
+
+    @api.delete("/sandboxes/{slug}", tags=["sandboxes"])
+    async def delete_sandbox(slug: str, request: Request):
+        """
+        Deletes the sandbox's data for good (its owner or an administrator). The register keeps who
+        and when, and the SHA-256 of its last full export.
+        """
+        address = f"{current_ws.get()}~{slug}"
+        record, error = sandboxes.delete_sandbox(svc, _here(), slug, _role(request),
+                                                 close=lambda: workspaces.forget(address))
+        if error:
+            log.error("The file of deleted sandbox %s could not be removed: %s", address, error)
+        return {**svc.sandbox_view(record), "file_removed": error is None}
+
+    @api.get("/sandbox", tags=["sandboxes"])
+    async def sandbox_info():
+        """In a sandbox, what it is: clients show `notice` on every page. Elsewhere sandbox is false."""
+        info = svc.sandbox_info()
+        return {"sandbox": info is not None, "state": svc.sandbox_state(), "notice": svc.sandbox_notice(),
+                "info": {k: v for k, v in info.to_dict().items() if k != "origins"} if info else None}
 
     @api.get("/demo", tags=["meta"])
     async def demo_info():

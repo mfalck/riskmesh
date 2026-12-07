@@ -132,9 +132,18 @@ default_role = "viewer"             # role for users without a mapped claim; "" 
 # title = "Bank - DORA"
 # backend = "sql"
 # sql_url = "sqlite:///bank.db"
+
+# Sandboxes: temporary analyses of a workspace that do not affect its overall risk picture (a
+# project, an acquisition target, a what-if). Each is a SQLite file (needs riskmesh[sql]) in
+# <path>/<workspace>/, and is reached as <workspace>~<sandbox>. See docs/SANDBOXES.md.
+# [sandboxes]
+# enabled = true
+# path = "sandboxes"                # a folder of its own, relative to this file
+# max = 20                          # active and archived sandboxes per workspace
 '''
 
 WORKSPACE_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
+SANDBOX_SEPARATOR = "~"  # <workspace>~<sandbox>; not allowed in workspace ids, so the two never clash
 STORAGE_FIELDS = ("backend", "json_path", "sql_url", "neo4j_uri", "neo4j_user", "neo4j_password", "neo4j_database")
 
 
@@ -187,6 +196,16 @@ class Settings:
     workspace_sso: bool = True
     workspaces: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     list_workspaces: bool = True
+    # sandboxes: temporary analyses of a workspace, each a SQLite file in <sandbox_path>/<workspace>/
+    sandbox: Optional[str] = None       # the sandbox of the workspace these settings open, if any
+    sandboxes_enabled: bool = True
+    sandbox_path: str = "sandboxes"
+    sandbox_max: int = 20
+
+    @property
+    def address(self) -> str:
+        """The workspace, or <workspace>~<sandbox>."""
+        return f"{self.workspace}~{self.sandbox}" if self.sandbox else self.workspace
 
     def workspace_ids(self) -> List[str]:
         return list(self.workspaces) or [self.workspace]
@@ -197,9 +216,18 @@ class Settings:
         return [{"id": wid, "title": ws.get("title") or wid} for wid, ws in self.workspaces.items()]
 
     def for_workspace(self, workspace_id: str) -> "Settings":
-        """The same settings, with the storage (and single sign-on rules) of another workspace."""
+        """
+        The same settings, with the storage (and single sign-on rules) of another workspace. For a
+        sandbox (<workspace>~<sandbox>) those of its workspace, with `sandbox` set; whether it exists is
+        in the workspace's data, so that is checked when it is opened (bootstrap.py).
+        """
+        if SANDBOX_SEPARATOR in workspace_id:
+            parent, sandbox = workspace_id.split(SANDBOX_SEPARATOR, 1)
+            if not WORKSPACE_ID.match(sandbox):
+                raise KeyError(f"Unknown sandbox {workspace_id!r}")
+            return replace(self.for_workspace(parent), sandbox=sandbox)
         if workspace_id == self.workspace:
-            return self
+            return replace(self, sandbox=None) if self.sandbox else self
         ws = self.workspaces.get(workspace_id)
         if ws is None:
             raise KeyError(f"Unknown workspace {workspace_id!r} (configured: {', '.join(self.workspace_ids())})")
@@ -270,6 +298,18 @@ class Settings:
                 seen[where] = wid
         if self.workspaces and self.workspace not in self.workspaces:
             raise ValueError(f"Unknown workspace {self.workspace!r} (configured: {', '.join(self.workspaces)})")
+        if not 1 <= int(self.sandbox_max) <= 1000:
+            raise ValueError("sandboxes.max must be between 1 and 1000")
+        folder = os.path.normcase(os.path.abspath(self.sandbox_path))
+        for wid in self.workspace_ids():
+            here = self.workspaces.get(wid) or {k: getattr(self, k) for k in STORAGE_FIELDS}
+            where = self._location(here) or ""
+            stored = where.split(":", 1)[1] if where.startswith("json:") else (
+                os.path.normcase(os.path.abspath(where[len("sql:sqlite:///"):]))
+                if where.startswith("sql:sqlite:///") and not where.endswith(":memory:") else "")
+            if stored and (stored == folder or stored.startswith(folder + os.sep)):
+                raise ValueError(f"sandboxes.path ({self.sandbox_path}) holds the storage of workspace {wid!r}: "
+                                 "use a folder of its own")
         return self
 
     def public(self) -> Dict[str, Any]:
@@ -390,6 +430,10 @@ def load_settings(path: Optional[str] = None) -> Settings:
         s.oidc_role_claim = oidc.get("role_claim", s.oidc_role_claim)
         s.oidc_role_map = dict(oidc.get("role_map", {}))
         s.oidc_default_role = oidc.get("default_role", s.oidc_default_role) or None
+        sandboxes = data.get("sandboxes", {})
+        s.sandboxes_enabled = bool(sandboxes.get("enabled", True))
+        s.sandbox_max = int(sandboxes.get("max", s.sandbox_max))
+        s.sandbox_path = _resolve_path(sandboxes.get("path", s.sandbox_path), base)
 
     # environment variables win
     s.backend = _env("RISKMESH_BACKEND") or s.backend
@@ -407,7 +451,12 @@ def load_settings(path: Optional[str] = None) -> Settings:
     origins = _env("RISKMESH_CORS_ORIGINS")
     if origins:
         s.cors_origins = [o.strip() for o in origins.split(",") if o.strip()]
+    if config is None:
+        s.sandbox_path = _resolve_path(s.sandbox_path, base)
     chosen = _env("RISKMESH_WORKSPACE")
+    sandbox = None
+    if chosen and SANDBOX_SEPARATOR in chosen:
+        chosen, sandbox = chosen.split(SANDBOX_SEPARATOR, 1)
     if ws_tables:
         _load_workspaces(s, ws_tables, base)
         if chosen and chosen != s.workspace:
@@ -417,6 +466,8 @@ def load_settings(path: Optional[str] = None) -> Settings:
             s = s.for_workspace(chosen)
     elif chosen not in (None, "default"):
         raise ValueError(f"RISKMESH_WORKSPACE: unknown workspace {chosen!r} (no [workspaces] configured)")
+    if sandbox:
+        s = s.for_workspace(f"{s.workspace}{SANDBOX_SEPARATOR}{sandbox}")
     return s.validate()
 
 

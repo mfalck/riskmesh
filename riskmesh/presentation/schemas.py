@@ -1038,6 +1038,21 @@ class TokenCreate(_In):
     days: Optional[int] = Field(365, ge=1, le=3650, description="null = does not expire")
 
 
+# -- sandboxes ------------------------------------------------------------------------------
+
+class SandboxCreate(_In):
+    title: str = Field(..., min_length=1, max_length=200)
+    purpose: Optional[str] = Field(None, max_length=2000)
+    expires_on: Optional[str] = Field(None, description="the last day it can be changed (YYYY-MM-DD); "
+                                                        "default: in 90 days")
+    source: str = Field("empty", description="empty, copy (everything) or units (unit_ids and those below them)")
+    unit_ids: List[str] = Field(default_factory=list, max_length=1000)
+
+
+class SandboxUpdate(_In):
+    expires_on: str = Field(..., description="a new last day (YYYY-MM-DD)")
+
+
 # -- KRIs and findings ----------------------------------------------------------------------
 
 class FindingCreate(_In):

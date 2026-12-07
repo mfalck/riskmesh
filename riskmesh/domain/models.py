@@ -829,11 +829,60 @@ class DatasetInfo(Entity):
     description: Optional[str] = None
 
 
+SANDBOX_STATUSES = ("active", "archived", "deleted")
+SANDBOX_SOURCES = ("empty", "copy", "units")
+
+
+@dataclass
+class SandboxRecord(Entity):
+    """
+    A sandbox of this workspace: a temporary, independent analysis in a storage of its own (see
+    docs/SANDBOXES.md). The register lives in the main analysis, so creating, extending, archiving
+    and deleting are in its audit trail. A deleted sandbox keeps its record, with the fingerprint of
+    its last full export.
+    """
+    kind: ClassVar[str] = "sandbox_record"
+    slug: str                            # the address is <workspace>~<slug>
+    title: str
+    owner: str                           # user name
+    expires_on: str                      # the last day it can be changed (ISO date)
+    purpose: Optional[str] = None
+    status: str = "active"               # active | archived | deleted (expired is worked out from the date)
+    source: str = "empty"                # empty | copy | units
+    unit_ids: List[str] = field(default_factory=list)
+    file: Optional[str] = None           # the SQLite file, relative to the sandboxes folder
+    archived_at: Optional[str] = None
+    deleted_at: Optional[str] = None
+    deleted_by: Optional[str] = None
+    deleted_fingerprint: Optional[str] = None
+
+
+@dataclass
+class SandboxInfo(Entity):
+    """
+    Says that the data is a sandbox: temporary, and not part of the overall risk picture. It is part
+    of the data, like the demo mark, so wherever the data ends up it says what it is. `origins` holds
+    the fingerprint of each copied entity's original ("kind:id"), to see later whether it changed.
+    """
+    kind: ClassVar[str] = "sandbox_info"
+    parent: str                          # the workspace it belongs to
+    slug: str
+    title: str
+    owner: str
+    expires_on: str
+    purpose: Optional[str] = None
+    status: str = "active"
+    source: str = "empty"
+    unit_ids: List[str] = field(default_factory=list)
+    copied_at: Optional[str] = None
+    origins: Dict[str, str] = field(default_factory=dict)
+
+
 # Data entities in dependency order (referenced types first)
 DATA_TYPES = (Person, ConsequenceScale, OrgDimension, OrgNode, BusinessUnit, Asset, Supplier, Service, Customer, Objective, Risk, Driver, DriverEffect,
               Scenario, Correlation, Appetite, Control,
               RiskEvent, ControlEvent, Incident, Observation, Benchmark, ImportFile, Finding, Kri, KriReading,
-              OrgEvent, DatasetInfo)
+              OrgEvent, DatasetInfo, SandboxRecord, SandboxInfo)
 # Vulnerability is derived from the archived scans (ImportFile), so it is not a data type of its own
 ENTITY_TYPES = DATA_TYPES + (AuditEntry, AnalysisRun, User, ApiToken, AuditAnchor, ReportingPeriod, PeriodFact,
                              Vulnerability, NumberSeries, ClosingJob)
