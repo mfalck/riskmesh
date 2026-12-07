@@ -39,6 +39,8 @@ class DoraExtract(ServiceCore):
         def _affected(self, incident: Incident, g: Dict[str, Any]) -> Dict[str, Any]: ...
         def _graph(self) -> Dict[str, Any]: ...
         def get_customer(self, customer_id: str) -> Customer: ...
+        def demo_notice(self) -> Optional[str]: ...
+        def sandbox_notice(self) -> Optional[str]: ...
 
 
     @staticmethod
@@ -122,6 +124,8 @@ class DoraExtract(ServiceCore):
                            "nis2_significant": i.nis2_significant} for i in sorted(incidents, key=lambda i: i.detected_at)],
             "gaps": list(dict.fromkeys(gaps)),
             "generated": date.today().isoformat(),
+            # demo data or a sandbox: not real, or not the overall risk picture
+            "notices": [n for n in (self.demo_notice(), self.sandbox_notice()) if n],
         }
 
     def export_dora_extract(self, customer_id: str) -> bytes:
@@ -133,7 +137,7 @@ class DoraExtract(ServiceCore):
         wb = Workbook()
         ws = wb.active
         ws.title = "Read me"
-        lines = [f"Information for {x['customer']['name']}'s DORA register of information",
+        lines = [*x["notices"], f"Information for {x['customer']['name']}'s DORA register of information",
                  f"Prepared {x['generated']} from RiskMesh by {x['provider']['name'] or 'the provider'}.",
                  "",
                  "Laid out along the register templates on ICT third-party providers (B_05.01) and ICT service",
@@ -144,7 +148,8 @@ class DoraExtract(ServiceCore):
             lines += ["Still missing:"] + [f"- {gap}" for gap in x["gaps"]]
         for line in lines:
             append_row(ws, [line])
-        ws["A1"].font = Font(bold=True, size=14)
+        for n in range(1, len(x["notices"]) + 2):
+            ws[f"A{n}"].font = Font(bold=True, size=14, color="B45309" if n <= len(x["notices"]) else None)
         ws.column_dimensions["A"].width = 100
 
         def yn(v):

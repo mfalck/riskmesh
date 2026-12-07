@@ -771,7 +771,8 @@ def _period(args, svc: RiskService) -> int:
         from ..services.reporting import facts_to_csv
         with open(args.file, "w", encoding="utf-8", newline="") as f:
             facts = svc.period_facts()
-            f.write(facts_to_csv(facts, svc.period_details(), svc.facts_certainty(facts), svc.demo_notice()))
+            f.write(facts_to_csv(facts, svc.period_details(), svc.facts_certainty(facts), svc.demo_notice(),
+                                 svc.sandbox_notice()))
         print(f"Period facts written to {args.file}")
     elif cmd == "accuracy":
         _period_accuracy(svc)

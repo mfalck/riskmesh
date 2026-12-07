@@ -165,11 +165,14 @@ class MainWindow(QMainWindow):
         guarded(self, self.stack.currentWidget().refresh)
 
     def _show_demo(self) -> None:
-        """Demo data says so on every page and in the title bar."""
+        """Demo data, and a sandbox, say so on every page and in the title bar."""
         notice = self.svc.demo_notice()
-        self.demo_banner.setText((notice or "") + ("  ·  Help > Guided tour shows what to look at." if notice else ""))
-        self.demo_banner.setVisible(bool(notice))
-        self.setWindowTitle(self.base_title + (" - DEMO DATA" if notice else ""))
+        temporary = self.svc.sandbox_notice()
+        lines = ([notice + "  ·  Help > Guided tour shows what to look at."] if notice else []) + (
+            [temporary] if temporary else [])
+        self.demo_banner.setText("\n".join(lines))
+        self.demo_banner.setVisible(bool(lines))
+        self.setWindowTitle(self.base_title + (" - DEMO DATA" if notice else "") + (" - SANDBOX" if temporary else ""))
         if hasattr(self, "tour_action"):
             self.tour_action.setEnabled(bool(notice))
 

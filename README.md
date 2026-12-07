@@ -251,8 +251,12 @@ riskmesh sandbox delete q3-acquisition --yes              # data gone, fingerpri
   managed in the workspace.
 - **Not in a sandbox.** Closing periods, anchors, example data and sandboxes of
   its own.
-- **Marked.** Every CLI command in a sandbox says so on stderr, and
-  `GET /api/sandbox` gives the notice for clients to show.
+- **Marked everywhere.** "TEMPORARY - not part of the overall risk picture"
+  is the first line of the customer assurance report (and part of what its
+  fingerprint covers), the workbooks and the DORA extract, a column of the
+  period facts CSV, and the desktop app's banner and title. Downloaded files
+  are named `SANDBOX-<slug>-...`. Every CLI command in a sandbox says so on
+  stderr, and `GET /api/sandbox` gives the notice for clients to show.
 - **Expiry.** After its expiry date (default: in 90 days) a sandbox is
   read-only until it is extended; reading, reports and analyses still work.
   Nothing is deleted automatically. Deleting keeps the record, with who, when

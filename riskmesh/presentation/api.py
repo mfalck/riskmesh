@@ -310,8 +310,9 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
             raise ConflictError(f"Users and API tokens are managed in the workspace '{parent}', not in its sandbox.")
 
     def _demo_prefix() -> str:
-        """Files made from demo data say so in their names too."""
-        return "DEMO-" if svc.is_demo else ""
+        """Files made from demo data, or in a sandbox, say so in their names too."""
+        slug = workspaces.split(current_ws.get())[1]
+        return ("DEMO-" if svc.is_demo else "") + (f"SANDBOX-{slug}-" if slug and svc.is_sandbox else "")
 
     @auth.get("/config")
     async def auth_config():
@@ -937,7 +938,7 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         safe = re.sub(r"[^A-Za-z0-9]+", "-", name).strip("-") or "customer"
         return Response(svc.export_dora_extract(customer_id),
                         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                        headers={"Content-Disposition": f'attachment; filename="dora-{safe}.xlsx"'})
+                        headers={"Content-Disposition": f'attachment; filename="{_demo_prefix()}dora-{safe}.xlsx"'})
 
     @api.get("/customers/{customer_id}/profile", tags=["third parties"])
     @figures
@@ -1489,7 +1490,8 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         """All frozen period figures as CSV (for Excel / Power BI)."""
         from ..services.reporting import facts_to_csv
         facts = svc.period_facts()
-        return Response(facts_to_csv(facts, svc.period_details(), svc.facts_certainty(facts), svc.demo_notice()), media_type="text/csv; charset=utf-8",
+        return Response(facts_to_csv(facts, svc.period_details(), svc.facts_certainty(facts), svc.demo_notice(),
+                                     svc.sandbox_notice()), media_type="text/csv; charset=utf-8",
                         headers={"Content-Disposition": f'attachment; filename="{_demo_prefix()}riskmesh-period-facts.csv"'})
 
     # -- sandboxes: temporary analyses of the workspace (docs/SANDBOXES.md) ----------------------

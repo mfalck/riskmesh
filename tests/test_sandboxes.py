@@ -333,3 +333,42 @@ def test_the_cli(tmp_path, monkeypatch, capsys):
     assert cli(["sandbox", "delete", "what-if-it", "--yes"]) == 0
     assert not (tmp_path / "sandboxes" / "default" / "what-if-it.db").exists()
     assert cli(["-w", "default~what-if-it", "risks"]) == 1
+
+
+# -- marked in every report and file --------------------------------------------------------------------
+
+def test_reports_and_workbooks_say_it_is_a_sandbox(ws):
+    import io
+
+    from openpyxl import load_workbook
+
+    from riskmesh.services.reporting import facts_to_csv
+    main = ws.service()
+    create_sandbox(main, ws.settings, "Q3 acquisition", "2030-01-31", source="copy")
+    sandbox = ws.service("default~q3-acquisition")
+    notice = sandbox.sandbox_notice()
+    customer = sandbox.list_customers()[0]
+    report = sandbox.customer_report(customer.id)
+    assert report["sandbox_notice"] == notice and report["demo_notice"]  # a copy of demo data is both
+    assert '<p class="sandbox">' in sandbox.customer_report_html(customer.id)
+    for content in (sandbox.export_excel(), sandbox.export_customer_workbook(customer.id),
+                    sandbox.export_dora_extract(customer.id)):
+        sheet = load_workbook(io.BytesIO(content))["Read me"]
+        assert "DEMO DATA" in sheet["A1"].value and "TEMPORARY" in sheet["A2"].value
+    assert sandbox.dora_extract(customer.id)["notices"][1] == notice
+    header = facts_to_csv([], {}, [], sandbox.demo_notice(), notice).lstrip("﻿").splitlines()[0]
+    assert header.startswith("demo_data,sandbox,")
+    # the main analysis's reports are unchanged
+    assert "sandbox_notice" not in main.customer_report(main.list_customers()[0].id)
+    assert main.dora_extract(main.list_customers()[0].id)["notices"] == [main.demo_notice()]
+
+
+def test_downloads_from_a_sandbox_say_so_in_their_names(api):
+    c, login, _ = api
+    eve = login("eve")
+    c.post("/api/sandboxes", json={"title": "Project X", "expires_on": "2030-01-31"}, headers=eve)
+    there = {**eve, "X-Workspace": "default~project-x"}
+    for url in ("/api/export.xlsx", "/api/reports/facts.csv"):
+        disposition = c.get(url, headers=there).headers["content-disposition"]
+        assert 'filename="SANDBOX-project-x-riskmesh-' in disposition, url
+        assert "SANDBOX" not in c.get(url, headers=eve).headers["content-disposition"]

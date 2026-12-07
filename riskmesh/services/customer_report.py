@@ -38,6 +38,7 @@ class CustomerReport(ServiceCore):
 
     if TYPE_CHECKING:  # members of other service areas this one uses
         def demo_notice(self) -> Optional[str]: ...
+        def sandbox_notice(self) -> Optional[str]: ...
         def _graph(self) -> Dict[str, Any]: ...
         def customer_profile(self, customer_id: str) -> Dict[str, Any]: ...
         def dora_extract(self, customer_id: str) -> Dict[str, Any]: ...
@@ -149,6 +150,9 @@ class CustomerReport(ServiceCore):
         notice = self.demo_notice()
         if notice:  # part of what the fingerprint covers
             body["demo_notice"] = notice
+        temporary = self.sandbox_notice()
+        if temporary:  # a sandbox: not the overall risk picture
+            body["sandbox_notice"] = temporary
         return {**body, "report_hash": audit.sha256(body)}
 
     # -- printable page ---------------------------------------------------------------------------
@@ -238,10 +242,12 @@ class CustomerReport(ServiceCore):
  th {{ color: #475569; font-weight: 600; }} .muted {{ color: #64748b; }} .meta {{ color: #475569; }}
  footer {{ margin-top: 2.5rem; font-size: 11px; color: #64748b; border-top: 1px solid #e5e7eb; padding-top: .6rem; word-break: break-all; }}
  .demo {{ background: #fef3c7; border: 2px solid #b45309; color: #78350f; font-weight: 700; padding: .6rem .8rem; border-radius: 6px; }}
+ .sandbox {{ background: #e0f2fe; border: 2px solid #0369a1; color: #0c4a6e; font-weight: 700; padding: .6rem .8rem; border-radius: 6px; }}
  @media print {{ body {{ margin: 0; }} .noprint {{ display: none; }} h2 {{ break-after: avoid; }} tr {{ break-inside: avoid; }} }}
 </style></head><body>
 <p class="noprint muted">Use your browser's Print (Ctrl+P) and "Save as PDF" to keep a copy.</p>
 {('<p class="demo">' + e(r['demo_notice']) + '</p>') if r.get('demo_notice') else ''}
+{('<p class="sandbox">' + e(r['sandbox_notice']) + '</p>') if r.get('sandbox_notice') else ''}
 <h1>Assurance report: {e(c['name'])}</h1>
 <p class="meta">From {e(p['name'] or 'the provider')}{(' · LEI ' + e(p['lei'])) if p['lei'] else ''} · {e(r['generated_at'][:10])}<br>
 Regulation: {e(regs)}{' · supports a critical or important function' if c['critical_function'] else ''}
