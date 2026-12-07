@@ -38,7 +38,10 @@ def test_a_closed_figure_is_possible_and_marked_when_it_is_uncertain(p, figure):
         close(svc, "2026-10")
         assert getattr(svc.period_facts("2026-10", "total")[0], figure) in (0.0, 1e6)
         marked.append(svc.trend(figure)[0]["uncertain"])
-    assert marked == [True, True, True]
+    # Each mark rests on a 99.9% interval: now and then the simulated years fall so unevenly that the
+    # figure looks certain, as the method allows (it happened in CI). Two such misses out of three
+    # closings would take about one in a million; never marked at all would be a fault.
+    assert sum(marked) >= 2, marked
 
 
 def test_a_portfolio_with_10000_events_a_year_is_not_refused():

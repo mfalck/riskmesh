@@ -3,7 +3,7 @@ Writes requirements.lock: the exact packages (with checksums) that the Docker im
 
     python tools/lock.py
 
-Finds the versions for Linux and Python 3.12 (as in the Dockerfile) with pip, which installs nothing,
+Finds the versions for Linux and the Python version of the Dockerfile's base image with pip, which installs nothing,
 and lists the checksum of every file of those versions on PyPI, so other processors work too.
 Run it to take in updates, and let CI build the image before the result is used.
 """
@@ -26,7 +26,16 @@ EXTRAS = ("api", "sql", "neo4j", "postgres")  # as in the Dockerfile
 PLATFORMS = ("manylinux_2_28_x86_64", "manylinux_2_27_x86_64", "manylinux_2_17_x86_64", "manylinux2014_x86_64")
 
 
+def python_version() -> str:
+    """The Python version of the Docker image (FROM python:3.12-slim... gives 3.12)."""
+    m = re.search(r"^FROM python:(\d+\.\d+)", (ROOT / "Dockerfile").read_text(encoding="utf-8"), re.M)
+    if not m:
+        raise SystemExit("The Dockerfile does not start from a python:X.Y image")
+    return m.group(1)
+
+
 def main() -> None:
+    version = python_version()
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     wanted = list(project["project"]["dependencies"])
     for extra in EXTRAS:
@@ -35,14 +44,14 @@ def main() -> None:
     with tempfile.TemporaryDirectory() as folder:
         command = [sys.executable, "-m", "pip", "install", "--dry-run", "--quiet", "--ignore-installed",
                    "--report", str(Path(folder) / "report.json"),
-                   "--target", str(Path(folder) / "target"), "--python-version", "3.12", "--implementation", "cp", "--only-binary", ":all:"]
+                   "--target", str(Path(folder) / "target"), "--python-version", version, "--implementation", "cp", "--only-binary", ":all:"]
         for platform in PLATFORMS:
             command += ["--platform", platform]
         # pip judges "platform_system == ..." by the computer it runs on, so Linux-only packages are given here
         subprocess.run([*command, *wanted, "uvloop"], check=True)
         report = json.loads((Path(folder) / "report.json").read_text(encoding="utf-8"))
 
-    lines = ["# Made by tools/lock.py for the Docker image (Linux, Python 3.12). Do not edit by hand."]
+    lines = [f"# Made by tools/lock.py for the Docker image (Linux, Python {version}). Do not edit by hand."]
     packages = {re.sub(r"[-_.]+", "-", i["metadata"]["name"]).lower(): i["metadata"]["version"] for i in report["install"]}
     for windows_only in ("colorama", "tzdata"):
         packages.pop(windows_only, None)
