@@ -536,7 +536,8 @@ class Reporting(ServiceCore):
                 if run is not None and run.engine == "closing" and method != "closing-1":
                     frozen = set(CERTAINTY.values())
                     count = sum(1 for u in closing.all_uncertain(run.report) if (u["basis"], u["figure"]) in frozen)
-                out[p.key] = {"method": method, "accepted": self._accepted_in(run, p), "uncertain_count": count}
+                out[p.key] = {"method": method, "accepted": self._accepted_in(run, p), "uncertain_count": count,
+                              "currency": p.currency or (run.currency if run else None)}
         return out
 
     def facts_certainty(self, facts: List[PeriodFact]) -> List[Dict[str, Optional[bool]]]:
@@ -729,12 +730,13 @@ class Reporting(ServiceCore):
 
 def facts_to_csv(facts: List[PeriodFact], details: Optional[Dict[str, Dict[str, Any]]] = None,
                  certainty: Optional[List[Dict[str, Optional[bool]]]] = None, demo_notice: Optional[str] = None,
-                 sandbox_notice: Optional[str] = None) -> str:
+                 sandbox_notice: Optional[str] = None, currency: Optional[str] = None) -> str:
     """
     All facts as CSV (UTF-8 with BOM, so Excel shows æøå correctly). With the details of the
     periods and the certainty of the facts (see period_details and facts_certainty), also the
     method and which figures are uncertain: true, false, or empty when it is not known. On demo data
-    (demo_notice) and in a sandbox (sandbox_notice) every row starts with a column that says so.
+    (demo_notice) and in a sandbox (sandbox_notice) every row starts with a column that says so. The
+    column `currency` says what each period's amounts are in (`currency` for periods that do not say).
     """
     import csv
     import io
@@ -746,9 +748,9 @@ def facts_to_csv(facts: List[PeriodFact], details: Optional[Dict[str, Dict[str, 
     extra = details is not None and certainty is not None
     marks = [n for n in (demo_notice, sandbox_notice) if n]
     writer.writerow([*(["demo_data"] if demo_notice else []), *(["sandbox"] if sandbox_notice else []), *columns,
-                     *(["method", *(f"{field}_uncertain" for field in CERTAINTY)] if extra else [])])
+                     "currency", *(["method", *(f"{field}_uncertain" for field in CERTAINTY)] if extra else [])])
     for n, f in enumerate(facts):
-        row = [getattr(f, c) for c in columns]
+        row = [getattr(f, c) for c in columns] + [(details or {}).get(f.period_key, {}).get("currency") or currency]
         if details is not None and certainty is not None:
             row += [details.get(f.period_key, {}).get("method"), *certainty[n].values()]
         writer.writerow([*marks, *(csv_value(v) for v in row)])

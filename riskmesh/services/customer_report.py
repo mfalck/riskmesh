@@ -41,6 +41,8 @@ class CustomerReport(ServiceCore):
         def demo_notice(self) -> Optional[str]: ...
         def logo(self) -> Optional["Logo"]: ...
         def sandbox_notice(self) -> Optional[str]: ...
+        @property
+        def currency_code(self) -> str: ...
         def _graph(self) -> Dict[str, Any]: ...
         def customer_profile(self, customer_id: str) -> Dict[str, Any]: ...
         def dora_extract(self, customer_id: str) -> Dict[str, Any]: ...
@@ -149,6 +151,7 @@ class CustomerReport(ServiceCore):
             "generated_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
             "generated_by": self.actor,
         }
+        body["currency"] = self.currency_code  # every amount in it
         notice = self.demo_notice()
         if notice:  # part of what the fingerprint covers
             body["demo_notice"] = notice
@@ -168,8 +171,10 @@ class CustomerReport(ServiceCore):
             w, h = logo.scaled(56)
             logo_tag = f'<img class="logo" src="{logo.data_uri()}" width="{w}" height="{h}" alt="Logo">'
 
+        code = r.get("currency") or self.currency_code
+
         def money(v) -> str:
-            return "–" if v is None else f"{v:,.0f}".replace(",", ".")
+            return "–" if v is None else f"{v:,.0f} {code}".replace(",", ".")
 
         def table(headers: List[str], rows: List[List[Any]], empty: str = "None.") -> str:
             if not rows:

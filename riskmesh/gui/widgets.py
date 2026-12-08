@@ -32,11 +32,19 @@ from .theme import tint
 LEVEL_COLORS = {"Very High": "#fecaca", "High": "#fed7aa", "Medium": "#fef08a", "Low": "#bbf7d0", "Very Low": "#bbf7d0"}
 
 
+# the open workspace's currency (ISO 4217), shown after every amount; set by the main window
+CURRENCY = ""
+
+
+def _coded(text: str) -> str:
+    return f"{text} {CURRENCY}" if CURRENCY else text
+
+
 def money(value: Optional[float]) -> str:
-    """1234567.8 -> '1.234.568' (Danish thousands separator)."""
+    """1234567.8 -> '1.234.568 DKK' (Danish thousands separator, the workspace's currency)."""
     if value is None:
         return "–"
-    return f"{value:,.0f}".replace(",", ".")
+    return _coded(f"{value:,.0f}".replace(",", "."))
 
 
 def compact(value: Optional[float]) -> str:
@@ -44,11 +52,11 @@ def compact(value: Optional[float]) -> str:
         return "–"
     a = abs(value)
     if a >= 1e9:
-        return f"{value / 1e9:.1f} mia.".replace(".", ",", 1)
+        return _coded(f"{value / 1e9:.1f} mia.".replace(".", ",", 1))
     if a >= 1e6:
-        return f"{value / 1e6:.1f} mio.".replace(".", ",", 1)
+        return _coded(f"{value / 1e6:.1f} mio.".replace(".", ",", 1))
     if a >= 1e3:
-        return f"{value / 1e3:.0f} t."
+        return _coded(f"{value / 1e3:.0f} t.")
     return money(value)
 
 

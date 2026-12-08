@@ -502,6 +502,8 @@ class ExcelExchange(ServiceCore):
         def demo_notice(self) -> Optional[str]: ...
         def logo(self) -> Optional[Logo]: ...
         def sandbox_notice(self) -> Optional[str]: ...
+        @property
+        def currency_code(self) -> str: ...
         def _affected(self, incident: Incident, g: Dict[str, Any]) -> Dict[str, Any]: ...
         def _graph(self) -> Dict[str, Any]: ...
         def customer_profile(self, customer_id: str) -> Dict[str, Any]: ...
@@ -602,7 +604,8 @@ class ExcelExchange(ServiceCore):
         for n, notice in enumerate(notices, 1):
             append_row(ws, [notice])
             ws[f"A{n}"].font = Font(bold=True, size=14, color="B45309")
-        for line in (f"Information for {names[Customer][customer_id]}", f"Prepared {date.today().isoformat()}.", "",
+        for line in (f"Information for {names[Customer][customer_id]}", f"Prepared {date.today().isoformat()}.",
+                     f"Amounts are in {self.currency_code}.", "",
                      "Your agreement, and basic information about the services you receive, the suppliers",
                      "behind them, the risks to them and the controls on those risks.",
                      "Lists are separated by ';'."):
@@ -655,6 +658,7 @@ class ExcelExchange(ServiceCore):
             append_row(ws, ["INTERNAL - do not send this workbook to the customer"])
         for line in README:
             append_row(ws, [line])
+        append_row(ws, [f"Every amount in this workbook is in {self.currency_code}."])
         ws["A1"].font = Font(bold=True, size=14, color="B45309" if notices else None)
         for n in range(2, len(notices) + 1):
             ws[f"A{n}"].font = Font(bold=True, size=14, color="B45309")

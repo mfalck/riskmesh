@@ -682,7 +682,9 @@ def test_tail_heat_map(omin_window):
     assert not page.chart.tail and page.appetite.isEnabled()
 
 
-def test_impact_editor_shows_the_curve_through_two_percentiles(app):
+def test_impact_editor_shows_the_curve_through_two_percentiles(app, monkeypatch):
+    from riskmesh.gui import widgets
+    monkeypatch.setattr(widgets, "CURRENCY", "EUR")  # amounts say their currency
     from riskmesh.gui.widgets import ImpactEditor, describe_impact
     spec = {"dist": "lognorm_percentiles", "min": 0, "p_low": 50, "low": 40_000, "p_high": 80, "high": 90_000}
     editor = ImpactEditor()
@@ -693,5 +695,5 @@ def test_impact_editor_shows_the_curve_through_two_percentiles(app):
     assert editor.chart.preview is None and "low < high" in editor.figures.text()
     editor.kind.setCurrentIndex(0)
     assert not editor.preview.isVisibleTo(editor)
-    assert describe_impact(spec) == "P50 40 t., P80 90 t."
+    assert describe_impact(spec) == "P50 40 t. EUR, P80 90 t. EUR"
     assert ImpactEditor(hours=True).preview is None

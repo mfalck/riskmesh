@@ -118,3 +118,42 @@ def test_the_api_says_the_currency(tmp_path):
         body = c.get("/api/currency").json()
         assert body["code"] == "NOK" and body["source"] == "configuration" and not body["confirmed"]
         assert c.get("/api/export").json()["currency"] == "NOK"
+
+
+# -- step 2: shown with every amount ---------------------------------------------------------------
+
+def _texts(content: bytes):
+    import io
+
+    from openpyxl import load_workbook
+    wb = load_workbook(io.BytesIO(content))
+    return {ws.title: " ".join(str(c.value) for row in ws.iter_rows() for c in row if c.value is not None)
+            for ws in wb.worksheets}
+
+
+def test_reports_workbooks_and_csv_name_the_currency():
+    from riskmesh.services.reporting import facts_to_csv
+    svc = RiskService(MemoryRepository())
+    seed_demo(svc)
+    set_currency(svc)
+    customer = svc.list_customers()[0].id
+    assert svc.customer_report(customer)["currency"] == "EUR"
+    assert " EUR" in svc.customer_report_html(customer)
+    assert "Amounts are in EUR." in _texts(svc.export_dora_extract(customer))["Read me"]
+    assert "Annual value (EUR)" in _texts(svc.export_dora_extract(customer))["Contract"]
+    assert "Amounts are in EUR." in _texts(svc.export_customer_workbook(customer))["Read me"]
+    assert "Every amount in this workbook is in EUR." in _texts(svc.export_excel())["Read me"]
+    svc.close_period("2026-11")
+    facts = svc.period_facts()
+    lines = facts_to_csv(facts, svc.period_details(), svc.facts_certainty(facts), currency="DKK").splitlines()
+    header = lines[0].lstrip("﻿").split(",")
+    assert "currency" in header and all(line.split(",")[header.index("currency")] == "EUR" for line in lines[1:])
+
+
+def test_the_cli_and_the_login_page_say_it(tmp_path, monkeypatch, capsys):
+    from riskmesh.presentation import cli
+    monkeypatch.setattr(cli, "CURRENCY", "EUR")
+    assert cli.money(1234567.4).strip() == "1,234,567 EUR"
+    app = create_app(settings=Settings(backend="memory", currency="NOK").validate())
+    with TestClient(app) as c:
+        assert c.get("/api/auth/config").json()["workspace"]["currency"] == "NOK"

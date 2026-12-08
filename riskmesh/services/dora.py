@@ -43,6 +43,8 @@ class DoraExtract(ServiceCore):
         def demo_notice(self) -> Optional[str]: ...
         def logo(self) -> Optional[Logo]: ...
         def sandbox_notice(self) -> Optional[str]: ...
+        @property
+        def currency_code(self) -> str: ...
 
 
     @staticmethod
@@ -128,6 +130,7 @@ class DoraExtract(ServiceCore):
             "generated": date.today().isoformat(),
             # demo data or a sandbox: not real, or not the overall risk picture
             "notices": [n for n in (self.demo_notice(), self.sandbox_notice()) if n],
+            "currency": self.currency_code,
         }
 
     def export_dora_extract(self, customer_id: str) -> bytes:
@@ -141,6 +144,7 @@ class DoraExtract(ServiceCore):
         ws.title = "Read me"
         lines = [*x["notices"], f"Information for {x['customer']['name']}'s DORA register of information",
                  f"Prepared {x['generated']} from RiskMesh by {x['provider']['name'] or 'the provider'}.",
+                 f"Amounts are in {x['currency']}.",
                  "",
                  "Laid out along the register templates on ICT third-party providers (B_05.01) and ICT service",
                  "supply chains (B_05.02). We are the provider at rank 1, our suppliers rank 2, their",
@@ -170,7 +174,8 @@ class DoraExtract(ServiceCore):
             s.freeze_panes = "A2"
 
         c = x["contract"]
-        sheet("Contract", ["Customer", "Contract start", "Contract end", "Annual value", "Notify incidents within hours",
+        sheet("Contract", ["Customer", "Contract start", "Contract end", f"Annual value ({x['currency']})",
+                           "Notify incidents within hours",
                            "Audit rights", "Exit support", "Supports a critical or important function"],
               [[x["customer"]["name"], c["contract_start"], c["contract_end"], c["contract_value"],
                 c["notification_hours"], yn(c["audit_rights"]), yn(c["exit_support"]),

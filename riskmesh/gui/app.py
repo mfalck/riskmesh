@@ -29,6 +29,7 @@ from ..bootstrap import make_service
 from ..config import Settings, load_settings
 from ..services.datasets import DATASETS
 from ..services.datasets import seed as seed_dataset
+from . import widgets
 from .dialogs import LoginDialog
 from .pages import (
     AnalysisPage,
@@ -64,6 +65,7 @@ class MainWindow(QMainWindow):
         if user is not None:
             self.svc.actor = user.username
         self.role = user.role if user is not None else "admin"
+        widgets.CURRENCY = self.svc.currency_code  # every amount says what it is in
         title = f"RiskMesh {__version__}"
         if len(settings.workspace_ids()) > 1:
             title += f" - {settings.workspace_title}"

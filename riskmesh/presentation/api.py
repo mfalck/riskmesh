@@ -322,7 +322,7 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         return {"mode": settings.auth_mode, "local": settings.local_login, "oidc": sso,
                 "oidc_login_url": f"/api/auth/oidc/login?workspace={quote(here.workspace)}" if sso else None,
                 "workspace": {"id": current_ws.get(), "title": here.workspace_title, "demo": svc.is_demo,
-                              "sandbox": svc.sandbox_state()},
+                              "sandbox": svc.sandbox_state(), "currency": svc.currency_code},
                 "default_workspace": workspaces.default,
                 "workspaces": workspaces.info() if settings.list_workspaces else []}
 
@@ -1499,7 +1499,7 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         from ..services.reporting import facts_to_csv
         facts = svc.period_facts()
         return Response(facts_to_csv(facts, svc.period_details(), svc.facts_certainty(facts), svc.demo_notice(),
-                                     svc.sandbox_notice()), media_type="text/csv; charset=utf-8",
+                                     svc.sandbox_notice(), svc.currency_code), media_type="text/csv; charset=utf-8",
                         headers={"Content-Disposition": f'attachment; filename="{_demo_prefix()}riskmesh-period-facts.csv"'})
 
     # -- sandboxes: temporary analyses of the workspace (docs/SANDBOXES.md) ----------------------

@@ -37,8 +37,11 @@ from ..services.datasets import seed as seed_dataset
 Z90 = 1.645   # a 90% interval is this many standard errors either side
 
 
+CURRENCY = ""  # the workspace's currency (ISO 4217), shown after every amount; set when the service opens
+
+
 def money(value: float) -> str:
-    return f"{value:>14,.0f}"
+    return f"{value:>14,.0f}" + (f" {CURRENCY}" if CURRENCY else "")
 
 
 def _assess(args) -> int:
@@ -772,7 +775,7 @@ def _period(args, svc: RiskService) -> int:
         with open(args.file, "w", encoding="utf-8", newline="") as f:
             facts = svc.period_facts()
             f.write(facts_to_csv(facts, svc.period_details(), svc.facts_certainty(facts), svc.demo_notice(),
-                                 svc.sandbox_notice()))
+                                 svc.sandbox_notice(), svc.currency_code))
         print(f"Period facts written to {args.file}")
     elif cmd == "accuracy":
         _period_accuracy(svc)
@@ -1356,6 +1359,8 @@ def main(argv=None) -> int:
 
     try:
         svc = make_service(settings, actor=args.user, source="cli")
+        global CURRENCY
+        CURRENCY = svc.currency_code
         with svc.repo:
             svc.reason = args.reason
             notice = svc.demo_notice()
