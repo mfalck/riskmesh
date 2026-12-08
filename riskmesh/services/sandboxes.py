@@ -29,6 +29,7 @@ from ..domain.models import (
     BusinessUnit,
     Control,
     Correlation,
+    CurrencySetting,
     DatasetInfo,
     Entity,
     ImportFile,
@@ -251,9 +252,11 @@ class Sandboxes:
         and what those refer to (people, suppliers, drivers, units above them, ...). References to
         anything not copied are left out, and an entity that cannot do without one is not copied.
         """
+        # a sandbox's amounts are in its workspace's currency, whatever it starts with
+        currency = {CurrencySetting.kind + "s": [c.to_dict() for c in self.repo.list(CurrencySetting)]}
         if source == "empty":
-            return {}, {}
-        types = [cls for cls in DATA_TYPES if cls not in NOT_COPIED]
+            return (currency if currency[CurrencySetting.kind + "s"] else {}), {}
+        types = [cls for cls in DATA_TYPES if cls not in NOT_COPIED and cls is not CurrencySetting]
         stored: Dict[Type[Entity], Dict[str, Entity]] = {cls: {e.id: e for e in self.repo.list(cls)} for cls in types}
         if source == "copy":
             chosen = {cls: set(items) for cls, items in stored.items()}
@@ -265,7 +268,7 @@ class Sandboxes:
                    for cls, items in copies.items() for i in items}
         data = {cls.kind + "s": [e.to_dict() for e in items.values()] for cls, items in copies.items()}
         data[OrgEvent.kind + "s"] = []  # the history starts with the sandbox
-        return data, origins
+        return {**data, **currency}, origins
 
     @staticmethod
     def _units_closure(stored: Dict[Type[Entity], Dict[str, Entity]], units: Set[str]) -> Dict[Type[Entity], Set[str]]:
@@ -356,7 +359,7 @@ class Sandboxes:
 # Moving results back (promote): preview, then apply in one change
 # =========================================================================
 
-MOVABLE = tuple(cls for cls in DATA_TYPES if cls not in NOT_COPIED and cls is not DatasetInfo)
+MOVABLE = tuple(cls for cls in DATA_TYPES if cls not in NOT_COPIED and cls not in (DatasetInfo, CurrencySetting))
 
 
 class Promotion:
@@ -381,6 +384,8 @@ class Promotion:
         def context(self, actor: Optional[str] = None, source: Optional[str] = None,
                     reason: Optional[str] = None) -> Any: ...
         def as_one_change(self, work: Any) -> Any: ...
+        @property
+        def currency_code(self) -> str: ...
 
     def promotion_preview(self, sandbox: Any, ids: List[str], mapping: Optional[Dict[str, str]] = None,
                           as_new: Optional[List[str]] = None) -> Dict[str, Any]:
@@ -423,6 +428,9 @@ class Promotion:
             raise ConflictError("Results are only moved from a sandbox.")
         if self.sandbox_info() is not None:
             raise ConflictError("Results are moved to the main analysis, not to another sandbox.")
+        if sandbox.currency_code != self.currency_code:
+            raise ConflictError(f"The sandbox's amounts are in {sandbox.currency_code}, the main analysis's in "
+                                f"{self.currency_code}: amounts are never mixed.")
         if not ids and not as_new:
             raise ValidationError("Choose what to move.")
         where: Dict[str, Any] = {}  # sandbox id -> its type

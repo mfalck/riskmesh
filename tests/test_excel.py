@@ -18,7 +18,7 @@ def _strip(data):
     # not part of the workbook: the raw archive of imported files and the history of the organisation
     return {k: sorted(({f: v for f, v in e.items() if f not in ("created_at", "updated_at", "import_file_id")}
                        for e in items), key=lambda e: e["id"])
-            for k, items in data.items() if k not in ("version", "import_files", "org_events")}
+            for k, items in data.items() if k not in ("version", "currency", "import_files", "org_events")}
 
 
 def _edit(content: bytes, fn) -> bytes:

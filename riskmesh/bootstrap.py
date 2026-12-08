@@ -14,6 +14,7 @@ from .domain.errors import ConflictError, NotFoundError, PermissionDenied, Valid
 from .domain.models import BusinessUnit, SandboxRecord
 from .services import RiskService
 from .services.core import _now
+from .services.currency import CurrencyDefaults
 from .services.risk_service import ScoringScale
 from .services.sandboxes import slug_for
 from .storage import create_repository
@@ -43,7 +44,8 @@ def make_service(settings: Settings, actor: Optional[str] = None, source: str = 
     svc.calculation = {"interactive": settings.interactive, "reports": settings.reports}
     svc.tsa_url = settings.audit_tsa_url
     svc.anchor_on_period_close = settings.anchor_on_period_close
-    svc.significant_loss = settings.significant_loss
+    svc.currency_defaults = CurrencyDefaults(code=settings.currency, impact_bands=tuple(settings.impact_bands),
+                                             significant_loss=settings.significant_loss)
     svc.significant_outage_hours = settings.significant_outage_hours
     if any(not u.number for u in repo.list(BusinessUnit)):  # data from before department numbers
         with svc.context(actor="system", source="upgrade"):

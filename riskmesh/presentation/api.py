@@ -1579,6 +1579,14 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         return {"sandbox": info is not None, "state": svc.sandbox_state(), "notice": svc.sandbox_notice(),
                 "info": {k: v for k, v in info.to_dict().items() if k != "origins"} if info else None}
 
+    @api.get("/currency", tags=["meta"])
+    async def currency():
+        """
+        The currency every amount is in, with the impact bands and the NIS2 threshold in it. `source`:
+        "workspace" when the workspace has its own setting, "configuration" while it uses the defaults.
+        """
+        return svc.currency()
+
     @api.get("/demo", tags=["meta"])
     async def demo_info():
         """Whether the data is an invented example: clients show `notice` on every page."""

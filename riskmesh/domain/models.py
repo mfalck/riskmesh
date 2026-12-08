@@ -575,6 +575,7 @@ class AnalysisRun(Entity):
     audit_hash: str = ""
     duration_ms: Optional[float] = None
     label: Optional[str] = None      # e.g. "Board meeting 2026-12-01"
+    currency: Optional[str] = None   # the currency its amounts are in (None: made before it was recorded)
 
 
 ROLES = ("viewer", "editor", "admin")  # each role includes the rights of the ones before it
@@ -673,6 +674,7 @@ class ReportingPeriod(Entity):
     anchor_id: Optional[str] = None      # audit anchor made at closing
     facts_hash: Optional[str] = None     # SHA-256 of the period's facts: verify_audit detects edits
     note: Optional[str] = None
+    currency: Optional[str] = None       # the currency its figures are in; it stays when the data is converted
 
 
 @dataclass
@@ -829,6 +831,21 @@ class DatasetInfo(Entity):
     description: Optional[str] = None
 
 
+@dataclass
+class CurrencySetting(Entity):
+    """
+    The workspace's currency (docs/CURRENCY.md): every amount in the data is in it. It holds the
+    settings that are amounts too, so they change with it: the impact bands of the 1-5 score and the
+    NIS2 threshold. It is part of the data, so exports and backups say what their amounts are in.
+    Without one the configuration's defaults apply.
+    """
+    kind: ClassVar[str] = "currency_setting"
+    code: str                                     # ISO 4217, e.g. "DKK"
+    impact_bands: List[float] = field(default_factory=list)  # median loss per event at the 1-5 score's edges
+    significant_loss: Optional[float] = None      # NIS2: a single incident above this is significant
+    confirmed: bool = False                       # chosen and confirmed for this workspace (not a default)
+
+
 SANDBOX_STATUSES = ("active", "archived", "deleted")
 SANDBOX_SOURCES = ("empty", "copy", "units")
 
@@ -883,7 +900,7 @@ class SandboxInfo(Entity):
 DATA_TYPES = (Person, ConsequenceScale, OrgDimension, OrgNode, BusinessUnit, Asset, Supplier, Service, Customer, Objective, Risk, Driver, DriverEffect,
               Scenario, Correlation, Appetite, Control,
               RiskEvent, ControlEvent, Incident, Observation, Benchmark, ImportFile, Finding, Kri, KriReading,
-              OrgEvent, DatasetInfo, SandboxRecord, SandboxInfo)
+              OrgEvent, DatasetInfo, SandboxRecord, SandboxInfo, CurrencySetting)
 # Vulnerability is derived from the archived scans (ImportFile), so it is not a data type of its own
 ENTITY_TYPES = DATA_TYPES + (AuditEntry, AnalysisRun, User, ApiToken, AuditAnchor, ReportingPeriod, PeriodFact,
                              Vulnerability, NumberSeries, ClosingJob)

@@ -113,7 +113,7 @@ def test_export_import_roundtrip_preserves_ids_and_results(svc):
                       "control": 10, "risk_event": 3, "control_event": 4,
                       "org_dimension": 1, "org_node": 3, "org_event": 10,
                       "import_file": 1, "finding": 5, "kri": 4, "kri_reading": 5, "dataset_info": 1,
-                      "sandbox_record": 0, "sandbox_info": 0}
+                      "sandbox_record": 0, "sandbox_info": 0, "currency_setting": 0}
     assert svc.simulation_report(n_trials=1_000, seed=9)["total"] == before
 
 

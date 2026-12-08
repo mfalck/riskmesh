@@ -36,6 +36,7 @@ from ..domain.models import (
     BusinessUnit,
     Control,
     ControlEvent,
+    CurrencySetting,
     DatasetInfo,
     Entity,
     ImportFile,
@@ -52,6 +53,7 @@ from .anchors import ANCHOR_WRITE_METHODS, AnchorAdmin
 from .branding import Branding
 from .closing import CLOSING_WRITE_METHODS, Closing
 from .core import ScoringScale, _is_optional, _now, _package_version  # noqa: F401
+from .currency import Currencies
 from .customer_report import CustomerReport
 from .decisions import DECISION_WRITE_METHODS, Decisions
 from .dora import DoraExtract
@@ -78,7 +80,7 @@ EXPORT_VERSION = "3.0"
 CONTROL_TEST_SCORE = {"PASSED": 1.0, "PARTIAL": 0.5, "FAILED": 0.0}
 
 
-class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfolio, Incidents, DoraExtract, Evidence,
+class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfolio, Incidents, DoraExtract, Evidence,
                   Objectives, Decisions, Drivers,
                   Scenarios, CustomerReport, Significance, ExcelExchange, KrisFindings,
                   ReferenceData, Organisation, Accountability, Tour, Sandboxes, Promotion, Branding):
@@ -139,7 +141,7 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
             raise ConflictError("Example data is not loaded into a sandbox: load it in a workspace of its own.")
         if self.is_demo:
             return
-        if any(self.repo.list(cls) for cls in DATA_TYPES if cls is not DatasetInfo):
+        if any(self.repo.list(cls) for cls in DATA_TYPES if cls not in (DatasetInfo, CurrencySetting)):
             raise ConflictError(
                 "This workspace holds data that is not example data, and loading an example would delete it. "
                 "Load the example in a workspace of its own: add one to the configuration, e.g. "
@@ -277,7 +279,9 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
         }
 
     def _validate(self, e: Entity) -> None:
-        if isinstance(e, BusinessUnit):
+        if isinstance(e, CurrencySetting):
+            self._validate_currency(e)
+        elif isinstance(e, BusinessUnit):
             self._name(e, "Business unit")
             self._enum(e.organization_type, ORGANIZATION_TYPES, "organization_type")
             e.delegate_ids = list(dict.fromkeys(e.delegate_ids or []))
@@ -1494,7 +1498,7 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
         run = AnalysisRun(number=(last.number if last else 0) + 1, fingerprint=fingerprint,
                           mode=mode, engine=engine, params=params, report=report, created_by=self.actor,
                           package_version=_package_version(), audit_seq=head_seq, audit_hash=head_hash,
-                          duration_ms=duration_ms, label=label or None)
+                          duration_ms=duration_ms, label=label or None, currency=self.currency_code)
         run.created_at = run.updated_at = _now()
         self.repo.save(run)
         self._audit("RUN", run.kind, run.id,
@@ -1682,7 +1686,7 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
     # =====================================================================
 
     def export_data(self) -> Dict[str, Any]:
-        return {"version": EXPORT_VERSION,
+        return {"version": EXPORT_VERSION, "currency": self.currency_code,
                 **{cls.kind + "s": [e.to_dict() for e in self.repo.list(cls)] for cls in DATA_TYPES}}
 
     def import_data(self, data: Dict[str, Any], replace: bool = True) -> Dict[str, int]:
@@ -1717,6 +1721,7 @@ class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfo
         if SandboxRecord.kind + "s" not in data:
             batch[SandboxRecord] = self.repo.list(SandboxRecord)  # nor one without the register of sandboxes
         self._sandbox_import(batch, replace)
+        self._currency_import(data, batch, replace)
 
         with self._accountability_batch(batch, replace):  # owners and levels as they are in the file
             for items in batch.values():

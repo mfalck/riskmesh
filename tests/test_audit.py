@@ -120,7 +120,7 @@ def test_import_writes_one_entry_per_entity(svc):
     with svc.context(source="import:test.json:sha256:abc"):
         svc.import_data(data)
     log = entries(svc)
-    n_entities = sum(len(v) for k, v in data.items() if k != "version")
+    n_entities = sum(len(v) for v in data.values() if isinstance(v, list))
     creates = [e for e in log if e.action == "CREATE"]
     assert len(creates) == n_entities
     assert all(e.source == "import:test.json:sha256:abc" for e in log)
