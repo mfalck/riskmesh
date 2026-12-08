@@ -8,7 +8,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from .config import SANDBOX_SEPARATOR, Settings
+from .config import SANDBOX_SEPARATOR, WORKSPACE_ID, Settings
 from .domain import audit
 from .domain.errors import ConflictError, NotFoundError, PermissionDenied, ValidationError
 from .domain.models import BusinessUnit, SandboxRecord
@@ -63,10 +63,16 @@ def _sandbox_folder(settings: Settings) -> Path:
 
 
 def _sandbox_settings(settings: Settings, record: SandboxRecord) -> Settings:
-    if not record.file:
-        raise NotFoundError(f"Sandbox '{record.slug}' has no file.")
-    path = (Path(settings.sandbox_path) / record.file).resolve()
-    if Path(settings.sandbox_path).resolve() not in path.parents:  # the register is data: never trust a path in it
+    """
+    The storage of a sandbox of the workspace `settings` opens. The register is data (it can come from
+    an import or a restored backup), so its path is never used: the file is always
+    <sandbox_path>/<workspace>/<slug>.db, with a slug of the allowed form.
+    """
+    if not WORKSPACE_ID.match(record.slug or ""):
+        raise ConflictError(f"Sandbox {record.slug!r}: not a valid sandbox name.")
+    folder = Path(settings.sandbox_path).resolve()
+    path = (folder / settings.workspace / f"{record.slug}.db").resolve()
+    if folder not in path.parents:
         raise ConflictError(f"Sandbox '{record.slug}': its file is outside the sandboxes folder.")
     # the storage of the sandbox itself (sandbox=None: these settings open the file, not the register)
     return replace(settings, backend="sql", sql_url="sqlite:///" + path.as_posix(), sandbox=None,
@@ -93,9 +99,10 @@ def open_sandbox(parent: RiskService, settings: Settings, slug: str, actor: Opti
     if not Path(here.sql_url[len("sqlite:///"):]).is_file():
         raise NotFoundError(f"The file of sandbox '{slug}' is missing ({record.file}).")
     svc = make_service(here, actor, source)
-    if svc.sandbox_info() is None:  # not made by RiskMesh as this sandbox
+    info = svc.sandbox_info()
+    if info is None or (info.parent, info.slug) != (settings.workspace, slug):  # not made by RiskMesh as this sandbox
         svc.repo.close()
-        raise ConflictError(f"The file of sandbox '{slug}' is not marked as a sandbox.")
+        raise ConflictError(f"The file of sandbox '{slug}' is not marked as sandbox '{slug}' of this workspace.")
     return svc
 
 
@@ -252,13 +259,18 @@ class Workspaces:
         """<workspace>~<sandbox> -> (workspace, sandbox); a workspace -> (workspace, None)."""
         if SANDBOX_SEPARATOR in workspace_id:
             parent, slug = workspace_id.split(SANDBOX_SEPARATOR, 1)
+            if not WORKSPACE_ID.match(slug):
+                raise NotFoundError(f"Unknown sandbox {slug!r}")
             return parent, slug
         return workspace_id, None
 
     def __contains__(self, workspace_id: object) -> bool:
         if not isinstance(workspace_id, str):
             return False
-        parent, slug = self.split(workspace_id)
+        try:
+            parent, slug = self.split(workspace_id)
+        except NotFoundError:
+            return False
         if parent not in self.ids():
             return False
         if slug is None:

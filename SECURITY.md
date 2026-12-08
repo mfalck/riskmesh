@@ -68,10 +68,12 @@ storage of its own. What it protects, and what it does not:
   reach the workspace only when they are moved back (below).
 - **File names.** The file is `<path>/<workspace>/<slug>.db`. RiskMesh makes the
   slug from the title (lower-case letters, digits and `-`), never from a path in
-  a request. The file named in the workspace's register must lie inside the
-  sandboxes folder, or it is not opened. A file without a sandbox mark is
-  not opened either. The sandboxes folder may not hold any
-  workspace's storage.
+  a request. The path is always worked out from the workspace and the slug,
+  never read from the register, which is data. A file is only opened if its
+  mark names this workspace and this slug. Sandboxes are made, extended,
+  archived and deleted in RiskMesh, not imported: an import that adds or
+  changes them is refused, and a restored register opens only files at their
+  own paths. The sandboxes folder may not hold any workspace's storage.
 - **Access.** A request to `<workspace>~<slug>` logs in to the workspace, with
   its users, sessions, tokens and single sign-on, and the user's role there.
   There is no access list per sandbox: **everyone who can read a workspace can

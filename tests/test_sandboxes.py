@@ -15,7 +15,7 @@ from riskmesh.bootstrap import Workspaces, archive_sandbox, create_sandbox, dele
 from riskmesh.config import Settings, load_settings
 from riskmesh.domain import audit
 from riskmesh.domain.errors import ConflictError, NotFoundError, PermissionDenied, ValidationError
-from riskmesh.domain.models import AuditEntry
+from riskmesh.domain.models import AuditEntry, SandboxRecord
 from riskmesh.presentation.api import create_app
 from riskmesh.services import RiskService
 from riskmesh.services import sandboxes as sandbox_rules
@@ -109,10 +109,61 @@ def test_names_are_addresses_never_paths(ws, tmp_path):
     assert (tmp_path / "sandboxes" / "default" / "tt-x.db").is_file()
     assert create_sandbox(main, ws.settings, "../../Ætt? x", "2030-01-31").slug == "tt-x-2"
     assert create_sandbox(main, ws.settings, "!!!", "2030-01-31").slug == "sandbox"
-    # the register is data: a file outside the folder is never opened
+    # the register is data: the path in it is never used, and a slug of another form is never opened
     main._update_sandbox_record("tt-x", file="../../outside.db")
-    with pytest.raises(ConflictError, match="outside the sandboxes folder"):
-        bootstrap.open_sandbox(main, ws.settings, "tt-x")
+    assert bootstrap.open_sandbox(main, ws.settings, "tt-x").sandbox_info().slug == "tt-x"
+    main._update(SandboxRecord, main.get_sandbox("tt-x").id, {"slug": "../x"})
+    with pytest.raises(ConflictError, match="not a valid sandbox name"):
+        bootstrap.open_sandbox(main, ws.settings, "../x")
+    assert "default~../x" not in ws and "default~A B" not in ws
+
+
+FORGED = {"id": "11111111-1111-1111-1111-111111111111", "slug": "stolen", "title": "x", "owner": "mallory",
+          "expires_on": "2030-01-31", "status": "active", "source": "empty", "unit_ids": [],
+          "file": "acme/secret-deal.db"}
+
+
+def test_a_register_entry_from_a_file_never_reaches_another_workspace(ws, tmp_path):
+    """Security review R3-H1: an import must not open, change or delete another workspace's sandbox."""
+    acme = ws.service("acme")
+    seed(acme, "demo")
+    create_sandbox(acme, ws.settings.for_workspace("acme"), "Secret deal", "2030-01-31", source="copy")
+    theirs = tmp_path / "sandboxes" / "acme" / "secret-deal.db"
+    main = ws.service()
+    # merging an entry into the register is refused (an editor's import)
+    with pytest.raises(ConflictError, match="not imported"):
+        main.import_data({"sandbox_records": [FORGED]}, replace=False)
+    with pytest.raises(ConflictError, match="not imported"):
+        main.import_data({"sandbox_records": [{**FORGED, "slug": "secret-deal"}]}, replace=False)
+    assert main.list_sandboxes(include_deleted=True) == []
+    # a restore keeps the register, but its paths are never used: there is no file of that name here
+    main.import_data({**main.export_data(), "sandbox_records": [FORGED, {**FORGED, "id": "2" * 32,
+                                                                          "slug": "secret-deal"}]})
+    for slug in ("stolen", "secret-deal"):
+        with pytest.raises(NotFoundError, match="missing"):
+            ws.service(f"default~{slug}")
+        record, error = delete_sandbox(main, ws.settings, slug)
+        assert record.status == "deleted"
+    assert theirs.is_file() and ws.service("acme~secret-deal").list_risks()
+    # and a copy of their file in this workspace's folder is not opened either: its mark names acme
+    main.import_data({**main.export_data(), "sandbox_records": [{**FORGED, "id": "3" * 32, "slug": "copied"}]})
+    ws.forget("acme~secret-deal")
+    (tmp_path / "sandboxes" / "default").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "sandboxes" / "default" / "copied.db").write_bytes(theirs.read_bytes())
+    with pytest.raises(ConflictError, match="not marked as sandbox 'copied' of this workspace"):
+        ws.service("default~copied")
+
+
+def test_merging_a_workspace_s_own_export_keeps_its_register(ws):
+    main = ws.service()
+    create_sandbox(main, ws.settings, "Project", "2030-01-31")
+    before = main.list_sandboxes()
+    main.import_data(main.export_data(), replace=False)
+    assert main.list_sandboxes() == before
+    changed = main.export_data()
+    changed["sandbox_records"][0]["owner"] = "mallory"
+    with pytest.raises(ConflictError, match="not imported"):
+        main.import_data(changed, replace=False)
 
 
 def test_a_limit_per_workspace(tmp_path):
@@ -271,6 +322,10 @@ def test_the_api_keeps_workspaces_and_owners_apart(api):
     assert c.get("/api/risks", headers=there).status_code == 401
     assert c.get("/api/risks", headers={**anna, "X-Workspace": "acme~project-x"}).status_code == 404
     assert c.get("/api/risks", headers={**eve, "X-Workspace": "default~nope"}).status_code == 404
+    assert c.get("/api/risks", headers={**eve, "X-Workspace": "default~../x"}).status_code == 404
+    forged = {"sandbox_records": [{"id": "1" * 32, "slug": "x", "title": "x", "owner": "eve", "expires_on": "2030-01-31",
+                                   "status": "active", "source": "empty", "unit_ids": [], "file": "acme/x.db"}]}
+    assert c.post("/api/import?replace=false", json=forged, headers=eve).status_code == 409
     assert c.patch("/api/sandboxes/project-x", json={"expires_on": "2030-06-30"}, headers=bo).status_code == 403
     assert c.delete("/api/sandboxes/project-x", headers=bo).status_code == 403
     assert c.post("/api/sandboxes/project-x/archive", headers=ada).status_code == 200

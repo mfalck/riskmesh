@@ -153,6 +153,16 @@ class Sandboxes:
         into empty storage (anywhere else, the main analysis would turn into a sandbox).
         """
         current = self.repo.list(SandboxInfo)
+        if batch[SandboxRecord] and not replace and not current:
+            # the register is only changed by RiskMesh itself (making, extending, archiving, deleting). A
+            # merge may bring it back as it is (its own export); a restore of everything (replace) keeps it,
+            # and the paths in it are never used (bootstrap.py)
+            for record in batch[SandboxRecord]:
+                stored = self.repo.get(SandboxRecord, record.id)
+                if stored is None or audit.diff(stored, record):
+                    raise ConflictError("The file adds or changes sandboxes. They are made, extended, archived and "
+                                        "deleted in RiskMesh, not imported: leave sandbox_records out of the file.")
+            batch[SandboxRecord] = []
         if current:
             batch[SandboxInfo] = current
             batch[SandboxRecord] = []
