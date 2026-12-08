@@ -83,9 +83,9 @@ Built in this order:
 
 1. **Temporary, independent analyses (sandboxes)** - design in [docs/SANDBOXES.md](docs/SANDBOXES.md).
    Done: making them (empty, a copy, or chosen units), the register in the workspace, access with its users,
-   expiry, archiving and deleting, in the API and CLI, the mark in every report and file name, and moving results
-   back with a preview (see the README). Still to do: the web app (and making sandboxes from the desktop app), and
-   the threat model in SECURITY.md.
+   expiry, archiving and deleting, in the API, CLI and web app, the mark in every report and file name, and moving
+   results back with a preview (see the README). Still to do: the threat model in SECURITY.md (and, perhaps, making
+   sandboxes from the desktop app, which opens and marks them but leaves making and moving to the web app and CLI).
    - Run a risk analysis that is marked as not affecting the overall picture: a project, an acquisition target, a proposed change or a workshop's what-if.
    - Start it empty or as a copy of the main analysis (or part of it). Changes in it never touch the main analysis: not its data, reports, closed periods, appetite, KRIs or audit trail.
    - Clearly marked in every client and report as "temporary - not part of the overall risk picture", with an owner, a purpose and an expiry date. It is archived or deleted when done.

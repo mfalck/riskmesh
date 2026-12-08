@@ -277,6 +277,13 @@ riskmesh sandbox delete q3-acquisition --yes              # data gone, fingerpri
   sandbox:<workspace>~<slug>` and the fingerprint of the sandbox's export, and
   it is refused if either side changed since the preview. The sandbox records
   what it moved, also when it has expired.
+- **Web app and desktop app.** In the web app, Administration > Sandboxes
+  makes, opens, extends, archives and deletes them, and the picker under the
+  workspace switches between the main analysis and its sandboxes. In a sandbox a
+  blue bar on every page says what it is, with "Move results back" (the
+  preview, then the move) and "Back to the main analysis". The desktop app
+  opens a sandbox with `riskmesh -w <workspace>~<slug> gui` and shows the same bar and
+  " - SANDBOX" in its title; making and moving are done in the web app or CLI.
 - **API.** `GET/POST /api/sandboxes`, `GET/PATCH/DELETE /api/sandboxes/{slug}`,
   `POST /api/sandboxes/{slug}/archive`, `POST /api/sandboxes/{slug}/promote/preview`,
   `POST /api/sandboxes/{slug}/promote` (with the preview's `preview_hash`),

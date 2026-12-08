@@ -1,6 +1,6 @@
 # Sandboxes: temporary, independent analyses - design draft
 
-Status: **approved; being built.** Steps 1-3 of the order of work (section 9) are done.
+Status: **approved; being built.** Steps 1-4 of the order of work (section 9) are done.
 
 A sandbox is a risk analysis that does not affect the overall picture: a project, an acquisition
 target, a proposed change or a workshop's what-if. It starts empty or as a copy of the main analysis
@@ -120,8 +120,11 @@ As for demo data, and in the same places:
 - **API:** `GET/POST /api/sandboxes`, `GET/PATCH /api/sandboxes/{id}` (extend, title, purpose),
   `POST .../archive`, `DELETE .../{id}`, `POST .../promote/preview`, `POST .../promote`,
   `GET /api/sandbox` (in a sandbox: what it is).
-- **Web app:** the workspace picker shows a workspace's sandboxes under it; a page to create and
-  manage them; the banner; and a promote page with the preview.
+- **Web app:** a sandbox picker under the workspace picker ("Main analysis" and the workspace's
+  sandboxes); a page (Administration > Sandboxes) to create, open, extend, archive and delete them;
+  the banner with "Move results back" and "Back to the main analysis"; and a promote page with the
+  preview, where a missing reference is moved too or mapped to one in the main analysis, and a
+  conflict can be moved as new. Pages that are not in a sandbox (users) are hidden there.
 - **CLI:** `riskmesh sandbox list|create|extend|archive|delete|promote`, and `-w <parent>~<id>` for
   everything else.
 - **Desktop app:** opens a sandbox with the workspace option, shows the banner and title. Creating
