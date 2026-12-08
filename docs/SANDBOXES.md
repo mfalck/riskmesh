@@ -1,6 +1,7 @@
 # Sandboxes: temporary, independent analyses - design draft
 
-Status: **approved; being built.** Steps 1-4 of the order of work (section 9) are done.
+Status: **built.** All five steps of the order of work (section 9) are done; the threat model is in
+[SECURITY.md](../SECURITY.md#sandboxes).
 
 A sandbox is a risk analysis that does not affect the overall picture: a project, an acquisition
 target, a proposed change or a workshop's what-if. It starts empty or as a copy of the main analysis

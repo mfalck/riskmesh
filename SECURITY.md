@@ -57,6 +57,53 @@ RiskMesh is safe only when it is set up as the README describes:
   Keep encrypted copies somewhere else, and check regularly that they can be
   restored.
 
+## Sandboxes
+
+A sandbox (see *Sandboxes: temporary analyses* in the README and
+[docs/SANDBOXES.md](docs/SANDBOXES.md)) is a temporary analysis of a workspace in
+storage of its own. What it protects, and what it does not:
+
+- **Separation.** A sandbox is a SQLite file of its own. Nothing written in it
+  reaches the workspace's data, audit log, closed periods or reports. Results
+  reach the workspace only when they are moved back (below).
+- **File names.** The file is `<path>/<workspace>/<slug>.db`. RiskMesh makes the
+  slug from the title (lower-case letters, digits and `-`), never from a path in
+  a request. The file named in the workspace's register must lie inside the
+  sandboxes folder, or it is not opened. A file without a sandbox mark is
+  not opened either. The sandboxes folder may not hold any
+  workspace's storage.
+- **Access.** A request to `<workspace>~<slug>` logs in to the workspace, with
+  its users, sessions, tokens and single sign-on, and the user's role there.
+  There is no access list per sandbox: **everyone who can read a workspace can
+  read all its sandboxes**, and every editor can change them. Use a workspace of
+  its own for an analysis that only some people may see. Extending, archiving
+  and deleting need the sandbox's owner or an administrator. Users, tokens,
+  anchors and closed periods are not managed in a sandbox.
+- **Moving results back** needs the editor role in the workspace. It is one
+  change, recorded in the workspace's audit log with the sandbox as its source.
+  It is refused if the workspace or the sandbox changed since the preview, so
+  what is moved is what was shown.
+- **The mark goes with the data.** Every report, workbook, CSV and file name
+  from a sandbox says it is temporary. Its export is only imported into empty
+  storage, where it stays a sandbox, so it cannot pass as the main analysis.
+- **Without login** (`auth.mode = "none"`, the CLI and the desktop app) the owner
+  check does not apply: whoever runs RiskMesh can manage every sandbox.
+
+What it does not do:
+
+- **The files are not encrypted**, and a copy of a workspace is a full copy of its
+  risk data (not of its users or audit log). Protect the sandboxes folder like
+  the workspace's own storage, and include it in the backups.
+- **Deleting removes the file but does not wipe the disk**, and copies in backups
+  remain. The register keeps only who deleted it, when, and the SHA-256 of its
+  last export.
+- **A sandbox's audit log is not signed or anchored**, so removing its newest
+  entries is not detectable there. The move back is recorded in the workspace's
+  own audit log, which is.
+- **Nothing expires by itself.** After its expiry date a sandbox is read-only,
+  not deleted. `max` (default 20 per workspace) limits how many there are, not
+  how large: each copy of a workspace takes its size on disk again.
+
 RiskMesh has had no independent security review or penetration test yet. Have
 one done before it holds real customer data or can be reached from the
 internet.

@@ -17,6 +17,7 @@ empirically adequate). Every item below is checked against them.
 - An organisation that changes: permanent department numbers, history with effective dates, splits and mergers, the organisation on any date, trends on the old or current structure, and matrix dimensions where a risk counts once in each total.
 - Governance: tamper-evident audit trail, signed anchors, closed reporting periods, roles, SSO and the incident register with NIS2 deadlines.
 - Clients: REST API, CLI, desktop application and web app, plus the Excel workbook for bulk data.
+- Sandboxes: temporary analyses of a workspace in storage of their own, marked in every report, with chosen results moved back after a preview.
 - Dependence without simulation where it can be integrated out: drivers that vary from year to year, and correlations written as common factors (conditional FFT), with exact tail contributions. Monte Carlo covers the rest, with stratified draws and honest error margins. Pages are exact while browsing and full for reports, and the server prepares the full figures in the background.
 
 ## Version 1 - done
@@ -84,8 +85,8 @@ Built in this order:
 1. **Temporary, independent analyses (sandboxes)** - design in [docs/SANDBOXES.md](docs/SANDBOXES.md).
    Done: making them (empty, a copy, or chosen units), the register in the workspace, access with its users,
    expiry, archiving and deleting, in the API, CLI and web app, the mark in every report and file name, and moving
-   results back with a preview (see the README). Still to do: the threat model in SECURITY.md (and, perhaps, making
-   sandboxes from the desktop app, which opens and marks them but leaves making and moving to the web app and CLI).
+   results back with a preview (see the README), and the threat model in SECURITY.md. Perhaps later: making
+   sandboxes from the desktop app, which opens and marks them but leaves making and moving to the web app and CLI.
    - Run a risk analysis that is marked as not affecting the overall picture: a project, an acquisition target, a proposed change or a workshop's what-if.
    - Start it empty or as a copy of the main analysis (or part of it). Changes in it never touch the main analysis: not its data, reports, closed periods, appetite, KRIs or audit trail.
    - Clearly marked in every client and report as "temporary - not part of the overall risk picture", with an owner, a purpose and an expiry date. It is archived or deleted when done.
