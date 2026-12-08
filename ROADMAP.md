@@ -186,7 +186,12 @@ the core.
 Candidates, roughly in order of value:
 
 - **Value of information**: which estimate is worth improving because it could change a decision (EVPI/EVSI per estimate). The first one to build.
-- **Control portfolio optimisation under a tail constraint**: e.g. the cheapest set of controls that keeps P80 within appetite. It goes beyond the greedy investment plan.
+- **Control portfolio optimisation: the Pareto front.** The investment plan today picks greedily on one measure (the expected annual loss saved per unit of cost). That misses sets that work better together through drivers and shared risks, and it hides the choice between cutting frequent small losses and cutting the tail.
+  - The front of control sets that no other set beats on all of cost, remaining expected annual loss and the tail (TVaR99 or P99.5), with the knee where the next unit of money buys little.
+  - Appetite as a constraint, not a fourth objective: e.g. the cheapest set that keeps P80 within appetite is a point on the front. Sets above appetite are shown greyed out.
+  - Today's greedy plan shown as a point, with how far it is from the front.
+  - Computed with the exact analytic engine, so a set dominates another for a reason and not because of Monte Carlo noise. All sets for up to about 20 candidate controls; beyond that a search (e.g. NSGA-II), shown as an approximate front.
+  - Uncertainty shown honestly: sets close to the front can be equally good once the estimates' uncertainty is counted, so each set says how robust its place is. The front shows the choice; the decision is recorded as today.
 - **Hierarchical Bayesian calibration**: units, customers and benchmarks share strength according to how alike they are.
 - **Driver networks**: drivers that affect each other, with interventions propagated through the network.
 - **Global sensitivity analysis** (e.g. Sobol): which assumptions drive the result, including their interactions.
