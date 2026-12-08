@@ -49,6 +49,7 @@ from ..domain.models import (
 )
 from .accountability import ACCOUNTABILITY_WRITE_METHODS, Accountability
 from .anchors import ANCHOR_WRITE_METHODS, AnchorAdmin
+from .branding import Branding
 from .closing import CLOSING_WRITE_METHODS, Closing
 from .core import ScoringScale, _is_optional, _now, _package_version  # noqa: F401
 from .customer_report import CustomerReport
@@ -80,7 +81,7 @@ CONTROL_TEST_SCORE = {"PASSED": 1.0, "PARTIAL": 0.5, "FAILED": 0.0}
 class RiskService(UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfolio, Incidents, DoraExtract, Evidence,
                   Objectives, Decisions, Drivers,
                   Scenarios, CustomerReport, Significance, ExcelExchange, KrisFindings,
-                  ReferenceData, Organisation, Accountability, Tour, Sandboxes, Promotion):
+                  ReferenceData, Organisation, Accountability, Tour, Sandboxes, Promotion, Branding):
 
     # How much to calculate (analysis.interactive / analysis.reports in the config): "exact" adds the
     # risks up exactly with the analytic engine and leaves their dependence out (said in a note);

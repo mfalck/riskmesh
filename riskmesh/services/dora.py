@@ -17,6 +17,7 @@ import re
 from datetime import date, timedelta
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
+from ..domain.branding import Logo, excel_logo
 from ..domain.errors import ValidationError
 from ..domain.models import BusinessUnit, Customer, Incident
 from .core import ServiceCore
@@ -40,6 +41,7 @@ class DoraExtract(ServiceCore):
         def _graph(self) -> Dict[str, Any]: ...
         def get_customer(self, customer_id: str) -> Customer: ...
         def demo_notice(self) -> Optional[str]: ...
+        def logo(self) -> Optional[Logo]: ...
         def sandbox_notice(self) -> Optional[str]: ...
 
 
@@ -151,6 +153,7 @@ class DoraExtract(ServiceCore):
         for n in range(1, len(x["notices"]) + 2):
             ws[f"A{n}"].font = Font(bold=True, size=14, color="B45309" if n <= len(x["notices"]) else None)
         ws.column_dimensions["A"].width = 100
+        excel_logo(ws, self.logo(), "B1")
 
         def yn(v):
             return "yes" if v else "no"

@@ -8,7 +8,7 @@ Where the file is looked for (first found wins):
   4. the user's config folder: %APPDATA%\\RiskMesh\\riskmesh.toml on Windows,
      ~/.config/riskmesh/riskmesh.toml elsewhere
 
-Relative paths in the file (json_path, sqlite URLs) are relative to the file.
+Relative paths in the file (json_path, sqlite URLs, logo) are relative to the file.
 Secrets (Neo4j password, API key) should not be written in the file: name an
 environment variable instead (password_env / api_key_env).
 
@@ -85,6 +85,10 @@ currency = "DKK"
 significant_loss = 3750000
 # significant_outage_hours = 24      # optionally also an outage longer than this
 
+[branding]
+logo = ""                           # PNG or JPEG (max 1 MB) shown on customer reports, Excel workbooks and the
+                                    # web app's charts; relative to this file; "" = none
+
 [user]
 name = ""                           # name recorded in the audit log by the GUI/CLI (default: login name)
 
@@ -124,6 +128,7 @@ default_role = "viewer"             # role for users without a mapped claim; "" 
 # title = "ACME A/S - NIS2 2026"
 # backend = "json"
 # json_path = "acme.json"
+# logo = "acme-logo.png"            # replaces [branding] logo here ("" = none)
 # sso = true                        # false: no single sign-on into this workspace
 # role_map = { "RiskMesh.ACME" = "editor" }   # replaces [auth.oidc] role_map here
 # default_role = ""                 # replaces [auth.oidc] default_role here ("" = only mapped users)
@@ -174,6 +179,7 @@ class Settings:
     significant_loss: Optional[float] = 3_750_000
     significant_outage_hours: Optional[float] = None
     user_name: Optional[str] = None
+    logo: Optional[str] = None         # [branding] logo (or the workspace's): a PNG/JPEG file, see domain/branding.py
     audit_signing_key: Optional[str] = None
     audit_tsa_url: Optional[str] = None
     anchor_on_period_close: bool = True
@@ -232,7 +238,7 @@ class Settings:
         if ws is None:
             raise KeyError(f"Unknown workspace {workspace_id!r} (configured: {', '.join(self.workspace_ids())})")
         return replace(self, workspace=workspace_id, workspace_title=ws.get("title") or workspace_id,
-                       **{k: ws[k] for k in STORAGE_FIELDS + ("workspace_sso", "oidc_role_map", "oidc_default_role")
+                       **{k: ws[k] for k in STORAGE_FIELDS + ("workspace_sso", "oidc_role_map", "oidc_default_role", "logo")
                           if k in ws})
 
     @staticmethod
@@ -298,6 +304,14 @@ class Settings:
                 seen[where] = wid
         if self.workspaces and self.workspace not in self.workspaces:
             raise ValueError(f"Unknown workspace {self.workspace!r} (configured: {', '.join(self.workspaces)})")
+        from .domain.branding import read_logo
+        for wid, path in ([(wid, ws.get("logo")) for wid, ws in self.workspaces.items()]
+                          if self.workspaces else [(self.workspace, self.logo)]):
+            if path:
+                try:
+                    read_logo(path)
+                except ValueError as e:
+                    raise ValueError(f"{'branding.logo' if wid == 'default' else f'workspaces.{wid}.logo'}: {e}") from None
         if not 1 <= int(self.sandbox_max) <= 1000:
             raise ValueError("sandboxes.max must be between 1 and 1000")
         folder = os.path.normcase(os.path.abspath(self.sandbox_path))
@@ -410,6 +424,8 @@ def load_settings(path: Optional[str] = None) -> Settings:
         s.significant_loss = nis2.get("significant_loss", s.significant_loss)
         s.significant_outage_hours = nis2.get("significant_outage_hours", s.significant_outage_hours)
         s.user_name = data.get("user", {}).get("name") or None
+        if data.get("branding", {}).get("logo"):
+            s.logo = _resolve_path(data["branding"]["logo"], base)
         audit_cfg = data.get("audit", {})
         if audit_cfg.get("signing_key"):
             s.audit_signing_key = _resolve_path(audit_cfg["signing_key"], base)
@@ -475,11 +491,12 @@ def _load_workspaces(s: Settings, tables: Dict[str, Any], base: Path) -> None:
     """[storage] becomes the workspace "default"; each [workspaces.<id>] table is another one."""
     if "default" in tables:
         raise ValueError("[workspaces.default] is reserved: the default workspace is [storage]")
-    s.workspaces = {"default": {"title": s.workspace_title, **{k: getattr(s, k) for k in STORAGE_FIELDS}}}
+    s.workspaces = {"default": {"title": s.workspace_title, "logo": s.logo,
+                                **{k: getattr(s, k) for k in STORAGE_FIELDS}}}
     sso_global = {"workspace_sso": True, "oidc_role_map": dict(s.oidc_role_map),
                   "oidc_default_role": s.oidc_default_role}
     s.workspaces["default"].update(sso_global)
-    known = {"title", "backend", "json_path", "sql_url", "neo4j", "sso", "role_map", "default_role"}
+    known = {"title", "backend", "json_path", "sql_url", "neo4j", "sso", "role_map", "default_role", "logo"}
     for wid, t in tables.items():
         unknown = set(t) - known
         if unknown:
@@ -488,7 +505,8 @@ def _load_workspaces(s: Settings, tables: Dict[str, Any], base: Path) -> None:
         ws: Dict[str, Any] = {**sso_global, "title": t.get("title") or wid, "backend": backend,
                               "json_path": _resolve_path(t.get("json_path", f"riskmesh_{wid}.json"), base),
                               "sql_url": _resolve_sql_url(t["sql_url"], base) if "sql_url" in t else "",
-                              "workspace_sso": bool(t.get("sso", True))}
+                              "workspace_sso": bool(t.get("sso", True)),
+                              "logo": (_resolve_path(t["logo"], base) if t["logo"] else None) if "logo" in t else s.logo}
         if backend == "sql" and not ws["sql_url"]:
             raise ValueError(f"workspaces.{wid}: the sql backend needs sql_url")
         neo = t.get("neo4j", {})

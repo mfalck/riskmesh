@@ -925,6 +925,14 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         """The assurance report as a printable page (print / save as PDF in the browser)."""
         return Response(svc.customer_report_html(customer_id), media_type="text/html; charset=utf-8")
 
+    @api.get("/branding/logo", tags=["third parties"])
+    def branding_logo():
+        """The workspace's logo ([branding] logo in the config), for the web app's charts; 404 if none is set."""
+        logo = svc.logo()
+        if logo is None:
+            raise NotFoundError("No logo is configured for this workspace.")
+        return Response(logo.data, media_type=logo.mime, headers={"Cache-Control": "private, max-age=300"})
+
     @api.get("/customers/{customer_id}/dora", tags=["third parties"])
     @figures
     def customer_dora(customer_id: str):

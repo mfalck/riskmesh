@@ -39,6 +39,7 @@ def make_service(settings: Settings, actor: Optional[str] = None, source: str = 
                            impact_bands=tuple(settings.impact_bands))
     svc = RiskService(repo, scoring=scoring, actor=actor or default_user(settings), source=source)
     svc.anchor_key_path = settings.audit_signing_key
+    svc.logo_path = settings.logo
     svc.calculation = {"interactive": settings.interactive, "reports": settings.reports}
     svc.tsa_url = settings.audit_tsa_url
     svc.anchor_on_period_close = settings.anchor_on_period_close

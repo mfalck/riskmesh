@@ -1626,6 +1626,30 @@ riskmesh third-party report "East Savings Bank" report.html
 
 In the web app: Third parties → a customer → *Assurance report*.
 
+### Your logo on reports, workbooks and charts
+
+Name a PNG or JPEG file (at most 1 MB and 4000 pixels a side) in
+`riskmesh.toml`; a relative path is relative to that file:
+
+```toml
+[branding]
+logo = "our-logo.png"
+
+[workspaces.acme]
+logo = "acme-logo.png"   # replaces [branding] logo in this workspace; "" = none
+```
+
+The logo then appears at the top of the customer assurance report (inside the
+page, so it stays one file you can save or print), on the *Read me* sheet of
+the Excel workbooks (the full export, the customer workbook and the DORA
+extract) and, through `GET /api/branding/logo` (404 when none is set), on the
+web app's charts. A workspace without its own `logo` uses `[branding]`.
+RiskMesh checks the file when it loads the configuration and reads it again
+each time it is used, so a new logo needs no restart; a file that has since
+become unusable is left out (and logged) rather than stopping a report. The
+logo is not part of the report's content, so it does not change its
+fingerprint. Only the configuration names the file; no request can.
+
 ## DORA: what a financial customer's register needs from us
 
 A financial entity's register of information covers its ICT providers and the

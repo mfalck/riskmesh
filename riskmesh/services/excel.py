@@ -25,6 +25,7 @@ from datetime import date, datetime
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple, Type, cast
 
 from ..domain import audit, xlsx
+from ..domain.branding import Logo, excel_logo
 from ..domain.errors import ValidationError
 from ..domain.models import (
     CONTROL_EVENT_STATUSES,
@@ -499,6 +500,7 @@ class ExcelExchange(ServiceCore):
 
     if TYPE_CHECKING:  # members of other service areas this one uses
         def demo_notice(self) -> Optional[str]: ...
+        def logo(self) -> Optional[Logo]: ...
         def sandbox_notice(self) -> Optional[str]: ...
         def _affected(self, incident: Incident, g: Dict[str, Any]) -> Dict[str, Any]: ...
         def _graph(self) -> Dict[str, Any]: ...
@@ -607,6 +609,7 @@ class ExcelExchange(ServiceCore):
             append_row(ws, [line])
         ws.cell(row=len(notices) + 1, column=1).font = Font(bold=True, size=14)
         ws.column_dimensions["A"].width = 100
+        excel_logo(ws, self.logo(), "B1")
         for title, cls, headers in CUSTOMER_SHEETS:
             ws = wb.create_sheet(title)
             cols = [columns[cls][h] for h in headers]
@@ -656,6 +659,7 @@ class ExcelExchange(ServiceCore):
         for n in range(2, len(notices) + 1):
             ws[f"A{n}"].font = Font(bold=True, size=14, color="B45309")
         ws.column_dimensions["A"].width = 110
+        excel_logo(ws, self.logo(), "B1")
 
         lists = wb.create_sheet("Lists")  # names for the drop-downs of single references
         lists.sheet_state = "hidden"
