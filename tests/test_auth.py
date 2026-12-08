@@ -97,7 +97,7 @@ def test_requests_need_a_token_and_the_right_role():
     assert c.get("/health").status_code == 200
     assert c.get("/api/auth/config").json() == {"mode": "local", "local": True, "oidc": False,
                                                  "oidc_login_url": None, "default_workspace": "default",
-                                                 "workspace": {"id": "default", "title": "Default", "demo": False, "sandbox": None},
+                                                 "workspace": {"id": "default", "title": "Default", "demo": False, "sandbox": None, "currency": "DKK"},
                                                  "workspaces": [{"id": "default", "title": "Default"}]}
     viewer, editor, admin = login(c, "vi"), login(c, "ed"), login(c, "admin")
     assert c.get("/api/risks", headers=viewer).status_code == 200

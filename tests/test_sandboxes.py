@@ -305,7 +305,7 @@ def test_the_api_reaches_a_sandbox_with_the_workspaces_logins(api):
     assert "origins" not in info["info"]
     assert c.get("/api/auth/me", headers={**val, **there}).json()["sandbox"] == "active"
     cfg = c.get("/api/auth/config", headers=there).json()
-    assert cfg["workspace"] == {"id": "default~project-x", "title": "Project X", "demo": False, "sandbox": "active"}
+    assert cfg["workspace"] == {"id": "default~project-x", "title": "Project X", "demo": False, "sandbox": "active", "currency": "DKK"}
     assert c.get("/api/sandbox", headers=val).json() == {"sandbox": False, "state": None, "notice": None,
                                                           "info": None}
     # logging in at the sandbox's address is logging in to its workspace
