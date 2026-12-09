@@ -127,3 +127,31 @@ def test_state_hash_ignores_new_default_fields_and_accepts_legacy(svc):
     assert entry.state_hash == audit.state_hash(svc.repo.get(Person, p.id))
     # an entry written by an older version stored the full-dict hash: still accepted
     assert audit.legacy_state_hash(svc.repo.get(Person, p.id)) != entry.state_hash
+
+
+def test_postgres_anchor_columns_are_widened_from_varchar():
+    """Schema version 2: a time-stamp token is kilobytes; PostgreSQL enforces VARCHAR(255)."""
+    url = os.environ.get("RISKMESH_TEST_POSTGRES_URL")
+    if not url:
+        pytest.skip("set RISKMESH_TEST_POSTGRES_URL to test PostgreSQL")
+    from sqlalchemy import inspect
+
+    from riskmesh.domain.models import AuditAnchor
+    repo = SqlRepository(url)
+    repo.clear()
+    repo.close()
+    engine = create_engine(url)
+    with engine.begin() as conn:   # as a version-1 database left it
+        conn.execute(text('ALTER TABLE audit_anchors ALTER COLUMN "tsa_token" TYPE VARCHAR(255)'))
+        conn.execute(text("UPDATE riskmesh_meta SET value = '1' WHERE key = 'schema_version'"))
+    repo = SqlRepository(url)
+    try:
+        with engine.connect() as conn:
+            columns = {c["name"]: c["type"] for c in inspect(conn).get_columns("audit_anchors")}
+        assert getattr(columns["tsa_token"], "length", None) is None
+        repo.save(AuditAnchor(seq=1, head_hash="0" * 64, statement="{}", tsa_token="A" * 6000))
+        assert repo.schema_version() == SCHEMA_VERSION == 2
+    finally:
+        repo.clear()
+        repo.close()
+        engine.dispose()
