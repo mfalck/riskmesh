@@ -333,7 +333,7 @@ def test_the_api_key(key, expected):
     assert TestClient(app).get("/api/persons", headers=headers).status_code == expected
 
 
-def test_serving_without_login_to_the_network_gives_a_warning(monkeypatch, capsys):
+def test_serving_without_login_to_the_network_is_refused_or_warned(monkeypatch, capsys):
     import os
 
     import uvicorn
@@ -342,9 +342,26 @@ def test_serving_without_login_to_the_network_gives_a_warning(monkeypatch, capsy
                                                                        existed=os.path.isdir(os.path.dirname(os.environ[a.PATH_VARIABLE]))))
     for name in (a.PATH_VARIABLE, "RISKMESH_BACKEND", "RISKMESH_CONFIG"):
         monkeypatch.setenv(name, os.environ.get(name, ""))
-    for host, mode, warned in (("0.0.0.0", "none", True), ("127.0.0.1", "none", False), ("0.0.0.0", "local", False)):
+    monkeypatch.setenv("RISKMESH_BACKEND", "memory")
+    monkeypatch.delenv("RISKMESH_API_KEY", raising=False)
+    monkeypatch.delenv("RISKMESH_ALLOW_OPEN", raising=False)
+    for host, mode, warned in (("127.0.0.1", "none", False), ("127.0.0.2", "none", False), ("::1", "none", False),
+                               ("0.0.0.0", "local", False)):
         monkeypatch.setenv("RISKMESH_AUTH_MODE", mode)
-        monkeypatch.setenv("RISKMESH_BACKEND", "memory")
         assert cli.main(["serve", "--host", host]) == 0
         assert ("WARNING: login is off" in capsys.readouterr().err) == warned
         assert seen["existed"] and not os.path.exists(seen["folder"])
+
+    # RM-SEC-004: without login, a server others can reach is refused - unless asked for
+    monkeypatch.setenv("RISKMESH_AUTH_MODE", "none")
+    seen.clear()
+    for host in ("0.0.0.0", "::", "192.168.1.10", "riskmesh.example"):
+        assert cli.main(["serve", "--host", host]) == 1
+        assert "RISKMESH_ALLOW_OPEN" in capsys.readouterr().err and not seen
+    monkeypatch.setenv("RISKMESH_ALLOW_OPEN", "1")      # e.g. a proxy in front does the login
+    assert cli.main(["serve", "--host", "0.0.0.0"]) == 0
+    assert "WARNING: login is off" in capsys.readouterr().err
+    monkeypatch.delenv("RISKMESH_ALLOW_OPEN")
+    monkeypatch.setenv("RISKMESH_API_KEY", "secret")    # an API key protects it
+    assert cli.main(["serve", "--host", "0.0.0.0"]) == 0
+    assert "by anyone with the API key" in capsys.readouterr().err

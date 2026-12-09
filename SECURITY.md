@@ -42,7 +42,9 @@ RiskMesh is safe only when it is set up as the README describes:
 
 - **Login is off by default** (`RISKMESH_AUTH_MODE=none`). That mode is for one
   person on their own machine. A shared server must use `local`, `oidc` or
-  `local+oidc` (see *Users, roles and login*).
+  `local+oidc` (see *Users, roles and login*). `riskmesh serve` refuses to listen
+  beyond this computer without login or an API key, unless
+  `RISKMESH_ALLOW_OPEN=1` says a proxy in front does the login.
 - **Run it as described in *Running a server***: the API is only reachable from
   the same computer unless `RISKMESH_BIND` says otherwise. Put a
   TLS-terminating reverse proxy in front of it before it can be reached from

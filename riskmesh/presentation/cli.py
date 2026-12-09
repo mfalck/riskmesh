@@ -1264,6 +1264,17 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _loopback(host: str) -> bool:
+    """Only this computer can reach a server bound to `host`."""
+    import ipaddress
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host.strip("[]")).is_loopback
+    except ValueError:
+        return False   # a name: it may resolve to anything
+
+
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     logging.basicConfig(level=logging.INFO if args.verbose else logging.WARNING,
@@ -1332,7 +1343,13 @@ def main(argv=None) -> int:
                   file=sys.stderr)
             return 1
         host = args.host or settings.api_host
-        if settings.auth_mode == "none" and host not in ("127.0.0.1", "localhost", "::1"):
+        if settings.auth_mode == "none" and not _loopback(host):
+            if not settings.api_key and os.environ.get("RISKMESH_ALLOW_OPEN") != "1":
+                print(f"Error: login is off (auth.mode = none) and {host} can be reached from other computers: "
+                      "anyone there could read and change everything. Turn login on (RISKMESH_AUTH_MODE=local, "
+                      "oidc or local+oidc), set an API key, serve on 127.0.0.1 - or, if a proxy in front does the "
+                      "login, set RISKMESH_ALLOW_OPEN=1.", file=sys.stderr)
+                return 1
             print("WARNING: login is off (auth.mode = none) and the API can be reached from other computers"
                   + (" by anyone with the API key." if settings.api_key else ": anyone can read and change everything."),
                   file=sys.stderr)

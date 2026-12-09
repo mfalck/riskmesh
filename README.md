@@ -2196,6 +2196,13 @@ from `RISKMESH_ADMIN_USER`/`RISKMESH_ADMIN_PASSWORD`) and a daily `pg_dump`
 into `./backups`. Extra settings go in `./config/riskmesh.toml`. The API can only
 be reached from the same computer unless `RISKMESH_BIND` says otherwise.
 
+`riskmesh serve` refuses to listen on anything but this computer (`127.0.0.1`,
+`::1`, `localhost`) while login is off and no API key is set, because anyone who
+could reach it could read and change everything. This includes the Docker image,
+which listens on `0.0.0.0` inside its container. If a reverse proxy in front does
+the login, set `RISKMESH_ALLOW_OPEN=1`; it then starts with a warning. Starting
+uvicorn yourself bypasses this check.
+
 **Limits.** Analyses run in two threads per worker and other figures in four, so
 they do not stop other requests. At most 40 in each group (15 per user) can run or
 wait; more get HTTP 503. A simulation can have up to 20 million events per risk,

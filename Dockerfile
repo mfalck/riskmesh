@@ -1,7 +1,9 @@
 # RiskMesh API server
 #   docker build -t riskmesh .
 #   docker run -p 127.0.0.1:8000:8000 -e RISKMESH_AUTH_MODE=local -e RISKMESH_BACKEND=sql -e RISKMESH_SQL_URL=... riskmesh
-# Login is off unless RISKMESH_AUTH_MODE (or riskmesh.toml) turns it on.
+# Login is off unless RISKMESH_AUTH_MODE (or riskmesh.toml) turns it on - and without login (or an API key)
+# the server refuses to start here, since it listens on 0.0.0.0. If a proxy in front does the login,
+# set RISKMESH_ALLOW_OPEN=1.
 # See docker-compose.yml for a complete setup with PostgreSQL and backups.
 FROM python:3.15-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e
 
