@@ -730,12 +730,18 @@ class AuditPage(Page):
         result = guarded(self, self.svc.verify_audit)
         if result is None:
             return
+        warnings = [f"anchor #{w['seq']}: {w['warning']}" for w in result.get("anchor_warnings", [])]
         if result["ok"]:
             self.status.setText(f"<span style='color:#15803d'><b>Audit log intact</b></span> – {result['entries']} "
-                                f"entries, head #{result['head_seq']} <code>{result['head_hash'][:16]}…</code>")
+                                f"entries, head #{result['head_seq']} <code>{result['head_hash'][:16]}…</code>"
+                                + (f" · <span style='color:#b45309'>{len(warnings)} anchor proofs not checked "
+                                   "against trust kept outside the database</span>" if warnings else ""))
+            if warnings:
+                QMessageBox.information(self, "Audit log", "\n".join(warnings[:30]))
         else:
             problems = [f"#{e['seq']}: {e['error']}" for e in result["chain_errors"]]
             problems += [f"{e['entity_type']} {e['entity_id'][:8]}: {e['error']}" for e in result["data_errors"]]
+            problems += [f"anchor #{e['seq']}: {e['error']}" for e in result.get("anchor_errors", [])]
             self.status.setText(f"<span style='color:#b91c1c'><b>{len(problems)} integrity problems</b></span>")
             QMessageBox.warning(self, "Audit log", "\n".join(problems[:30]))
 

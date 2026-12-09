@@ -13,7 +13,19 @@ from .core import ServiceCore
 class AnchorAdmin(ServiceCore):
     anchor_key_path: Optional[str] = None   # set from [audit] signing_key
     tsa_url: Optional[str] = None           # set from [audit] tsa_url
+    tsa_ca_file: Optional[str] = None       # set from [audit] tsa_ca_file: the authorities we trust
+    trusted_keys: Optional[List[str]] = None  # set from [audit] trusted_keys: fingerprints of trusted signing keys
     anchor_on_period_close: bool = True
+
+    def _trusted_cas(self) -> Optional[List[Any]]:
+        return anchoring.load_ca_bundle(self.tsa_ca_file) if self.tsa_ca_file else None
+
+    def _trusted_fingerprints(self) -> List[str]:
+        """The configured fingerprints, plus that of our own signing key (it signs our anchors anyway)."""
+        trusted = list(self.trusted_keys or [])
+        if self.anchor_key_path:
+            trusted.append(anchoring.key_fingerprint(anchoring.public_pem(anchoring.load_private_key(self.anchor_key_path))))
+        return trusted
 
     def anchoring_enabled(self) -> bool:
         return bool(self.anchor_key_path or self.tsa_url)
@@ -36,7 +48,9 @@ class AnchorAdmin(ServiceCore):
             anchor.key_id = anchoring.key_id(anchor.public_key)
             anchor.signature = anchoring.sign(key, text)
         if self.tsa_url:  # network call outside the write lock
-            token, when = anchoring.request_timestamp(self.tsa_url, bytes.fromhex(head.hash))
+            # verified before it is stored; with tsa_ca_file, a stamp from another authority is refused
+            token, when = anchoring.request_timestamp(self.tsa_url, bytes.fromhex(head.hash),
+                                                      trusted_cas=self._trusted_cas())
             anchor.tsa_url, anchor.tsa_token, anchor.tsa_time = self.tsa_url, base64.b64encode(token).decode(), when
         self._store_anchor(anchor)
         return anchor
@@ -50,10 +64,28 @@ class AnchorAdmin(ServiceCore):
         return sorted(self.repo.list(AuditAnchor), key=lambda a: (a.seq, a.created_at or ""), reverse=True)
 
     def check_anchors(self, entries_by_seq: Dict[int, AuditEntry]) -> Dict[str, Any]:
-        """Used by verify_audit(): every anchor must still match the chain and its proofs must hold."""
-        errors, checked = [], []
-        for a in sorted(self.repo.list(AuditAnchor), key=lambda a: a.seq):
-            problems = []
+        """
+        Used by verify_audit(): every anchor must still match the chain and its proofs must hold.
+
+        Errors make the verification fail. Warnings say what could not be checked because nothing
+        outside the database is configured to trust: then the proofs are only consistent with the key
+        and certificate stored in the anchor itself, which whoever can write the database can replace.
+        """
+        errors: List[Dict[str, Any]] = []
+        warnings: List[Dict[str, Any]] = []
+        checked = []
+        anchors = sorted(self.repo.list(AuditAnchor), key=lambda a: a.seq)
+        trusted: List[str] = []
+        cas = None
+        if anchors:
+            try:
+                trusted = self._trusted_fingerprints()
+                cas = self._trusted_cas()
+            except ValidationError as e:  # a configured trust that cannot be read: nothing can be trusted
+                errors.append({"seq": None, "anchor_id": None, "error": str(e)})
+        for a in anchors:
+            problems: List[str] = []
+            doubts: List[str] = []
             entry = entries_by_seq.get(a.seq)
             if entry is None:
                 problems.append(f"entry #{a.seq} was anchored but is gone: the newest entries were removed")
@@ -61,18 +93,34 @@ class AnchorAdmin(ServiceCore):
                 problems.append(f"entry #{a.seq} differs from what was anchored")
             if a.statement != anchoring.statement(a.seq, a.head_hash, a.created_at or ""):
                 problems.append("the anchor's statement does not match its fields")
-            if a.signature and not (a.public_key and anchoring.verify_signature(a.public_key, a.statement, a.signature)):
-                problems.append("the signature is not valid")
+            if a.signature:
+                if not (a.public_key and anchoring.verify_signature(a.public_key, a.statement, a.signature)):
+                    problems.append("the signature is not valid")
+                elif trusted and not anchoring.key_trusted(a.public_key, trusted):
+                    problems.append(f"signed by key {anchoring.key_id(a.public_key)}, which is not a trusted key "
+                                    "([audit] trusted_keys)")
+                elif not trusted:
+                    doubts.append("the signature was checked against the key stored in the anchor only; "
+                                  "set [audit] trusted_keys to the key's fingerprint")
             if a.tsa_token:
                 try:
-                    anchoring.parse_timestamp_token(base64.b64decode(a.tsa_token), bytes.fromhex(a.head_hash))
-                except ValidationError as e:
+                    stamp = anchoring.verify_timestamp_token(base64.b64decode(a.tsa_token), bytes.fromhex(a.head_hash),
+                                                             trusted_cas=cas)
+                except (ValidationError, ValueError) as e:
                     problems.append(f"time stamp: {e}")
+                else:
+                    if a.tsa_time != stamp["time"]:
+                        problems.append(f"time stamp: the stored time {a.tsa_time} is not the stamped time {stamp['time']}")
+                    if not stamp["trusted"]:
+                        doubts.append(f"the time stamp's signature holds, but its certificate ({stamp['signer']}) was "
+                                      "not checked against a trusted authority; set [audit] tsa_ca_file")
             for p in problems:
                 errors.append({"seq": a.seq, "anchor_id": a.id, "error": p})
+            for d in doubts:
+                warnings.append({"seq": a.seq, "anchor_id": a.id, "warning": d})
             checked.append({"id": a.id, "seq": a.seq, "key_id": a.key_id, "tsa_time": a.tsa_time,
-                            "reason": a.reason, "ok": not problems})
-        return {"anchors": checked, "anchor_errors": errors}
+                            "reason": a.reason, "ok": not problems, "verified": not problems and not doubts})
+        return {"anchors": checked, "anchor_errors": errors, "anchor_warnings": warnings}
 
 
 ANCHOR_WRITE_METHODS = ("_store_anchor",)

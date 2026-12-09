@@ -97,6 +97,10 @@ name = ""                           # name recorded in the audit log by the GUI/
 signing_key = ""                    # Ed25519 private key file (riskmesh audit keygen); relative to this file
 tsa_url = ""                        # RFC 3161 time-stamp authority, e.g. "https://freetsa.org/tsr" (only a hash is sent)
 anchor_on_period_close = true
+# What `verify` trusts. Keep these outside the database (and ideally outside the server's reach):
+# without them a verification only shows that an anchor agrees with the key and certificate stored in it.
+# tsa_ca_file = "tsa-ca.pem"        # the authority's CA certificate(s), PEM; relative to this file
+# trusted_keys = ["<64 hex digits>"]  # fingerprints of the signing keys (riskmesh audit keygen prints it)
 
 [auth]
 # none       = no login (single user on your own machine; the API is open to anyone who can reach it)
@@ -182,6 +186,8 @@ class Settings:
     logo: Optional[str] = None         # [branding] logo (or the workspace's): a PNG/JPEG file, see domain/branding.py
     audit_signing_key: Optional[str] = None
     audit_tsa_url: Optional[str] = None
+    audit_tsa_ca_file: Optional[str] = None
+    audit_trusted_keys: List[str] = field(default_factory=list)
     anchor_on_period_close: bool = True
     auth_mode: str = "none"            # none | local | oidc | local+oidc
     session_hours: float = 12
@@ -367,6 +373,14 @@ def _resolve_sql_url(url: str, base: Path) -> str:
     return url
 
 
+def _check_fingerprint(value: Any) -> str:
+    text = str(value).strip().lower()
+    if len(text) != 64 or any(c not in "0123456789abcdef" for c in text):
+        raise ValueError(f"[audit] trusted_keys must be full key fingerprints (64 hex digits), not {value!r}; "
+                         "`riskmesh audit keygen` and `riskmesh audit anchors` print them.")
+    return text
+
+
 def _env(name: str) -> Optional[str]:
     value = os.environ.get(name)
     return value if value not in (None, "") else None
@@ -430,6 +444,12 @@ def load_settings(path: Optional[str] = None) -> Settings:
         if audit_cfg.get("signing_key"):
             s.audit_signing_key = _resolve_path(audit_cfg["signing_key"], base)
         s.audit_tsa_url = audit_cfg.get("tsa_url") or None
+        if audit_cfg.get("tsa_ca_file"):
+            s.audit_tsa_ca_file = _resolve_path(audit_cfg["tsa_ca_file"], base)
+        keys = audit_cfg.get("trusted_keys", [])
+        if isinstance(keys, str):
+            keys = [keys]
+        s.audit_trusted_keys = [_check_fingerprint(k) for k in keys if str(k).strip()]
         s.anchor_on_period_close = bool(audit_cfg.get("anchor_on_period_close", True))
         auth = data.get("auth", {})
         oidc = auth.get("oidc", {})
@@ -463,6 +483,10 @@ def load_settings(path: Optional[str] = None) -> Settings:
     s.auth_mode = _env("RISKMESH_AUTH_MODE") or s.auth_mode
     s.audit_signing_key = _env("RISKMESH_AUDIT_SIGNING_KEY") or s.audit_signing_key
     s.audit_tsa_url = _env("RISKMESH_AUDIT_TSA_URL") or s.audit_tsa_url
+    s.audit_tsa_ca_file = _env("RISKMESH_AUDIT_TSA_CA_FILE") or s.audit_tsa_ca_file
+    env_keys = _env("RISKMESH_AUDIT_TRUSTED_KEYS")
+    if env_keys:
+        s.audit_trusted_keys = [_check_fingerprint(k) for k in env_keys.split(",") if k.strip()]
     s.oidc_client_secret = _env("RISKMESH_OIDC_CLIENT_SECRET") or s.oidc_client_secret
     origins = _env("RISKMESH_CORS_ORIGINS")
     if origins:

@@ -1957,8 +1957,11 @@ def run(args, svc: RiskService) -> int:
         except FileExistsError as e:
             print(f"Error: {e} (use --force to replace it)", file=sys.stderr)
             return 1
+        fp = anchoring.key_fingerprint(anchoring.public_pem(anchoring.load_private_key(str(path))))
         print(f"Created {path} (key id {kid}). Set [audit] signing_key in riskmesh.toml to use it.")
-        print("Keep this file away from the database and note the key id somewhere else.")
+        print(f"Fingerprint: {fp}")
+        print("Keep the key file away from the database. Put the fingerprint in [audit] trusted_keys where "
+              "`verify` runs, and note it somewhere else too.")
 
     elif args.command == "audit" and args.audit_command == "anchor":
         from ..domain import anchoring
@@ -1969,6 +1972,8 @@ def run(args, svc: RiskService) -> int:
         from ..domain import anchoring
         for a in svc.list_anchors():
             print(f"{(a.created_at or '')[:19]}  {anchoring.describe(a.to_dict())}  {a.reason or ''}")
+            if a.public_key:
+                print(f"{'':21}key fingerprint {anchoring.key_fingerprint(a.public_key)}")
 
     elif args.command == "audit" and args.audit_command == "verify":
         result = svc.verify_audit(check_data=not args.chain_only)
@@ -1978,10 +1983,16 @@ def run(args, svc: RiskService) -> int:
         for err in result["data_errors"]:
             print(f"  DATA   {err['entity_type']} {err['entity_id']}: {err['error']}")
         for err in result["anchor_errors"]:
-            print(f"  ANCHOR #{err['seq']}: {err['error']}")
+            print(f"  ANCHOR {'#' + str(err['seq']) if err['seq'] is not None else 'config'}: {err['error']}")
+        for warn in result.get("anchor_warnings", []):
+            print(f"  WARN   #{warn['seq']}: {warn['warning']}")
         if result["anchors"]:
             print(f"Anchors: {len(result['anchors'])}, newest covers #{max(a['seq'] for a in result['anchors'])}")
-        print("OK - audit log intact" if result["ok"] else "FAILED - see errors above")
+        if result["ok"] and result.get("anchor_warnings"):
+            print("OK - audit log intact; the anchors' proofs were not all checked against trust kept outside "
+                  "the database (see WARN)")
+        else:
+            print("OK - audit log intact" if result["ok"] else "FAILED - see errors above")
         return 0 if result["ok"] else 2
 
     elif args.command == "audit" and args.audit_command == "log":

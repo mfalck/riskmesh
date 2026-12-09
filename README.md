@@ -1816,16 +1816,36 @@ The chain alone cannot reveal that its *newest* entries were removed. An
 or both in `[audit]`):
 
 * **Signature** (Ed25519): `riskmesh audit keygen` creates a key; set
-  `signing_key`. Keep the key file away from the database and note its key id
-  elsewhere - with full server access someone could otherwise re-sign.
+  `signing_key`. Keep the key file away from the database.
 * **RFC 3161 time stamp**: set `tsa_url` (e.g. `https://freetsa.org/tsr` or a
   qualified EU/Danish TSA). Only the chain-head hash is sent. The authority's
   signature cannot be back-dated, so this is the stronger proof; it can be
   checked independently with `openssl ts -verify`.
 
+An anchor is stored in the same database as the chain, so whoever can write
+that database can also store a key or a time-stamp certificate of their own
+next to a signature of their own. What says which key and which authority are
+the real ones must therefore live **outside the database**, in `[audit]`:
+
+* `trusted_keys`: the full fingerprints (64 hex digits) of the signing keys you
+  accept. `keygen` and `riskmesh audit anchors` print them. Your own
+  `signing_key` is always trusted; list the fingerprint where the key file is
+  not available, e.g. on the machine that only verifies.
+* `tsa_ca_file`: a PEM file with the CA certificate(s) of your time-stamp
+  authority. A time stamp must then be signed by a time-stamping certificate
+  that leads to one of them; one that does not is refused when the anchor is
+  made.
+
+`verify` always checks the signatures, the time stamp's own signature, its
+signed attributes and certificate, and that the stored time is the stamped
+one. Without `trusted_keys` or `tsa_ca_file` it can only show that an anchor
+is consistent in itself, not who made it, and it says so with a warning.
+Revocation of the authority's certificate (CRL/OCSP) is not checked.
+
 Anchors are made with `riskmesh audit anchor` / `POST /api/audit-log/anchor`
 and automatically when a period is closed. `verify` then also reports removed
-newest entries, forged anchors and time stamps for another hash.
+newest entries, anchors signed by a key that is not trusted, and time stamps
+that are unsigned, from an authority that is not trusted, or for another hash.
 `riskmesh demo` and `reset_all()` start a new chain.
 
 ## Excel workbook

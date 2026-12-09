@@ -1,24 +1,107 @@
-"""Anchoring the audit chain: signatures, RFC 3161 time stamps, truncation detection."""
+"""Anchoring the audit chain: signatures, RFC 3161 time stamps, truncation detection, trust."""
 
 import base64
-from datetime import datetime, timezone
+import hashlib
+from datetime import datetime, timedelta, timezone
+from typing import Optional
 
 import httpx
 import pytest
 from asn1crypto import algos, cms, tsp
+from asn1crypto import x509 as ax
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
+from riskmesh.config import load_settings
 from riskmesh.domain import anchoring
 from riskmesh.domain.errors import ValidationError
 from riskmesh.domain.models import AuditAnchor, AuditEntry
 
+STAMPED = datetime(2026, 11, 27, 12, 0, tzinfo=timezone.utc)
 
-def fake_token(digest: bytes, nonce=None) -> bytes:
-    """A structurally valid RFC 3161 token (unsigned - enough to test our parsing and checks)."""
+
+def _name(cn: str) -> x509.Name:
+    return x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)])
+
+
+class Authority:
+    """A test CA with a time-stamping certificate: makes real, signed RFC 3161 tokens (ECDSA P-256 or RSA)."""
+
+    def __init__(self, name: str = "Test TSA", eku: bool = True,
+                 valid_from: datetime = datetime(2026, 1, 1, tzinfo=timezone.utc), use_rsa: bool = False):
+        self.use_rsa = use_rsa
+        self.ca_key = ec.generate_private_key(ec.SECP256R1())
+        self.ca = (x509.CertificateBuilder().subject_name(_name(f"{name} CA")).issuer_name(_name(f"{name} CA"))
+                   .public_key(self.ca_key.public_key()).serial_number(1)
+                   .not_valid_before(valid_from).not_valid_after(valid_from + timedelta(days=3650))
+                   .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+                   .sign(self.ca_key, hashes.SHA256()))
+        self.key = (rsa.generate_private_key(public_exponent=65537, key_size=2048) if use_rsa
+                    else ec.generate_private_key(ec.SECP256R1()))
+        builder = (x509.CertificateBuilder().subject_name(_name(name)).issuer_name(self.ca.subject)
+                   .public_key(self.key.public_key()).serial_number(2)
+                   .not_valid_before(valid_from).not_valid_after(valid_from + timedelta(days=365)))
+        if eku:
+            builder = builder.add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.TIME_STAMPING]), critical=True)
+        self.cert = builder.sign(self.ca_key, hashes.SHA256())
+
+    def ca_file(self, folder) -> str:
+        path = folder / f"ca-{id(self)}.pem"
+        path.write_bytes(self.ca.public_bytes(serialization.Encoding.PEM))
+        return str(path)
+
+    def token(self, digest: bytes, nonce=None, when: datetime = STAMPED, *, cert_hash: Optional[bytes] = None,
+              attr_digest: Optional[bytes] = None, flip_signature: bool = False, signer_cert=None) -> bytes:
+        info = tsp.TSTInfo({
+            "version": "v1", "policy": "1.2.3.4", "serial_number": 7,
+            "message_imprint": tsp.MessageImprint({"hash_algorithm": algos.DigestAlgorithm({"algorithm": "sha256"}),
+                                                   "hashed_message": digest}),
+            "gen_time": when, "nonce": nonce,
+        })
+        econtent = info.dump()
+        cert_der = (signer_cert or self.cert).public_bytes(serialization.Encoding.DER)
+        attrs = cms.CMSAttributes([
+            cms.CMSAttribute({"type": "content_type", "values": ["tst_info"]}),
+            cms.CMSAttribute({"type": "message_digest", "values": [attr_digest or hashlib.sha256(econtent).digest()]}),
+            cms.CMSAttribute({"type": "signing_certificate_v2", "values": [tsp.SigningCertificateV2(
+                {"certs": [{"cert_hash": cert_hash or hashlib.sha256(cert_der).digest()}]})]}),
+        ])
+        if self.use_rsa:
+            signature = self.key.sign(attrs.dump(), padding.PKCS1v15(), hashes.SHA256())
+        else:
+            signature = self.key.sign(attrs.dump(), ec.ECDSA(hashes.SHA256()))
+        if flip_signature:
+            signature = signature[:-1] + bytes([signature[-1] ^ 1])
+        acert = ax.Certificate.load(cert_der)
+        signer = cms.SignerInfo({
+            "version": "v1",
+            "sid": cms.SignerIdentifier({"issuer_and_serial_number": cms.IssuerAndSerialNumber(
+                {"issuer": acert.issuer, "serial_number": acert.serial_number})}),
+            "digest_algorithm": algos.DigestAlgorithm({"algorithm": "sha256"}),
+            "signed_attrs": attrs,
+            "signature_algorithm": algos.SignedDigestAlgorithm(
+                {"algorithm": "sha256_rsa" if self.use_rsa else "sha256_ecdsa"}),
+            "signature": signature,
+        })
+        signed = cms.SignedData({
+            "version": "v3", "digest_algorithms": [algos.DigestAlgorithm({"algorithm": "sha256"})],
+            "encap_content_info": cms.EncapsulatedContentInfo(
+                {"content_type": "tst_info", "content": cms.ParsableOctetString(econtent)}),
+            "certificates": [acert],
+            "signer_infos": [signer],
+        })
+        return cms.ContentInfo({"content_type": "signed_data", "content": signed}).dump()
+
+
+def unsigned_token(digest: bytes, nonce=None, when: datetime = STAMPED) -> bytes:
+    """What the old checks accepted: right hash, no signer, no certificate - and any date."""
     info = tsp.TSTInfo({
         "version": "v1", "policy": "1.2.3.4", "serial_number": 7,
         "message_imprint": tsp.MessageImprint({"hash_algorithm": algos.DigestAlgorithm({"algorithm": "sha256"}),
                                                "hashed_message": digest}),
-        "gen_time": datetime(2026, 11, 27, 12, 0, tzinfo=timezone.utc), "nonce": nonce,
+        "gen_time": when, "nonce": nonce,
     })
     signed = cms.SignedData({
         "version": "v3", "digest_algorithms": [algos.DigestAlgorithm({"algorithm": "sha256"})],
@@ -28,19 +111,22 @@ def fake_token(digest: bytes, nonce=None) -> bytes:
     return cms.ContentInfo({"content_type": "signed_data", "content": signed}).dump()
 
 
-@pytest.fixture
-def fake_tsa(monkeypatch):
-    calls = []
+@pytest.fixture(scope="module")
+def tsa():
+    return Authority()
 
+
+def serve(monkeypatch, authority, calls=None):
+    """httpx.post answers time-stamp requests as `authority`."""
     def post(url, content, timeout, headers):
         req = tsp.TimeStampReq.load(content)
-        calls.append(url)
+        if calls is not None:
+            calls.append(url)
         digest = req["message_imprint"]["hashed_message"].native
-        reply = tsp.TimeStampResp({"status": {"status": "granted"},
-                                   "time_stamp_token": cms.ContentInfo.load(fake_token(digest, req["nonce"].native))})
+        token = authority.token(digest, req["nonce"].native) if authority else unsigned_token(digest, req["nonce"].native)
+        reply = tsp.TimeStampResp({"status": {"status": "granted"}, "time_stamp_token": cms.ContentInfo.load(token)})
         return httpx.Response(200, content=reply.dump(), request=httpx.Request("POST", url))
     monkeypatch.setattr(httpx, "post", post)
-    return calls
 
 
 @pytest.fixture
@@ -49,6 +135,12 @@ def key(tmp_path):
     return str(path), kid
 
 
+def _fingerprint(path: str) -> str:
+    return anchoring.key_fingerprint(anchoring.public_pem(anchoring.load_private_key(path)))
+
+
+# -- signatures ---------------------------------------------------------------------------
+
 def test_signed_anchor_verifies_and_detects_truncation(svc, key):
     svc.anchor_key_path = key[0]
     for name in ("A", "B", "C"):
@@ -56,7 +148,8 @@ def test_signed_anchor_verifies_and_detects_truncation(svc, key):
     anchor = svc.create_anchor("test")
     assert anchor.key_id == key[1] and anchor.seq == 3 and anchor.signature
     result = svc.verify_audit()
-    assert result["ok"] and result["anchors"][0]["ok"]
+    # our own signing key is trusted: it signs our anchors anyway
+    assert result["ok"] and result["anchors"][0]["verified"] and not result["anchor_warnings"]
     assert svc.list_audit(limit=1)[0].action == "ANCHOR"
 
     if type(svc.repo).__name__ == "SqlRepository":
@@ -82,19 +175,189 @@ def test_forged_anchor_is_rejected(svc, key):
     assert any("signature" in e for e in errors) and any("differs" in e for e in errors)
 
 
-def test_time_stamp_from_authority(svc, fake_tsa):
+def test_resigned_anchor_with_another_key_is_caught_by_trusted_keys(svc, key, tmp_path):
+    """RM-SEC-003: whoever can write the database can store their own key next to their own signature."""
+    svc.anchor_key_path = key[0]
+    svc.create_person("A")
+    anchor = svc.create_anchor()
+    own = _fingerprint(key[0])
+
+    other_path, _ = anchoring.generate_key(tmp_path / "attacker.pem")
+    other = anchoring.load_private_key(str(other_path))
+    forged = svc.repo.get(AuditAnchor, anchor.id)
+    forged.public_key = anchoring.public_pem(other)
+    forged.key_id = anchoring.key_id(forged.public_key)
+    forged.signature = anchoring.sign(other, forged.statement)   # consistent in itself
+    svc.repo.save(forged)
+
+    # verified where the signing key is not configured: only the stored key could be used ...
+    svc.anchor_key_path = None
+    result = svc.verify_audit()
+    assert result["ok"] and not result["anchors"][0]["verified"]
+    assert any("trusted_keys" in w["warning"] for w in result["anchor_warnings"])
+    # ... with the fingerprint kept outside the database, the forgery is found
+    svc.trusted_keys = [own]
+    result = svc.verify_audit()
+    assert not result["ok"] and any("not a trusted key" in e["error"] for e in result["anchor_errors"])
+    # and the genuine key passes
+    genuine = svc.repo.get(AuditAnchor, anchor.id)
+    genuine.public_key = anchoring.public_pem(anchoring.load_private_key(key[0]))
+    genuine.key_id = anchoring.key_id(genuine.public_key)
+    genuine.signature = anchoring.sign(anchoring.load_private_key(key[0]), genuine.statement)
+    svc.repo.save(genuine)
+    assert svc.verify_audit()["anchors"][0]["verified"]
+
+
+def test_trusted_keys_must_be_full_fingerprints(key, tmp_path, monkeypatch):
+    pem = anchoring.public_pem(anchoring.load_private_key(key[0]))
+    fp = anchoring.key_fingerprint(pem)
+    assert anchoring.key_trusted(pem, [fp.upper()])
+    assert not anchoring.key_trusted(pem, [anchoring.key_id(pem)])   # 16 digits can be searched for
+    config = tmp_path / "riskmesh.toml"
+    config.write_text(f'[audit]\ntrusted_keys = ["{fp}"]\ntsa_ca_file = "ca.pem"\n', encoding="utf-8")
+    settings = load_settings(str(config))
+    assert settings.audit_trusted_keys == [fp]
+    assert settings.audit_tsa_ca_file == str(tmp_path / "ca.pem")
+    config.write_text(f'[audit]\ntrusted_keys = "{anchoring.key_id(pem)}"\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="64 hex"):
+        load_settings(str(config))
+    monkeypatch.setenv("RISKMESH_AUDIT_TRUSTED_KEYS", f"{fp}, {'a' * 64}")
+    config.write_text("", encoding="utf-8")
+    assert load_settings(str(config)).audit_trusted_keys == [fp, "a" * 64]
+
+
+# -- RFC 3161 time stamps -------------------------------------------------------------------
+
+def test_time_stamp_from_authority(svc, tsa, monkeypatch, tmp_path):
+    calls = []
+    serve(monkeypatch, tsa, calls)
     svc.tsa_url = "https://tsa.example/tsr"
     svc.create_person("A")
     anchor = svc.create_anchor("quarter close")
-    assert fake_tsa == ["https://tsa.example/tsr"] and anchor.tsa_time.startswith("2026-11-27")
-    assert svc.verify_audit()["ok"]
+    assert calls == ["https://tsa.example/tsr"] and anchor.tsa_time.startswith("2026-11-27")
+    # signature checked, but nothing says this authority is the one we trust
+    result = svc.verify_audit()
+    assert result["ok"] and not result["anchors"][0]["verified"]
+    assert any("tsa_ca_file" in w["warning"] for w in result["anchor_warnings"])
+    # with the authority's CA configured, it is verified
+    svc.tsa_ca_file = tsa.ca_file(tmp_path)
+    result = svc.verify_audit()
+    assert result["ok"] and result["anchors"][0]["verified"] and not result["anchor_warnings"]
+    # a token for another hash
     stored = svc.repo.get(AuditAnchor, anchor.id)
-    stored.tsa_token = base64.b64encode(fake_token(b"\x00" * 32)).decode()  # token for another hash
+    stored.tsa_token = base64.b64encode(tsa.token(b"\x00" * 32)).decode()
     svc.repo.save(stored)
-    assert any("time stamp" in e["error"] for e in svc.verify_audit()["anchor_errors"])
+    assert any("different hash" in e["error"] for e in svc.verify_audit()["anchor_errors"])
 
 
-def test_refused_or_garbled_replies():
+def test_unsigned_back_dated_time_stamp_is_refused(svc, tsa, monkeypatch, tmp_path):
+    """RM-SEC-001: a token with the right hash but no signature passed - and could carry any date."""
+    serve(monkeypatch, tsa)
+    svc.tsa_url = "https://tsa.example/tsr"
+    svc.create_person("A")
+    anchor = svc.create_anchor()
+    forged = svc.repo.get(AuditAnchor, anchor.id)
+    old = datetime(2020, 1, 1, tzinfo=timezone.utc)
+    forged.tsa_token = base64.b64encode(unsigned_token(bytes.fromhex(forged.head_hash), when=old)).decode()
+    forged.tsa_time = old.isoformat()
+    svc.repo.save(forged)
+    result = svc.verify_audit()
+    assert not result["ok"] and any("not signed" in e["error"] for e in result["anchor_errors"])
+
+
+def test_self_made_authority_is_refused_with_a_ca_file(svc, tsa, monkeypatch, tmp_path):
+    """A forger can sign with a TSA certificate of their own; only the configured CA tells them apart."""
+    serve(monkeypatch, tsa)
+    svc.tsa_url = "https://tsa.example/tsr"
+    svc.create_person("A")
+    anchor = svc.create_anchor()
+    forger = Authority("Forged TSA")
+    forged = svc.repo.get(AuditAnchor, anchor.id)
+    forged.tsa_token = base64.b64encode(forger.token(bytes.fromhex(forged.head_hash))).decode()
+    svc.repo.save(forged)
+    assert svc.verify_audit()["ok"]   # consistent in itself ...
+    svc.tsa_ca_file = tsa.ca_file(tmp_path)
+    result = svc.verify_audit()       # ... but not from the authority we trust
+    assert not result["ok"] and any("not from a trusted" in e["error"] for e in result["anchor_errors"])
+
+
+def test_stored_time_must_be_the_stamped_time(svc, tsa, monkeypatch, tmp_path):
+    serve(monkeypatch, tsa)
+    svc.tsa_url = "https://tsa.example/tsr"
+    svc.tsa_ca_file = tsa.ca_file(tmp_path)
+    svc.create_person("A")
+    anchor = svc.create_anchor()
+    forged = svc.repo.get(AuditAnchor, anchor.id)
+    forged.tsa_time = "2020-01-01T00:00:00+00:00"
+    svc.repo.save(forged)
+    assert any("not the stamped time" in e["error"] for e in svc.verify_audit()["anchor_errors"])
+
+
+@pytest.mark.parametrize("tamper, message", [
+    ({"flip_signature": True}, "signature is not valid"),
+    ({"attr_digest": b"\x00" * 32}, "does not cover its time-stamp info"),
+    ({"cert_hash": b"\x00" * 32}, "another signing certificate"),
+    ({"when": datetime(2025, 6, 1, tzinfo=timezone.utc)}, "not valid at the stamped time"),
+])
+def test_tampered_tokens(tsa, tamper, message):
+    digest = b"\x02" * 32
+    assert anchoring.verify_timestamp_token(tsa.token(digest), digest, trusted_cas=[tsa.ca])["trusted"]
+    with pytest.raises(ValidationError, match=message):
+        anchoring.verify_timestamp_token(tsa.token(digest, **tamper), digest, trusted_cas=[tsa.ca])
+
+
+def test_rsa_authority():
+    authority = Authority("RSA TSA", use_rsa=True)
+    digest = b"" * 32
+    assert anchoring.verify_timestamp_token(authority.token(digest), digest, trusted_cas=[authority.ca])["trusted"]
+    with pytest.raises(ValidationError, match="signature is not valid"):
+        anchoring.verify_timestamp_token(authority.token(digest, flip_signature=True), digest)
+
+
+def test_verification_does_not_depend_on_the_caller_importing_tsp(tsa, tmp_path):
+    """asn1crypto only knows the tst_info content type once asn1crypto.tsp is imported."""
+    import subprocess
+    import sys
+    token = tmp_path / "token.der"
+    token.write_bytes(tsa.token(b"" * 32))
+    code = ("import sys; from riskmesh.domain import anchoring; "
+            "print(anchoring.verify_timestamp_token(open(sys.argv[1], 'rb').read(), b'\x05' * 32)['time'])")
+    out = subprocess.run([sys.executable, "-c", code, str(token)], capture_output=True, text=True, check=True)
+    assert out.stdout.startswith("2026-11-27")
+
+
+def test_certificate_must_be_for_time_stamping():
+    plain = Authority("Not a TSA", eku=False)
+    digest = b"\x03" * 32
+    with pytest.raises(ValidationError, match="not one for time stamping"):
+        anchoring.verify_timestamp_token(plain.token(digest), digest)
+
+
+def test_create_anchor_refuses_an_untrusted_authority(svc, tsa, monkeypatch, tmp_path):
+    serve(monkeypatch, Authority("Somebody else"))
+    svc.tsa_url = "https://tsa.example/tsr"
+    svc.tsa_ca_file = tsa.ca_file(tmp_path)
+    svc.create_person("A")
+    with pytest.raises(ValidationError, match="not from a trusted"):
+        svc.create_anchor()
+    assert not svc.list_anchors()
+    serve(monkeypatch, None)   # an unsigned reply is refused even without a CA file
+    svc.tsa_ca_file = None
+    with pytest.raises(ValidationError, match="not signed"):
+        svc.create_anchor()
+
+
+def test_unreadable_ca_file_fails_the_verification(svc, tsa, monkeypatch, tmp_path):
+    serve(monkeypatch, tsa)
+    svc.tsa_url = "https://tsa.example/tsr"
+    svc.create_person("A")
+    svc.create_anchor()
+    svc.tsa_ca_file = str(tmp_path / "missing.pem")
+    result = svc.verify_audit()
+    assert not result["ok"] and any("CA file" in e["error"] for e in result["anchor_errors"])
+
+
+def test_refused_or_garbled_replies(tsa):
     digest = b"\x01" * 32
     status = tsp.PKIStatusInfo({"status": "rejection"}).dump()
     refused = b"0" + bytes([len(status)]) + status  # SEQUENCE { status } - a refusal carries no token
@@ -103,9 +366,10 @@ def test_refused_or_garbled_replies():
     with pytest.raises(ValidationError):
         anchoring.parse_timestamp_reply(b"not asn1", digest, 1)
     ok = tsp.TimeStampResp({"status": {"status": "granted"},
-                            "time_stamp_token": cms.ContentInfo.load(fake_token(digest, 99))}).dump()
+                            "time_stamp_token": cms.ContentInfo.load(tsa.token(digest, 99))}).dump()
     with pytest.raises(ValidationError, match="nonce"):
         anchoring.parse_timestamp_reply(ok, digest, 1)
+    assert anchoring.parse_timestamp_reply(ok, digest, 99)[1].startswith("2026-11-27")
 
 
 def test_anchor_needs_configuration_and_entries(svc, key):
