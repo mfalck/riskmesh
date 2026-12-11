@@ -39,7 +39,8 @@ def client():
     *[(asset(v), "number") for v in NOT_FINITE],
     (b"[]", "object"),
     (b"\xff{}", "UTF-8"),
-    (b"[" * 100_000 + b"]" * 100_000, "levels"),
+    (b"[" * 100_000 + b"]" * 100_000, "levels"),            # too deep for the stack, or not on a large one
+    (b'{"a": ' + b"[" * 200 + b"]" * 200 + b"}", "levels"),  # deep, but readable on any stack
     (b'{"a": ', "not valid JSON"),
 ])
 def test_the_parser_refuses_what_has_no_single_meaning(content, message):
@@ -98,3 +99,10 @@ def test_the_command_line_refuses_a_file_with_a_name_used_twice(tmp_path, capsys
     path.write_bytes(content)
     assert main(["--config", str(cfg), command, str(path)]) == 1
     assert "twice" in capsys.readouterr().err
+
+
+def test_the_depth_limit_does_not_depend_on_the_stack():
+    inner = jsonfile.MAX_DEPTH - 1  # with the outer object: exactly the limit
+    assert jsonfile.loads_object(b'{"a": ' + b"[" * inner + b"]" * inner + b"}")
+    with pytest.raises(ValidationError, match="levels"):
+        jsonfile.loads_object(b'{"a": ' + b'{"b": ' * (inner + 1) + b"1" + b"}" * (inner + 1) + b"}")

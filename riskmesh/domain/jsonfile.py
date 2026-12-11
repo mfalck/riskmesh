@@ -14,6 +14,8 @@ from typing import Any, Dict, List, Tuple
 
 from .errors import ValidationError
 
+MAX_DEPTH = 100  # an export is a few levels deep; the limit must not depend on the size of the stack
+
 
 def _short(text: Any) -> str:
     text = str(text)
@@ -40,6 +42,20 @@ def _real(value: str) -> float:
     return number
 
 
+def _depth(data: Any) -> int:
+    """How many objects and lists are inside each other (without recursion)."""
+    deepest, stack = 0, [(data, 1)]
+    while stack:
+        value, level = stack.pop()
+        if isinstance(value, dict):
+            value = list(value.values())
+        if isinstance(value, list):
+            deepest = max(deepest, level)
+            if level <= MAX_DEPTH:
+                stack.extend((v, level + 1) for v in value if isinstance(v, (dict, list)))
+    return deepest
+
+
 def loads_object(content: Any, what: str = "The file") -> Dict[str, Any]:
     """The JSON object in `content` (bytes in UTF-8, with or without a byte order mark, or text)."""
     if isinstance(content, (bytes, bytearray)):
@@ -55,6 +71,8 @@ def loads_object(content: Any, what: str = "The file") -> Dict[str, Any]:
         raise ValidationError(f"{what} has too many levels inside each other.") from e
     except ValueError as e:  # from the hooks
         raise ValidationError(f"{what} cannot be used: {e}.") from e
+    if _depth(data) > MAX_DEPTH:
+        raise ValidationError(f"{what} has too many levels inside each other (more than {MAX_DEPTH}).")
     if not isinstance(data, dict):
         raise ValidationError(f"{what} must be a JSON object ({{ ... }}).")
     return data
