@@ -1821,7 +1821,9 @@ The chain alone cannot reveal that its *newest* entries were removed. An
 or both in `[audit]`):
 
 * **Signature** (Ed25519): `riskmesh audit keygen` creates a key; set
-  `signing_key`. Keep the key file away from the database.
+  `signing_key`. Keep the key file away from the database. The key is written
+  as a new file readable only by you (on Linux and macOS), never through a
+  symbolic link, and an existing key is only replaced with `--force`.
 * **RFC 3161 time stamp**: set `tsa_url` (e.g. `https://freetsa.org/tsr` or a
   qualified EU/Danish TSA). It must be an https address: plain http is refused
   when the settings are loaded, except for a TSA on this computer
@@ -1855,6 +1857,16 @@ cannot be changed or removed without `verify` failing. Anchors made before the
 field existed have none and are verified as Ed25519. An algorithm this
 RiskMesh does not know is an error, never skipped. This is what lets a
 post-quantum algorithm be added later without old anchors changing meaning.
+
+Each anchor is also held against the `ANCHOR` entry that made it, which keeps
+the anchor's fingerprint. `verify` therefore reports an anchor whose record
+was deleted, one that was emptied or changed afterwards, one that is not in
+the audit log at all, an anchor with neither a signature nor a time stamp, and
+a `key_id` that is not that of the stored key. Anchors made before the entry
+kept the fingerprint are held to the entry's anchored entry and hash. Someone
+who can rewrite the whole chain can also remove the `ANCHOR` entry: only a copy
+of the anchors kept outside the database (e.g. the time stamps, or the output
+of `riskmesh audit anchors`) stops that.
 
 Anchors are made with `riskmesh audit anchor` / `POST /api/audit-log/anchor`
 and automatically when a period is closed. `verify` then also reports removed

@@ -65,18 +65,46 @@ def statement(seq: int, head_hash: str, created_at: str, algorithm: Optional[str
 
 def generate_key(path: Path, overwrite: bool = False) -> Tuple[Path, str]:
     """Writes a new private key (PEM) readable only by the owner; returns (path, key id)."""
+    import tempfile
+
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     path = Path(path)
-    if path.exists() and not overwrite:
+    if path.is_symlink():
+        raise FileExistsError(f"{path} is a symbolic link; RiskMesh does not write a key through it")
+    if os.path.lexists(path) and not overwrite:
         raise FileExistsError(f"{path} already exists")
+    if path.is_dir():
+        raise IsADirectoryError(f"{path} is a folder")
     key = Ed25519PrivateKey.generate()
     pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
                             serialization.NoEncryption())
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "wb") as f:
-        f.write(pem)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # a new 0o600 file in the same folder that then takes the name in one step: an old file's
+    # permissive mode is never kept, and a link at the path is replaced, never written through
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            os.chmod(tmp, 0o600)
+            f.write(pem)
+            f.flush()
+            os.fsync(f.fileno())
+        if overwrite:
+            if path.is_symlink():   # checked again just before the name changes
+                raise FileExistsError(f"{path} is a symbolic link; RiskMesh does not write a key through it")
+            os.replace(tmp, path)
+        else:
+            try:
+                os.link(tmp, path)  # fails if anything has taken the name meanwhile
+            except FileExistsError:
+                raise FileExistsError(f"{path} already exists") from None
+            except OSError:         # no hard links here (e.g. FAT): checked once more, then renamed
+                if os.path.lexists(path):
+                    raise FileExistsError(f"{path} already exists") from None
+                os.replace(tmp, path)
+    finally:
+        if os.path.lexists(tmp):
+            os.unlink(tmp)
     return path, key_id(public_pem(key))
 
 

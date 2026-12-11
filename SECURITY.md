@@ -70,6 +70,9 @@ RiskMesh is safe only when it is set up as the README describes:
   time-stamp authority's CA). Without them, someone who can write the database
   can replace an anchor with one signed by a key or a time-stamp certificate of
   their own, and `verify` can only warn that it does not know who made it.
+  Deleting or emptying an anchor is found from its `ANCHOR` entry in the
+  chain; rewriting the whole chain is not, so keep a copy of the anchors
+  (e.g. `riskmesh audit anchors`) somewhere the database writer cannot reach.
   `tsa_url` must be https (plain http only for a TSA on the same computer).
 - **Keep `riskmesh.toml` private.** `riskmesh config init` writes it readable
   only by you on Linux and macOS, never through a symbolic link and never over
