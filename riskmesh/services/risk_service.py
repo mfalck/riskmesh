@@ -9,6 +9,7 @@ the JSON, SQL and Neo4j backends, and it knows nothing about HTTP or GUIs.
 
 import functools
 import logging
+import math
 from collections import Counter, defaultdict
 from datetime import date, datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple, cast
@@ -77,7 +78,21 @@ from .users import USER_WRITE_METHODS, UserAdmin
 log = logging.getLogger(__name__)
 
 EXPORT_VERSION = "3.0"
+BACKUP_FORMAT_VERSION = 1  # backup_data(); restore_data() reads only this version
 CONTROL_TEST_SCORE = {"PASSED": 1.0, "PARTIAL": 0.5, "FAILED": 0.0}
+
+
+def _finite(e: Entity) -> None:
+    """NaN and infinity cannot be calculated with, compared or sent as JSON: refused in every field, at any depth."""
+    waiting: List[Tuple[str, Any]] = [(f, v) for f, v in e.to_dict().items()]
+    while waiting:
+        where, value = waiting.pop()
+        if isinstance(value, float) and not math.isfinite(value):
+            raise ValidationError(f"{type(e).__name__} {where}: numbers must be finite (not {value}).")
+        if isinstance(value, dict):
+            waiting.extend((f"{where}.{k}", v) for k, v in value.items())
+        elif isinstance(value, (list, tuple)):
+            waiting.extend((f"{where}[{i}]", v) for i, v in enumerate(value))
 
 
 class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfolio, Incidents, DoraExtract, Evidence,
@@ -170,7 +185,7 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         head = self.repo.latest(AuditEntry, "seq")
         return {
             "format": "riskmesh-backup",
-            "format_version": 1,
+            "format_version": BACKUP_FORMAT_VERSION,
             "package_version": _package_version(),
             "created_at": _now(),
             "audit_head_seq": head.seq if head else 0,
@@ -179,35 +194,79 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
             "content": content,
         }
 
-    def restore_data(self, backup: Dict[str, Any], force: bool = False) -> Dict[str, Any]:
+    def restore_data(self, backup: Dict[str, Any], force: bool = False,
+                     accept_failed_verification: bool = False) -> Dict[str, Any]:
         """
-        Restores a backup into this (empty) storage exactly as it was, then
-        verifies the audit chain. With force=True existing data is deleted first.
+        Restores a backup into this (empty) storage exactly as it was. With force=True existing
+        data is deleted first.
+
+        Nothing is kept unless the restored data passes: the backup's shape and checksum are
+        checked first, then the audit chain and the data are verified, and the head the backup
+        declares compared, inside the same transaction. A backup that fails is refused and the
+        storage keeps what it had. The checksum alone proves nothing: whoever rewrites a backup
+        can compute it again. accept_failed_verification=True keeps a backup that fails (to
+        recover a system whose own verification already failed) and reports the failure.
         """
-        if backup.get("format") != "riskmesh-backup":
+        content = self._backup_content(backup)
+        try:
+            with self.repo.transaction():
+                if any(self.repo.list(cls) for cls in ENTITY_TYPES):
+                    if not force:
+                        raise ConflictError("The target storage is not empty; restore with force=True to replace it.")
+                    self.repo.clear()
+                counts = {}
+                for cls in ENTITY_TYPES:
+                    rows = content.get(cls.kind, [])
+                    for row in rows:
+                        try:
+                            self.repo.save(cls.from_dict(row))
+                        except (TypeError, ValueError, KeyError) as e:
+                            raise ValidationError(f"The backup's {cls.kind} {row['id']} cannot be read: {e}") from e
+                    counts[cls.kind] = len(rows)
+                self._head = None
+                self._last_audit_ts = None
+                result = self.verify_audit()
+                for field, name in (("head_seq", "audit_head_seq"), ("head_hash", "audit_head_hash")):
+                    if result[field] != backup.get(name):
+                        result["ok"] = False
+                        result["chain_errors"].append({"seq": result["head_seq"], "error":
+                                                       f"the restored chain's head differs from the backup's {name}"})
+                if not result["ok"] and not accept_failed_verification:
+                    problems = [e["error"] for e in result["chain_errors"] + result["data_errors"]
+                                + result["anchor_errors"]]
+                    raise ValidationError(
+                        "The backup failed verification and was not restored; the storage is unchanged. "
+                        + "; ".join(problems[:5]) + (f" (and {len(problems) - 5} more)" if len(problems) > 5 else ""))
+        finally:
+            self._head = None  # a refused restore leaves the chain as it was; read its head again
+            self._last_audit_ts = None
+        return {"restored": counts, "verification": result}
+
+    @staticmethod
+    def _backup_content(backup: Any) -> Dict[str, Any]:
+        """The content of a backup whose format, shape and checksum are right."""
+        if not isinstance(backup, dict) or backup.get("format") != "riskmesh-backup":
             raise ValidationError("Not a RiskMesh backup file (use import for exports).")
-        content = backup.get("content") or {}
+        if backup.get("format_version") != BACKUP_FORMAT_VERSION:
+            raise ValidationError(f"Backup format version {backup.get('format_version')!r} cannot be restored by this "
+                                  f"version of RiskMesh (it reads version {BACKUP_FORMAT_VERSION}).")
+        content = backup.get("content")
+        if not isinstance(content, dict):
+            raise ValidationError("The backup has no content.")
+        known = {cls.kind for cls in ENTITY_TYPES}
+        unknown = sorted(str(k) for k in content if k not in known)
+        if unknown:
+            raise ValidationError("The backup has data this version of RiskMesh does not know: "
+                                  + ", ".join(unknown[:5]) + ".")
+        for kind, rows in content.items():
+            if not isinstance(rows, list) or not all(isinstance(r, dict) and isinstance(r.get("id"), str) and r["id"]
+                                                     for r in rows):
+                raise ValidationError(f"The backup's {kind} is not a list of records with an id.")
+            if len({r["id"] for r in rows}) != len(rows):
+                raise ValidationError(f"The backup has the same id twice in {kind}.")
         if audit.sha256(content) != backup.get("content_sha256"):
             raise ValidationError("The backup file is damaged or was modified (checksum mismatch).")
-        with self.repo.transaction():
-            if any(self.repo.list(cls) for cls in ENTITY_TYPES):
-                if not force:
-                    raise ConflictError("The target storage is not empty; restore with force=True to replace it.")
-                self.repo.clear()
-            counts = {}
-            for cls in ENTITY_TYPES:
-                rows = content.get(cls.kind, [])
-                for row in rows:
-                    self.repo.save(cls.from_dict(row))
-                counts[cls.kind] = len(rows)
-            self._head = None
-            self._last_audit_ts = None
-        result = self.verify_audit()
-        if result["head_hash"] != backup.get("audit_head_hash"):
-            result["ok"] = False
-            result["chain_errors"].append({"seq": result["head_seq"],
-                                           "error": "restored chain head differs from the backup's head"})
-        return {"restored": counts, "verification": result}
+        return content
 
     # =====================================================================
     # Audit verification
@@ -279,6 +338,7 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         }
 
     def _validate(self, e: Entity) -> None:
+        _finite(e)
         if isinstance(e, CurrencySetting):
             self._validate_currency(e)
         elif isinstance(e, BusinessUnit):

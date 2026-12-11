@@ -2,7 +2,7 @@
 
 import base64
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from ..domain import anchoring, audit
 from ..domain.errors import ValidationError
@@ -97,8 +97,7 @@ class AnchorAdmin(ServiceCore):
         records = {a.id for a in anchors}
         for event_id, made in sorted(events.items(), key=lambda item: item[1].seq):
             if event_id not in records:
-                anchored = (made.changes or {}).get("anchored_seq") or [None, None]
-                errors.append({"seq": anchored[1], "anchor_id": event_id,
+                errors.append({"seq": _anchored(made)[0], "anchor_id": event_id,
                                "error": f"the anchor made in entry #{made.seq} is missing: its record was deleted"})
         hybrid_since: Optional[int] = None   # once anchors are signed hybrid, Ed25519 alone is a downgrade
         for a in anchors:
@@ -106,17 +105,16 @@ class AnchorAdmin(ServiceCore):
             doubts: List[str] = []
             event = events.get(a.id)
             if event is None:
-                problems.append("the anchor is not in the audit log: it was not made by RiskMesh")
+                if a.seq in entries_by_seq:   # else the newest entries were removed, the ANCHOR entry with them
+                    problems.append("the anchor is not in the audit log: it was not made by RiskMesh")
             else:
-                changes = event.changes or {}
-                if (changes.get("anchored_seq", [None, None])[1] != a.seq
-                        or changes.get("anchored_hash", [None, None])[1] != a.head_hash):
+                if _anchored(event) != (a.seq, a.head_hash):
                     problems.append(f"the anchor differs from what entry #{event.seq} recorded")
                 elif event.state_hash and event.state_hash not in (audit.state_hash(a), audit.legacy_state_hash(a)):
                     problems.append(f"the anchor was changed after it was made (it differs from entry #{event.seq})")
             if not a.signature and not a.tsa_token:
                 problems.append("the anchor has no proof (neither a signature nor a time stamp): it proves nothing")
-            if a.public_key and a.key_id and a.key_id != anchoring.key_id(a.public_key):
+            if a.public_key and a.key_id != anchoring.key_id(a.public_key):
                 problems.append(f"the key id {a.key_id} is not that of the stored key ({anchoring.key_id(a.public_key)})")
             entry = entries_by_seq.get(a.seq)
             if entry is None:
@@ -173,6 +171,17 @@ class AnchorAdmin(ServiceCore):
                             "signature_algorithm": algorithm if a.signature else None, "tsa_time": a.tsa_time,
                             "reason": a.reason, "ok": not problems, "verified": not problems and not doubts})
         return {"anchors": checked, "anchor_errors": errors, "anchor_warnings": warnings}
+
+
+def _anchored(entry: AuditEntry) -> Tuple[Optional[int], Optional[str]]:
+    """The entry number and hash an ANCHOR entry says were anchored (its changes: {field: [before, after]}).
+    Anything else, e.g. in an altered entry, gives None, never an exception."""
+    changes = entry.changes if isinstance(entry.changes, dict) else {}
+
+    def after(field: str) -> Any:
+        value = changes.get(field)
+        return value[1] if isinstance(value, list) and len(value) == 2 else None
+    return after("anchored_seq"), after("anchored_hash")
 
 
 ANCHOR_WRITE_METHODS = ("_store_anchor",)

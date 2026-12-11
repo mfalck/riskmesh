@@ -578,6 +578,58 @@ def test_an_anchor_record_without_an_entry_is_found(svc, key):
     assert any("not in the audit log" in e for e in anchor_errors(svc))
 
 
+def test_a_stripped_anchor_moved_to_another_entry_is_found(svc, key):
+    """Stripped of its signature and re-pointed at the first entry, with a statement to match (from PR #9)."""
+    svc.anchor_key_path = key[0]
+    for name in ("A", "B", "C"):
+        svc.create_person(name)
+    anchor = svc.create_anchor()
+    first = min(svc.repo.list(AuditEntry), key=lambda e: e.seq)
+    stored = svc.repo.get(AuditAnchor, anchor.id)
+    stored.signature = stored.public_key = stored.key_id = stored.signature_algorithm = None
+    stored.seq, stored.head_hash = first.seq, first.hash
+    stored.statement = anchoring.statement(first.seq, first.hash, stored.created_at)
+    svc.repo.save(stored)
+    errors = anchor_errors(svc)
+    assert any("differs from what entry" in e for e in errors) and any("no proof" in e for e in errors)
+
+
+def test_a_key_id_taken_away_is_found(svc, key, monkeypatch):
+    made_as_before(svc, monkeypatch)   # no fingerprint in the entry: the key id check alone
+    svc.anchor_key_path = key[0]
+    svc.create_person("A")
+    anchor = svc.create_anchor()
+    stored = svc.repo.get(AuditAnchor, anchor.id)
+    stored.key_id = None
+    svc.repo.save(stored)
+    assert any("key id" in e for e in anchor_errors(svc))
+
+
+def test_removed_newest_entries_are_reported_once(svc, key):
+    """The ANCHOR entry went with the newest entries: reported as removed entries, not also as 'not made by RiskMesh'."""
+    svc.anchor_key_path = key[0]
+    svc.create_person("A")
+    anchor = svc.create_anchor()
+    entries = {e.seq: e for e in svc.repo.list(AuditEntry)}
+    result = svc.check_anchors({seq: e for seq, e in entries.items() if seq < anchor.seq})
+    errors = [e["error"] for e in result["anchor_errors"]]
+    assert any("is gone" in e for e in errors) and not any("not made by RiskMesh" in e for e in errors)
+
+
+def test_an_altered_anchor_entry_does_not_break_verify(svc, key):
+    svc.anchor_key_path = key[0]
+    svc.create_person("A")
+    anchor = svc.create_anchor()
+    event = next(e for e in svc.repo.list(AuditEntry) if e.action == "ANCHOR" and e.entity_id == anchor.id)
+    event.changes = {"anchored_seq": None, "anchored_hash": "not a list"}
+    try:
+        svc.repo.save(event)
+    except Exception:   # SQL keeps the audit log append-only: the entry cannot be altered at all
+        pytest.skip("this backend does not let an audit entry be altered")
+    result = svc.verify_audit()
+    assert not result["ok"] and any("differs from what entry" in e["error"] for e in result["anchor_errors"])
+
+
 # -- hybrid signatures: Ed25519 and ML-DSA-65 ------------------------------------------------------
 
 def test_keygen_makes_a_hybrid_key_with_one_fingerprint(key):

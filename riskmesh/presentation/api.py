@@ -21,8 +21,8 @@ storage, users and tokens, so a login only works in its own workspace.
 """
 
 import hmac
-import json
 import logging
+import math
 import os
 import re
 import threading
@@ -32,6 +32,8 @@ from typing import Any, Callable, Dict, List, Optional, TypeVar, cast
 from urllib.parse import parse_qs, quote, unquote, urlencode
 
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query, Request, status
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 
@@ -39,7 +41,7 @@ from .. import __version__
 from .. import bootstrap as sandboxes
 from ..bootstrap import Workspaces
 from ..config import Settings, check_origin, load_settings
-from ..domain import audit, files, reference
+from ..domain import audit, files, jsonfile, reference
 from ..domain import models as m
 from ..domain.errors import (
     AuthenticationError,
@@ -174,6 +176,17 @@ def _bootstrap_admin(svc: RiskService) -> None:
         log.warning("Created the first administrator '%s' from RISKMESH_ADMIN_USER", user)
 
 
+
+def _json_safe(value: Any) -> Any:
+    """The value with every number that JSON cannot carry (NaN, infinity) written as text."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if isinstance(value, dict):
+        return {k: _json_safe(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_json_safe(v) for v in value]
+    return value
+
 def create_app(service: Optional[RiskService] = None, settings: Optional[Settings] = None) -> FastAPI:
     settings = settings or load_settings()
     workspaces = Workspaces(settings, actor="anonymous", source="api", first=service)
@@ -265,6 +278,11 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     @app.exception_handler(ValidationError)
     async def _invalid(_: Request, exc: ValidationError):
         return JSONResponse(status_code=422, content={"detail": str(exc)})
+
+    @app.exception_handler(RequestValidationError)
+    async def _invalid_request(_: Request, exc: RequestValidationError):
+        # FastAPI's own answer repeats the input, and NaN or infinity in it cannot be sent as JSON (a 500)
+        return JSONResponse(status_code=422, content={"detail": _json_safe(jsonable_encoder(exc.errors()))})
 
     @app.exception_handler(ConflictError)
     async def _conflict(_: Request, exc: ConflictError):
@@ -1665,12 +1683,7 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     async def import_data(request: Request, replace: bool = True):
         """Imports an export. The file is only received once the user is known to be allowed to."""
         _may_replace(request, replace)
-        try:
-            data = json.loads(await request.body())
-        except (ValueError, RecursionError) as e:
-            raise ValidationError("The request body is not valid JSON.") from e
-        if not isinstance(data, dict):
-            raise ValidationError("The request body must be a JSON object.")
+        data = jsonfile.loads_object(await request.body(), "The request body")
         # the audit log records exactly which content was imported
         svc.source = f"import:sha256:{audit.sha256(data)}"
         return {"imported": svc.import_data(data, replace=replace)}

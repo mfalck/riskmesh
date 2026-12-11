@@ -18,7 +18,7 @@ IMPACT_EXAMPLE = {"dist": "lognorm_p10_p90", "p10": 50_000, "p90": 1_000_000}
 
 
 class _In(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)  # NaN and infinity: 422, never stored
 
 
 class _Out(BaseModel):

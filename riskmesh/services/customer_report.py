@@ -22,15 +22,17 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from ..domain import audit
 from ..domain.compound import AccuracyError
-from ..domain.models import Incident
+from ..domain.models import Incident, Objective
 from .core import ServiceCore
+from .third_party import CRITICAL_FUNCTION_NOT_RATED
 
 if TYPE_CHECKING:  # the assembled service: the areas this module calls
     from ..domain.branding import Logo
     from ..domain.models import BusinessUnit, ControlEvent, ReportingPeriod
 
 
-REPORT_VERSION = "3"  # 2: without the root causes of incidents; 3: says how the figures were calculated
+REPORT_VERSION = "4"  # 2: without the root causes of incidents; 3: says how the figures were calculated;
+# 4: only the customer's own figures (no risk losses, levels or totals that include other customers)
 REPORT_TRIALS = 50_000  # simulated years when the report simulates (see engine_for)
 
 
@@ -50,7 +52,6 @@ class CustomerReport(ServiceCore):
                                g: Optional[Dict[str, Any]] = None) -> Dict[str, Any]: ...
         def latest_control_tests(self) -> Dict[str, ControlEvent]: ...
         def list_periods(self) -> List[ReportingPeriod]: ...
-        def objective_overview(self, residual: bool = True) -> Dict[str, Any]: ...
         def our_entity(self) -> Optional[BusinessUnit]: ...
         def simulation_report(self, n_trials: int = 10_000, seed: Optional[int] = None,
                               residual: bool = True, unit_id: Optional[str] = None,
@@ -80,13 +81,10 @@ class CustomerReport(ServiceCore):
         except Exception:  # no risks yet
             pass
 
-        objectives = []
-        for o in self.objective_overview().get("objectives", []):
-            if set(o["service_ids"]) & service_ids:
-                f = o.get("figures") or {}
-                tol = f.get("tolerance")
-                objectives.append({"name": o["name"], "criticality": o["criticality"], "kpi": o.get("kpi"),
-                                   "within_tolerance": None if not tol else not tol["breached"]})
+        # what we aim for, not whether we are within our tolerance: that is our loss, incl. other customers'
+        objectives = [{"name": o.name, "criticality": o.criticality, "kpi": o.kpi}
+                      for o in sorted(self.repo.list(Objective), key=lambda o: o.name)
+                      if set(o.service_ids) & service_ids]
 
         since = (date.today() - timedelta(days=365)).isoformat()
         g = self._graph()
@@ -103,7 +101,8 @@ class CustomerReport(ServiceCore):
                               "notify_by": mine["due"], "notified_at": mine["sent_at"], "notification": mine["status"]})
 
         analysis: Dict[str, Optional[Dict[str, Any]]] = {}
-        for key, scope in (("ours", f"customer:{c['id']}"), ("customer", f"customer-own:{c['id']}")):
+        # only the customer's own loss: our loss from these risks includes what we owe other customers
+        for key, scope in (("customer", f"customer-own:{c['id']}"),):
             try:
                 t = self.simulation_report(REPORT_TRIALS, 42, unit_id=scope, engine=engine, vary_drivers=vary)["total"]
                 analysis[key] = {k: t[k] for k in ("mean", "p50", "p80", "p90", "p99")}
@@ -114,7 +113,12 @@ class CustomerReport(ServiceCore):
 
         dora = self.dora_extract(customer_id) if "DORA" in c["regulations"] else None
         gaps = list(dora["gaps"]) if dora else []
-        gaps += [f["name"] + ": " + f["finding"] for f in profile["findings"]]
+        for f in profile["findings"]:
+            if f.get("code") == CRITICAL_FUNCTION_NOT_RATED:  # told from this customer's side, without the others
+                if c["id"] in f["customer_ids"]:
+                    gaps.append(f"{f['name']}: Supports your critical function but is not rated critical or high")
+            else:
+                gaps.append(f["name"] + ": " + f["finding"])
 
         closed = [p for p in self.list_periods() if p.status == "closed"]
         last_period = max(closed, key=lambda p: p.end) if closed else None
@@ -132,7 +136,8 @@ class CustomerReport(ServiceCore):
             "suppliers": [{"name": s["name"], "depth": s["depth"], "country": s.get("country"), "tier": s.get("tier")}
                           for s in profile["suppliers"]],
             "supply_chain": dora["supply_chain"] if dora else None,
-            "risks": [{"name": r["name"], "level": r.get("level"), "expected_annual_loss": r.get("expected_annual_loss")}
+            # how likely, not what it costs: a risk's loss and level include what we owe other customers
+            "risks": [{"name": r["name"], "likelihood": r["likelihood"], "annual_probability": r["annual_probability"]}
                       for r in profile["risks"]],
             "controls": [{"name": x["name"], "type": x["control_type"], "status": x["implementation_status"],
                           "last_test": (tests[x["id"]].date if x["id"] in tests else None),
@@ -199,41 +204,37 @@ class CustomerReport(ServiceCore):
                       [[s["name"], "direct" if s["depth"] == 1 else "fourth party", s.get("country") or "–"]
                        for s in r["suppliers"]])),
             "<h2>Risks to these services</h2>" + table(
-                ["Risk", "Level", "Expected loss / year (with controls)"],
-                [[x["name"], x.get("level") or "–", money(x["expected_annual_loss"])] for x in r["risks"]]),
+                ["Risk", "Likelihood (1-5, with controls)", "Chance of at least one event a year"],
+                [[x["name"], x["likelihood"], f"{x['annual_probability']:.0%}"] for x in r["risks"]]),
             "<h2>Controls and their latest test</h2>" + table(
                 ["Control", "Type", "Status", "Last test", "Result"],
                 [[x["name"], x["type"].title(), x["status"].replace("_", " ").title(), x["last_test"] or "–",
                   (x["last_result"] or "–").title()] for x in r["controls"]]),
         ]
         a = r.get("analysis") or {}
-        if a.get("ours") or a.get("customer"):
-            rows = []
-            if a.get("customer"):
-                x = a["customer"]
-                rows.append(["Your loss from outages of our services", money(x["mean"]), money(x["p50"]),
-                             money(x["p80"]), money(x["p99"])])
-            if a.get("ours"):
-                x = a["ours"]
-                rows.append(["Our loss from the risks to your services", money(x["mean"]), money(x["p50"]),
-                             money(x["p80"]), money(x["p99"])])
-            m = r.get("method") or {}
-            how = (f"From {m['n_trials']:,} simulated years, so that risks that go together count."
-                   if m.get("engine") == "monte_carlo" else
-                   "Calculated exactly." + (" " + m["note"] if m.get("note") else ""))
+        m = r.get("method") or {}
+        how = (f"From {m['n_trials']:,} simulated years, so that risks that go together count."
+               if m.get("engine") == "monte_carlo" else
+               "Calculated exactly." + (" " + m["note"] if m.get("note") else ""))
+        how_shown = False
+        if a.get("customer"):
+            x = a["customer"]
+            rows = [["Your loss from outages of our services", money(x["mean"]), money(x["p50"]),
+                     money(x["p80"]), money(x["p99"])]]
             sections.append("<h2>Annual loss (with controls)</h2>" + table(
                 ["", "Expected", "Typical year (P50)", "Bad year (P80)", "1 in 100 (P99)"], rows)
                 + f"<p class='muted'>{html.escape(how)}</p>")
+            how_shown = True
         if r["penalty_exposure"]:
             x = r["penalty_exposure"]
             sections.append("<h2>Outage penalties to you (our exposure)</h2>"
                             f"<p>Expected {money(x['mean'])} a year; in a bad year (1 in 10) {money(x['p90'])}; "
-                            f"1 in 100 {money(x['p99'])}.</p>")
+                            f"1 in 100 {money(x['p99'])}.</p>"
+                            + ("" if how_shown else f"<p class='muted'>{html.escape(how)}</p>"))
         if r["objectives"]:
             sections.append("<h2>Our objectives for these services</h2>" + table(
-                ["Objective", "Criticality", "KPI", "Within tolerance"],
-                [[o["name"], o["criticality"].replace("_", " ").title(), o.get("kpi") or "–",
-                  {True: "yes", False: "no", None: "no tolerance set"}[o["within_tolerance"]]] for o in r["objectives"]]))
+                ["Objective", "Criticality", "KPI"],
+                [[o["name"], o["criticality"].replace("_", " ").title(), o.get("kpi") or "–"] for o in r["objectives"]]))
         sections.append("<h2>Incidents in the last 12 months</h2>" + table(
             ["Incident", "Detected", "Status", "Notify by", "Notified", "On time"],
             [[i["title"], i["detected_at"].replace("T", " "), i["status"].title(), (i["notify_by"] or "–").replace("T", " "),
