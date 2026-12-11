@@ -2,9 +2,9 @@
 
 import base64
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
-from ..domain import anchoring
+from ..domain import anchoring, audit
 from ..domain.errors import ValidationError
 from ..domain.models import AuditAnchor, AuditEntry
 from .core import ServiceCore
@@ -38,12 +38,13 @@ class AnchorAdmin(ServiceCore):
         if head is None:
             raise ValidationError("The audit log is empty; there is nothing to anchor yet.")
         created = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        text = anchoring.statement(head.seq, head.hash, created)
+        key = anchoring.load_private_key(self.anchor_key_path) if self.anchor_key_path else None
+        algorithm = anchoring.key_algorithm(key) if key is not None else None
+        text = anchoring.statement(head.seq, head.hash, created, algorithm)
         anchor = AuditAnchor(seq=head.seq, head_hash=head.hash, statement=text, reason=reason,
-                             created_by=self.actor)
+                             created_by=self.actor, signature_algorithm=algorithm)
         anchor.created_at = anchor.updated_at = created
-        if self.anchor_key_path:
-            key = anchoring.load_private_key(self.anchor_key_path)
+        if key is not None:
             anchor.public_key = anchoring.public_pem(key)
             anchor.key_id = anchoring.key_id(anchor.public_key)
             anchor.signature = anchoring.sign(key, text)
@@ -57,8 +58,11 @@ class AnchorAdmin(ServiceCore):
 
     def _store_anchor(self, anchor: AuditAnchor) -> None:
         self.repo.save(anchor)
+        stored = self.repo.get(AuditAnchor, anchor.id) or anchor
+        # the chain keeps the anchor's fingerprint: removing or emptying the record is then seen by verify
         self._audit("ANCHOR", anchor.kind, anchor.id, anchoring.describe(anchor.to_dict()),
-                    changes={"anchored_seq": [None, anchor.seq], "anchored_hash": [None, anchor.head_hash]})
+                    changes={"anchored_seq": [None, anchor.seq], "anchored_hash": [None, anchor.head_hash]},
+                    state=audit.state_hash(stored))
 
     def list_anchors(self) -> List[AuditAnchor]:
         return sorted(self.repo.list(AuditAnchor), key=lambda a: (a.seq, a.created_at or ""), reverse=True)
@@ -70,6 +74,11 @@ class AnchorAdmin(ServiceCore):
         Errors make the verification fail. Warnings say what could not be checked because nothing
         outside the database is configured to trust: then the proofs are only consistent with the key
         and certificate stored in the anchor itself, which whoever can write the database can replace.
+
+        Each anchor is also held against its ANCHOR entry in the chain: a record whose entry is missing,
+        an entry whose record is gone, and (since the entry keeps the record's fingerprint) a record that
+        was emptied or changed afterwards are errors. Someone who can rewrite the whole chain can also
+        drop the entry; only a copy of the anchors kept outside the database stops that.
         """
         errors: List[Dict[str, Any]] = []
         warnings: List[Dict[str, Any]] = []
@@ -83,23 +92,63 @@ class AnchorAdmin(ServiceCore):
                 cas = self._trusted_cas()
             except ValidationError as e:  # a configured trust that cannot be read: nothing can be trusted
                 errors.append({"seq": None, "anchor_id": None, "error": str(e)})
+        events = {e.entity_id: e for e in entries_by_seq.values()
+                  if e.action == "ANCHOR" and e.entity_type == AuditAnchor.kind and e.entity_id}
+        records = {a.id for a in anchors}
+        for event_id, made in sorted(events.items(), key=lambda item: item[1].seq):
+            if event_id not in records:
+                errors.append({"seq": _anchored(made)[0], "anchor_id": event_id,
+                               "error": f"the anchor made in entry #{made.seq} is missing: its record was deleted"})
+        hybrid_since: Optional[int] = None   # once anchors are signed hybrid, Ed25519 alone is a downgrade
         for a in anchors:
             problems: List[str] = []
             doubts: List[str] = []
+            event = events.get(a.id)
+            if event is None:
+                if a.seq in entries_by_seq:   # else the newest entries were removed, the ANCHOR entry with them
+                    problems.append("the anchor is not in the audit log: it was not made by RiskMesh")
+            else:
+                if _anchored(event) != (a.seq, a.head_hash):
+                    problems.append(f"the anchor differs from what entry #{event.seq} recorded")
+                elif event.state_hash and event.state_hash not in (audit.state_hash(a), audit.legacy_state_hash(a)):
+                    problems.append(f"the anchor was changed after it was made (it differs from entry #{event.seq})")
+            if not a.signature and not a.tsa_token:
+                problems.append("the anchor has no proof (neither a signature nor a time stamp): it proves nothing")
+            if a.public_key and a.key_id != anchoring.key_id(a.public_key):
+                problems.append(f"the key id {a.key_id} is not that of the stored key ({anchoring.key_id(a.public_key)})")
             entry = entries_by_seq.get(a.seq)
             if entry is None:
                 problems.append(f"entry #{a.seq} was anchored but is gone: the newest entries were removed")
             elif entry.hash != a.head_hash:
                 problems.append(f"entry #{a.seq} differs from what was anchored")
-            if a.statement != anchoring.statement(a.seq, a.head_hash, a.created_at or ""):
+            # the algorithm is inside the signed statement: relabelling it breaks this or the signature
+            if a.statement != anchoring.statement(a.seq, a.head_hash, a.created_at or "", a.signature_algorithm):
                 problems.append("the anchor's statement does not match its fields")
-            if a.signature:
-                if not (a.public_key and anchoring.verify_signature(a.public_key, a.statement, a.signature)):
+            algorithm = a.signature_algorithm or anchoring.LEGACY_ALGORITHM
+            if a.signature_algorithm and not a.signature:
+                problems.append(f"the anchor names the signature algorithm {a.signature_algorithm} but has no "
+                                "signature: it was removed")
+            if a.signature and algorithm not in anchoring.SIGNATURE_ALGORITHMS:
+                problems.append(f"signed with {algorithm!r}, an algorithm this RiskMesh does not know")
+            elif a.signature:
+                if algorithm == anchoring.HYBRID and hybrid_since is None:
+                    hybrid_since = a.seq
+                elif algorithm != anchoring.HYBRID and hybrid_since is not None:
+                    problems.append(f"signed with {algorithm} only, after the anchor at entry #{hybrid_since} was "
+                                    f"signed with {anchoring.HYBRID}: a downgrade")
+                public_key = a.public_key or ""
+                valid: Optional[bool] = None
+                try:
+                    valid = bool(public_key) and anchoring.verify_signature(public_key, a.statement,
+                                                                            a.signature, algorithm)
+                except ValidationError as e:   # e.g. no ML-DSA here: an error, never passed unchecked
+                    problems.append(f"the signature cannot be checked: {e}")
+                if valid is False:
                     problems.append("the signature is not valid")
-                elif trusted and not anchoring.key_trusted(a.public_key, trusted):
-                    problems.append(f"signed by key {anchoring.key_id(a.public_key)}, which is not a trusted key "
+                elif valid and trusted and not anchoring.key_trusted(public_key, trusted):
+                    problems.append(f"signed by key {anchoring.key_id(public_key)}, which is not a trusted key "
                                     "([audit] trusted_keys)")
-                elif not trusted:
+                elif valid and not trusted:
                     doubts.append("the signature was checked against the key stored in the anchor only; "
                                   "set [audit] trusted_keys to the key's fingerprint")
             if a.tsa_token:
@@ -118,9 +167,21 @@ class AnchorAdmin(ServiceCore):
                 errors.append({"seq": a.seq, "anchor_id": a.id, "error": p})
             for d in doubts:
                 warnings.append({"seq": a.seq, "anchor_id": a.id, "warning": d})
-            checked.append({"id": a.id, "seq": a.seq, "key_id": a.key_id, "tsa_time": a.tsa_time,
+            checked.append({"id": a.id, "seq": a.seq, "key_id": a.key_id,
+                            "signature_algorithm": algorithm if a.signature else None, "tsa_time": a.tsa_time,
                             "reason": a.reason, "ok": not problems, "verified": not problems and not doubts})
         return {"anchors": checked, "anchor_errors": errors, "anchor_warnings": warnings}
+
+
+def _anchored(entry: AuditEntry) -> Tuple[Optional[int], Optional[str]]:
+    """The entry number and hash an ANCHOR entry says were anchored (its changes: {field: [before, after]}).
+    Anything else, e.g. in an altered entry, gives None, never an exception."""
+    changes = entry.changes if isinstance(entry.changes, dict) else {}
+
+    def after(field: str) -> Any:
+        value = changes.get(field)
+        return value[1] if isinstance(value, list) and len(value) == 2 else None
+    return after("anchored_seq"), after("anchored_hash")
 
 
 ANCHOR_WRITE_METHODS = ("_store_anchor",)

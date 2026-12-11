@@ -63,7 +63,8 @@ host = "127.0.0.1"
 port = 8000
 api_key_env = "RISKMESH_API_KEY"    # if that variable is set, requests need header X-API-Key
 # docs = true                       # show /docs and /openapi.json without login (default: only when auth.mode = "none")
-cors_origins = []                   # e.g. ["https://riskmesh.lovable.app", "http://localhost:8080"]
+cors_origins = []                   # web apps allowed to call the API, e.g. ["https://riskmesh.lovable.app"];
+                                    # scheme://host[:port] only, never "*"
 # allowed_hosts = []                # without login: names besides localhost the API answers to (behind a proxy)
 
 [analysis]
@@ -96,8 +97,9 @@ name = ""                           # name recorded in the audit log by the GUI/
 
 [audit]
 # Anchoring makes removal of the newest audit entries detectable (see README).
-signing_key = ""                    # Ed25519 private key file (riskmesh audit keygen); relative to this file
-tsa_url = ""                        # RFC 3161 time-stamp authority, e.g. "https://freetsa.org/tsr" (only a hash is sent)
+signing_key = ""                    # signing key file (riskmesh audit keygen); relative to this file
+tsa_url = ""                        # RFC 3161 time-stamp authority, e.g. "https://freetsa.org/tsr" (only a hash is sent;
+                                    # https only, plain http only to this computer)
 anchor_on_period_close = true
 # What `verify` trusts. Keep these outside the database (and ideally outside the server's reach):
 # without them a verification only shows that an anchor agrees with the key and certificate stored in it.
@@ -297,6 +299,12 @@ class Settings:
         if self.oidc_login and not is_secure_url(self.oidc_issuer):
             raise ValueError(f"auth.oidc.issuer must be an https address (got {self.oidc_issuer!r}); "
                              "plain http is only accepted for a provider on this computer")
+        if isinstance(self.cors_origins, str):
+            self.cors_origins = [self.cors_origins]
+        self.cors_origins = list(dict.fromkeys(check_origin(o) for o in self.cors_origins))
+        if self.audit_tsa_url and not is_secure_url(self.audit_tsa_url):
+            raise ValueError(f"audit.tsa_url must be an https address (got {self.audit_tsa_url!r}); "
+                             "plain http is only accepted for a time-stamp authority on this computer")
         for role in list(self.oidc_role_map.values()) + ([self.oidc_default_role] if self.oidc_default_role else []):
             if role not in ("viewer", "editor", "admin"):
                 raise ValueError(f"auth.oidc: unknown role {role!r} (use viewer, editor or admin)")
@@ -402,6 +410,48 @@ def is_secure_url(url: Optional[str]) -> bool:
         return False
 
 
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+_HOST_NAME = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$")
+
+
+def check_origin(value: Any, where: str = "api.cors_origins") -> str:
+    """One web origin as a browser sends it: http(s)://host[:port], nothing more.
+
+    Returns it in the browser's spelling (lower case, no default port, no
+    trailing slash), so it can be compared with the Origin header as it is.
+    "*" is refused: it would let every web site call the API.
+    """
+    import ipaddress
+    from urllib.parse import urlsplit
+    text = str(value).strip()
+    if text == "*":
+        raise ValueError(f"{where}: \"*\" would let every web site call the API; "
+                         "list the origins of the web apps instead, e.g. \"https://app.example.com\"")
+    hint = f"{where}: {text!r} is not an origin; use scheme://host[:port], e.g. \"https://app.example.com\""
+    try:
+        parts = urlsplit(text)
+        port = parts.port
+        host = (parts.hostname or "").rstrip(".")
+    except ValueError:
+        raise ValueError(hint) from None
+    if (parts.scheme.lower() not in _DEFAULT_PORTS or not host or parts.username is not None
+            or parts.password is not None or parts.path not in ("", "/") or parts.query or parts.fragment
+            or "?" in text or "#" in text):
+        raise ValueError(hint)
+    scheme = parts.scheme.lower()
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        if not _HOST_NAME.match(host):
+            raise ValueError(hint) from None
+        name = host
+    else:
+        name = f"[{ip.compressed}]" if ip.version == 6 else ip.compressed
+    if port is None and parts.netloc.endswith(":"):
+        raise ValueError(hint)
+    return f"{scheme}://{name}" + ("" if port in (None, _DEFAULT_PORTS[scheme]) else f":{port}")
+
+
 def _check_fingerprint(value: Any) -> str:
     text = str(value).strip().lower()
     if len(text) != 64 or any(c not in "0123456789abcdef" for c in text):
@@ -451,7 +501,8 @@ def load_settings(path: Optional[str] = None) -> Settings:
         s.api_host = api.get("host", s.api_host)
         s.api_port = int(api.get("port", s.api_port))
         s.api_key = api.get("api_key") or (_env(api["api_key_env"]) if api.get("api_key_env") else None)
-        s.cors_origins = list(api.get("cors_origins", s.cors_origins))
+        origins_cfg = api.get("cors_origins", s.cors_origins)
+        s.cors_origins = [origins_cfg] if isinstance(origins_cfg, str) else list(origins_cfg)
         s.allowed_hosts = [str(h) for h in api.get("allowed_hosts", s.allowed_hosts)]
         if "docs" in api:
             s.api_docs = bool(api["docs"])
@@ -512,7 +563,11 @@ def load_settings(path: Optional[str] = None) -> Settings:
     s.api_key = _env("RISKMESH_API_KEY") or s.api_key
     s.auth_mode = _env("RISKMESH_AUTH_MODE") or s.auth_mode
     s.audit_signing_key = _env("RISKMESH_AUDIT_SIGNING_KEY") or s.audit_signing_key
-    s.audit_tsa_url = _env("RISKMESH_AUDIT_TSA_URL") or s.audit_tsa_url
+    env_tsa = _env("RISKMESH_AUDIT_TSA_URL")
+    if env_tsa and not is_secure_url(env_tsa):
+        raise ValueError(f"RISKMESH_AUDIT_TSA_URL must be an https address (got {env_tsa!r}); "
+                         "plain http is only accepted for a time-stamp authority on this computer")
+    s.audit_tsa_url = env_tsa or s.audit_tsa_url
     s.audit_tsa_ca_file = _env("RISKMESH_AUDIT_TSA_CA_FILE") or s.audit_tsa_ca_file
     env_keys = _env("RISKMESH_AUDIT_TRUSTED_KEYS")
     if env_keys:
@@ -523,7 +578,7 @@ def load_settings(path: Optional[str] = None) -> Settings:
         s.allowed_hosts = [h.strip() for h in hosts.split(",") if h.strip()]
     origins = _env("RISKMESH_CORS_ORIGINS")
     if origins:
-        s.cors_origins = [o.strip() for o in origins.split(",") if o.strip()]
+        s.cors_origins = [check_origin(o, "RISKMESH_CORS_ORIGINS") for o in origins.split(",") if o.strip()]
     if config is None:
         s.sandbox_path = _resolve_path(s.sandbox_path, base)
     chosen = _env("RISKMESH_WORKSPACE")
@@ -582,9 +637,46 @@ def _load_workspaces(s: Settings, tables: Dict[str, Any], base: Path) -> None:
 
 
 def write_template(path: Path, overwrite: bool = False) -> Path:
+    """Writes the template whole or not at all, readable only by its owner.
+
+    It goes to a temporary file in the same folder (created 0o600 on POSIX,
+    like `riskmesh audit keygen`'s key) and then takes the name in one step, so
+    no half-written file is ever under it. A symbolic link at the path is never
+    followed or replaced. Without `overwrite` an existing file is kept: the
+    name is taken with a hard link, which fails if it is there. On Windows the
+    mode only sets the read-only flag; the file gets the folder's permissions
+    (your user folder, e.g. %APPDATA%, is private; another folder may not be).
+    """
+    import tempfile
     path = Path(path)
-    if path.exists() and not overwrite:
+    if path.is_symlink():
+        raise FileExistsError(f"{path} is a symbolic link; RiskMesh does not write through it")
+    if os.path.lexists(path) and not overwrite:
         raise FileExistsError(f"{path} already exists (use --force to overwrite)")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(TEMPLATE, encoding="utf-8")
+    if path.is_dir():
+        raise IsADirectoryError(f"{path} is a folder")
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            os.chmod(tmp, 0o600)   # mkstemp already does on POSIX; says so for readers
+            f.write(TEMPLATE.encode("utf-8"))
+            f.flush()
+            os.fsync(f.fileno())
+        if overwrite:
+            if path.is_symlink():   # checked again just before the name changes
+                raise FileExistsError(f"{path} is a symbolic link; RiskMesh does not write through it")
+            os.replace(tmp, path)   # replaces a link itself, never the file it points to
+        else:
+            try:
+                os.link(tmp, path)  # fails if anything, a link included, has the name meanwhile
+            except FileExistsError:
+                raise FileExistsError(f"{path} already exists (use --force to overwrite)") from None
+            except OSError:         # no hard links here (e.g. FAT): checked once more, then renamed
+                if os.path.lexists(path):
+                    raise FileExistsError(f"{path} already exists (use --force to overwrite)") from None
+                os.replace(tmp, path)
+    finally:
+        if os.path.lexists(tmp):
+            os.unlink(tmp)
     return path

@@ -5,7 +5,8 @@ The hash chain reveals altered, inserted or removed entries - except the
 newest ones: delete the last entries and the chain still looks fine. An
 anchor fixes "entry #seq had hash H" in two independent ways:
 
-1. Signature (Ed25519). `riskmesh audit keygen` creates a key pair; the private
+1. Signature (hybrid: Ed25519 and ML-DSA-65, both must hold; keys made before
+   are Ed25519 alone). `riskmesh audit keygen` creates a key pair; the private
    key signs a small statement about the chain head. Keep the private key away
    from the database (and note the public-key fingerprint somewhere else);
    otherwise someone with full server access could re-sign a shortened chain.
@@ -28,6 +29,7 @@ Both are optional; an anchor needs at least one of them.
 """
 
 import base64
+import functools
 import hashlib
 import json
 import os
@@ -37,56 +39,174 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from .errors import ValidationError
 
-STATEMENT_VERSION = 1
+STATEMENT_VERSION = 2   # 1: anchors made before they recorded their signature algorithm
+
+# Signature algorithms an anchor may name. An anchor records its algorithm, and the algorithm is part of
+# what is signed, so a later algorithm can be added without old anchors changing meaning, and an anchor
+# cannot be relabelled without its signature failing. Anything else is refused.
+ED25519 = "ed25519"
+PQ_ALGORITHM = "ml-dsa-65"          # the post-quantum half of a hybrid key; ML-DSA-87 is one constant away
+HYBRID = f"{ED25519}+{PQ_ALGORITHM}"
+SIGNATURE_ALGORITHMS = (ED25519, HYBRID)
+LEGACY_ALGORITHM = ED25519   # what an anchor without the field was signed with
+PQ_CONTEXT = b"riskmesh audit anchor"   # ML-DSA context string: these signatures mean nothing elsewhere
+_PQ_HELP = ("ML-DSA needs the Python package cryptography 48 or newer with OpenSSL 3.5 or newer "
+            "(the wheels on PyPI have it): pip install -U 'cryptography>=48'")
+
+
+@functools.cache
+def _mldsa():
+    """The ML-DSA classes, or a clear error where this cryptography/OpenSSL has none."""
+    try:
+        from cryptography.hazmat.primitives.asymmetric import mldsa
+        mldsa.MLDSA65PrivateKey.generate()
+    except Exception as e:   # ImportError, UnsupportedAlgorithm, ...
+        raise ValidationError(f"{_PQ_HELP} ({type(e).__name__}: {e})") from e
+    return mldsa.MLDSA65PrivateKey, mldsa.MLDSA65PublicKey
+
+
+def pq_available() -> bool:
+    try:
+        _mldsa()
+        return True
+    except ValidationError:
+        return False
 
 
 # -- statements -------------------------------------------------------------------
 
-def statement(seq: int, head_hash: str, created_at: str) -> str:
-    """The exact bytes that are signed (canonical JSON)."""
-    return json.dumps({"riskmesh_audit_anchor": STATEMENT_VERSION, "seq": seq, "head_hash": head_hash,
-                       "created_at": created_at}, sort_keys=True, separators=(",", ":"))
+def statement(seq: int, head_hash: str, created_at: str, algorithm: Optional[str] = None) -> str:
+    """
+    The exact bytes that are signed (canonical JSON). With `algorithm`, the version-2 statement that
+    names it; without, the version-1 statement of anchors made before (and of anchors with no signature).
+    """
+    content: Dict[str, Any] = {"riskmesh_audit_anchor": 1, "seq": seq, "head_hash": head_hash,
+                               "created_at": created_at}
+    if algorithm is not None:
+        content.update(riskmesh_audit_anchor=STATEMENT_VERSION, signature_algorithm=algorithm)
+    return json.dumps(content, sort_keys=True, separators=(",", ":"))
 
 
-# -- Ed25519 keys and signatures -----------------------------------------------------
+# -- keys and signatures ------------------------------------------------------------
+#
+# A key is Ed25519 alone (made before RiskMesh signed hybrid) or hybrid: Ed25519 and ML-DSA-65 in one
+# file. A hybrid anchor stores both public keys as one PEM text (Ed25519 first) and both signatures as
+# "<ed25519>.<ml-dsa>" (base64 has no dot). Both must hold: the anchor stays sound while either
+# algorithm is unbroken. The fingerprint is that of the whole PEM text, so it names the pair.
+
+class HybridKey:
+    """An Ed25519 key and an ML-DSA-65 key that sign together."""
+
+    algorithm = HYBRID
+
+    def __init__(self, ed, pq):
+        self.ed, self.pq = ed, pq
+
+    @classmethod
+    def generate(cls) -> "HybridKey":
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        private_cls, _ = _mldsa()
+        return cls(Ed25519PrivateKey.generate(), private_cls.generate())
+
+    def private_pem(self) -> bytes:
+        from cryptography.hazmat.primitives import serialization
+        return b"".join(k.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                        serialization.NoEncryption()) for k in (self.ed, self.pq))
+
+
+def _pem_blocks(text: bytes) -> List[bytes]:
+    blocks, current = [], []
+    for line in text.splitlines(keepends=True):
+        if line.startswith(b"-----BEGIN "):
+            current = [line]
+        elif current:
+            current.append(line)
+            if line.startswith(b"-----END "):
+                blocks.append(b"".join(current))
+                current = []
+    return blocks
+
 
 def generate_key(path: Path, overwrite: bool = False) -> Tuple[Path, str]:
-    """Writes a new private key (PEM) readable only by the owner; returns (path, key id)."""
-    from cryptography.hazmat.primitives import serialization
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    """
+    Writes a new hybrid signing key (Ed25519 and ML-DSA-65, both PEM in one file) readable only by
+    the owner; returns (path, key id).
+    """
+    import tempfile
     path = Path(path)
-    if path.exists() and not overwrite:
+    if path.is_symlink():
+        raise FileExistsError(f"{path} is a symbolic link; RiskMesh does not write a key through it")
+    if os.path.lexists(path) and not overwrite:
         raise FileExistsError(f"{path} already exists")
-    key = Ed25519PrivateKey.generate()
-    pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
-                            serialization.NoEncryption())
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "wb") as f:
-        f.write(pem)
+    if path.is_dir():
+        raise IsADirectoryError(f"{path} is a folder")
+    key = HybridKey.generate()
+    pem = key.private_pem()
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # a new 0o600 file in the same folder that then takes the name in one step: an old file's
+    # permissive mode is never kept, and a link at the path is replaced, never written through
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            os.chmod(tmp, 0o600)
+            f.write(pem)
+            f.flush()
+            os.fsync(f.fileno())
+        if overwrite:
+            if path.is_symlink():   # checked again just before the name changes
+                raise FileExistsError(f"{path} is a symbolic link; RiskMesh does not write a key through it")
+            os.replace(tmp, path)
+        else:
+            try:
+                os.link(tmp, path)  # fails if anything has taken the name meanwhile
+            except FileExistsError:
+                raise FileExistsError(f"{path} already exists") from None
+            except OSError:         # no hard links here (e.g. FAT): checked once more, then renamed
+                if os.path.lexists(path):
+                    raise FileExistsError(f"{path} already exists") from None
+                os.replace(tmp, path)
+    finally:
+        if os.path.lexists(tmp):
+            os.unlink(tmp)
     return path, key_id(public_pem(key))
 
 
 def load_private_key(path: str):
+    """The signing key in `path`: Ed25519 alone (a key made before), or a hybrid key."""
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    usage = "create one with `riskmesh audit keygen`"
     try:
-        key = serialization.load_pem_private_key(Path(path).read_bytes(), password=None)
+        blocks = _pem_blocks(Path(path).read_bytes())
+        keys = [serialization.load_pem_private_key(b, password=None) for b in blocks]
     except (OSError, ValueError) as e:
         raise ValidationError(f"Cannot read the audit signing key {path}: {e}") from e
-    if not isinstance(key, Ed25519PrivateKey):
-        raise ValidationError("The audit signing key must be an Ed25519 key (create one with `riskmesh audit keygen`).")
-    return key
+    except Exception as e:   # e.g. an ML-DSA key where this OpenSSL has no ML-DSA
+        raise ValidationError(f"Cannot read the audit signing key {path}: {_PQ_HELP} ({e})") from e
+    if len(keys) == 1 and isinstance(keys[0], Ed25519PrivateKey):
+        return keys[0]
+    if len(keys) == 2 and isinstance(keys[0], Ed25519PrivateKey):
+        private_cls, _ = _mldsa()
+        if isinstance(keys[1], private_cls):
+            return HybridKey(keys[0], keys[1])
+    raise ValidationError(f"The audit signing key {path} must be an Ed25519 key or an Ed25519 and an "
+                          f"ML-DSA-65 key ({usage}).")
+
+
+def key_algorithm(private_key) -> str:
+    return HYBRID if isinstance(private_key, HybridKey) else ED25519
 
 
 def public_pem(private_key) -> str:
     from cryptography.hazmat.primitives import serialization
-    return private_key.public_key().public_bytes(serialization.Encoding.PEM,
-                                                 serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+    keys = (private_key.ed, private_key.pq) if isinstance(private_key, HybridKey) else (private_key,)
+    return "".join(k.public_key().public_bytes(serialization.Encoding.PEM,
+                                               serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+                   for k in keys)
 
 
 def key_fingerprint(public_key_pem: str) -> str:
-    """SHA-256 of the public key's PEM: what [audit] trusted_keys should hold."""
+    """SHA-256 of the public key's PEM (both keys' for a hybrid key): what [audit] trusted_keys should hold."""
     return hashlib.sha256(public_key_pem.encode()).hexdigest()
 
 
@@ -103,20 +223,45 @@ def key_trusted(public_key_pem: str, trusted: List[str]) -> bool:
 
 
 def sign(private_key, text: str) -> str:
-    return base64.b64encode(private_key.sign(text.encode())).decode()
+    data = text.encode()
+    if isinstance(private_key, HybridKey):
+        return ".".join(base64.b64encode(sig).decode()
+                        for sig in (private_key.ed.sign(data), private_key.pq.sign(data, PQ_CONTEXT)))
+    return base64.b64encode(private_key.sign(data)).decode()
 
 
-def verify_signature(public_key_pem: str, text: str, signature_b64: str) -> bool:
+def verify_signature(public_key_pem: str, text: str, signature_b64: str, algorithm: str = ED25519) -> bool:
+    """
+    Whether `signature_b64` is `algorithm`'s signature of `text`. For the hybrid algorithm both
+    signatures must hold, each by its own key. An unknown algorithm is refused, and so is a hybrid
+    signature where this cryptography/OpenSSL cannot check ML-DSA: it is never passed unchecked.
+    """
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    if algorithm not in SIGNATURE_ALGORITHMS:
+        raise ValidationError(f"Unknown signature algorithm {algorithm!r}: this RiskMesh knows "
+                              f"{', '.join(SIGNATURE_ALGORITHMS)}.")
+    blocks = _pem_blocks(public_key_pem.encode())
+    parts = signature_b64.split(".")
+    if algorithm == HYBRID:
+        _, public_cls = _mldsa()
+        expected: Tuple[Any, ...] = (Ed25519PublicKey, public_cls)
+    else:
+        expected = (Ed25519PublicKey,)
+    if len(blocks) != len(expected) or len(parts) != len(expected):
+        return False   # a key or a signature added or taken away
     try:
-        key = serialization.load_pem_public_key(public_key_pem.encode())
-        if not isinstance(key, Ed25519PublicKey):  # anchors are signed with Ed25519 only
-            return False
-        key.verify(base64.b64decode(signature_b64), text.encode())
+        for block, part, cls in zip(blocks, parts, expected):
+            key = serialization.load_pem_public_key(block)
+            if not isinstance(key, cls):
+                return False
+            if cls is Ed25519PublicKey:
+                key.verify(base64.b64decode(part, validate=True), text.encode())
+            else:
+                key.verify(base64.b64decode(part, validate=True), text.encode(), PQ_CONTEXT)
         return True
-    except (InvalidSignature, ValueError):
+    except (InvalidSignature, ValueError, TypeError):
         return False
 
 
@@ -368,7 +513,7 @@ def request_timestamp(tsa_url: str, digest: bytes, timeout: float = 15,
 def describe(anchor: Dict[str, Any]) -> str:
     parts = [f"#{anchor['seq']} {anchor['head_hash'][:16]}…"]
     if anchor.get("key_id"):
-        parts.append(f"signed by key {anchor['key_id']}")
+        parts.append(f"signed ({anchor.get('signature_algorithm') or LEGACY_ALGORITHM}) by key {anchor['key_id']}")
     if anchor.get("tsa_time"):
         parts.append(f"time-stamped {anchor['tsa_time'][:19]} by {anchor.get('tsa_url')}")
     return ", ".join(parts)

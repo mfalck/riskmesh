@@ -623,7 +623,9 @@ class AuditAnchor(Entity):
     seq: int
     head_hash: str
     statement: str                       # canonical JSON that was signed
-    signature: Optional[str] = None      # Ed25519, base64
+    signature: Optional[str] = None      # base64
+    # what signed it, also inside the signed statement; None: an anchor from before (Ed25519) or unsigned
+    signature_algorithm: Optional[str] = None
     public_key: Optional[str] = None     # PEM of the signing key
     key_id: Optional[str] = None         # short fingerprint of the public key
     tsa_url: Optional[str] = None        # RFC 3161 time-stamp authority
