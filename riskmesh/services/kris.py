@@ -22,6 +22,7 @@ import hashlib
 from datetime import date, timedelta
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
+from ..domain import files
 from ..domain import kri as k
 from ..domain.errors import ConflictError, ValidationError
 from ..domain.models import (
@@ -46,7 +47,7 @@ from ..domain.models import (
 )
 from .core import ServiceCore, _now
 
-MAX_FILE_BYTES = 20_000_000
+MAX_FILE_BYTES = files.MAX_UPLOAD_BYTES
 
 
 class KrisFindings(ServiceCore):
@@ -119,12 +120,17 @@ class KrisFindings(ServiceCore):
 
     # -- the raw archive ------------------------------------------------------------------------
 
-    def _archive(self, file_kind: str, content: bytes, filename: str, source: Optional[str],
-                 received_at: Optional[str], options: Dict[str, Any]) -> ImportFile:
+    @staticmethod
+    def _check_size(content: bytes) -> None:
+        """Before the file is read: a large one never gets parsed."""
         if not content:
             raise ValidationError("The file is empty.")
         if len(content) > MAX_FILE_BYTES:
             raise ValidationError(f"The file is larger than {MAX_FILE_BYTES // 1_000_000} MB.")
+
+    def _archive(self, file_kind: str, content: bytes, filename: str, source: Optional[str],
+                 received_at: Optional[str], options: Dict[str, Any]) -> ImportFile:
+        self._check_size(content)
         digest = hashlib.sha256(content).hexdigest()
         for f in self.repo.list(ImportFile):
             if f.sha256 == digest:
@@ -225,6 +231,7 @@ class KrisFindings(ServiceCore):
         full_scan: the scan covered its hosts completely, so open vulnerabilities on
         those hosts that it does not report are fixed (for exports without a status).
         """
+        self._check_size(content)
         if business_unit_id:
             self._open_unit(business_unit_id)
         day = (scan_date or date.today().isoformat())[:10]
@@ -364,6 +371,7 @@ class KrisFindings(ServiceCore):
         A row with a reference updates the finding with that reference from the same
         kind of source; otherwise one with the same title and date; otherwise it is new.
         """
+        self._check_size(content)
         self._enum(source_type, FINDING_SOURCES, "source_type")
         if report_date:
             self._date(report_date, "report_date")

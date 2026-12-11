@@ -26,7 +26,7 @@ from typing import Any, Dict, List
 from .. import bootstrap
 from ..bootstrap import make_service
 from ..config import FILE_NAME, load_settings, user_config_dir, write_template
-from ..domain import closing, heatmap, reference, risk_model
+from ..domain import closing, files, heatmap, reference, risk_model
 from ..domain.errors import DomainError, NotFoundError, ValidationError
 from ..domain.models import AnalysisRun
 from ..services import RiskService
@@ -69,8 +69,8 @@ def _assess(args) -> int:
             print(f"Error: {', '.join(existing)} already exist(s); use --replace or another --out", file=sys.stderr)
             return 1
     try:
-        content = Path(args.file).read_bytes()
-    except OSError as e:
+        content = files.read_at_most(args.file, files.MAX_UPLOAD_BYTES)
+    except (OSError, ValidationError) as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1
     title = args.title or Path(args.file).stem
@@ -361,8 +361,7 @@ def _excel(args, svc: RiskService) -> int:
             f.write(content)
         print(f"Workbook written to {args.file}{what}")
         return 0
-    with open(args.file, "rb") as f:
-        content = f.read()
+    content = files.read_at_most(args.file, files.MAX_UPLOAD_BYTES)
     preview = svc.import_excel(content, replace=args.replace, dry_run=True)
     print(f"{'Sheet':<16}{'new':>6}{'changed':>9}{'same':>7}{'removed':>9}")
     for kind, c in preview["changes"].items():
@@ -1610,8 +1609,7 @@ def run(args, svc: RiskService) -> int:
         return 0 if v["ok"] else 2
 
     elif args.command == "import":
-        with open(args.file, "rb") as in_file:
-            raw = in_file.read()
+        raw = files.read_at_most(args.file, files.MAX_IMPORT_BYTES)
         svc.source = f"import:{os.path.basename(args.file)}:sha256:{hashlib.sha256(raw).hexdigest()}"
         counts = svc.import_data(json.loads(raw.decode("utf-8")), replace=not args.merge)
         print("Imported:", ", ".join(f"{v} {k}" for k, v in counts.items()))
@@ -1688,8 +1686,7 @@ def run(args, svc: RiskService) -> int:
                     print(f"Error: no business unit called {args.unit!r}", file=sys.stderr)
                     return 1
                 unit = bu.id
-            with open(args.file, "rb") as in_file:
-                content = in_file.read()
+            content = files.read_at_most(args.file, files.MAX_UPLOAD_BYTES)
             scan = svc.import_scan(content, os.path.basename(args.file), args.source, args.date, args.full, unit)
             print(f"{scan['rows']} rows: {scan['new']} new, {scan['updated']} seen again, {scan['fixed']} fixed, "
                   f"{scan['reopened']} reopened. Archived with SHA-256 {scan['file']['sha256'][:16]}...")
@@ -1717,10 +1714,7 @@ def run(args, svc: RiskService) -> int:
         if args.reference_command == "show":
             shown = svc.get_reference_data(args.id)
         else:
-            if os.path.getsize(args.file) > reference.MAX_BYTES:
-                raise ValidationError(f"The file is larger than {reference.MAX_BYTES // 1_000_000} MB.")
-            with open(args.file, "rb") as in_file:
-                content = in_file.read()
+            content = files.read_at_most(args.file, reference.MAX_BYTES)
             shown = svc.preview_reference_data(content, os.path.basename(args.file), args.name, args.date)
         _print_reference(shown)
         if args.reference_command == "import":
@@ -1736,8 +1730,7 @@ def run(args, svc: RiskService) -> int:
             return 1
     elif args.command == "findings":
         if args.findings_command == "import":
-            with open(args.file, "rb") as in_file:
-                content = in_file.read()
+            content = files.read_at_most(args.file, files.MAX_UPLOAD_BYTES)
             imported = svc.import_findings(content, os.path.basename(args.file), args.source, args.type.upper(), args.date)
             print(f"{imported['rows']} findings: {imported['created']} new, {imported['updated']} updated, {imported['unchanged']} unchanged. "
                   f"Archived with SHA-256 {imported['file']['sha256'][:16]}...")

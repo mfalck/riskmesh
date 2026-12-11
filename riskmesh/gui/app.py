@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 from .. import __version__
 from ..bootstrap import make_service
 from ..config import Settings, load_settings
+from ..domain import files
 from ..services.datasets import DATASETS
 from ..services.datasets import seed as seed_dataset
 from . import widgets
@@ -294,8 +295,7 @@ class MainWindow(QMainWindow):
             return
 
         def do_import():
-            with open(path, "rb") as f:
-                raw = f.read()
+            raw = files.read_at_most(path, files.MAX_IMPORT_BYTES)
             source = f"import:{os.path.basename(path)}:sha256:{hashlib.sha256(raw).hexdigest()}"
             with self.svc.context(source=source):
                 return self.svc.import_data(json.loads(raw.decode("utf-8")), replace=replace == QMessageBox.Yes)
@@ -327,8 +327,9 @@ class MainWindow(QMainWindow):
             if answer == QMessageBox.Cancel:
                 return
             replace = answer == QMessageBox.Yes
-        with open(path, "rb") as f:
-            content = f.read()
+        content = guarded(self, lambda: files.read_at_most(path, files.MAX_UPLOAD_BYTES))
+        if content is None:
+            return
         preview = guarded(self, lambda: self.svc.import_excel(content, replace=replace, dry_run=True))
         if not preview:
             return

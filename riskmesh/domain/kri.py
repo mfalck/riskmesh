@@ -17,14 +17,18 @@ import csv
 import io
 import re
 from datetime import date, datetime, timedelta
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
 
 from . import xlsx
 from .models import SEVERITIES
 
 SEVERITY_RANK = {s: i for i, s in enumerate(SEVERITIES)}  # 0 = most severe
 MAX_CSV_ROWS = 200_000
+MAX_CSV_COLUMNS = xlsx.MAX_COLUMNS   # the same as a sheet
+MAX_CSV_CELLS = 5_000_000            # all rows together (a 20 MB file of ordinary cells has far fewer)
+MAX_ROW_SEPARATORS = 10_000          # delimiters met while one row is read: stops a wide row before it is built
 MAX_HEADER_SCAN = 60  # Qualys puts a report header above the column names
+SAMPLE_CHARS = 65_536  # of the start of the file, to find the delimiter
 
 # -- severities and dates -------------------------------------------------------------------
 
@@ -121,13 +125,31 @@ def _read_table(content: bytes, filename: str) -> List[List[Any]]:
     except UnicodeDecodeError:
         text = content.decode("cp1252", errors="replace")  # older Windows exports
     # the delimiter that splits the first lines into the most columns (the sniffer is easily fooled)
-    sample = "\n".join(text.splitlines()[:MAX_HEADER_SCAN])
+    sample = "\n".join(text[:SAMPLE_CHARS].splitlines()[:MAX_HEADER_SCAN])
     delimiter = max(",;\t|", key=lambda c: max((len(r) for r in csv.reader(io.StringIO(sample), delimiter=c)),
                                                default=0))
+    too_wide = f"a row has more than {MAX_CSV_COLUMNS} columns"
+    separators = 0  # since the last row: the csv module reads exactly the lines of one row, then returns it
+
+    def lines() -> Iterator[str]:
+        nonlocal separators
+        for line in io.StringIO(text):
+            separators += line.count(delimiter)
+            if separators > MAX_ROW_SEPARATORS:  # a row this wide is never built (quoted text can count too)
+                raise ValueError(too_wide)
+            yield line
+
     rows: List[List[Any]] = []
-    for row in csv.reader(io.StringIO(text), delimiter=delimiter):
+    cells = 0
+    for row in csv.reader(lines(), delimiter=delimiter):
+        separators = 0
         if len(rows) >= MAX_CSV_ROWS:
             raise ValueError(f"the file has more than {MAX_CSV_ROWS:,} rows; split it")
+        if len(row) > MAX_CSV_COLUMNS:
+            raise ValueError(f"row {len(rows) + 1}: {too_wide}")
+        cells += len(row)
+        if cells > MAX_CSV_CELLS:
+            raise ValueError(f"the file has more than {MAX_CSV_CELLS:,} cells; split it")
         rows.append(row)
     return rows
 

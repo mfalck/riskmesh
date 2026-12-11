@@ -39,7 +39,7 @@ from .. import __version__
 from .. import bootstrap as sandboxes
 from ..bootstrap import Workspaces
 from ..config import Settings, check_origin, load_settings
-from ..domain import audit, reference
+from ..domain import audit, files, reference
 from ..domain import models as m
 from ..domain.errors import (
     AuthenticationError,
@@ -67,8 +67,8 @@ def _changes(model) -> Dict[str, Any]:
 
 
 log = logging.getLogger(__name__)
-MAX_UPLOAD_BYTES = 20_000_000
-MAX_IMPORT_BYTES = 200_000_000  # JSON import: includes the raw archive
+MAX_UPLOAD_BYTES = files.MAX_UPLOAD_BYTES   # the same as the command line and the desktop app
+MAX_IMPORT_BYTES = files.MAX_IMPORT_BYTES   # JSON import: includes the raw archive
 
 
 F = TypeVar("F", bound=Callable[..., Any])

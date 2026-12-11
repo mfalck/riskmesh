@@ -2267,7 +2267,11 @@ they do not stop other requests. At most 40 in each group (15 per user) can run 
 wait; more get HTTP 503. A simulation can have up to 20 million events per risk,
 300 million in all, and 100 million years times risks. Requests can be up to 2 MB,
 uploaded files 20 MB (reference data 5 MB) and a JSON import 200 MB. A workbook can be up to 100 MB
-unpacked, with 100,000 rows and 300 columns per sheet, and a CSV file 200,000 rows.
+unpacked, with 100,000 rows and 300 columns per sheet, and a CSV file 200,000 rows,
+300 columns and 5 million cells; a row that is far too wide is refused before it is
+built. The command line and the desktop app read a file only up to the same limits
+(20 MB for CSV and Excel files, 200 MB for a JSON import, 5 MB for reference data),
+and a file that is too large is refused before it is read as CSV or Excel.
 The structure of a workbook is also checked, without loading it into memory first.
 Imports and other changes still run one at a time in each worker, so a large import
 delays that worker's other requests. If the data changes during an analysis, it is
