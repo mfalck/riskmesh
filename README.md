@@ -1588,7 +1588,8 @@ gives two perspectives:
   listed under `scope.left_out`.
 
 Scoped runs are stored and reproducible like any other. The assurance report
-shows both perspectives (expected, P50, P80, P99). `GET
+shows only the customer's own perspective (expected, P50, P80, P99): ours
+includes what we would owe other customers. `GET
 /api/customers/{id}/export.xlsx` (`riskmesh excel export file.xlsx --customer
 ...`) writes a workbook **for the customer**: its own agreement, and names and
 basic data of its services, suppliers, risks and controls. It has no people,
@@ -1610,14 +1611,21 @@ One page per customer, to print or save as PDF from the browser
 
 - the services we deliver to it (criticality, RTO, RPO) and the suppliers
   behind them, by rank for DORA customers;
-- the risks to those services, with controls, and the controls with their
-  latest test;
+- the risks to those services, with how likely each is (1-5 and the chance of
+  at least one event a year), and the controls with their latest test;
 - our expected penalty exposure to the customer from outages (expected,
-  1 in 10, 1 in 100);
-- our objectives for those services and whether they are within tolerance;
+  1 in 10, 1 in 100), and the customer's own loss from outages if its loss per
+  outage hour is set;
+- our objectives for those services;
 - incidents in the last 12 months that hit the customer, and whether we
   notified it in time;
-- open points: what a review of the chain or the contract would flag.
+- open points: what a review of the chain or the contract would flag, told
+  from the customer's side.
+
+It has no figure that depends on other customers: no expected loss or level of
+a risk, no total of our loss and no objective's tolerance, since each of them
+includes what we would owe other customers that use the same services, and no
+counts of other customers.
 
 The footer carries the audit chain entry the report was made from, the latest
 closed reporting period and a SHA-256 fingerprint of the report's content, so

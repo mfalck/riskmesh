@@ -86,8 +86,12 @@ def test_preparing_makes_the_full_figures_ready(demo, monkeypatch):
     demo.objective_overview(full=True)
     demo.run_analysis("compare", "monte_carlo", n_trials=20_000, seed=42)
     assert runs == []   # all ready
-    demo.customer_report(demo.list_customers()[0].id)
-    assert len(runs) == 1   # only the customer's own scope: the whole portfolio's figures were ready
+    customer = demo.list_customers()[0]
+    demo.customer_report(customer.id)
+    assert runs == []   # the whole portfolio's figures were ready; the customer's own scope needs its loss per hour
+    demo.update_customer(customer.id, own_loss_per_outage_hour=1_000)
+    demo.customer_report(customer.id)
+    assert len(runs) == 1   # only the customer's own scope
 
 
 def test_nothing_to_prepare_without_dependence():

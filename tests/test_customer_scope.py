@@ -49,12 +49,13 @@ def test_customer_runs_are_stored_and_reproducible(svc):
     assert svc.reproduce_run(run["run"]["id"])["reproducible"]
 
 
-def test_report_includes_both_perspectives(svc):
+def test_report_includes_the_customers_own_perspective_only(svc):
     seed_demo(svc)
     c = bank(svc)
     svc.update_customer(c.id, own_loss_per_outage_hour=50_000)
     r = svc.customer_report(c.id)
-    assert r["analysis"]["ours"]["p80"] > 0 and r["analysis"]["customer"]["mean"] > 0
+    # our loss from these risks includes what we owe other customers, so it is not in the customer's report
+    assert "ours" not in r["analysis"] and r["analysis"]["customer"]["mean"] > 0
     assert "Your loss from outages of our services" in svc.customer_report_html(c.id)
 
 

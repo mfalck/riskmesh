@@ -160,7 +160,7 @@ def test_the_root_cause_of_an_incident_is_not_in_any_report():
     customer = svc.create_customer("A", service_ids=[service.id], regulations=["DORA"], notification_hours=24)
     svc.create_incident("Outage", m_today(), service_ids=[service.id], root_cause="SECRET CAUSE")
     report = svc.customer_report(customer.id)
-    assert report["version"] == "3" and [i["title"] for i in report["incidents"]] == ["Outage"]
+    assert report["version"] == "4" and [i["title"] for i in report["incidents"]] == ["Outage"]
     for text in (json.dumps(report), svc.customer_report_html(customer.id), json.dumps(svc.dora_extract(customer.id))):
         assert "SECRET CAUSE" not in text
 
