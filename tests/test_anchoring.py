@@ -2,6 +2,8 @@
 
 import base64
 import hashlib
+import os
+import stat
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -135,6 +137,19 @@ def key(tmp_path):
     return str(path), kid
 
 
+def made_as_before(svc, monkeypatch):
+    """Anchors made from now on are stored as before their ANCHOR entry kept the record's fingerprint."""
+    def store(anchor):
+        svc.repo.save(anchor)
+        svc._audit("ANCHOR", anchor.kind, anchor.id, anchoring.describe(anchor.to_dict()),
+                   changes={"anchored_seq": [None, anchor.seq], "anchored_hash": [None, anchor.head_hash]})
+    monkeypatch.setattr(svc, "_store_anchor", store)
+
+
+def anchor_errors(svc):
+    return {e["error"] for e in svc.verify_audit()["anchor_errors"]}
+
+
 def _fingerprint(path: str) -> str:
     return anchoring.key_fingerprint(anchoring.public_pem(anchoring.load_private_key(path)))
 
@@ -175,8 +190,9 @@ def test_forged_anchor_is_rejected(svc, key):
     assert any("signature" in e for e in errors) and any("differs" in e for e in errors)
 
 
-def test_resigned_anchor_with_another_key_is_caught_by_trusted_keys(svc, key, tmp_path):
+def test_resigned_anchor_with_another_key_is_caught_by_trusted_keys(svc, key, tmp_path, monkeypatch):
     """RM-SEC-003: whoever can write the database can store their own key next to their own signature."""
+    made_as_before(svc, monkeypatch)   # what trusted_keys adds, also where the chain has no fingerprint
     svc.anchor_key_path = key[0]
     svc.create_person("A")
     anchor = svc.create_anchor()
@@ -267,6 +283,7 @@ def test_unsigned_back_dated_time_stamp_is_refused(svc, tsa, monkeypatch, tmp_pa
 
 def test_self_made_authority_is_refused_with_a_ca_file(svc, tsa, monkeypatch, tmp_path):
     """A forger can sign with a TSA certificate of their own; only the configured CA tells them apart."""
+    made_as_before(svc, monkeypatch)
     serve(monkeypatch, tsa)
     svc.tsa_url = "https://tsa.example/tsr"
     svc.create_person("A")
@@ -387,68 +404,158 @@ def test_key_file_is_private_and_not_overwritten(tmp_path):
     assert b"PRIVATE KEY" in path.read_bytes()
 
 
-# -- an anchor that is gone or proves nothing --------------------------------------------------
+def test_overwriting_a_key_makes_a_new_private_file(tmp_path):
+    path, first = anchoring.generate_key(tmp_path / "k.pem")
+    if os.name == "posix":
+        os.chmod(path, 0o644)                 # an old key left readable by others
+    _, second = anchoring.generate_key(path, overwrite=True)
+    assert second != first and b"PRIVATE KEY" in path.read_bytes()
+    if os.name == "posix":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert [p.name for p in tmp_path.iterdir()] == ["k.pem"]   # no temporary file left
 
-def _anchored(svc, key) -> AuditAnchor:
+
+@pytest.mark.parametrize("overwrite", [False, True])
+def test_a_key_is_never_written_through_a_symbolic_link(tmp_path, overwrite):
+    target = tmp_path / "elsewhere.txt"
+    target.write_text("keep me", encoding="utf-8")
+    link = tmp_path / "k.pem"
+    try:
+        os.symlink(target, link)
+    except (OSError, NotImplementedError):
+        pytest.skip("this system does not let the tests make symbolic links")
+    with pytest.raises(FileExistsError, match="symbolic link"):
+        anchoring.generate_key(link, overwrite=overwrite)
+    assert target.read_text(encoding="utf-8") == "keep me" and link.is_symlink()
+
+
+# -- the signature algorithm --------------------------------------------------------------------
+
+def test_new_anchors_record_and_sign_their_algorithm(svc, key):
     svc.anchor_key_path = key[0]
-    for name in ("A", "B", "C"):
-        svc.create_person(name)
-    anchor = svc.create_anchor("test")
-    svc.create_person("D")   # the anchored entry is not the newest one
-    assert svc.verify_audit()["ok"]
-    return anchor
-
-
-def _anchor_errors(svc) -> str:
+    svc.create_person("A")
+    anchor = svc.create_anchor()
+    assert anchor.signature_algorithm == "ed25519"
+    assert '"signature_algorithm":"ed25519"' in anchor.statement and '"riskmesh_audit_anchor":2' in anchor.statement
     result = svc.verify_audit()
-    assert not result["ok"]
-    return " | ".join(e["error"] for e in result["anchor_errors"])
+    assert result["ok"] and result["anchors"][0]["signature_algorithm"] == "ed25519"
+    assert "(ed25519)" in anchoring.describe(anchor.to_dict())
 
 
-def test_a_deleted_anchor_is_found_by_its_audit_entry(svc, key):
-    """The ANCHOR entry stays in the chain (append-only in SQL); the anchor it records must still be there."""
-    anchor = _anchored(svc, key)
+def test_anchors_from_before_are_read_as_ed25519(svc, key, monkeypatch):
+    """An anchor stored before the field existed: version-1 statement, no algorithm, Ed25519 signature."""
+    made_as_before(svc, monkeypatch)
+    svc.create_person("A")
+    head = svc.list_audit(limit=1)[0]
+    private = anchoring.load_private_key(key[0])
+    old = AuditAnchor(seq=head.seq, head_hash=head.hash, statement="")
+    old.created_at = old.updated_at = "2026-01-01T00:00:00+00:00"
+    old.statement = anchoring.statement(old.seq, old.head_hash, old.created_at)
+    assert '"riskmesh_audit_anchor":1' in old.statement and "signature_algorithm" not in old.statement
+    old.public_key = anchoring.public_pem(private)
+    old.key_id = anchoring.key_id(old.public_key)
+    old.signature = anchoring.sign(private, old.statement)
+    svc._store_anchor(old)
+    result = svc.verify_audit()
+    assert result["ok"] and result["anchors"][0]["signature_algorithm"] == "ed25519"
+
+
+def test_the_algorithm_cannot_be_relabelled_or_removed(svc, key):
+    svc.anchor_key_path = key[0]
+    svc.create_person("A")
+    anchor = svc.create_anchor()
+
+    def errors_after(**change):
+        stored = svc.repo.get(AuditAnchor, anchor.id)
+        for name, value in change.items():
+            setattr(stored, name, value)
+        svc.repo.save(stored)
+        found = {e["error"] for e in svc.verify_audit()["anchor_errors"]}
+        svc.repo.save(svc.repo.get(AuditAnchor, anchor.id).__class__.from_dict(original))
+        return found
+    original = svc.repo.get(AuditAnchor, anchor.id).to_dict()
+
+    # relabelled to look like an anchor from before: the signed statement still names the algorithm
+    assert any("statement does not match" in e for e in errors_after(signature_algorithm=None))
+    # an unknown algorithm is refused, not skipped
+    assert any("does not know" in e for e in errors_after(signature_algorithm="ml-dsa-99"))
+    # the signature removed while the statement still names an algorithm
+    assert any("it was removed" in e for e in errors_after(signature=None, public_key=None, key_id=None))
+    assert svc.verify_audit()["ok"]
+
+
+def test_verify_signature_refuses_unknown_algorithms(key):
+    private = anchoring.load_private_key(key[0])
+    pem, sig = anchoring.public_pem(private), anchoring.sign(private, "text")
+    assert anchoring.verify_signature(pem, "text", sig) and anchoring.verify_signature(pem, "text", sig, "ed25519")
+    with pytest.raises(ValidationError, match="Unknown signature algorithm"):
+        anchoring.verify_signature(pem, "text", sig, "rsa")
+
+
+# -- a removed, emptied or altered anchor (report 4, RM-INT-002) ---------------------------------
+
+def test_a_deleted_anchor_record_is_found(svc, key):
+    svc.anchor_key_path = key[0]
     svc.trusted_keys = [_fingerprint(key[0])]
+    svc.create_person("A")
+    anchor = svc.create_anchor()
     svc.repo.delete(AuditAnchor, anchor.id)
-    assert "no longer stored" in _anchor_errors(svc)
+    result = svc.verify_audit()
+    assert not result["ok"] and any("record was deleted" in e["error"] for e in result["anchor_errors"])
 
 
-@pytest.mark.parametrize("strip", [{"signature": None, "public_key": None, "key_id": None}, {"signature": None}])
-def test_an_anchor_without_a_proof_is_an_error(svc, key, strip):
-    """Without its signature an anchor is only a statement, which anyone can write; trusted_keys must not be bypassed."""
-    anchor = _anchored(svc, key)
+def test_an_emptied_or_altered_anchor_is_found(svc, key):
+    svc.anchor_key_path = key[0]
     svc.trusted_keys = [_fingerprint(key[0])]
-    stored = svc.repo.get(AuditAnchor, anchor.id)
-    for field, value in strip.items():
-        setattr(stored, field, value)
-    svc.repo.save(stored)
-    assert "neither a signature nor a time stamp" in _anchor_errors(svc)
-    assert not svc.verify_audit()["anchors"][0]["verified"]
+    svc.create_person("A")
+    anchor = svc.create_anchor()
+    original = svc.repo.get(AuditAnchor, anchor.id).to_dict()
+
+    def errors_after(**change):
+        stored = AuditAnchor.from_dict(original)
+        for name, value in change.items():
+            setattr(stored, name, value)
+        svc.repo.save(stored)
+        found = anchor_errors(svc)
+        svc.repo.save(AuditAnchor.from_dict(original))
+        return found
+
+    # every proof removed: the record is only a statement anyone can recompute
+    emptied = errors_after(signature=None, public_key=None, key_id=None, signature_algorithm=None,
+                           statement=anchoring.statement(anchor.seq, anchor.head_hash, anchor.created_at))
+    assert any("changed after it was made" in e for e in emptied) and any("no proof" in e for e in emptied)
+    assert any("changed after it was made" in e for e in errors_after(reason="something else"))
+    assert any("key id" in e for e in errors_after(key_id="0" * 16))
+    assert svc.verify_audit()["ok"] and svc.verify_audit()["anchors"][0]["verified"]
 
 
-def test_an_anchor_moved_to_another_entry_is_found(svc, key):
-    """A stripped anchor re-pointed at another entry, with a statement to match: its ANCHOR entry says what was anchored."""
-    anchor = _anchored(svc, key)
-    first = min(svc.repo.list(AuditEntry), key=lambda e: e.seq)
-    stored = svc.repo.get(AuditAnchor, anchor.id)
-    stored.signature = stored.public_key = stored.key_id = None
-    stored.seq, stored.head_hash = first.seq, first.hash
-    stored.statement = anchoring.statement(first.seq, first.hash, stored.created_at)
-    svc.repo.save(stored)
-    assert "not what this anchor says" in _anchor_errors(svc)
+def test_anchors_from_before_are_held_to_their_entry_and_need_a_proof(svc, key, monkeypatch):
+    """Their ANCHOR entries keep no fingerprint: what is left is the entry's seq/hash, a proof and the key id."""
+    made_as_before(svc, monkeypatch)
+    svc.anchor_key_path = key[0]
+    svc.create_person("A")
+    anchor = svc.create_anchor()
+    assert svc.verify_audit()["ok"]
+    stripped = svc.repo.get(AuditAnchor, anchor.id)
+    stripped.signature = stripped.public_key = stripped.key_id = stripped.signature_algorithm = None
+    stripped.statement = anchoring.statement(stripped.seq, stripped.head_hash, stripped.created_at)
+    svc.repo.save(stripped)
+    assert any("no proof" in e for e in anchor_errors(svc))
+
+    svc.create_person("B")
+    head = svc.list_audit(limit=1)[0]
+    moved = svc.repo.get(AuditAnchor, anchor.id)
+    moved.seq, moved.head_hash = head.seq, head.hash      # pointed at another entry
+    svc.repo.save(moved)
+    assert any("differs from what entry" in e for e in anchor_errors(svc))
+    svc.repo.delete(AuditAnchor, anchor.id)
+    assert any("record was deleted" in e for e in anchor_errors(svc))
 
 
-def test_the_key_id_must_belong_to_the_key(svc, key):
-    anchor = _anchored(svc, key)
-    stored = svc.repo.get(AuditAnchor, anchor.id)
-    stored.key_id = "0" * 16
-    svc.repo.save(stored)
-    assert "key id" in _anchor_errors(svc)
-
-
-def test_an_anchor_that_riskmesh_did_not_make_is_an_error(svc, key):
-    """A copy of a genuine anchor stored directly in the database has no ANCHOR entry of its own."""
-    anchor = _anchored(svc, key)
-    copy = AuditAnchor.from_dict({**svc.repo.get(AuditAnchor, anchor.id).to_dict(), "id": "planted"})
+def test_an_anchor_record_without_an_entry_is_found(svc, key):
+    svc.anchor_key_path = key[0]
+    svc.create_person("A")
+    made = svc.create_anchor()
+    copy = AuditAnchor.from_dict({**made.to_dict(), "id": "planted"})
     svc.repo.save(copy)
-    assert "no ANCHOR entry" in _anchor_errors(svc)
+    assert any("not in the audit log" in e for e in anchor_errors(svc))

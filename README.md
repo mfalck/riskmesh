@@ -115,6 +115,10 @@ it as a JSON file or a workbook.
 
 Settings live in `riskmesh.toml`; `riskmesh config init` writes a commented
 template (`--user-dir` puts it in `%APPDATA%\RiskMesh` / `~/.config/riskmesh`).
+It never replaces an existing file without `--force`, and never writes through
+a symbolic link. The file is written whole or not at all, readable only by you
+(mode 600) on Linux and macOS. On Windows it gets the permissions of its folder:
+your user folder is private, a shared folder may not be.
 It is looked up in this order: `--config FILE`, `RISKMESH_CONFIG`, the current
 folder, your user config folder. `riskmesh config show` prints what is in effect.
 
@@ -155,7 +159,7 @@ Environment variables override the file (PowerShell: `$env:NAME = "value"`):
 | `RISKMESH_API_KEY` | shared key for the API when `auth.mode = "none"` (header `X-API-Key`) | off |
 | `RISKMESH_AUTH_MODE` | `none`, `local`, `oidc` or `local+oidc` | `none` |
 | `RISKMESH_ADMIN_USER` / `_PASSWORD` | create the first admin when the API starts and there are no users | |
-| `RISKMESH_CORS_ORIGINS` | comma-separated origins allowed to call the API | none |
+| `RISKMESH_CORS_ORIGINS` | comma-separated origins allowed to call the API, e.g. `https://app.example.com` (no `*`, no path) | none |
 | `RISKMESH_ALLOWED_HOSTS` | without login: comma-separated host names besides `localhost` the API answers to (e.g. behind a proxy) | none |
 | `RISKMESH_WORKSPACE` | which workspace the CLI and desktop app open | `default` |
 
@@ -1817,9 +1821,13 @@ The chain alone cannot reveal that its *newest* entries were removed. An
 or both in `[audit]`):
 
 * **Signature** (Ed25519): `riskmesh audit keygen` creates a key; set
-  `signing_key`. Keep the key file away from the database.
+  `signing_key`. Keep the key file away from the database. The key is written
+  as a new file readable only by you (on Linux and macOS), never through a
+  symbolic link, and an existing key is only replaced with `--force`.
 * **RFC 3161 time stamp**: set `tsa_url` (e.g. `https://freetsa.org/tsr` or a
-  qualified EU/Danish TSA). Only the chain-head hash is sent. The authority's
+  qualified EU/Danish TSA). It must be an https address: plain http is refused
+  when the settings are loaded, except for a TSA on this computer
+  (`localhost` or a loopback address). Only the chain-head hash is sent. The authority's
   signature cannot be back-dated, so this is the stronger proof; it can be
   checked independently with `openssl ts -verify`.
 
@@ -1843,16 +1851,27 @@ one. Without `trusted_keys` or `tsa_ca_file` it can only show that an anchor
 is consistent in itself, not who made it, and it says so with a warning.
 Revocation of the authority's certificate (CRL/OCSP) is not checked.
 
+Each signed anchor records its signature algorithm (`signature_algorithm`,
+today `ed25519`), and the algorithm is part of the signed statement, so it
+cannot be changed or removed without `verify` failing. Anchors made before the
+field existed have none and are verified as Ed25519. An algorithm this
+RiskMesh does not know is an error, never skipped. This is what lets a
+post-quantum algorithm be added later without old anchors changing meaning.
+
+Each anchor is also held against the `ANCHOR` entry that made it, which keeps
+the anchor's fingerprint. `verify` therefore reports an anchor whose record
+was deleted, one that was emptied or changed afterwards, one that is not in
+the audit log at all, an anchor with neither a signature nor a time stamp, and
+a `key_id` that is not that of the stored key. Anchors made before the entry
+kept the fingerprint are held to the entry's anchored entry and hash. Someone
+who can rewrite the whole chain can also remove the `ANCHOR` entry: only a copy
+of the anchors kept outside the database (e.g. the time stamps, or the output
+of `riskmesh audit anchors`) stops that.
+
 Anchors are made with `riskmesh audit anchor` / `POST /api/audit-log/anchor`
 and automatically when a period is closed. `verify` then also reports removed
 newest entries, anchors signed by a key that is not trusted, and time stamps
 that are unsigned, from an authority that is not trusted, or for another hash.
-Every anchor is recorded by an `ANCHOR` entry in the chain, so `verify` also
-reports an anchor that was deleted, one that RiskMesh did not make, one moved
-to another entry, and one without a signature or time stamp (it proves
-nothing). Someone who rewrites the whole chain can drop the `ANCHOR` entry as
-well; only a copy kept outside the database (e.g. `riskmesh audit anchors`
-output, or the time-stamp tokens) reveals that.
 `riskmesh demo` and `reset_all()` start a new chain.
 
 ## Excel workbook
@@ -2149,6 +2168,12 @@ at 127.0.0.1 (DNS rebinding) gets HTTP 421. A change (POST, PUT, PATCH,
 DELETE) that a browser sends from another site gets HTTP 403 unless that site is
 in `[api] cors_origins`. Programs that send no `Origin` header, such as the CLI,
 curl and scripts, are not affected.
+
+Each entry in `cors_origins` (and `RISKMESH_CORS_ORIGINS`) must be an origin as
+browsers send it: `http` or `https`, a host and an optional port, such as
+`https://app.example.com` or `http://localhost:8080`. A trailing slash is
+dropped. `"*"`, a path, a query or a fragment is refused when the settings are
+loaded, because `"*"` would let every web site call the API.
 
 Roles: **viewer** (see everything, run analyses), **editor** (also change
 risks, controls, events, assets, organisation), **admin** (also users, API

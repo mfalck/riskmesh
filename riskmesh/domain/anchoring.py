@@ -37,33 +37,74 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from .errors import ValidationError
 
-STATEMENT_VERSION = 1
+STATEMENT_VERSION = 2   # 1: anchors made before they recorded their signature algorithm
+
+# Signature algorithms an anchor may name. An anchor records its algorithm, and the algorithm is part of
+# what is signed, so a later algorithm (e.g. a post-quantum one) can be added without old anchors changing
+# meaning, and an anchor cannot be relabelled without its signature failing. Anything else is refused.
+ED25519 = "ed25519"
+SIGNATURE_ALGORITHMS = (ED25519,)
+LEGACY_ALGORITHM = ED25519   # what an anchor without the field was signed with
 
 
 # -- statements -------------------------------------------------------------------
 
-def statement(seq: int, head_hash: str, created_at: str) -> str:
-    """The exact bytes that are signed (canonical JSON)."""
-    return json.dumps({"riskmesh_audit_anchor": STATEMENT_VERSION, "seq": seq, "head_hash": head_hash,
-                       "created_at": created_at}, sort_keys=True, separators=(",", ":"))
+def statement(seq: int, head_hash: str, created_at: str, algorithm: Optional[str] = None) -> str:
+    """
+    The exact bytes that are signed (canonical JSON). With `algorithm`, the version-2 statement that
+    names it; without, the version-1 statement of anchors made before (and of anchors with no signature).
+    """
+    content: Dict[str, Any] = {"riskmesh_audit_anchor": 1, "seq": seq, "head_hash": head_hash,
+                               "created_at": created_at}
+    if algorithm is not None:
+        content.update(riskmesh_audit_anchor=STATEMENT_VERSION, signature_algorithm=algorithm)
+    return json.dumps(content, sort_keys=True, separators=(",", ":"))
 
 
 # -- Ed25519 keys and signatures -----------------------------------------------------
 
 def generate_key(path: Path, overwrite: bool = False) -> Tuple[Path, str]:
     """Writes a new private key (PEM) readable only by the owner; returns (path, key id)."""
+    import tempfile
+
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     path = Path(path)
-    if path.exists() and not overwrite:
+    if path.is_symlink():
+        raise FileExistsError(f"{path} is a symbolic link; RiskMesh does not write a key through it")
+    if os.path.lexists(path) and not overwrite:
         raise FileExistsError(f"{path} already exists")
+    if path.is_dir():
+        raise IsADirectoryError(f"{path} is a folder")
     key = Ed25519PrivateKey.generate()
     pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
                             serialization.NoEncryption())
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "wb") as f:
-        f.write(pem)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # a new 0o600 file in the same folder that then takes the name in one step: an old file's
+    # permissive mode is never kept, and a link at the path is replaced, never written through
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            os.chmod(tmp, 0o600)
+            f.write(pem)
+            f.flush()
+            os.fsync(f.fileno())
+        if overwrite:
+            if path.is_symlink():   # checked again just before the name changes
+                raise FileExistsError(f"{path} is a symbolic link; RiskMesh does not write a key through it")
+            os.replace(tmp, path)
+        else:
+            try:
+                os.link(tmp, path)  # fails if anything has taken the name meanwhile
+            except FileExistsError:
+                raise FileExistsError(f"{path} already exists") from None
+            except OSError:         # no hard links here (e.g. FAT): checked once more, then renamed
+                if os.path.lexists(path):
+                    raise FileExistsError(f"{path} already exists") from None
+                os.replace(tmp, path)
+    finally:
+        if os.path.lexists(tmp):
+            os.unlink(tmp)
     return path, key_id(public_pem(key))
 
 
@@ -106,10 +147,14 @@ def sign(private_key, text: str) -> str:
     return base64.b64encode(private_key.sign(text.encode())).decode()
 
 
-def verify_signature(public_key_pem: str, text: str, signature_b64: str) -> bool:
+def verify_signature(public_key_pem: str, text: str, signature_b64: str, algorithm: str = ED25519) -> bool:
+    """Whether `signature_b64` is `algorithm`'s signature of `text`; an unknown algorithm is refused."""
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    if algorithm not in SIGNATURE_ALGORITHMS:
+        raise ValidationError(f"Unknown signature algorithm {algorithm!r}: this RiskMesh knows "
+                              f"{', '.join(SIGNATURE_ALGORITHMS)}.")
     try:
         key = serialization.load_pem_public_key(public_key_pem.encode())
         if not isinstance(key, Ed25519PublicKey):  # anchors are signed with Ed25519 only
@@ -368,7 +413,7 @@ def request_timestamp(tsa_url: str, digest: bytes, timeout: float = 15,
 def describe(anchor: Dict[str, Any]) -> str:
     parts = [f"#{anchor['seq']} {anchor['head_hash'][:16]}…"]
     if anchor.get("key_id"):
-        parts.append(f"signed by key {anchor['key_id']}")
+        parts.append(f"signed ({anchor.get('signature_algorithm') or LEGACY_ALGORITHM}) by key {anchor['key_id']}")
     if anchor.get("tsa_time"):
         parts.append(f"time-stamped {anchor['tsa_time'][:19]} by {anchor.get('tsa_url')}")
     return ", ".join(parts)
