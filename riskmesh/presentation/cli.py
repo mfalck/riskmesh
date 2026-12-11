@@ -1603,9 +1603,9 @@ def run(args, svc: RiskService) -> int:
               f"checksum {data['content_sha256'][:16]}…")
 
     elif args.command == "restore":
-        with open(args.file, "rb") as in_file:
-            result = svc.restore_data(jsonfile.loads_object(in_file.read(), "The backup file"), force=args.force,
-                                      accept_failed_verification=args.accept_failed_verification)
+        raw = files.read_at_most(args.file, files.MAX_IMPORT_BYTES)
+        result = svc.restore_data(jsonfile.loads_object(raw, "The backup file"), force=args.force,
+                                  accept_failed_verification=args.accept_failed_verification)
         print("Restored:", ", ".join(f"{v} {k}" for k, v in result["restored"].items() if v))
         v = result["verification"]
         print("Audit chain verified" if v["ok"] else f"VERIFICATION FAILED: {v['chain_errors'] + v['data_errors']}")
