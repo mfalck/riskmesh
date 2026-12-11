@@ -97,7 +97,7 @@ name = ""                           # name recorded in the audit log by the GUI/
 
 [audit]
 # Anchoring makes removal of the newest audit entries detectable (see README).
-signing_key = ""                    # Ed25519 private key file (riskmesh audit keygen); relative to this file
+signing_key = ""                    # signing key file (riskmesh audit keygen); relative to this file
 tsa_url = ""                        # RFC 3161 time-stamp authority, e.g. "https://freetsa.org/tsr" (only a hash is sent;
                                     # https only, plain http only to this computer)
 anchor_on_period_close = true

@@ -1191,7 +1191,7 @@ def build_parser() -> argparse.ArgumentParser:
     aud_sub = aud.add_subparsers(dest="audit_command", required=True)
     ver = aud_sub.add_parser("verify", help="check the hash chain and the data against it")
     ver.add_argument("--chain-only", action="store_true", help="do not compare the stored data")
-    kg = aud_sub.add_parser("keygen", help="create an Ed25519 key for signing anchors")
+    kg = aud_sub.add_parser("keygen", help="create a key for signing anchors (Ed25519 and ML-DSA-65)")
     kg.add_argument("path", nargs="?", default="riskmesh-audit-key.pem")
     kg.add_argument("--force", action="store_true")
     an = aud_sub.add_parser("anchor", help="sign and/or time-stamp the current chain head")
@@ -1974,8 +1974,12 @@ def run(args, svc: RiskService) -> int:
         except FileExistsError as e:
             print(f"Error: {e} (use --force to replace it)", file=sys.stderr)
             return 1
+        except ValidationError as e:   # no ML-DSA in this cryptography/OpenSSL
+            print(f"Error: {e}", file=sys.stderr)
+            return 1
         fp = anchoring.key_fingerprint(anchoring.public_pem(anchoring.load_private_key(str(path))))
-        print(f"Created {path} (key id {kid}). Set [audit] signing_key in riskmesh.toml to use it.")
+        print(f"Created {path} (key id {kid}): an Ed25519 and an ML-DSA-65 key that sign together. "
+              "Set [audit] signing_key in riskmesh.toml to use it.")
         print(f"Fingerprint: {fp}")
         print("Keep the key file away from the database. Put the fingerprint in [audit] trusted_keys where "
               "`verify` runs, and note it somewhere else too.")
