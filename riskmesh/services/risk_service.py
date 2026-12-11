@@ -9,6 +9,7 @@ the JSON, SQL and Neo4j backends, and it knows nothing about HTTP or GUIs.
 
 import functools
 import logging
+import math
 from collections import Counter, defaultdict
 from datetime import date, datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple, cast
@@ -78,6 +79,19 @@ log = logging.getLogger(__name__)
 
 EXPORT_VERSION = "3.0"
 CONTROL_TEST_SCORE = {"PASSED": 1.0, "PARTIAL": 0.5, "FAILED": 0.0}
+
+
+def _finite(e: Entity) -> None:
+    """NaN and infinity cannot be calculated with, compared or sent as JSON: refused in every field, at any depth."""
+    waiting: List[Tuple[str, Any]] = [(f, v) for f, v in e.to_dict().items()]
+    while waiting:
+        where, value = waiting.pop()
+        if isinstance(value, float) and not math.isfinite(value):
+            raise ValidationError(f"{type(e).__name__} {where}: numbers must be finite (not {value}).")
+        if isinstance(value, dict):
+            waiting.extend((f"{where}.{k}", v) for k, v in value.items())
+        elif isinstance(value, (list, tuple)):
+            waiting.extend((f"{where}[{i}]", v) for i, v in enumerate(value))
 
 
 class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfolio, Incidents, DoraExtract, Evidence,
@@ -279,6 +293,7 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         }
 
     def _validate(self, e: Entity) -> None:
+        _finite(e)
         if isinstance(e, CurrencySetting):
             self._validate_currency(e)
         elif isinstance(e, BusinessUnit):

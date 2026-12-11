@@ -2258,6 +2258,10 @@ wait; more get HTTP 503. A simulation can have up to 20 million events per risk,
 uploaded files 20 MB (reference data 5 MB) and a JSON import 200 MB. A workbook can be up to 100 MB
 unpacked, with 100,000 rows and 300 columns per sheet, and a CSV file 200,000 rows.
 The structure of a workbook is also checked, without loading it into memory first.
+A JSON file to import or restore (API, command line or desktop app) must be UTF-8
+with one value per name: a name used twice in the same object is refused, since
+one of its values would be lost. Numbers must be finite everywhere: NaN, Infinity
+and numbers too large for a float are refused (HTTP 422), in a file and in a form.
 Imports and other changes still run one at a time in each worker, so a large import
 delays that worker's other requests. If the data changes during an analysis, it is
 run again, so a stored run always fits its data.

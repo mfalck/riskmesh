@@ -26,7 +26,7 @@ from typing import Any, Dict, List
 from .. import bootstrap
 from ..bootstrap import make_service
 from ..config import FILE_NAME, load_settings, user_config_dir, write_template
-from ..domain import closing, heatmap, reference, risk_model
+from ..domain import closing, heatmap, jsonfile, reference, risk_model
 from ..domain.errors import DomainError, NotFoundError, ValidationError
 from ..domain.models import AnalysisRun
 from ..services import RiskService
@@ -1602,8 +1602,8 @@ def run(args, svc: RiskService) -> int:
               f"checksum {data['content_sha256'][:16]}…")
 
     elif args.command == "restore":
-        with open(args.file, encoding="utf-8") as f:
-            result = svc.restore_data(json.load(f), force=args.force)
+        with open(args.file, "rb") as in_file:
+            result = svc.restore_data(jsonfile.loads_object(in_file.read(), "The backup file"), force=args.force)
         print("Restored:", ", ".join(f"{v} {k}" for k, v in result["restored"].items() if v))
         v = result["verification"]
         print("Audit chain verified" if v["ok"] else f"VERIFICATION FAILED: {v['chain_errors'] + v['data_errors']}")
@@ -1613,7 +1613,7 @@ def run(args, svc: RiskService) -> int:
         with open(args.file, "rb") as in_file:
             raw = in_file.read()
         svc.source = f"import:{os.path.basename(args.file)}:sha256:{hashlib.sha256(raw).hexdigest()}"
-        counts = svc.import_data(json.loads(raw.decode("utf-8")), replace=not args.merge)
+        counts = svc.import_data(jsonfile.loads_object(raw), replace=not args.merge)
         print("Imported:", ", ".join(f"{v} {k}" for k, v in counts.items()))
 
     elif args.command == "users":
