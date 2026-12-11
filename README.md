@@ -1828,8 +1828,10 @@ The chain alone cannot reveal that its *newest* entries were removed. An
 **anchor** fixes "entry #n had hash H" in two independent ways (configure one
 or both in `[audit]`):
 
-* **Signature** (Ed25519): `riskmesh audit keygen` creates a key; set
-  `signing_key`. Keep the key file away from the database.
+* **Signature** (hybrid: Ed25519 and ML-DSA-65): `riskmesh audit keygen`
+  creates a key; set `signing_key`. Keep the key file away from the database. The key is written
+  as a new file readable only by you (on Linux and macOS), never through a
+  symbolic link, and an existing key is only replaced with `--force`.
 * **RFC 3161 time stamp**: set `tsa_url` (e.g. `https://freetsa.org/tsr` or a
   qualified EU/Danish TSA). It must be an https address: plain http is refused
   when the settings are loaded, except for a TSA on this computer
@@ -1857,12 +1859,33 @@ one. Without `trusted_keys` or `tsa_ca_file` it can only show that an anchor
 is consistent in itself, not who made it, and it says so with a warning.
 Revocation of the authority's certificate (CRL/OCSP) is not checked.
 
-Each signed anchor records its signature algorithm (`signature_algorithm`,
-today `ed25519`), and the algorithm is part of the signed statement, so it
-cannot be changed or removed without `verify` failing. Anchors made before the
-field existed have none and are verified as Ed25519. An algorithm this
-RiskMesh does not know is an error, never skipped. This is what lets a
-post-quantum algorithm be added later without old anchors changing meaning.
+Each signed anchor records its signature algorithm (`signature_algorithm`),
+and the algorithm is part of the signed statement, so it cannot be changed or
+removed without `verify` failing. Anchors made before the field existed have
+none and are verified as Ed25519. An algorithm this RiskMesh does not know is
+an error, never skipped.
+
+New keys are **hybrid**: an Ed25519 key and an ML-DSA-65 key (the
+post-quantum signature standard, FIPS 204) in one file, and each anchor is
+signed by both (`ed25519+ml-dsa-65`). Both signatures must hold, so an anchor
+stays sound as long as either algorithm is unbroken, also once a quantum
+computer can forge Ed25519. The fingerprint names the pair. Once an anchor is
+signed hybrid, a later anchor signed with Ed25519 alone is reported as a
+downgrade. An Ed25519 key made before still works and its anchors still
+verify; to move to hybrid, run `keygen` for a new key and add its fingerprint
+to `trusted_keys` next to the old one. ML-DSA needs `cryptography` 48 or newer
+with OpenSSL 3.5 or newer (the wheels on PyPI have it); without it, `keygen`
+says so, and a hybrid anchor is reported as not checkable, never passed.
+
+Each anchor is also held against the `ANCHOR` entry that made it, which keeps
+the anchor's fingerprint. `verify` therefore reports an anchor whose record
+was deleted, one that was emptied or changed afterwards, one that is not in
+the audit log at all, an anchor with neither a signature nor a time stamp, and
+a `key_id` that is not that of the stored key. Anchors made before the entry
+kept the fingerprint are held to the entry's anchored entry and hash. Someone
+who can rewrite the whole chain can also remove the `ANCHOR` entry: only a copy
+of the anchors kept outside the database (e.g. the time stamps, or the output
+of `riskmesh audit anchors`) stops that.
 
 Anchors are made with `riskmesh audit anchor` / `POST /api/audit-log/anchor`
 and automatically when a period is closed. `verify` then also reports removed
@@ -2318,6 +2341,14 @@ py -m riskmesh restore riskmesh-backup.json     # into empty storage; verifies t
 A RiskMesh backup can be restored on a different backend (e.g. JSON to
 PostgreSQL) with the audit chain intact. It contains password and token
 hashes: keep it as confidential as the database.
+
+`restore` checks the whole backup before it keeps anything: its format, its
+checksum, the audit chain, the data against the chain and the head the backup
+names. A backup that fails is refused and the storage is left as it was (also
+with `--force`). The checksum alone proves nothing, since whoever rewrites a
+backup can compute it again. To recover a system whose own verification
+already failed, `--accept-failed-verification` restores such a backup anyway
+and reports what failed.
 
 ## License
 
