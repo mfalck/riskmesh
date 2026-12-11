@@ -37,15 +37,28 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from .errors import ValidationError
 
-STATEMENT_VERSION = 1
+STATEMENT_VERSION = 2   # 1: anchors made before they recorded their signature algorithm
+
+# Signature algorithms an anchor may name. An anchor records its algorithm, and the algorithm is part of
+# what is signed, so a later algorithm (e.g. a post-quantum one) can be added without old anchors changing
+# meaning, and an anchor cannot be relabelled without its signature failing. Anything else is refused.
+ED25519 = "ed25519"
+SIGNATURE_ALGORITHMS = (ED25519,)
+LEGACY_ALGORITHM = ED25519   # what an anchor without the field was signed with
 
 
 # -- statements -------------------------------------------------------------------
 
-def statement(seq: int, head_hash: str, created_at: str) -> str:
-    """The exact bytes that are signed (canonical JSON)."""
-    return json.dumps({"riskmesh_audit_anchor": STATEMENT_VERSION, "seq": seq, "head_hash": head_hash,
-                       "created_at": created_at}, sort_keys=True, separators=(",", ":"))
+def statement(seq: int, head_hash: str, created_at: str, algorithm: Optional[str] = None) -> str:
+    """
+    The exact bytes that are signed (canonical JSON). With `algorithm`, the version-2 statement that
+    names it; without, the version-1 statement of anchors made before (and of anchors with no signature).
+    """
+    content: Dict[str, Any] = {"riskmesh_audit_anchor": 1, "seq": seq, "head_hash": head_hash,
+                               "created_at": created_at}
+    if algorithm is not None:
+        content.update(riskmesh_audit_anchor=STATEMENT_VERSION, signature_algorithm=algorithm)
+    return json.dumps(content, sort_keys=True, separators=(",", ":"))
 
 
 # -- Ed25519 keys and signatures -----------------------------------------------------
@@ -106,10 +119,14 @@ def sign(private_key, text: str) -> str:
     return base64.b64encode(private_key.sign(text.encode())).decode()
 
 
-def verify_signature(public_key_pem: str, text: str, signature_b64: str) -> bool:
+def verify_signature(public_key_pem: str, text: str, signature_b64: str, algorithm: str = ED25519) -> bool:
+    """Whether `signature_b64` is `algorithm`'s signature of `text`; an unknown algorithm is refused."""
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    if algorithm not in SIGNATURE_ALGORITHMS:
+        raise ValidationError(f"Unknown signature algorithm {algorithm!r}: this RiskMesh knows "
+                              f"{', '.join(SIGNATURE_ALGORITHMS)}.")
     try:
         key = serialization.load_pem_public_key(public_key_pem.encode())
         if not isinstance(key, Ed25519PublicKey):  # anchors are signed with Ed25519 only
@@ -368,7 +385,7 @@ def request_timestamp(tsa_url: str, digest: bytes, timeout: float = 15,
 def describe(anchor: Dict[str, Any]) -> str:
     parts = [f"#{anchor['seq']} {anchor['head_hash'][:16]}…"]
     if anchor.get("key_id"):
-        parts.append(f"signed by key {anchor['key_id']}")
+        parts.append(f"signed ({anchor.get('signature_algorithm') or LEGACY_ALGORITHM}) by key {anchor['key_id']}")
     if anchor.get("tsa_time"):
         parts.append(f"time-stamped {anchor['tsa_time'][:19]} by {anchor.get('tsa_url')}")
     return ", ".join(parts)

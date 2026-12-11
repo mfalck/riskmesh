@@ -1843,6 +1843,13 @@ one. Without `trusted_keys` or `tsa_ca_file` it can only show that an anchor
 is consistent in itself, not who made it, and it says so with a warning.
 Revocation of the authority's certificate (CRL/OCSP) is not checked.
 
+Each signed anchor records its signature algorithm (`signature_algorithm`,
+today `ed25519`), and the algorithm is part of the signed statement, so it
+cannot be changed or removed without `verify` failing. Anchors made before the
+field existed have none and are verified as Ed25519. An algorithm this
+RiskMesh does not know is an error, never skipped. This is what lets a
+post-quantum algorithm be added later without old anchors changing meaning.
+
 Anchors are made with `riskmesh audit anchor` / `POST /api/audit-log/anchor`
 and automatically when a period is closed. `verify` then also reports removed
 newest entries, anchors signed by a key that is not trusted, and time stamps

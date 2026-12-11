@@ -38,9 +38,10 @@ class AnchorAdmin(ServiceCore):
         if head is None:
             raise ValidationError("The audit log is empty; there is nothing to anchor yet.")
         created = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        text = anchoring.statement(head.seq, head.hash, created)
+        algorithm = anchoring.ED25519 if self.anchor_key_path else None
+        text = anchoring.statement(head.seq, head.hash, created, algorithm)
         anchor = AuditAnchor(seq=head.seq, head_hash=head.hash, statement=text, reason=reason,
-                             created_by=self.actor)
+                             created_by=self.actor, signature_algorithm=algorithm)
         anchor.created_at = anchor.updated_at = created
         if self.anchor_key_path:
             key = anchoring.load_private_key(self.anchor_key_path)
@@ -91,10 +92,18 @@ class AnchorAdmin(ServiceCore):
                 problems.append(f"entry #{a.seq} was anchored but is gone: the newest entries were removed")
             elif entry.hash != a.head_hash:
                 problems.append(f"entry #{a.seq} differs from what was anchored")
-            if a.statement != anchoring.statement(a.seq, a.head_hash, a.created_at or ""):
+            # the algorithm is inside the signed statement: relabelling it breaks this or the signature
+            if a.statement != anchoring.statement(a.seq, a.head_hash, a.created_at or "", a.signature_algorithm):
                 problems.append("the anchor's statement does not match its fields")
-            if a.signature:
-                if not (a.public_key and anchoring.verify_signature(a.public_key, a.statement, a.signature)):
+            algorithm = a.signature_algorithm or anchoring.LEGACY_ALGORITHM
+            if a.signature_algorithm and not a.signature:
+                problems.append(f"the anchor names the signature algorithm {a.signature_algorithm} but has no "
+                                "signature: it was removed")
+            if a.signature and algorithm not in anchoring.SIGNATURE_ALGORITHMS:
+                problems.append(f"signed with {algorithm!r}, an algorithm this RiskMesh does not know")
+            elif a.signature:
+                if not (a.public_key and anchoring.verify_signature(a.public_key, a.statement, a.signature,
+                                                                    algorithm)):
                     problems.append("the signature is not valid")
                 elif trusted and not anchoring.key_trusted(a.public_key, trusted):
                     problems.append(f"signed by key {anchoring.key_id(a.public_key)}, which is not a trusted key "
@@ -118,7 +127,8 @@ class AnchorAdmin(ServiceCore):
                 errors.append({"seq": a.seq, "anchor_id": a.id, "error": p})
             for d in doubts:
                 warnings.append({"seq": a.seq, "anchor_id": a.id, "warning": d})
-            checked.append({"id": a.id, "seq": a.seq, "key_id": a.key_id, "tsa_time": a.tsa_time,
+            checked.append({"id": a.id, "seq": a.seq, "key_id": a.key_id,
+                            "signature_algorithm": algorithm if a.signature else None, "tsa_time": a.tsa_time,
                             "reason": a.reason, "ok": not problems, "verified": not problems and not doubts})
         return {"anchors": checked, "anchor_errors": errors, "anchor_warnings": warnings}
 

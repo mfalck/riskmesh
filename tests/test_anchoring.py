@@ -385,3 +385,65 @@ def test_key_file_is_private_and_not_overwritten(tmp_path):
     with pytest.raises(FileExistsError):
         anchoring.generate_key(path)
     assert b"PRIVATE KEY" in path.read_bytes()
+
+
+# -- the signature algorithm --------------------------------------------------------------------
+
+def test_new_anchors_record_and_sign_their_algorithm(svc, key):
+    svc.anchor_key_path = key[0]
+    svc.create_person("A")
+    anchor = svc.create_anchor()
+    assert anchor.signature_algorithm == "ed25519"
+    assert '"signature_algorithm":"ed25519"' in anchor.statement and '"riskmesh_audit_anchor":2' in anchor.statement
+    result = svc.verify_audit()
+    assert result["ok"] and result["anchors"][0]["signature_algorithm"] == "ed25519"
+    assert "(ed25519)" in anchoring.describe(anchor.to_dict())
+
+
+def test_anchors_from_before_are_read_as_ed25519(svc, key):
+    """An anchor stored before the field existed: version-1 statement, no algorithm, Ed25519 signature."""
+    svc.anchor_key_path = key[0]
+    svc.create_person("A")
+    anchor = svc.create_anchor()
+    old = svc.repo.get(AuditAnchor, anchor.id)
+    data = old.to_dict()
+    data.pop("signature_algorithm")
+    old = AuditAnchor.from_dict(data)
+    old.statement = anchoring.statement(old.seq, old.head_hash, old.created_at)
+    assert '"riskmesh_audit_anchor":1' in old.statement and "signature_algorithm" not in old.statement
+    old.signature = anchoring.sign(anchoring.load_private_key(key[0]), old.statement)
+    svc.repo.save(old)
+    result = svc.verify_audit()
+    assert result["ok"] and result["anchors"][0]["signature_algorithm"] == "ed25519"
+
+
+def test_the_algorithm_cannot_be_relabelled_or_removed(svc, key):
+    svc.anchor_key_path = key[0]
+    svc.create_person("A")
+    anchor = svc.create_anchor()
+
+    def errors_after(**change):
+        stored = svc.repo.get(AuditAnchor, anchor.id)
+        for name, value in change.items():
+            setattr(stored, name, value)
+        svc.repo.save(stored)
+        found = {e["error"] for e in svc.verify_audit()["anchor_errors"]}
+        svc.repo.save(svc.repo.get(AuditAnchor, anchor.id).__class__.from_dict(original))
+        return found
+    original = svc.repo.get(AuditAnchor, anchor.id).to_dict()
+
+    # relabelled to look like an anchor from before: the signed statement still names the algorithm
+    assert any("statement does not match" in e for e in errors_after(signature_algorithm=None))
+    # an unknown algorithm is refused, not skipped
+    assert any("does not know" in e for e in errors_after(signature_algorithm="ml-dsa-99"))
+    # the signature removed while the statement still names an algorithm
+    assert any("it was removed" in e for e in errors_after(signature=None, public_key=None, key_id=None))
+    assert svc.verify_audit()["ok"]
+
+
+def test_verify_signature_refuses_unknown_algorithms(key):
+    private = anchoring.load_private_key(key[0])
+    pem, sig = anchoring.public_pem(private), anchoring.sign(private, "text")
+    assert anchoring.verify_signature(pem, "text", sig) and anchoring.verify_signature(pem, "text", sig, "ed25519")
+    with pytest.raises(ValidationError, match="Unknown signature algorithm"):
+        anchoring.verify_signature(pem, "text", sig, "rsa")
