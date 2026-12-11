@@ -1284,7 +1284,7 @@ def main(argv=None) -> int:
             user_config_dir() / FILE_NAME if args.user_dir else Path.cwd() / FILE_NAME)
         try:
             print(f"Wrote {write_template(target, overwrite=args.force)}")
-        except FileExistsError as e:
+        except OSError as e:   # it exists, it is a link or a folder, or it cannot be written
             print(f"Error: {e}", file=sys.stderr)
             return 1
         return 0

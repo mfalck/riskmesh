@@ -115,6 +115,10 @@ it as a JSON file or a workbook.
 
 Settings live in `riskmesh.toml`; `riskmesh config init` writes a commented
 template (`--user-dir` puts it in `%APPDATA%\RiskMesh` / `~/.config/riskmesh`).
+It never replaces an existing file without `--force`, and never writes through
+a symbolic link. The file is written whole or not at all, readable only by you
+(mode 600) on Linux and macOS. On Windows it gets the permissions of its folder:
+your user folder is private, a shared folder may not be.
 It is looked up in this order: `--config FILE`, `RISKMESH_CONFIG`, the current
 folder, your user config folder. `riskmesh config show` prints what is in effect.
 
@@ -155,7 +159,7 @@ Environment variables override the file (PowerShell: `$env:NAME = "value"`):
 | `RISKMESH_API_KEY` | shared key for the API when `auth.mode = "none"` (header `X-API-Key`) | off |
 | `RISKMESH_AUTH_MODE` | `none`, `local`, `oidc` or `local+oidc` | `none` |
 | `RISKMESH_ADMIN_USER` / `_PASSWORD` | create the first admin when the API starts and there are no users | |
-| `RISKMESH_CORS_ORIGINS` | comma-separated origins allowed to call the API | none |
+| `RISKMESH_CORS_ORIGINS` | comma-separated origins allowed to call the API, e.g. `https://app.example.com` (no `*`, no path) | none |
 | `RISKMESH_ALLOWED_HOSTS` | without login: comma-separated host names besides `localhost` the API answers to (e.g. behind a proxy) | none |
 | `RISKMESH_WORKSPACE` | which workspace the CLI and desktop app open | `default` |
 
@@ -1793,7 +1797,7 @@ Every change made through RiskMesh appends one entry per affected entity:
 | Field | Meaning |
 |---|---|
 | `seq` | 1, 2, 3, ... without gaps |
-| `user_id` | `X-User-Id` header (API) or `--user` (CLI); informational until real authentication exists |
+| `user_id` | the logged-in user (API with login); without login `[user] name` or `anonymous` (API), the login name or `--user` (CLI, GUI) |
 | `source` | `api`, `cli`, or `import:<file>:sha256:<hash of the imported content>` |
 | `reason` | why: `X-Change-Reason` header (URL-encoded) or `--reason` |
 | `changes` | field-level `{field: [before, after]}` |
@@ -1819,7 +1823,9 @@ or both in `[audit]`):
 * **Signature** (Ed25519): `riskmesh audit keygen` creates a key; set
   `signing_key`. Keep the key file away from the database.
 * **RFC 3161 time stamp**: set `tsa_url` (e.g. `https://freetsa.org/tsr` or a
-  qualified EU/Danish TSA). Only the chain-head hash is sent. The authority's
+  qualified EU/Danish TSA). It must be an https address: plain http is refused
+  when the settings are loaded, except for a TSA on this computer
+  (`localhost` or a loopback address). Only the chain-head hash is sent. The authority's
   signature cannot be back-dated, so this is the stronger proof; it can be
   checked independently with `openssl ts -verify`.
 
@@ -2150,6 +2156,12 @@ at 127.0.0.1 (DNS rebinding) gets HTTP 421. A change (POST, PUT, PATCH,
 DELETE) that a browser sends from another site gets HTTP 403 unless that site is
 in `[api] cors_origins`. Programs that send no `Origin` header, such as the CLI,
 curl and scripts, are not affected.
+
+Each entry in `cors_origins` (and `RISKMESH_CORS_ORIGINS`) must be an origin as
+browsers send it: `http` or `https`, a host and an optional port, such as
+`https://app.example.com` or `http://localhost:8080`. A trailing slash is
+dropped. `"*"`, a path, a query or a fragment is refused when the settings are
+loaded, because `"*"` would let every web site call the API.
 
 Roles: **viewer** (see everything, run analyses), **editor** (also change
 risks, controls, events, assets, organisation), **admin** (also users, API

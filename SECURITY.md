@@ -46,7 +46,11 @@ RiskMesh is safe only when it is set up as the README describes:
   beyond this computer without login or an API key, unless
   `RISKMESH_ALLOW_OPEN=1` says a proxy in front does the login. Without login,
   the API answers only to `localhost` (against DNS rebinding) and refuses
-  changes that browsers send from sites not in `cors_origins`.
+  changes that browsers send from sites not in `cors_origins`. Nor can the
+  audit log say who made a change: it records `[user] name` (or `anonymous`)
+  for every change, whatever the client claims.
+- **`cors_origins` lists exact origins.** `"*"` and anything that is not
+  `http(s)://host[:port]` is refused when the settings are loaded.
 - **Single sign-on trusts the configured issuer, over https.** The provider's
   metadata must name exactly that issuer and give only https addresses (plain
   http only for a provider on the same computer). Check the issuer you
@@ -66,6 +70,13 @@ RiskMesh is safe only when it is set up as the README describes:
   time-stamp authority's CA). Without them, someone who can write the database
   can replace an anchor with one signed by a key or a time-stamp certificate of
   their own, and `verify` can only warn that it does not know who made it.
+  `tsa_url` must be https (plain http only for a TSA on the same computer).
+- **Keep `riskmesh.toml` private.** `riskmesh config init` writes it readable
+  only by you on Linux and macOS, never through a symbolic link and never over
+  an existing file without `--force`. On Windows it takes the folder's
+  permissions, so keep it in your user folder (`--user-dir`) or a folder only
+  you and the service can read. Put secrets in environment variables, not in
+  the file.
 - **Protect the backups.** They contain password hashes and are not encrypted.
   Keep encrypted copies somewhere else, and check regularly that they can be
   restored.
