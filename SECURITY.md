@@ -47,6 +47,10 @@ RiskMesh is safe only when it is set up as the README describes:
   `RISKMESH_ALLOW_OPEN=1` says a proxy in front does the login. Without login,
   the API answers only to `localhost` (against DNS rebinding) and refuses
   changes that browsers send from sites not in `cors_origins`.
+- **Single sign-on trusts the configured issuer, over https.** The provider's
+  metadata must name exactly that issuer and give only https addresses (plain
+  http only for a provider on the same computer). Check the issuer you
+  configure: it decides whose tokens are accepted.
 - **Run it as described in *Running a server***: the API is only reachable from
   the same computer unless `RISKMESH_BIND` says otherwise. Put a
   TLS-terminating reverse proxy in front of it before it can be reached from

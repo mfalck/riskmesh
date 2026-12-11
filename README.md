@@ -2182,6 +2182,14 @@ in `[auth.oidc]` (issuer `https://login.microsoftonline.com/<tenant>/v2.0`,
 claims on every login. The API handles the code exchange (with PKCE), so the
 client secret never reaches the browser.
 
+The issuer must be an https address; plain http is only accepted for a
+provider on the same computer, e.g. a Keycloak for development. The provider's
+metadata (`/.well-known/openid-configuration`) is used only if it names exactly
+the configured issuer (a trailing slash aside) and all its addresses (sign-in,
+token, keys) are https; otherwise single sign-on stops with an error and the
+log says why. The log never contains the provider's answers, only the HTTP
+status and the OAuth error code (such as `invalid_grant`).
+
 A sign-in can only be completed in the browser and the tab that started it. It is
 kept in a cookie, so it works with any number of workers, but the web app must use
 the same API address as `redirect_uri` (`127.0.0.1` and `localhost` are different

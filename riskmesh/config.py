@@ -293,6 +293,9 @@ class Settings:
             raise ValueError(f"auth.mode must be one of {', '.join(AUTH_MODES)} (got {self.auth_mode!r})")
         if self.oidc_login and not (self.oidc_issuer and self.oidc_client_id):
             raise ValueError("auth.oidc needs issuer and client_id when single sign-on is enabled")
+        if self.oidc_login and not is_secure_url(self.oidc_issuer):
+            raise ValueError(f"auth.oidc.issuer must be an https address (got {self.oidc_issuer!r}); "
+                             "plain http is only accepted for a provider on this computer")
         for role in list(self.oidc_role_map.values()) + ([self.oidc_default_role] if self.oidc_default_role else []):
             if role not in ("viewer", "editor", "admin"):
                 raise ValueError(f"auth.oidc: unknown role {role!r} (use viewer, editor or admin)")
@@ -373,6 +376,29 @@ def _resolve_sql_url(url: str, base: Path) -> str:
         if not Path(path).is_absolute():
             return prefix + _resolve_path(path, base).replace("\\", "/")
     return url
+
+
+def is_secure_url(url: Optional[str]) -> bool:
+    """https, or http to this computer (development and tests): nothing on the way can read or change it."""
+    import ipaddress
+    from urllib.parse import urlsplit
+    try:
+        parts = urlsplit(str(url or "").strip())
+        host = (parts.hostname or "").rstrip(".")
+    except ValueError:
+        return False
+    if not host:
+        return False
+    if parts.scheme == "https":
+        return True
+    if parts.scheme != "http":
+        return False
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def _check_fingerprint(value: Any) -> str:

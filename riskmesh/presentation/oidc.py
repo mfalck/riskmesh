@@ -18,6 +18,12 @@ and any worker can handle the callback. `start` is a random value from the web a
 only accepts a token that comes back with the value it made in the same tab. Without
 that, a link with someone else's token would log the user in as them.
 
+The provider's metadata is trusted only as far as it agrees with the configuration: its
+issuer must be the configured one (so tokens are checked against that, not against what
+the metadata says), and every address in it - like the issuer - must be https (plain http
+only for a provider on this computer). Answers from the provider are never written to the
+log, only their HTTP status and OAuth error code.
+
 Entra ID: register an app, add the redirect URI, create app roles
 RiskMesh.Admin / RiskMesh.Editor / RiskMesh.Viewer and assign them; the ID
 token then carries them in the "roles" claim.
@@ -35,12 +41,15 @@ from dataclasses import asdict, dataclass
 from typing import Any, Dict, Optional, Tuple
 from urllib.parse import urlencode
 
-from ..config import Settings
+from ..config import Settings, is_secure_url
 from ..domain.errors import AuthenticationError
 
 log = logging.getLogger(__name__)
 STATE_TTL = 600  # seconds a login may take
 START = re.compile(r"[A-Za-z0-9_-]{16,100}")  # the web app's random value
+ENDPOINTS = ("authorization_endpoint", "token_endpoint", "jwks_uri")
+ERROR_CODE = re.compile(r"[a-z_]{1,40}")  # an OAuth error code such as invalid_grant
+UNUSABLE = "Single sign-on is not available: the identity provider's configuration could not be used."
 NOT_STARTED_HERE = ("The login expired or was not started in this browser. Please try again. "
                     "(The web app must use the API address that redirect_uri has.)")
 
@@ -76,9 +85,22 @@ class PendingLogin:
         return login
 
 
+def _json(response: Any, url: str) -> Dict[str, Any]:
+    try:
+        value = response.json()
+    except ValueError:
+        value = None
+    if not isinstance(value, dict):
+        log.warning("The identity provider's answer from %s is not a JSON object", url)
+        raise AuthenticationError(UNUSABLE)
+    return value
+
+
 class OidcClient:
 
     def __init__(self, settings: Settings):
+        if not is_secure_url(settings.oidc_issuer):
+            raise ValueError(f"auth.oidc.issuer must be an https address (got {settings.oidc_issuer!r})")
         self.s = settings
         self._discovery: Optional[Dict[str, Any]] = None
         self._jwks: Optional[Dict[str, Any]] = None
@@ -90,24 +112,50 @@ class OidcClient:
 
     def _http_get(self, url: str) -> Dict[str, Any]:
         import httpx
-        r = httpx.get(url, timeout=10)
-        r.raise_for_status()
-        return r.json()
+        try:
+            r = httpx.get(url, timeout=10)
+        except httpx.HTTPError as e:
+            log.warning("The identity provider could not be reached (%s): %s", url, type(e).__name__)
+            raise AuthenticationError(UNUSABLE) from None
+        if r.status_code >= 400:
+            log.warning("The identity provider answered HTTP %s for %s", r.status_code, url)
+            raise AuthenticationError(UNUSABLE)
+        return _json(r, url)
 
     def _http_post(self, url: str, data: Dict[str, str]) -> Dict[str, Any]:
         import httpx
-        r = httpx.post(url, data=data, timeout=10, headers={"Accept": "application/json"})
+        try:
+            r = httpx.post(url, data=data, timeout=10, headers={"Accept": "application/json"})
+        except httpx.HTTPError as e:
+            log.warning("The identity provider could not be reached (%s): %s", url, type(e).__name__)
+            raise AuthenticationError("The identity provider could not be reached.") from None
         if r.status_code >= 400:
-            log.warning("The identity provider refused a login: HTTP %s %.300r", r.status_code, r.text)
+            # only the OAuth error code: the rest of the answer may repeat what was sent (codes, secrets)
+            try:
+                code = r.json().get("error")
+            except (ValueError, AttributeError):
+                code = None
+            log.warning("The identity provider refused a login: HTTP %s, error %s", r.status_code,
+                        code if isinstance(code, str) and ERROR_CODE.fullmatch(code) else "(not given)")
             raise AuthenticationError("The identity provider refused the login.")
-        return r.json()
+        return _json(r, url)
 
     # -- provider metadata ----------------------------------------------------------
 
     def discovery(self) -> Dict[str, Any]:
         if self._discovery is None:
-            url = (self.s.oidc_issuer or "").rstrip("/") + "/.well-known/openid-configuration"
-            self._discovery = self._http_get(url)
+            configured = (self.s.oidc_issuer or "").rstrip("/")
+            found = self._http_get(configured + "/.well-known/openid-configuration")
+            issuer = found.get("issuer")
+            # only a trailing slash may differ; tokens are then checked against the provider's exact value
+            if not isinstance(issuer, str) or issuer.rstrip("/") != configured:
+                log.warning("The identity provider names the issuer %.200r, not the configured %r", issuer, configured)
+                raise AuthenticationError(UNUSABLE)
+            for name in ENDPOINTS:
+                if not isinstance(found.get(name), str) or not is_secure_url(found[name]):
+                    log.warning("The identity provider's %s is missing or not https: %.200r", name, found.get(name))
+                    raise AuthenticationError(UNUSABLE)
+            self._discovery = found
         return self._discovery
 
     def _signing_key(self, kid: Optional[str]):
