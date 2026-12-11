@@ -38,13 +38,13 @@ class AnchorAdmin(ServiceCore):
         if head is None:
             raise ValidationError("The audit log is empty; there is nothing to anchor yet.")
         created = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        algorithm = anchoring.ED25519 if self.anchor_key_path else None
+        key = anchoring.load_private_key(self.anchor_key_path) if self.anchor_key_path else None
+        algorithm = anchoring.key_algorithm(key) if key is not None else None
         text = anchoring.statement(head.seq, head.hash, created, algorithm)
         anchor = AuditAnchor(seq=head.seq, head_hash=head.hash, statement=text, reason=reason,
                              created_by=self.actor, signature_algorithm=algorithm)
         anchor.created_at = anchor.updated_at = created
-        if self.anchor_key_path:
-            key = anchoring.load_private_key(self.anchor_key_path)
+        if key is not None:
             anchor.public_key = anchoring.public_pem(key)
             anchor.key_id = anchoring.key_id(anchor.public_key)
             anchor.signature = anchoring.sign(key, text)
@@ -99,6 +99,7 @@ class AnchorAdmin(ServiceCore):
             if event_id not in records:
                 errors.append({"seq": _anchored(made)[0], "anchor_id": event_id,
                                "error": f"the anchor made in entry #{made.seq} is missing: its record was deleted"})
+        hybrid_since: Optional[int] = None   # once anchors are signed hybrid, Ed25519 alone is a downgrade
         for a in anchors:
             problems: List[str] = []
             doubts: List[str] = []
@@ -130,13 +131,24 @@ class AnchorAdmin(ServiceCore):
             if a.signature and algorithm not in anchoring.SIGNATURE_ALGORITHMS:
                 problems.append(f"signed with {algorithm!r}, an algorithm this RiskMesh does not know")
             elif a.signature:
-                if not (a.public_key and anchoring.verify_signature(a.public_key, a.statement, a.signature,
-                                                                    algorithm)):
+                if algorithm == anchoring.HYBRID and hybrid_since is None:
+                    hybrid_since = a.seq
+                elif algorithm != anchoring.HYBRID and hybrid_since is not None:
+                    problems.append(f"signed with {algorithm} only, after the anchor at entry #{hybrid_since} was "
+                                    f"signed with {anchoring.HYBRID}: a downgrade")
+                public_key = a.public_key or ""
+                valid: Optional[bool] = None
+                try:
+                    valid = bool(public_key) and anchoring.verify_signature(public_key, a.statement,
+                                                                            a.signature, algorithm)
+                except ValidationError as e:   # e.g. no ML-DSA here: an error, never passed unchecked
+                    problems.append(f"the signature cannot be checked: {e}")
+                if valid is False:
                     problems.append("the signature is not valid")
-                elif trusted and not anchoring.key_trusted(a.public_key, trusted):
-                    problems.append(f"signed by key {anchoring.key_id(a.public_key)}, which is not a trusted key "
+                elif valid and trusted and not anchoring.key_trusted(public_key, trusted):
+                    problems.append(f"signed by key {anchoring.key_id(public_key)}, which is not a trusted key "
                                     "([audit] trusted_keys)")
-                elif not trusted:
+                elif valid and not trusted:
                     doubts.append("the signature was checked against the key stored in the anchor only; "
                                   "set [audit] trusted_keys to the key's fingerprint")
             if a.tsa_token:
