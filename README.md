@@ -156,6 +156,7 @@ Environment variables override the file (PowerShell: `$env:NAME = "value"`):
 | `RISKMESH_AUTH_MODE` | `none`, `local`, `oidc` or `local+oidc` | `none` |
 | `RISKMESH_ADMIN_USER` / `_PASSWORD` | create the first admin when the API starts and there are no users | |
 | `RISKMESH_CORS_ORIGINS` | comma-separated origins allowed to call the API | none |
+| `RISKMESH_ALLOWED_HOSTS` | without login: comma-separated host names besides `localhost` the API answers to (e.g. behind a proxy) | none |
 | `RISKMESH_WORKSPACE` | which workspace the CLI and desktop app open | `default` |
 
 Credentials live only in the environment of the server, never in code or in
@@ -2134,6 +2135,14 @@ Set `[auth] mode` in `riskmesh.toml` (or `RISKMESH_AUTH_MODE`):
 | `local` | RiskMesh accounts with passwords (scrypt-hashed) |
 | `oidc` | single sign-on via Microsoft Entra ID or any OpenID Connect provider |
 | `local+oidc` | both |
+
+Without login and without an API key, the API protects itself against web pages
+the user visits. It only answers requests for `localhost` or a loopback address
+(and the names in `[api] allowed_hosts`), so a page that points its own domain
+at 127.0.0.1 (DNS rebinding) gets HTTP 421. A change (POST, PUT, PATCH,
+DELETE) that a browser sends from another site gets HTTP 403 unless that site is
+in `[api] cors_origins`. Programs that send no `Origin` header, such as the CLI,
+curl and scripts, are not affected.
 
 Roles: **viewer** (see everything, run analyses), **editor** (also change
 risks, controls, events, assets, organisation), **admin** (also users, API

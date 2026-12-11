@@ -57,6 +57,7 @@ from .attempts import AttemptLimiter
 from .body_limit import BodyLimitMiddleware
 from .headers import SecurityHeadersMiddleware
 from .heavy import HeavyWork
+from .host_check import HostCheckMiddleware
 from .oidc import STATE_TTL, PendingLogin
 from .prepare import Preparer
 
@@ -240,6 +241,9 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         "/api/import": MAX_IMPORT_BYTES, "/api/import.xlsx": MAX_UPLOAD_BYTES,
         "/api/findings/import": MAX_UPLOAD_BYTES, "/api/vulnerabilities/import": MAX_UPLOAD_BYTES,
         "/api/reference-data/preview": reference.MAX_BYTES, "/api/reference-data/import": reference.MAX_BYTES})
+    if not auth_on and not settings.api_key:
+        # an open API: a page that rebinds its own domain to this computer must not reach it
+        app.add_middleware(HostCheckMiddleware, allowed=settings.allowed_hosts, cors_origins=settings.cors_origins)
     if settings.cors_origins:  # added last, so it is outermost: also answers errors and pre-flight requests
         app.add_middleware(
             CORSMiddleware,

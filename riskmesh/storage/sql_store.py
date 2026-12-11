@@ -100,7 +100,8 @@ def _widen_long_text(conn: Connection) -> None:
     for table in TABLES.values():
         existing = {c["name"]: c["type"] for c in inspector.get_columns(table.name)}
         for col in table.columns:
-            if col.name in LONG_TEXT and isinstance(existing.get(col.name), String)                     and getattr(existing[col.name], "length", None):
+            if (col.name in LONG_TEXT and isinstance(existing.get(col.name), String)
+                    and getattr(existing[col.name], "length", None)):
                 log.info("Widening column %s.%s to TEXT", table.name, col.name)
                 conn.execute(text(f'ALTER TABLE {table.name} ALTER COLUMN "{col.name}" TYPE TEXT'))
 

@@ -15,7 +15,7 @@ environment variable instead (password_env / api_key_env).
 Environment variables always win:
   RISKMESH_BACKEND, RISKMESH_JSON_PATH, RISKMESH_SQL_URL, RISKMESH_NEO4J_URI,
   RISKMESH_NEO4J_USER, RISKMESH_NEO4J_PASSWORD, RISKMESH_NEO4J_DATABASE,
-  RISKMESH_API_KEY, RISKMESH_CORS_ORIGINS (comma-separated),
+  RISKMESH_API_KEY, RISKMESH_CORS_ORIGINS, RISKMESH_ALLOWED_HOSTS (comma-separated),
   RISKMESH_WORKSPACE (which workspace the CLI and desktop app open)
 
 Workspaces: [storage] is the workspace "default"; each [workspaces.<id>]
@@ -64,6 +64,7 @@ port = 8000
 api_key_env = "RISKMESH_API_KEY"    # if that variable is set, requests need header X-API-Key
 # docs = true                       # show /docs and /openapi.json without login (default: only when auth.mode = "none")
 cors_origins = []                   # e.g. ["https://riskmesh.lovable.app", "http://localhost:8080"]
+# allowed_hosts = []                # without login: names besides localhost the API answers to (behind a proxy)
 
 [analysis]
 engine = "analytic"                 # analytic | monte_carlo
@@ -169,6 +170,7 @@ class Settings:
     api_port: int = 8000
     api_key: Optional[str] = None
     cors_origins: List[str] = field(default_factory=list)
+    allowed_hosts: List[str] = field(default_factory=list)   # without login: Host names besides localhost
     api_docs: Optional[bool] = None    # None: only when login is off
     engine: str = "analytic"
     interactive: str = "exact"     # see RiskService.calculation
@@ -423,6 +425,7 @@ def load_settings(path: Optional[str] = None) -> Settings:
         s.api_port = int(api.get("port", s.api_port))
         s.api_key = api.get("api_key") or (_env(api["api_key_env"]) if api.get("api_key_env") else None)
         s.cors_origins = list(api.get("cors_origins", s.cors_origins))
+        s.allowed_hosts = [str(h) for h in api.get("allowed_hosts", s.allowed_hosts)]
         if "docs" in api:
             s.api_docs = bool(api["docs"])
         s.engine = analysis.get("engine", s.engine)
@@ -488,6 +491,9 @@ def load_settings(path: Optional[str] = None) -> Settings:
     if env_keys:
         s.audit_trusted_keys = [_check_fingerprint(k) for k in env_keys.split(",") if k.strip()]
     s.oidc_client_secret = _env("RISKMESH_OIDC_CLIENT_SECRET") or s.oidc_client_secret
+    hosts = _env("RISKMESH_ALLOWED_HOSTS")
+    if hosts:
+        s.allowed_hosts = [h.strip() for h in hosts.split(",") if h.strip()]
     origins = _env("RISKMESH_CORS_ORIGINS")
     if origins:
         s.cors_origins = [o.strip() for o in origins.split(",") if o.strip()]
