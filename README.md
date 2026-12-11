@@ -1588,7 +1588,8 @@ gives two perspectives:
   listed under `scope.left_out`.
 
 Scoped runs are stored and reproducible like any other. The assurance report
-shows both perspectives (expected, P50, P80, P99). `GET
+shows only the customer's own perspective (expected, P50, P80, P99): ours
+includes what we would owe other customers. `GET
 /api/customers/{id}/export.xlsx` (`riskmesh excel export file.xlsx --customer
 ...`) writes a workbook **for the customer**: its own agreement, and names and
 basic data of its services, suppliers, risks and controls. It has no people,
@@ -1610,14 +1611,21 @@ One page per customer, to print or save as PDF from the browser
 
 - the services we deliver to it (criticality, RTO, RPO) and the suppliers
   behind them, by rank for DORA customers;
-- the risks to those services, with controls, and the controls with their
-  latest test;
+- the risks to those services, with how likely each is (1-5 and the chance of
+  at least one event a year), and the controls with their latest test;
 - our expected penalty exposure to the customer from outages (expected,
-  1 in 10, 1 in 100);
-- our objectives for those services and whether they are within tolerance;
+  1 in 10, 1 in 100), and the customer's own loss from outages if its loss per
+  outage hour is set;
+- our objectives for those services;
 - incidents in the last 12 months that hit the customer, and whether we
   notified it in time;
-- open points: what a review of the chain or the contract would flag.
+- open points: what a review of the chain or the contract would flag, told
+  from the customer's side.
+
+It has no figure that depends on other customers: no expected loss or level of
+a risk, no total of our loss and no objective's tolerance, since each of them
+includes what we would owe other customers that use the same services, and no
+counts of other customers.
 
 The footer carries the audit chain entry the report was made from, the latest
 closed reporting period and a SHA-256 fingerprint of the report's content, so
@@ -1820,8 +1828,8 @@ The chain alone cannot reveal that its *newest* entries were removed. An
 **anchor** fixes "entry #n had hash H" in two independent ways (configure one
 or both in `[audit]`):
 
-* **Signature** (Ed25519): `riskmesh audit keygen` creates a key; set
-  `signing_key`. Keep the key file away from the database. The key is written
+* **Signature** (hybrid: Ed25519 and ML-DSA-65): `riskmesh audit keygen`
+  creates a key; set `signing_key`. Keep the key file away from the database. The key is written
   as a new file readable only by you (on Linux and macOS), never through a
   symbolic link, and an existing key is only replaced with `--force`.
 * **RFC 3161 time stamp**: set `tsa_url` (e.g. `https://freetsa.org/tsr` or a
@@ -1851,12 +1859,23 @@ one. Without `trusted_keys` or `tsa_ca_file` it can only show that an anchor
 is consistent in itself, not who made it, and it says so with a warning.
 Revocation of the authority's certificate (CRL/OCSP) is not checked.
 
-Each signed anchor records its signature algorithm (`signature_algorithm`,
-today `ed25519`), and the algorithm is part of the signed statement, so it
-cannot be changed or removed without `verify` failing. Anchors made before the
-field existed have none and are verified as Ed25519. An algorithm this
-RiskMesh does not know is an error, never skipped. This is what lets a
-post-quantum algorithm be added later without old anchors changing meaning.
+Each signed anchor records its signature algorithm (`signature_algorithm`),
+and the algorithm is part of the signed statement, so it cannot be changed or
+removed without `verify` failing. Anchors made before the field existed have
+none and are verified as Ed25519. An algorithm this RiskMesh does not know is
+an error, never skipped.
+
+New keys are **hybrid**: an Ed25519 key and an ML-DSA-65 key (the
+post-quantum signature standard, FIPS 204) in one file, and each anchor is
+signed by both (`ed25519+ml-dsa-65`). Both signatures must hold, so an anchor
+stays sound as long as either algorithm is unbroken, also once a quantum
+computer can forge Ed25519. The fingerprint names the pair. Once an anchor is
+signed hybrid, a later anchor signed with Ed25519 alone is reported as a
+downgrade. An Ed25519 key made before still works and its anchors still
+verify; to move to hybrid, run `keygen` for a new key and add its fingerprint
+to `trusted_keys` next to the old one. ML-DSA needs `cryptography` 48 or newer
+with OpenSSL 3.5 or newer (the wheels on PyPI have it); without it, `keygen`
+says so, and a hybrid anchor is reported as not checkable, never passed.
 
 Each anchor is also held against the `ANCHOR` entry that made it, which keeps
 the anchor's fingerprint. `verify` therefore reports an anchor whose record
@@ -2326,6 +2345,14 @@ py -m riskmesh restore riskmesh-backup.json     # into empty storage; verifies t
 A RiskMesh backup can be restored on a different backend (e.g. JSON to
 PostgreSQL) with the audit chain intact. It contains password and token
 hashes: keep it as confidential as the database.
+
+`restore` checks the whole backup before it keeps anything: its format, its
+checksum, the audit chain, the data against the chain and the head the backup
+names. A backup that fails is refused and the storage is left as it was (also
+with `--force`). The checksum alone proves nothing, since whoever rewrites a
+backup can compute it again. To recover a system whose own verification
+already failed, `--accept-failed-verification` restores such a backup anyway
+and reports what failed.
 
 ## License
 

@@ -5,6 +5,7 @@ import hashlib
 import os
 import stat
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Optional
 
 import httpx
@@ -135,6 +136,17 @@ def serve(monkeypatch, authority, calls=None):
 def key(tmp_path):
     path, kid = anchoring.generate_key(tmp_path / "audit-key.pem")
     return str(path), kid
+
+
+@pytest.fixture
+def ed_key(tmp_path):
+    """An Ed25519 key alone, as `keygen` made them before anchors were signed hybrid."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    path = tmp_path / "old-key.pem"
+    path.write_bytes(Ed25519PrivateKey.generate().private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+    return str(path)
 
 
 def made_as_before(svc, monkeypatch):
@@ -435,19 +447,20 @@ def test_new_anchors_record_and_sign_their_algorithm(svc, key):
     svc.anchor_key_path = key[0]
     svc.create_person("A")
     anchor = svc.create_anchor()
-    assert anchor.signature_algorithm == "ed25519"
-    assert '"signature_algorithm":"ed25519"' in anchor.statement and '"riskmesh_audit_anchor":2' in anchor.statement
+    assert anchor.signature_algorithm == "ed25519+ml-dsa-65"
+    assert ('"signature_algorithm":"ed25519+ml-dsa-65"' in anchor.statement
+            and '"riskmesh_audit_anchor":2' in anchor.statement)
     result = svc.verify_audit()
-    assert result["ok"] and result["anchors"][0]["signature_algorithm"] == "ed25519"
-    assert "(ed25519)" in anchoring.describe(anchor.to_dict())
+    assert result["ok"] and result["anchors"][0]["signature_algorithm"] == "ed25519+ml-dsa-65"
+    assert "(ed25519+ml-dsa-65)" in anchoring.describe(anchor.to_dict())
 
 
-def test_anchors_from_before_are_read_as_ed25519(svc, key, monkeypatch):
+def test_anchors_from_before_are_read_as_ed25519(svc, ed_key, monkeypatch):
     """An anchor stored before the field existed: version-1 statement, no algorithm, Ed25519 signature."""
     made_as_before(svc, monkeypatch)
     svc.create_person("A")
     head = svc.list_audit(limit=1)[0]
-    private = anchoring.load_private_key(key[0])
+    private = anchoring.load_private_key(ed_key)
     old = AuditAnchor(seq=head.seq, head_hash=head.hash, statement="")
     old.created_at = old.updated_at = "2026-01-01T00:00:00+00:00"
     old.statement = anchoring.statement(old.seq, old.head_hash, old.created_at)
@@ -484,12 +497,16 @@ def test_the_algorithm_cannot_be_relabelled_or_removed(svc, key):
     assert svc.verify_audit()["ok"]
 
 
-def test_verify_signature_refuses_unknown_algorithms(key):
-    private = anchoring.load_private_key(key[0])
+def test_verify_signature_refuses_unknown_algorithms(key, ed_key):
+    private = anchoring.load_private_key(ed_key)
     pem, sig = anchoring.public_pem(private), anchoring.sign(private, "text")
     assert anchoring.verify_signature(pem, "text", sig) and anchoring.verify_signature(pem, "text", sig, "ed25519")
     with pytest.raises(ValidationError, match="Unknown signature algorithm"):
         anchoring.verify_signature(pem, "text", sig, "rsa")
+    hybrid = anchoring.load_private_key(key[0])
+    pem, sig = anchoring.public_pem(hybrid), anchoring.sign(hybrid, "text")
+    assert anchoring.verify_signature(pem, "text", sig, anchoring.HYBRID)
+    assert not anchoring.verify_signature(pem, "text", sig, anchoring.ED25519)   # not read as Ed25519 alone
 
 
 # -- a removed, emptied or altered anchor (report 4, RM-INT-002) ---------------------------------
@@ -559,3 +576,155 @@ def test_an_anchor_record_without_an_entry_is_found(svc, key):
     copy = AuditAnchor.from_dict({**made.to_dict(), "id": "planted"})
     svc.repo.save(copy)
     assert any("not in the audit log" in e for e in anchor_errors(svc))
+
+
+def test_a_stripped_anchor_moved_to_another_entry_is_found(svc, key):
+    """Stripped of its signature and re-pointed at the first entry, with a statement to match (from PR #9)."""
+    svc.anchor_key_path = key[0]
+    for name in ("A", "B", "C"):
+        svc.create_person(name)
+    anchor = svc.create_anchor()
+    first = min(svc.repo.list(AuditEntry), key=lambda e: e.seq)
+    stored = svc.repo.get(AuditAnchor, anchor.id)
+    stored.signature = stored.public_key = stored.key_id = stored.signature_algorithm = None
+    stored.seq, stored.head_hash = first.seq, first.hash
+    stored.statement = anchoring.statement(first.seq, first.hash, stored.created_at)
+    svc.repo.save(stored)
+    errors = anchor_errors(svc)
+    assert any("differs from what entry" in e for e in errors) and any("no proof" in e for e in errors)
+
+
+def test_a_key_id_taken_away_is_found(svc, key, monkeypatch):
+    made_as_before(svc, monkeypatch)   # no fingerprint in the entry: the key id check alone
+    svc.anchor_key_path = key[0]
+    svc.create_person("A")
+    anchor = svc.create_anchor()
+    stored = svc.repo.get(AuditAnchor, anchor.id)
+    stored.key_id = None
+    svc.repo.save(stored)
+    assert any("key id" in e for e in anchor_errors(svc))
+
+
+def test_removed_newest_entries_are_reported_once(svc, key):
+    """The ANCHOR entry went with the newest entries: reported as removed entries, not also as 'not made by RiskMesh'."""
+    svc.anchor_key_path = key[0]
+    svc.create_person("A")
+    anchor = svc.create_anchor()
+    entries = {e.seq: e for e in svc.repo.list(AuditEntry)}
+    result = svc.check_anchors({seq: e for seq, e in entries.items() if seq < anchor.seq})
+    errors = [e["error"] for e in result["anchor_errors"]]
+    assert any("is gone" in e for e in errors) and not any("not made by RiskMesh" in e for e in errors)
+
+
+def test_an_altered_anchor_entry_does_not_break_verify(svc, key):
+    svc.anchor_key_path = key[0]
+    svc.create_person("A")
+    anchor = svc.create_anchor()
+    event = next(e for e in svc.repo.list(AuditEntry) if e.action == "ANCHOR" and e.entity_id == anchor.id)
+    event.changes = {"anchored_seq": None, "anchored_hash": "not a list"}
+    try:
+        svc.repo.save(event)
+    except Exception:   # SQL keeps the audit log append-only: the entry cannot be altered at all
+        pytest.skip("this backend does not let an audit entry be altered")
+    result = svc.verify_audit()
+    assert not result["ok"] and any("differs from what entry" in e["error"] for e in result["anchor_errors"])
+
+
+# -- hybrid signatures: Ed25519 and ML-DSA-65 ------------------------------------------------------
+
+def test_keygen_makes_a_hybrid_key_with_one_fingerprint(key):
+    private = anchoring.load_private_key(key[0])
+    assert isinstance(private, anchoring.HybridKey) and anchoring.key_algorithm(private) == anchoring.HYBRID
+    pem = anchoring.public_pem(private)
+    assert pem.count("BEGIN PUBLIC KEY") == 2 and anchoring.key_id(pem) == key[1]
+    text = Path(key[0]).read_text(encoding="ascii")
+    assert text.count("BEGIN PRIVATE KEY") == 2
+
+
+def test_both_halves_of_a_hybrid_signature_must_hold(key):
+    private = anchoring.load_private_key(key[0])
+    pem, sig = anchoring.public_pem(private), anchoring.sign(private, "text")
+    ed_sig, pq_sig = sig.split(".")
+    ed_pem = pem[:pem.index("-----END PUBLIC KEY-----") + len("-----END PUBLIC KEY-----\n")]
+    other = anchoring.HybridKey.generate()
+    other_ed, other_pq = anchoring.sign(other, "text").split(".")
+    check = lambda p, s: anchoring.verify_signature(p, "text", s, anchoring.HYBRID)
+    assert check(pem, sig)
+    assert not check(pem, ed_sig)                        # the ML-DSA signature taken away
+    assert not check(pem, pq_sig)                        # the Ed25519 signature taken away
+    assert not check(pem, f"{ed_sig}.{other_pq}")        # ML-DSA half from another key
+    assert not check(pem, f"{other_ed}.{pq_sig}")        # Ed25519 half from another key
+    assert not check(pem, f"{pq_sig}.{ed_sig}")          # halves swapped
+    assert not check(ed_pem, sig)                        # the ML-DSA key taken away
+    assert not anchoring.verify_signature(pem, "other text", sig, anchoring.HYBRID)
+
+
+def test_a_hybrid_anchor_with_a_stripped_half_fails(svc, key, monkeypatch):
+    made_as_before(svc, monkeypatch)   # without the entry's fingerprint: the signature check alone
+    svc.anchor_key_path = key[0]
+    svc.create_person("A")
+    anchor = svc.create_anchor()
+    stripped = svc.repo.get(AuditAnchor, anchor.id)
+    stripped.signature = stripped.signature.split(".")[0]
+    svc.repo.save(stripped)
+    assert any("signature is not valid" in e for e in anchor_errors(svc))
+
+
+def test_a_downgrade_to_ed25519_alone_is_refused(svc, key, monkeypatch):
+    """Someone who can forge Ed25519 (e.g. with a quantum computer) re-signs an anchor with Ed25519 alone."""
+    made_as_before(svc, monkeypatch)
+    svc.anchor_key_path = key[0]
+    svc.create_person("A")
+    svc.create_anchor()
+    svc.create_person("B")
+    second = svc.create_anchor()
+    assert svc.verify_audit()["ok"]
+
+    hybrid = anchoring.load_private_key(key[0])     # the forger has the Ed25519 half
+    forged = svc.repo.get(AuditAnchor, second.id)
+    forged.signature_algorithm = anchoring.ED25519
+    forged.statement = anchoring.statement(forged.seq, forged.head_hash, forged.created_at, anchoring.ED25519)
+    forged.public_key = anchoring.public_pem(hybrid.ed)
+    forged.key_id = anchoring.key_id(forged.public_key)
+    forged.signature = anchoring.sign(hybrid.ed, forged.statement)
+    svc.repo.save(forged)
+    svc.anchor_key_path = None                      # verified where only the anchors are at hand
+    errors = anchor_errors(svc)
+    assert any("a downgrade" in e for e in errors)
+    svc.trusted_keys = [anchoring.key_fingerprint(anchoring.public_pem(hybrid))]
+    assert any("not a trusted key" in e for e in anchor_errors(svc))
+
+
+def test_old_ed25519_keys_and_anchors_still_work(svc, key, ed_key):
+    """Ed25519 anchors made before still verify, and are never taken for hybrid ones; then the key changes."""
+    svc.anchor_key_path = ed_key
+    svc.create_person("A")
+    old = svc.create_anchor()
+    assert old.signature_algorithm == anchoring.ED25519 and "." not in old.signature
+    svc.anchor_key_path = key[0]
+    svc.create_person("B")
+    new = svc.create_anchor()
+    assert new.signature_algorithm == anchoring.HYBRID
+    svc.anchor_key_path = None
+    svc.trusted_keys = [anchoring.key_fingerprint(anchoring.public_pem(anchoring.load_private_key(p)))
+                        for p in (ed_key, key[0])]
+    result = svc.verify_audit()
+    assert result["ok"] and [a["signature_algorithm"] for a in result["anchors"]] == ["ed25519", "ed25519+ml-dsa-65"]
+    assert all(a["verified"] for a in result["anchors"])
+
+
+def test_without_ml_dsa_hybrid_anchors_fail_instead_of_passing(svc, key, tmp_path, monkeypatch):
+    svc.anchor_key_path = key[0]
+    svc.create_person("A")
+    svc.create_anchor()
+    svc.anchor_key_path = None
+
+    def missing():
+        raise ValidationError("ML-DSA needs the Python package cryptography 48 or newer (test)")
+    monkeypatch.setattr(anchoring, "_mldsa", missing)
+    result = svc.verify_audit()
+    assert not result["ok"] and any("cannot be checked" in e["error"] and "cryptography 48" in e["error"]
+                                    for e in result["anchor_errors"])
+    with pytest.raises(ValidationError, match="cryptography 48"):
+        anchoring.generate_key(tmp_path / "new.pem")
+    assert not (tmp_path / "new.pem").exists()

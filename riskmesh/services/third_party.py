@@ -30,6 +30,8 @@ from ..domain.models import (
 from .core import ServiceCore
 
 CONTRACT_WARNING_DAYS = 90
+# a finding about a service and the customers whose critical function it supports (customer_ids)
+CRITICAL_FUNCTION_NOT_RATED = "critical-function-not-rated"
 
 
 class ThirdParty(ServiceCore):
@@ -226,7 +228,8 @@ class ThirdParty(ServiceCore):
             sc = self.risk_scores(r, g)
             out.append({"id": r.id, "name": r.name, "category": r.category,
                         "expected_annual_loss": sc["residual"]["expected_annual_loss"],
-                        "level": sc["residual"]["level"]})
+                        "level": sc["residual"]["level"], "likelihood": sc["residual"]["likelihood"],
+                        "annual_probability": sc["residual"]["annual_probability"]})
         return out
 
     def supplier_exposure(self, supplier_id: str) -> Dict[str, Any]:
@@ -343,9 +346,9 @@ class ThirdParty(ServiceCore):
         soon = today + timedelta(days=CONTRACT_WARNING_DAYS)
         out: List[Dict[str, Any]] = []
 
-        def add(severity, entity, kind, text):
+        def add(severity, entity, kind, text, **more):
             out.append({"severity": severity, "entity_type": kind, "entity_id": entity.id,
-                        "name": entity.name, "finding": text})
+                        "name": entity.name, "finding": text, **more})
 
         def d(v):
             return date.fromisoformat(v[:10]) if v else None
@@ -377,7 +380,8 @@ class ThirdParty(ServiceCore):
                                   if g["customers"][c].critical_function]
             if critical_customers and svc.criticality not in ("CRITICAL", "HIGH"):
                 add("medium", svc, "service", f"Supports a critical function for {len(critical_customers)} "
-                                              "customer(s) but is not rated critical or high")
+                                              "customer(s) but is not rated critical or high",
+                    code=CRITICAL_FUNCTION_NOT_RATED, customer_ids=sorted(c.id for c in critical_customers))
         for c in g["customers"].values():
             if "DORA" in c.regulations:
                 missing = [label for flag, label in ((c.audit_rights, "audit rights"),
