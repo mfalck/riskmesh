@@ -92,6 +92,7 @@ logo = ""                           # PNG or JPEG (max 1 MB) shown on customer r
 
 [user]
 name = ""                           # name recorded in the audit log by the GUI/CLI (default: login name)
+                                    # and by the API without login (default: "anonymous")
 
 [audit]
 # Anchoring makes removal of the newest audit entries detectable (see README).

@@ -9,7 +9,7 @@ process; several processes on one SQL database are serialised by the
 storage write lock.
 
 Access ([auth] mode in riskmesh.toml):
-  none        open API (X-API-Key if configured); X-User-Id names the user
+  none        open API (X-API-Key if configured); the audit log names [user] name, else "anonymous"
   local/oidc  every /api request needs "Authorization: Bearer <token>" (a
               login session or an API token; X-API-Key: <token> also works).
               Roles: viewer = read and run analyses, editor = change risk
@@ -183,6 +183,7 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     # logins, users and tokens: a sandbox has those of its workspace
     people = cast(RiskService, _CurrentService(workspaces, current_ws, people=True))
     auth_on = settings.auth_mode != "none"
+    local_actor = (settings.user_name or "").strip()[:100] or "anonymous"   # who changes data without login
     if auth_on:
         _bootstrap_admin(svc)
     else:
@@ -281,7 +282,7 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         return x_api_key
 
     async def authorize(request: Request, authorization: Optional[str] = Header(None),
-                        x_api_key: Optional[str] = Header(None), x_user_id: Optional[str] = Header(None),
+                        x_api_key: Optional[str] = Header(None),
                         x_change_reason: Optional[str] = Header(None)) -> Optional[User]:
         """Who is calling, may they do this, and the audit context for the request."""
         svc.source = "api"
@@ -289,7 +290,8 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         if not auth_on:
             if settings.api_key and not hmac.compare_digest((x_api_key or "").encode(), settings.api_key.encode()):
                 raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Missing or invalid X-API-Key header")
-            svc.actor = unquote(x_user_id or "anonymous")[:100] or "anonymous"
+            # without login nobody is identified: a name the client sends could be anyone's
+            svc.actor = local_actor
             return None
         user = people.resolve_token(_token_from(authorization, x_api_key))
         people.require_role(user, required_role(request.method, request.scope.get("endpoint")))
@@ -351,7 +353,7 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     @auth.get("/me")
     async def me(authorization: Optional[str] = Header(None), x_api_key: Optional[str] = Header(None)):
         if not auth_on:
-            return {"username": "anonymous", "role": "admin", "auth_mode": "none", "demo": svc.is_demo,
+            return {"username": local_actor, "role": "admin", "auth_mode": "none", "demo": svc.is_demo,
                     "sandbox": svc.sandbox_state()}
         user = people.resolve_token(_token_from(authorization, x_api_key))
         if user is None:

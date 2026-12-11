@@ -151,16 +151,16 @@ def test_other_requests_are_answered_during_a_calculation(monkeypatch):
     async def scenario():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as c:
             job = asyncio.create_task(c.post("/api/simulations", json={},
-                                             headers={"X-User-Id": "ann", "X-Change-Reason": "mine"}))
+                                             headers={"X-Change-Reason": "mine"}))
             for _ in range(2000):   # at most 20 s: a refused request must fail the test, not hang it
                 if started.is_set() or job.done():
                     break
                 await asyncio.sleep(0.01)
             assert started.is_set(), job.done() and (await job).text
             for path in ("/health", "/api/persons", "/api/risks"):  # also a figure: it has other threads
-                r = await asyncio.wait_for(c.get(path, headers={"X-User-Id": "bob"}), 10)
+                r = await asyncio.wait_for(c.get(path, headers={"X-Change-Reason": "other"}), 10)
                 assert r.status_code == 200
-            r = await asyncio.wait_for(c.post("/api/persons", json={"name": "New"}, headers={"X-User-Id": "bob"}), 10)
+            r = await asyncio.wait_for(c.post("/api/persons", json={"name": "New"}, headers={"X-Change-Reason": "other"}), 10)
             assert r.status_code == 201 and not job.done()
             go_on.set()
             assert (await job).json() == {"ok": True}
@@ -169,8 +169,8 @@ def test_other_requests_are_answered_during_a_calculation(monkeypatch):
         asyncio.run(scenario())
     finally:
         go_on.set()
-    assert users == [("ann", "mine")] * 2
-    assert svc.list_audit()[0].user_id == "bob"
+    assert users == [("anonymous", "mine")] * 2      # the other requests did not change its context
+    assert svc.list_audit()[0].reason == "other"
 
 
 def test_the_queue_is_limited_in_total_and_per_user(monkeypatch):

@@ -110,9 +110,10 @@ def test_controls_events_audit_and_meta(client):
     assert summary[0]["risk_count"] == 1
     assert client.get("/api/dashboard").json()["control_effectiveness"] == 100
 
+    # without login a client cannot name who acted (report 1, RM-SEC-004)
     client.patch(f"/api/risks/{risk['id']}", json={"category": "it"}, headers={"X-User-Id": "alice"})
     log = client.get("/api/audit-log?limit=1").json()
-    assert log[0]["user_id"] == "alice" and log[0]["action"] == "UPDATE"
+    assert log[0]["user_id"] == "anonymous" and log[0]["action"] == "UPDATE"
 
     meta = client.get("/api/meta").json()
     assert "SUPPLIER" in meta["organization_types"] and meta["scoring"]["impact_bands"]
@@ -122,10 +123,10 @@ def test_audit_reason_source_and_verify(client):
     reason = "Årlig gennemgang – ny vurdering"
     from urllib.parse import quote
     r = client.post("/api/persons", json={"name": "Jane"},
-                    headers={"X-User-Id": "alice", "X-Change-Reason": quote(reason)})
+                    headers={"X-Change-Reason": quote(reason)})
     assert r.status_code == 201
     entry = client.get("/api/audit-log?limit=1").json()[0]
-    assert (entry["user_id"], entry["source"], entry["reason"]) == ("alice", "api", reason)
+    assert (entry["user_id"], entry["source"], entry["reason"]) == ("anonymous", "api", reason)
     assert entry["seq"] == 1 and entry["hash"] and entry["changes"]["name"] == [None, "Jane"]
 
     client.post("/api/import?replace=false", json={"persons": [{"id": "p2", "name": "Bob"}]})
@@ -180,3 +181,17 @@ def test_period_endpoints(client):
     assert csv.headers["content-type"].startswith("text/csv") and "period_key" in csv.text
     assert client.get("/api/periods/2026-Q3/facts?level=risk").json()[0]["name"] == "Outage"
     assert client.post("/api/audit-log/anchor", json={}).status_code == 422  # not configured
+
+
+def test_without_login_the_configured_name_acts_not_the_header():
+    from fastapi.testclient import TestClient
+
+    from riskmesh.config import Settings
+    from riskmesh.presentation.api import create_app
+    from riskmesh.services import RiskService
+    from riskmesh.storage import MemoryRepository
+    c = TestClient(create_app(RiskService(MemoryRepository()),
+                              Settings(backend="memory", auth_mode="none", user_name="  Martin  ")))
+    assert c.post("/api/persons", json={"name": "Jane"}, headers={"X-User-Id": "admin"}).status_code == 201
+    assert c.get("/api/audit-log?limit=1").json()[0]["user_id"] == "Martin"
+    assert c.get("/api/auth/me").json()["username"] == "Martin"

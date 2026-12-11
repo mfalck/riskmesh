@@ -342,10 +342,10 @@ def test_the_job_is_in_backups(demo, tmp_path):
 
 # -- API ------------------------------------------------------------------------------------------------------
 
-def api(auth="none"):
+def api(auth="none", **extra):
     svc = RiskService(MemoryRepository())
     seed_demo(svc)
-    return svc, create_app(svc, Settings(backend="memory", auth_mode=auth))
+    return svc, create_app(svc, Settings(backend="memory", auth_mode=auth, **extra))
 
 
 def wait_for(client, *states, **kw):
@@ -358,7 +358,7 @@ def wait_for(client, *states, **kw):
 
 
 def test_the_api_prepares_in_the_background_and_then_closes(monkeypatch):
-    svc, app = api()
+    svc, app = api(user_name="ada")   # without login, [user] name is who acts
     real, entered, go = closing.simulate, threading.Event(), threading.Event()
 
     def slow(*args, **kw):
@@ -371,7 +371,7 @@ def test_the_api_prepares_in_the_background_and_then_closes(monkeypatch):
         try:
             r = c.post("/api/periods/2026-11/close", json={})
             assert r.status_code == 409 and "Prepare the closing first" in r.json()["detail"]
-            r = c.post("/api/periods/2026-11/prepare", headers={"X-User-Id": "ada"})
+            r = c.post("/api/periods/2026-11/prepare")
             assert r.status_code == 202 and r.json()["state"] == "running"  # at once, not only when it has begun
             assert r.json()["job"]["started_by"] == "ada"
             assert entered.wait(60)
@@ -391,7 +391,7 @@ def test_the_api_prepares_in_the_background_and_then_closes(monkeypatch):
 
 
 def test_the_api_shows_errors_and_uncertain_figures(monkeypatch):
-    svc, app = api()
+    svc, app = api(user_name="ada")
     real = closing.analytic.analyse
 
     def wrong(*args, **kw):
@@ -414,7 +414,7 @@ def test_the_api_shows_errors_and_uncertain_figures(monkeypatch):
         for bad in ({"reason": "short"}, {"reason": None}, {"figures": None}, {"extra": 1}):
             assert c.post("/api/periods/2026-11/close", json={"accept": {**accept, **bad}}).status_code == 422
         assert c.post("/api/periods/2026-11/close", json={"accept": {**accept, "figures": []}}).status_code == 409
-        assert c.post("/api/periods/2026-11/close", json={"accept": accept}, headers={"X-User-Id": "ada"}).json()[
+        assert c.post("/api/periods/2026-11/close", json={"accept": accept}).json()[
             "status"] == "closed"
     assert svc.closing_run().report["closing"]["accepted"][0]["by"] == "ada"
 
