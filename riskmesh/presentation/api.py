@@ -38,7 +38,7 @@ from fastapi.responses import JSONResponse, RedirectResponse, Response
 from .. import __version__
 from .. import bootstrap as sandboxes
 from ..bootstrap import Workspaces
-from ..config import Settings, load_settings
+from ..config import Settings, check_origin, load_settings
 from ..domain import audit, reference
 from ..domain import models as m
 from ..domain.errors import (
@@ -241,13 +241,15 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         "/api/import": MAX_IMPORT_BYTES, "/api/import.xlsx": MAX_UPLOAD_BYTES,
         "/api/findings/import": MAX_UPLOAD_BYTES, "/api/vulnerabilities/import": MAX_UPLOAD_BYTES,
         "/api/reference-data/preview": reference.MAX_BYTES, "/api/reference-data/import": reference.MAX_BYTES})
+    # load_settings has checked them; settings made in code are checked here, never "*" or a path
+    cors_origins = [check_origin(o) for o in settings.cors_origins]
     if not auth_on and not settings.api_key:
         # an open API: a page that rebinds its own domain to this computer must not reach it
-        app.add_middleware(HostCheckMiddleware, allowed=settings.allowed_hosts, cors_origins=settings.cors_origins)
-    if settings.cors_origins:  # added last, so it is outermost: also answers errors and pre-flight requests
+        app.add_middleware(HostCheckMiddleware, allowed=settings.allowed_hosts, cors_origins=cors_origins)
+    if cors_origins:  # added last, so it is outermost: also answers errors and pre-flight requests
         app.add_middleware(
             CORSMiddleware,
-            allow_origins=settings.cors_origins,
+            allow_origins=cors_origins,
             allow_methods=["*"],
             allow_headers=["*"],
         )
