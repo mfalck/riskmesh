@@ -46,7 +46,9 @@ RiskMesh is safe only when it is set up as the README describes:
   beyond this computer without login or an API key, unless
   `RISKMESH_ALLOW_OPEN=1` says a proxy in front does the login. Without login,
   the API answers only to `localhost` (against DNS rebinding) and refuses
-  changes that browsers send from sites not in `cors_origins`.
+  changes that browsers send from sites not in `cors_origins`. Nor can the
+  audit log say who made a change: it records `[user] name` (or `anonymous`)
+  for every change, whatever the client claims.
 - **`cors_origins` lists exact origins.** `"*"` and anything that is not
   `http(s)://host[:port]` is refused when the settings are loaded.
 - **Single sign-on trusts the configured issuer, over https.** The provider's

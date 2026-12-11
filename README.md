@@ -1797,7 +1797,7 @@ Every change made through RiskMesh appends one entry per affected entity:
 | Field | Meaning |
 |---|---|
 | `seq` | 1, 2, 3, ... without gaps |
-| `user_id` | `X-User-Id` header (API) or `--user` (CLI); informational until real authentication exists |
+| `user_id` | the logged-in user (API with login); without login `[user] name` or `anonymous` (API), the login name or `--user` (CLI, GUI) |
 | `source` | `api`, `cli`, or `import:<file>:sha256:<hash of the imported content>` |
 | `reason` | why: `X-Change-Reason` header (URL-encoded) or `--reason` |
 | `changes` | field-level `{field: [before, after]}` |
