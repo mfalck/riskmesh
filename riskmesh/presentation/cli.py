@@ -1177,9 +1177,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     bk = sub.add_parser("backup", help="complete backup incl. audit trail, runs and users (JSON)")
     bk.add_argument("file")
-    rs = sub.add_parser("restore", help="restore a backup into empty storage and verify the audit chain")
+    rs = sub.add_parser("restore", help="restore a backup into empty storage; refused unless its audit chain verifies")
     rs.add_argument("file")
     rs.add_argument("--force", action="store_true", help="delete existing data first")
+    rs.add_argument("--accept-failed-verification", action="store_true",
+                    help="restore a backup whose audit chain or data do not verify (to recover a damaged system)")
 
     exp = sub.add_parser("export", help="export all data to a JSON file")
     exp.add_argument("file")
@@ -1603,7 +1605,8 @@ def run(args, svc: RiskService) -> int:
 
     elif args.command == "restore":
         with open(args.file, encoding="utf-8") as f:
-            result = svc.restore_data(json.load(f), force=args.force)
+            result = svc.restore_data(json.load(f), force=args.force,
+                                      accept_failed_verification=args.accept_failed_verification)
         print("Restored:", ", ".join(f"{v} {k}" for k, v in result["restored"].items() if v))
         v = result["verification"]
         print("Audit chain verified" if v["ok"] else f"VERIFICATION FAILED: {v['chain_errors'] + v['data_errors']}")

@@ -2292,6 +2292,14 @@ A RiskMesh backup can be restored on a different backend (e.g. JSON to
 PostgreSQL) with the audit chain intact. It contains password and token
 hashes: keep it as confidential as the database.
 
+`restore` checks the whole backup before it keeps anything: its format, its
+checksum, the audit chain, the data against the chain and the head the backup
+names. A backup that fails is refused and the storage is left as it was (also
+with `--force`). The checksum alone proves nothing, since whoever rewrites a
+backup can compute it again. To recover a system whose own verification
+already failed, `--accept-failed-verification` restores such a backup anyway
+and reports what failed.
+
 ## License
 
 Apache License 2.0 - see [LICENSE](LICENSE) and [NOTICE](NOTICE).

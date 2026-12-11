@@ -70,7 +70,9 @@ RiskMesh is safe only when it is set up as the README describes:
   their own, and `verify` can only warn that it does not know who made it.
 - **Protect the backups.** They contain password hashes and are not encrypted.
   Keep encrypted copies somewhere else, and check regularly that they can be
-  restored.
+  restored. `restore` refuses a backup whose audit chain or data do not verify,
+  but a backup is not signed: someone who can rewrite it and its whole chain
+  can make one that verifies.
 
 ## Sandboxes
 
