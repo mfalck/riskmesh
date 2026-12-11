@@ -385,3 +385,70 @@ def test_key_file_is_private_and_not_overwritten(tmp_path):
     with pytest.raises(FileExistsError):
         anchoring.generate_key(path)
     assert b"PRIVATE KEY" in path.read_bytes()
+
+
+# -- an anchor that is gone or proves nothing --------------------------------------------------
+
+def _anchored(svc, key) -> AuditAnchor:
+    svc.anchor_key_path = key[0]
+    for name in ("A", "B", "C"):
+        svc.create_person(name)
+    anchor = svc.create_anchor("test")
+    svc.create_person("D")   # the anchored entry is not the newest one
+    assert svc.verify_audit()["ok"]
+    return anchor
+
+
+def _anchor_errors(svc) -> str:
+    result = svc.verify_audit()
+    assert not result["ok"]
+    return " | ".join(e["error"] for e in result["anchor_errors"])
+
+
+def test_a_deleted_anchor_is_found_by_its_audit_entry(svc, key):
+    """The ANCHOR entry stays in the chain (append-only in SQL); the anchor it records must still be there."""
+    anchor = _anchored(svc, key)
+    svc.trusted_keys = [_fingerprint(key[0])]
+    svc.repo.delete(AuditAnchor, anchor.id)
+    assert "no longer stored" in _anchor_errors(svc)
+
+
+@pytest.mark.parametrize("strip", [{"signature": None, "public_key": None, "key_id": None}, {"signature": None}])
+def test_an_anchor_without_a_proof_is_an_error(svc, key, strip):
+    """Without its signature an anchor is only a statement, which anyone can write; trusted_keys must not be bypassed."""
+    anchor = _anchored(svc, key)
+    svc.trusted_keys = [_fingerprint(key[0])]
+    stored = svc.repo.get(AuditAnchor, anchor.id)
+    for field, value in strip.items():
+        setattr(stored, field, value)
+    svc.repo.save(stored)
+    assert "neither a signature nor a time stamp" in _anchor_errors(svc)
+    assert not svc.verify_audit()["anchors"][0]["verified"]
+
+
+def test_an_anchor_moved_to_another_entry_is_found(svc, key):
+    """A stripped anchor re-pointed at another entry, with a statement to match: its ANCHOR entry says what was anchored."""
+    anchor = _anchored(svc, key)
+    first = min(svc.repo.list(AuditEntry), key=lambda e: e.seq)
+    stored = svc.repo.get(AuditAnchor, anchor.id)
+    stored.signature = stored.public_key = stored.key_id = None
+    stored.seq, stored.head_hash = first.seq, first.hash
+    stored.statement = anchoring.statement(first.seq, first.hash, stored.created_at)
+    svc.repo.save(stored)
+    assert "not what this anchor says" in _anchor_errors(svc)
+
+
+def test_the_key_id_must_belong_to_the_key(svc, key):
+    anchor = _anchored(svc, key)
+    stored = svc.repo.get(AuditAnchor, anchor.id)
+    stored.key_id = "0" * 16
+    svc.repo.save(stored)
+    assert "key id" in _anchor_errors(svc)
+
+
+def test_an_anchor_that_riskmesh_did_not_make_is_an_error(svc, key):
+    """A copy of a genuine anchor stored directly in the database has no ANCHOR entry of its own."""
+    anchor = _anchored(svc, key)
+    copy = AuditAnchor.from_dict({**svc.repo.get(AuditAnchor, anchor.id).to_dict(), "id": "planted"})
+    svc.repo.save(copy)
+    assert "no ANCHOR entry" in _anchor_errors(svc)

@@ -68,6 +68,9 @@ RiskMesh is safe only when it is set up as the README describes:
   time-stamp authority's CA). Without them, someone who can write the database
   can replace an anchor with one signed by a key or a time-stamp certificate of
   their own, and `verify` can only warn that it does not know who made it.
+  `verify` reports a deleted anchor, or one stripped of its proof, from the
+  `ANCHOR` entry that records it. Keep a copy of the anchors outside the
+  database too: someone who can rewrite the whole chain can remove that entry.
 - **Protect the backups.** They contain password hashes and are not encrypted.
   Keep encrypted copies somewhere else, and check regularly that they can be
   restored.

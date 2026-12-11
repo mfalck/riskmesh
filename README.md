@@ -1847,6 +1847,12 @@ Anchors are made with `riskmesh audit anchor` / `POST /api/audit-log/anchor`
 and automatically when a period is closed. `verify` then also reports removed
 newest entries, anchors signed by a key that is not trusted, and time stamps
 that are unsigned, from an authority that is not trusted, or for another hash.
+Every anchor is recorded by an `ANCHOR` entry in the chain, so `verify` also
+reports an anchor that was deleted, one that RiskMesh did not make, one moved
+to another entry, and one without a signature or time stamp (it proves
+nothing). Someone who rewrites the whole chain can drop the `ANCHOR` entry as
+well; only a copy kept outside the database (e.g. `riskmesh audit anchors`
+output, or the time-stamp tokens) reveals that.
 `riskmesh demo` and `reset_all()` start a new chain.
 
 ## Excel workbook
