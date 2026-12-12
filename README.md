@@ -2348,7 +2348,11 @@ py -m riskmesh restore riskmesh-backup.json     # into empty storage; verifies t
 
 A RiskMesh backup can be restored on a different backend (e.g. JSON to
 PostgreSQL) with the audit chain intact. It contains password and token
-hashes: keep it as confidential as the database.
+hashes: keep it as confidential as the database. `backup` writes the file whole
+or not at all and readable only by you (on Linux and macOS; on Windows it gets
+the folder's permissions), and never through a symbolic link. A new SQLite
+database file is also created readable only by you; an existing one keeps its
+mode.
 
 `restore` checks the whole backup before it keeps anything: its format, its
 checksum, the audit chain, the data against the chain and the head the backup

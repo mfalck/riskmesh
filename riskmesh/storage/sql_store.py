@@ -18,6 +18,7 @@ Concurrency: a write transaction first updates the single row in
 the audit chain stays linear. Readers are not blocked by it on PostgreSQL.
 """
 
+import contextlib
 import logging
 import threading
 import typing
@@ -43,9 +44,10 @@ from sqlalchemy import (
     text,
     update,
 )
-from sqlalchemy.engine import Connection
+from sqlalchemy.engine import Connection, make_url
 from sqlalchemy.exc import OperationalError
 
+from ..domain import files
 from ..domain.audit import sha256 as audit_sha
 from ..domain.models import ENTITY_TYPES, ApiToken, AuditEntry, Entity, User
 from .base import E, Repository, StorageError
@@ -159,6 +161,12 @@ class SqlRepository(Repository):
         kwargs: Dict[str, Any] = {"echo": echo, "future": True}
         if url.startswith("sqlite"):
             kwargs["connect_args"] = {"timeout": 30}  # wait for another writer instead of failing at once
+            database = make_url(url).database
+            if database and database != ":memory:" and not database.startswith("file:"):
+                # a new database file is private (it holds password and token hashes); SQLite gives its
+                # journal files the same mode. An existing file keeps the mode its owner chose.
+                with contextlib.suppress(OSError):  # no such folder, no access: SQLite says so below
+                    files.create_private(database)
         try:
             self.engine = create_engine(url, **kwargs)
             self._local = threading.local()

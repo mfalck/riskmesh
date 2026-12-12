@@ -1597,8 +1597,9 @@ def run(args, svc: RiskService) -> int:
 
     elif args.command == "backup":
         data = svc.backup_data()
-        with open(args.file, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False)
+        # it holds password and token hashes: written whole, readable only by its owner
+        files.write_private(args.file, json.dumps(data, ensure_ascii=False).encode("utf-8"), overwrite=True,
+                            what="a backup")
         print(f"Backup written to {args.file}: audit head #{data['audit_head_seq']} {data['audit_head_hash'][:16]}…, "
               f"checksum {data['content_sha256'][:16]}…")
 
