@@ -647,36 +647,5 @@ def write_template(path: Path, overwrite: bool = False) -> Path:
     mode only sets the read-only flag; the file gets the folder's permissions
     (your user folder, e.g. %APPDATA%, is private; another folder may not be).
     """
-    import tempfile
-    path = Path(path)
-    if path.is_symlink():
-        raise FileExistsError(f"{path} is a symbolic link; RiskMesh does not write through it")
-    if os.path.lexists(path) and not overwrite:
-        raise FileExistsError(f"{path} already exists (use --force to overwrite)")
-    if path.is_dir():
-        raise IsADirectoryError(f"{path} is a folder")
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
-    try:
-        with os.fdopen(fd, "wb") as f:
-            os.chmod(tmp, 0o600)   # mkstemp already does on POSIX; says so for readers
-            f.write(TEMPLATE.encode("utf-8"))
-            f.flush()
-            os.fsync(f.fileno())
-        if overwrite:
-            if path.is_symlink():   # checked again just before the name changes
-                raise FileExistsError(f"{path} is a symbolic link; RiskMesh does not write through it")
-            os.replace(tmp, path)   # replaces a link itself, never the file it points to
-        else:
-            try:
-                os.link(tmp, path)  # fails if anything, a link included, has the name meanwhile
-            except FileExistsError:
-                raise FileExistsError(f"{path} already exists (use --force to overwrite)") from None
-            except OSError:         # no hard links here (e.g. FAT): checked once more, then renamed
-                if os.path.lexists(path):
-                    raise FileExistsError(f"{path} already exists (use --force to overwrite)") from None
-                os.replace(tmp, path)
-    finally:
-        if os.path.lexists(tmp):
-            os.unlink(tmp)
-    return path
+    from .domain import files
+    return files.write_private(path, TEMPLATE.encode("utf-8"), overwrite)

@@ -32,11 +32,11 @@ import base64
 import functools
 import hashlib
 import json
-import os
 import secrets
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from . import files
 from .errors import ValidationError
 
 STATEMENT_VERSION = 2   # 1: anchors made before they recorded their signature algorithm
@@ -132,42 +132,8 @@ def generate_key(path: Path, overwrite: bool = False) -> Tuple[Path, str]:
     Writes a new hybrid signing key (Ed25519 and ML-DSA-65, both PEM in one file) readable only by
     the owner; returns (path, key id).
     """
-    import tempfile
-    path = Path(path)
-    if path.is_symlink():
-        raise FileExistsError(f"{path} is a symbolic link; RiskMesh does not write a key through it")
-    if os.path.lexists(path) and not overwrite:
-        raise FileExistsError(f"{path} already exists")
-    if path.is_dir():
-        raise IsADirectoryError(f"{path} is a folder")
     key = HybridKey.generate()
-    pem = key.private_pem()
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    # a new 0o600 file in the same folder that then takes the name in one step: an old file's
-    # permissive mode is never kept, and a link at the path is replaced, never written through
-    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
-    try:
-        with os.fdopen(fd, "wb") as f:
-            os.chmod(tmp, 0o600)
-            f.write(pem)
-            f.flush()
-            os.fsync(f.fileno())
-        if overwrite:
-            if path.is_symlink():   # checked again just before the name changes
-                raise FileExistsError(f"{path} is a symbolic link; RiskMesh does not write a key through it")
-            os.replace(tmp, path)
-        else:
-            try:
-                os.link(tmp, path)  # fails if anything has taken the name meanwhile
-            except FileExistsError:
-                raise FileExistsError(f"{path} already exists") from None
-            except OSError:         # no hard links here (e.g. FAT): checked once more, then renamed
-                if os.path.lexists(path):
-                    raise FileExistsError(f"{path} already exists") from None
-                os.replace(tmp, path)
-    finally:
-        if os.path.lexists(tmp):
-            os.unlink(tmp)
+    path = files.write_private(path, key.private_pem(), overwrite, "a key")
     return path, key_id(public_pem(key))
 
 
