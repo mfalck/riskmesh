@@ -78,8 +78,7 @@ def test_an_old_readable_file_becomes_private(tmp_path, open_umask):
 def cli(tmp_path, *args):
     cfg = tmp_path / "riskmesh.toml"
     if not cfg.exists():
-        cfg.write_text(f'[storage]\nbackend = "json"\npath = "{(tmp_path / "data.json").as_posix()}"\n',
-                       encoding="utf-8")
+        cfg.write_text('[storage]\nbackend = "json"\njson_path = "data.json"\n', encoding="utf-8")
     return main(["--config", str(cfg), *args])
 
 
