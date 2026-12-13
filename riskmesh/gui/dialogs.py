@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -55,6 +56,7 @@ from ..domain.models import (
     Objective,
     Observation,
     Risk,
+    Scenario,
     Service,
     Supplier,
 )
@@ -1319,6 +1321,87 @@ class DriverEffectDialog(BaseDialog):
         return {"driver_id": self.driver.currentData(), "risk_id": self.risk.currentData(),
                 "frequency_sensitivity": round(self.freq.value(), 2), "impact_sensitivity": round(self.impact.value(), 2),
                 "rationale": self.rationale.text().strip() or None}
+
+
+class ScenarioDialog(BaseDialog):
+    """A "what if the world turns": drivers at other levels, risks hit harder, and an optional outage."""
+
+    def __init__(self, svc: RiskService, scenario: Optional[Scenario] = None, parent: Optional[QWidget] = None):
+        super().__init__("Edit scenario" if scenario else "New scenario", scenario is not None, parent)
+        self.setMinimumWidth(680)
+        s = scenario
+        self.name = QLineEdit(s.name if s else "")
+        self.likelihood = QLineEdit((s.likelihood or "") if s else "")
+        self.likelihood.setPlaceholderText("free text, e.g. plausible within 5 years")
+        self.description = QPlainTextEdit((s.description or "") if s else "")
+        self.description.setFixedHeight(50)
+        levels = dict(s.driver_levels) if s else {}
+        self.drivers = QTableWidget(0, 3)
+        self.drivers.setHorizontalHeaderLabels(["Driver", "Today", "In the scenario"])
+        self._driver_spins: Dict[str, QDoubleSpinBox] = {}
+        for d in sorted(svc.list_drivers(), key=lambda d: d.name):
+            row = self.drivers.rowCount()
+            self.drivers.insertRow(row)
+            self.drivers.setItem(row, 0, QTableWidgetItem(d.name))
+            self.drivers.setItem(row, 1, QTableWidgetItem(f"{d.level:g}"))
+            spin = _spin(0.05, 20, 0.1, levels.get(d.id, d.level))
+            self.drivers.setCellWidget(row, 2, spin)
+            self._driver_spins[d.id] = spin
+        self._driver_today = {d.id: d.level for d in svc.list_drivers()}
+        factors = dict(s.risk_factors) if s else {}
+        self.risks = QTableWidget(0, 3)
+        self.risks.setHorizontalHeaderLabels(["Risk", "Frequency x", "Loss x"])
+        self._risk_spins: Dict[str, tuple] = {}
+        for r in sorted(svc.list_risks(), key=lambda r: r.name):
+            row = self.risks.rowCount()
+            self.risks.insertRow(row)
+            self.risks.setItem(row, 0, QTableWidgetItem(r.name))
+            f = factors.get(r.id, {})
+            freq, loss = _spin(0.01, 100, 0.1, f.get("frequency", 1.0)), _spin(0.01, 100, 0.1, f.get("impact", 1.0))
+            self.risks.setCellWidget(row, 1, freq)
+            self.risks.setCellWidget(row, 2, loss)
+            self._risk_spins[r.id] = (freq, loss)
+        for table in (self.drivers, self.risks):
+            table.verticalHeader().setVisible(False)
+            table.setEditTriggers(QTableWidget.NoEditTriggers)
+            table.resizeColumnsToContents()
+            table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)  # names get the spare width
+            table.setMinimumHeight(140)
+        self.outage = QComboBox()
+        self.outage.addItem("(none)", None)
+        for sup in sorted(svc.list_suppliers(), key=lambda x: x.name):
+            self.outage.addItem(f"Supplier: {sup.name}", f"supplier:{sup.id}")
+        for srv in sorted(svc.list_services(), key=lambda x: x.name):
+            self.outage.addItem(f"Service: {srv.name}", f"service:{srv.id}")
+        if s and (s.outage_supplier_id or s.outage_service_id):
+            data = f"supplier:{s.outage_supplier_id}" if s.outage_supplier_id else f"service:{s.outage_service_id}"
+            self.outage.setCurrentIndex(max(0, self.outage.findData(data)))
+        self.hours = _hours(s.outage_hours if s else None)
+        hint = QLabel("Multipliers of 1 and driver levels as today change nothing and are not stored.")
+        hint.setWordWrap(True)
+        role(hint, "muted")
+        for label, w in (("Name", self.name), ("Likelihood", self.likelihood), ("Description", self.description),
+                         ("Drivers", self.drivers), ("Risks hit harder", self.risks), ("", hint),
+                         ("Outage of", self.outage), ("Outage hours", self.hours)):
+            self.form.addRow(label, w)
+        self.finish()
+
+    def values(self) -> Dict[str, Any]:
+        levels = {did: round(spin.value(), 4) for did, spin in self._driver_spins.items()
+                  if abs(spin.value() - self._driver_today[did]) > 1e-9}
+        factors = {}
+        for rid, (freq, loss) in self._risk_spins.items():
+            f = {k: round(w.value(), 4) for k, w in (("frequency", freq), ("impact", loss)) if abs(w.value() - 1) > 1e-9}
+            if f:
+                factors[rid] = f
+        source = self.outage.currentData()
+        kind, _, source_id = (source or "").partition(":")
+        return {"name": self.name.text(), "likelihood": self.likelihood.text().strip() or None,
+                "description": self.description.toPlainText().strip() or None,
+                "driver_levels": levels, "risk_factors": factors,
+                "outage_supplier_id": source_id if kind == "supplier" else None,
+                "outage_service_id": source_id if kind == "service" else None,
+                "outage_hours": _float(self.hours) if source else None}
 
 
 class LoginDialog(QDialog):

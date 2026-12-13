@@ -48,6 +48,7 @@ from .dialogs import (
     ObjectiveDialog,
     ObservationDialog,
     RiskDialog,
+    ScenarioDialog,
     ServiceDialog,
     SupplierDialog,
     UnitDialog,
@@ -2169,6 +2170,141 @@ def tail_fit_lines(t: Dict[str, Any]) -> list:
     return lines
 
 
+class ScenariosPage(Page):
+    """What if the world turns: every scenario next to today, and what one does in detail."""
+
+    def __init__(self, svc, on_change):
+        super().__init__(svc, on_change)
+        self.layout_.addWidget(heading("Scenarios"))
+        intro = QLabel("A scenario puts drivers at other levels, hits chosen risks harder and can add an outage of a "
+                       "supplier or service. Each is compared with today on the total, the appetite and the "
+                       "objectives (analytic engine). Nothing changes in the register.")
+        intro.setWordWrap(True)
+        self.layout_.addWidget(intro)
+        bar = QHBoxLayout()
+        for text, slot in (("New scenario", self.add), ("Edit", self.edit), ("Copy", self.copy),
+                           ("Delete", self.delete)):
+            b = QPushButton(text)
+            b.setProperty("primary", slot == self.add)
+            b.clicked.connect(slot)
+            self.edit_buttons.append(b)
+            bar.addWidget(b)
+        bar.addStretch()
+        self.layout_.addLayout(bar)
+        self.today = QLabel()
+        self.today.setWordWrap(True)
+        self.layout_.addWidget(self.today)
+        split = QSplitter(Qt.Vertical)
+        self.table = Table(["Scenario", "Likelihood", "Expected loss", "P90", "P99", "Outage", "Now outside",
+                            "Back within"], numeric=[2, 3, 4, 5])
+        self.table.doubleClicked.connect(lambda *_: self.edit())
+        self.table.itemSelectionChanged.connect(self.show_detail)
+        split.addWidget(self.table)
+        bottom = QWidget()
+        bl = QHBoxLayout(bottom)
+        self.risks = Table(["Risk", "Today", "In the scenario"], numeric=[1, 2])
+        bl.addWidget(self.risks, 2)
+        self.detail = QPlainTextEdit()
+        self.detail.setReadOnly(True)
+        self.detail.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
+        self.detail.setPlaceholderText("Select a scenario to see what it does")
+        bl.addWidget(self.detail, 3)
+        split.addWidget(bottom)
+        self.layout_.addWidget(split, 1)
+
+    def refresh(self) -> None:
+        o = guarded(self, self.svc.scenario_overview) or {"today": None, "scenarios": []}
+        t = o["today"]
+        self.today.setText(f"Today: expected loss {money(t['mean']).strip()}, P90 {money(t['p90']).strip()}, "
+                           f"P99 {money(t['p99']).strip()}." if t else
+                           "No scenarios yet. A scenario is a 'what if': press New scenario.")
+        rows, colors = [], {}
+        for i, s in enumerate(o["scenarios"]):
+            rows.append([s["name"], s["likelihood"] or "", money(s["mean"]), money(s["p90"]), money(s["p99"]),
+                         money(s["outage_cost"]) if s["outage_cost"] else "", ", ".join(s["newly_breached"]),
+                         ", ".join(s["resolved"])])
+            if s["newly_breached"]:
+                colors[(i, 6)] = "#fecaca"
+            if s["resolved"]:
+                colors[(i, 7)] = "#bbf7d0"
+        self.table.fill(rows, keys=[s["id"] for s in o["scenarios"]], colors=colors)
+        self.risks.fill([])
+        self.detail.clear()
+
+    def show_detail(self) -> None:
+        key = self.table.selected_key()
+        if not key:
+            return
+        r = guarded(self, lambda: self.svc.evaluate_scenario(key))
+        if not r:
+            return
+        self.risks.fill([[x["name"], money(x["before"]), money(x["after"])] for x in r["risks"]])
+        b, a = r["before"], r["after"]
+        sc = r["scenario"]
+        lines = [sc["name"]]
+        if sc.get("description"):
+            lines.append(sc["description"])
+        lines.append("")
+        for d in r["drivers"]:
+            lines.append(f"Driver {d['name']}: level {d['from']:g} -> {d['to']:g}")
+        if r["outage"]:
+            o = r["outage"]
+            lines.append(f"Outage of {o['source']} for {o['hours']:g} hours: {money(o['cost']).strip()} "
+                         f"(own cost {money(o['own_cost']).strip()}, penalties {money(o['penalties']).strip()})")
+            if o["notification_deadlines_missed"]:
+                lines.append(f"  Notification deadlines missed: {o['notification_deadlines_missed']}")
+        lines += ["", f"{'':<16}{'Today':>20}{'Scenario':>20}"]
+        for label, k in (("Expected loss", "mean"), ("P90", "p90"), ("P99", "p99")):
+            lines.append(f"{label:<16}{money(b[k]).strip():>20}{money(a[k]).strip():>20}")
+        changes = []
+        for x, y in zip(b["objectives"] + b["appetite"], a["objectives"] + a["appetite"]):
+            if x["breached"] != y["breached"]:
+                changes.append(f"  {y['name']}: {'now outside' if y['breached'] else 'back within'}")
+        if changes:
+            lines += ["", "Appetite and objectives:"] + changes
+        if r["missing"]:
+            lines += ["", "No longer in the register, so left out: " + ", ".join(r["missing"])]
+        lines += ["", r["note"]]
+        self.detail.setPlainText("\n".join(lines))
+
+    def _save(self, dialog: ScenarioDialog, key: Optional[str] = None) -> None:
+        def save():
+            v = dialog.values()
+            if key:
+                return self.svc.update_scenario(key, **v)
+            return self.svc.create_scenario(v.pop("name"), **v)
+        if dialog.exec():
+            with self.svc.context(reason=dialog.change_reason()):
+                if guarded(self, save):
+                    self.changed()
+
+    def add(self):
+        self._save(ScenarioDialog(self.svc, parent=self))
+
+    def edit(self):
+        key = self.table.selected_key()
+        if key:
+            self._save(ScenarioDialog(self.svc, self.svc.get_scenario(key), parent=self), key)
+
+    def copy(self):
+        key = self.table.selected_key()
+        if not key:
+            QMessageBox.information(self, "Scenarios", "Select a scenario to copy first.")
+            return
+        dialog = ScenarioDialog(self.svc, self.svc.get_scenario(key), parent=self)
+        dialog.setWindowTitle("New scenario (copy)")
+        dialog.editing = False
+        dialog.name.setText(dialog.name.text() + " (copy)")
+        self._save(dialog)
+
+    def delete(self):
+        key = self.table.selected_key()
+        if key and QMessageBox.question(self, "Delete", f"Delete the scenario '{self.svc.get_scenario(key).name}'?"
+                                        ) == QMessageBox.Yes:
+            if guarded(self, lambda: self.svc.delete_scenario(key)) is not None:
+                self.changed()
+
+
 def _editor_only(method):
     """Viewers can open pages but not change anything (double-clicks included)."""
     @functools.wraps(method)
@@ -2188,6 +2324,7 @@ for _cls, _names in ((OrganisationPage, ("add", "add_child", "edit", "delete")),
                      (ObjectivesPage, ("add", "edit", "delete")),
                      (DecisionsPage, ("implement",)),
                      (DriversPage, ("add", "edit", "delete", "add_effect", "edit_effect")),
+                     (ScenariosPage, ("add", "edit", "copy", "delete")),
                      (PortfolioPage, ("add_appetite", "edit_appetite", "delete_appetite", "add_correlation",
                                       "edit_correlation", "delete_correlation"))):
     for _name in _names:

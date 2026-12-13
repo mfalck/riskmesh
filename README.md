@@ -311,7 +311,7 @@ needed. Pages: overview, organisation tree, objectives, risks (with a live
 preview of the derived scores while you edit), the quantitative views below,
 controls, incidents with their reporting deadlines, data and calibration
 (observed events and benchmarks, and the fitted loss tail), third parties,
-drivers, appetite, analysis with run history and loss exceedance chart,
+drivers, scenarios, appetite, analysis with run history and loss exceedance chart,
 decisions, reports, forecast checks (the backtest and the transitions between
 heat-map levels), and the audit log with integrity check. Changes are recorded
 with source `gui`, your configured name and an optional reason. File menu:
@@ -361,7 +361,7 @@ profile), the aggregation and the owners page too. The API behind them:
 
 Requires `pip install "riskmesh[gui]"` (PySide6). Not yet in the desktop app:
 the register of risk events (near misses, audit findings) and control tests, asset
-editing, scenarios, reference data, KRIs and findings, users, and making and
+editing, reference data, KRIs and findings, users, and making and
 moving sandboxes. Use the CLI or the API (the parked web app has them too). These
 are the desktop application's gaps on the roadmap.
 
@@ -1274,10 +1274,13 @@ riskmesh scenarios
 riskmesh scenarios "Geopolitical crisis"
 ```
 
-The web app has a *Scenarios* page and the Excel workbook a *Scenarios* sheet
-(`Economic climate=1.5`, `Ransomware attack: frequency 3, impact 1.5`). The
-desktop application does not have a scenarios page yet: use the command line
-or Excel.
+The desktop application has a *Scenarios* page: every scenario next to today,
+with the appetite and objectives it breaks or brings back within, and for the
+selected one the risks it moves and the outage's cost. Its dialog sets the
+drivers' levels, each risk's frequency and loss multipliers and the outage;
+*Copy* starts a new scenario from one that exists. The Excel workbook has a
+*Scenarios* sheet (`Economic climate=1.5`, `Ransomware attack: frequency 3,
+impact 1.5`), and the parked web app a *Scenarios* page.
 
 ## Drivers: the causes behind the risks
 

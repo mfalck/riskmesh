@@ -36,6 +36,11 @@
   The calibration on the *Data* page shows the fitted loss tail, and *Apply
   with fitted tail* applies it.
 
+- **Desktop application**: a *Scenarios* page. Every scenario is compared with
+  today (expected loss, P90, P99, the outage's cost, and the appetite and
+  objectives it breaks or brings back within), and the selected one shows the
+  risks it moves. Scenarios are made, edited, copied and deleted there.
+
 ### Changed
 
 - The backtest also counts the incident register's incidents that name the risk

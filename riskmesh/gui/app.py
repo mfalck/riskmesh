@@ -48,6 +48,7 @@ from .pages import (
     PortfolioPage,
     ReportsPage,
     RisksPage,
+    ScenariosPage,
     ThirdPartyPage,
 )
 from .theme import NAV_ROW, brand_pixmap
@@ -57,7 +58,7 @@ from .widgets import DependenceBox, guarded
 
 class MainWindow(QMainWindow):
     PAGES = ["Overview", "Organisation", "Objectives", "Risks", "Heat map", "Aggregation", "Non-monetary", "Owners",
-             "Controls", "Incidents", "Data", "Third parties", "Drivers", "Appetite", "Analysis", "Decisions",
+             "Controls", "Incidents", "Data", "Third parties", "Drivers", "Scenarios", "Appetite", "Analysis", "Decisions",
              "Reports", "Forecast checks", "Audit log"]
 
     def __init__(self, settings: Settings, svc=None, user=None):
@@ -91,7 +92,7 @@ class MainWindow(QMainWindow):
                       ControlsPage(self.svc, self.refresh_all),
                       IncidentsPage(self.svc, self.refresh_all), EvidencePage(self.svc, self.refresh_all),
                       ThirdPartyPage(self.svc, self.refresh_all), DriversPage(self.svc, self.refresh_all),
-                      PortfolioPage(self.svc, self.refresh_all),
+                      ScenariosPage(self.svc, self.refresh_all), PortfolioPage(self.svc, self.refresh_all),
                       AnalysisPage(self.svc, self.refresh_all, defaults), DecisionsPage(self.svc, self.refresh_all),
                       ReportsPage(self.svc, self.refresh_all), ForecastChecksPage(self.svc, self.refresh_all),
                       AuditPage(self.svc, self.refresh_all)]
