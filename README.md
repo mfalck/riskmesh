@@ -2372,7 +2372,8 @@ cannot vouch for a stored token, so one added to an edited backup would
 otherwise work. Database dumps (`pg_dump`) still contain the token hashes.
 Analysis runs are verified like the data: a run whose figures were changed, or
 one that is not in the audit trail, is not restored (runs made before version
-1.0 did not record their state and are not checked).
+1.0 did not record their state and are not checked). `backup` writes the file
+whole or not at all, never through a symbolic link.
 
 `restore` checks the whole backup before it keeps anything: its format, its
 checksum, the audit chain, the data against the chain and the head the backup

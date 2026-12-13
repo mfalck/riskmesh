@@ -34,8 +34,6 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from .private_files import make_private
-
 if sys.version_info >= (3, 11):
     import tomllib
 else:  # pragma: no cover
@@ -639,46 +637,7 @@ def _load_workspaces(s: Settings, tables: Dict[str, Any], base: Path) -> None:
 
 
 def write_template(path: Path, overwrite: bool = False) -> Path:
-    """Writes the template whole or not at all, readable only by its owner.
-
-    It goes to a temporary file in the same folder (created 0o600 on POSIX,
-    like `riskmesh audit keygen`'s key) and then takes the name in one step, so
-    no half-written file is ever under it. A symbolic link at the path is never
-    followed or replaced. Without `overwrite` an existing file is kept: the
-    name is taken with a hard link, which fails if it is there. On Windows the
-    mode only sets the read-only flag; the file gets the folder's permissions
-    (your user folder, e.g. %APPDATA%, is private; another folder may not be).
-    """
-    import tempfile
-    path = Path(path)
-    if path.is_symlink():
-        raise FileExistsError(f"{path} is a symbolic link; RiskMesh does not write through it")
-    if os.path.lexists(path) and not overwrite:
-        raise FileExistsError(f"{path} already exists (use --force to overwrite)")
-    if path.is_dir():
-        raise IsADirectoryError(f"{path} is a folder")
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
-    try:
-        with os.fdopen(fd, "wb") as f:
-            make_private(tmp)   # mkstemp already does on POSIX; Windows needs an access list
-            f.write(TEMPLATE.encode("utf-8"))
-            f.flush()
-            os.fsync(f.fileno())
-        if overwrite:
-            if path.is_symlink():   # checked again just before the name changes
-                raise FileExistsError(f"{path} is a symbolic link; RiskMesh does not write through it")
-            os.replace(tmp, path)   # replaces a link itself, never the file it points to
-        else:
-            try:
-                os.link(tmp, path)  # fails if anything, a link included, has the name meanwhile
-            except FileExistsError:
-                raise FileExistsError(f"{path} already exists (use --force to overwrite)") from None
-            except OSError:         # no hard links here (e.g. FAT): checked once more, then renamed
-                if os.path.lexists(path):
-                    raise FileExistsError(f"{path} already exists (use --force to overwrite)") from None
-                os.replace(tmp, path)
-    finally:
-        if os.path.lexists(tmp):
-            os.unlink(tmp)
-    return path
+    """Writes the template whole or not at all, readable only by its owner (domain.files.write_private,
+    like `riskmesh audit keygen`'s key and `riskmesh backup`)."""
+    from .domain import files
+    return files.write_private(path, TEMPLATE.encode("utf-8"), overwrite)
