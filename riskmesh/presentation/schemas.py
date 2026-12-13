@@ -722,6 +722,7 @@ class CalibrationApply(_In):
     expert_years: float = Field(2.0, gt=0)
     expert_events: float = Field(5.0, gt=0)
     uncertain: bool = False
+    tail: bool = False   # the spliced loss: calibrated lognormal body and a GPD tail
 
 
 class CorrelationCreate(_In):

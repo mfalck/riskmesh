@@ -203,6 +203,8 @@ class Evidence(ServiceCore):
             getattr(risk, impact_field), losses,
             [(b.loss_p10, b.loss_p90, b.weight) for b in benchmarks
              if b.loss_p10 is not None and b.loss_p90 is not None], expert_events)
+        # the tail of the loss per event, when there are enough losses: the body is the calibrated lognormal
+        tail = cal.fit_tail(impact["suggested"] if impact else getattr(risk, impact_field), losses)
         has_evidence = bool(in_window or benchmarks or years)
         return {
             "risk": {"id": risk.id, "name": risk.name, "category": risk.category,
@@ -215,7 +217,7 @@ class Evidence(ServiceCore):
             "This risk is assessed with a method, so its estimates follow from the method's inputs. Use the "
             "suggestion to change the inputs, or change the method to 'quantitative' first.",
             "frequency_field": freq_field, "frequency": frequency,
-            "impact_field": impact_field, "impact": impact,
+            "impact_field": impact_field, "impact": impact, "tail": tail,
             "impact_note": None if impact else "The loss is not a lognormal range (low P10 / high P90): "
                                                "compare it with the observed losses by hand.",
             "observations": [{"id": o.id, "date": o.date, "category": o.category, "count": o.count, "loss": o.loss,
@@ -242,8 +244,12 @@ class Evidence(ServiceCore):
         return rows
 
     def apply_calibration(self, risk_id: str, frequency: bool = True, impact: bool = True,
-                          expert_years: float = 2.0, expert_events: float = 5.0, uncertain: bool = False) -> Risk:
-        """Replaces the risk's (residual) frequency and/or loss with the suggestion; recorded with its basis."""
+                          expert_years: float = 2.0, expert_events: float = 5.0, uncertain: bool = False,
+                          tail: bool = False) -> Risk:
+        """
+        Replaces the risk's (residual) frequency and/or loss with the suggestion; recorded with its basis.
+        tail: the loss becomes the spliced one (calibrated lognormal body, GPD tail) instead.
+        """
         c = self.calibrate_risk(risk_id, expert_years, expert_events)
         if c["apply_blocked"]:
             raise ValidationError(c["apply_blocked"])
@@ -252,12 +258,21 @@ class Evidence(ServiceCore):
             # uncertain: keep the remaining uncertainty about the rate (a negative binomial)
             suggested = c["frequency"].get("suggested_uncertain") if uncertain else None
             changes[c["frequency_field"]] = suggested or c["frequency"]["suggested"]
-        if impact and c["impact"]:
+        if tail:
+            if not c["tail"].get("suggested"):
+                raise ValidationError("There is no fitted tail to apply: it needs at least "
+                                      f"{c['tail']['min_losses']} observed losses and a finite average.")
+            changes[c["impact_field"]] = c["tail"]["suggested"]
+        elif impact and c["impact"]:
             changes[c["impact_field"]] = c["impact"]["suggested"]
         if not changes:
             raise ValidationError("Nothing to apply.")
         basis = (f"calibrated from {c['frequency']['events']} observed events over {c['years']:g} years and "
                  f"{len(c['benchmarks'])} benchmarks (expert weight {expert_years:g} years / {expert_events:g} events)")
+        if tail:
+            t = c["tail"]
+            basis += (f"; loss tail: GPD xi {t['xi']:.2f} over {t['threshold']:,.0f} fitted to the largest "
+                      f"{t['exceedances']} of {t['count']} observed losses")
         with self.context(reason=f"{self.reason} - {basis}" if self.reason else basis):
             return self.update_risk(risk_id, **changes)
 

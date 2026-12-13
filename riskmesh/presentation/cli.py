@@ -914,6 +914,29 @@ def _period_backtest(b: Dict[str, Any]) -> None:
     print("The tests assume independent risks; correlated risks make clusters of incidents more likely.")
 
 
+def _print_tail_fit(t: Dict[str, Any]) -> None:
+    """The GPD fitted to the largest observed losses per event (domain/calibration.fit_tail)."""
+    if t["status"] != "fitted":
+        print(f"Loss tail: not fitted ({t['count']} observed losses; at least {t['min_losses']} are needed)")
+        return
+    low, high = t["xi_interval"] or (None, None)
+    interval = f" (90% {low:.2f} to {high:.2f})" if low is not None else ""
+    print(f"Loss tail: GPD over {t['threshold']:,.0f} fitted to the largest {t['exceedances']} of {t['count']} "
+          f"losses: xi {t['xi']:.2f}{interval}, scale {t['sigma']:,.0f}")
+    for q in ("p99", "p99.9"):
+        g, cur = t["gpd"].get(q), (t["current"] or {}).get(q)
+        print(f"  {q.upper():<6} per event: fitted {g:,.0f}" if g is not None else f"  {q.upper():<6} per event: -",
+              end="")
+        print(f", current estimate {cur:,.0f}" if cur is not None else "")
+    if t["verdict"]:
+        print(f"  The observed tail is {t['verdict']} than the current estimate"
+              + ("." if t["verdict"] == "similar" else f" (P99 x {t['ratio_p99']:.2f})."))
+    for w in t["warnings"]:
+        print(f"  Warning: {w}")
+    if t["suggested"]:
+        print("  --apply --tail uses the calibrated lognormal below the threshold and this tail above it.")
+
+
 def _period_transitions(t: Dict[str, Any]) -> None:
     basis = "after" if t["basis"] == "residual" else "before"
     print(f"Moves between the levels of the 5x5 heat map ({basis} controls), periods {', '.join(t['periods'])}")
@@ -1178,6 +1201,8 @@ def build_parser() -> argparse.ArgumentParser:
     calp.add_argument("risk", nargs="?", help="risk name: show the details (and --apply)")
     calp.add_argument("--expert-years", type=float, default=2.0, help="weight of the estimate in years of data")
     calp.add_argument("--apply", action="store_true", help="replace the risk's estimate with the suggestion")
+    calp.add_argument("--tail", action="store_true", help="with --apply: the loss gets the fitted GPD tail "
+                                                         "(needs at least 50 observed losses)")
     sub.add_parser("risks", help="list risks with analytical expected annual loss")
 
     sim = sub.add_parser("simulate", help="run a Monte Carlo simulation")
@@ -1959,8 +1984,9 @@ def run(args, svc: RiskService) -> int:
                   f"{i['suggested']['p10']:,.0f}-{i['suggested']['p90']:,.0f} ({i['observed']['count']} observed losses)")
         else:
             print(c["impact_note"])
+        _print_tail_fit(c["tail"])
         if args.apply:
-            svc.apply_calibration(risk.id, expert_years=args.expert_years)
+            svc.apply_calibration(risk.id, expert_years=args.expert_years, tail=args.tail)
             print("Applied (recorded in the audit log).")
     elif args.command == "significance":
         report = svc.significance_report(loss=args.loss, hours=args.hours)

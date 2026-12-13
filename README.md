@@ -1423,9 +1423,32 @@ is calibrated when the risk has one. Nothing changes by itself:
 `POST /api/risks/{id}/calibration/apply` (or the button in the GUI and web
 app) replaces the estimate and records the basis in the audit log.
 
+**The tail of the loss.** A lognormal fitted to P10 and P90 says nothing
+reliable about the 1-in-100 event. With at least 50 observed losses per
+event, the calibration also fits a generalised Pareto distribution (GPD) to
+how far the largest 20% exceed the smallest of them, the threshold u (peaks
+over threshold, maximum likelihood). It shows the shape xi with a 90%
+interval (0 is like an exponential tail, above 0 a power law), the fitted P99
+and P99.9 per event beside the current estimate's, and whether the observed
+tail is heavier, lighter or similar (P99 more than 25% apart). It warns when
+the fit rests on few losses, and when xi >= 0.5 (infinite variance) or
+xi >= 1 (infinite average: then nothing is suggested). `--apply --tail`
+(`"tail": true` in the API) makes the loss a **spliced** distribution: the
+calibrated lognormal, cut off at u, for the events below it and the GPD above
+it, with the observed share above u:
+
+```json
+{"dist": "spliced", "body": {"dist": "lognorm_p10_p90", "p10": 10000, "p90": 200000},
+ "threshold": 150000, "tail_share": 0.12, "xi": 0.3, "scale": 80000}
+```
+
+Its mean, variance and percentiles are exact, so the analytic engine and
+Monte Carlo both use it, and scenarios scale it like any other loss.
+
 ```bash
 riskmesh calibrate                       # every risk with evidence: estimate, data, suggestion
 riskmesh calibrate "Database outage"     # the details; --apply to accept, --expert-years 4 to trust it more
+riskmesh calibrate "Claims" --apply --tail   # the loss gets the fitted GPD tail (50+ observed losses)
 ```
 
 Load many rows through the Excel workbook: the sheets *Observations* and

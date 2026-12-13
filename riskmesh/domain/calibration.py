@@ -28,6 +28,7 @@ from typing import Any, Dict, Optional, Sequence, Tuple
 from scipy import stats
 
 Z90 = stats.norm.ppf(0.9)   # 1.2816: P10/P90 are mu -/+ Z90 * sigma
+Z90_TWO_SIDED = stats.norm.ppf(0.95)   # 1.645: a 90% interval
 
 
 def rate_of(freq: Dict[str, Any]) -> float:
@@ -107,6 +108,94 @@ def calibrate_impact(impact: Dict[str, Any], losses: Sequence[float],
                     "observed_events": len(logs)},
         "change_median": math.exp(mu) / math.exp(mu0) - 1,
     }
+
+
+# -- the tail of the loss per event: a generalised Pareto distribution (GPD) ----------------------------
+
+TAIL_MIN_LOSSES = 50       # observed losses needed before the tail is fitted
+TAIL_SHARE = 0.20          # the threshold: the losses above it are the largest 20%
+TAIL_MIN_EXCEEDANCES = 10
+HEAVIER, LIGHTER = 1.25, 0.8   # GPD P99 / current P99 beyond these: the tail is heavier / lighter
+
+
+def _gpd_quantile(p: float, u: float, xi: float, sigma: float, zeta: float) -> float:
+    """The loss that a share p of the events stay below, from the GPD over u (zeta = P(X > u))."""
+    tail = (1.0 - p) / zeta
+    if abs(xi) < 1e-9:
+        return u - sigma * math.log(tail)
+    return u + sigma / xi * (tail ** (-xi) - 1.0)
+
+
+def fit_tail(impact: Dict[str, Any], losses: Sequence[float]) -> Dict[str, Any]:
+    """
+    Peaks over threshold: a GPD fitted (maximum likelihood) to how far the largest 20% of the
+    observed losses per event exceed the threshold u, the smallest of them. Its P99 and P99.9 per
+    event are compared with the current estimate's: `verdict` is heavier, lighter or similar.
+
+    The shape xi says how heavy the tail is: 0 like an exponential, > 0 a power law (a lognormal
+    behaves like a small positive xi at these levels). Its 90% interval uses the asymptotic standard
+    error (1 + xi) / sqrt(k) of the maximum likelihood estimate from k exceedances, so with few
+    losses it is wide. xi >= 0.5 means infinite variance, xi >= 1 an infinite mean: then no
+    suggestion is made.
+
+    `suggested` is a spliced loss (risk_model.Spliced): the current lognormal cut off at u for the
+    events below it (or one fitted to the losses, if the estimate is not a lognormal), and the GPD
+    above it with the observed share. apply_calibration applies it only when asked (tail=True).
+    Only with at least TAIL_MIN_LOSSES positive losses; otherwise `status` says why not.
+    """
+    from . import risk_model
+    data = sorted(float(x) for x in losses if x and x > 0)
+    out: Dict[str, Any] = {"count": len(data), "min_losses": TAIL_MIN_LOSSES}
+    if len(data) < TAIL_MIN_LOSSES:
+        return {**out, "status": "too_few"}
+    k = max(TAIL_MIN_EXCEEDANCES, int(round(TAIL_SHARE * len(data))))
+    u = data[-k - 1]
+    excess = [x - u for x in data if x > u]
+    k = len(excess)
+    if k < TAIL_MIN_EXCEEDANCES:
+        return {**out, "status": "too_few"}  # many equal losses at the top
+    xi, _, sigma = stats.genpareto.fit(excess, floc=0.0)
+    xi, sigma = float(xi), float(sigma)
+    zeta = k / len(data)
+    se = (1.0 + xi) / math.sqrt(k) if xi > -0.5 else None
+    gpd = {f"p{q:g}": _gpd_quantile(q / 100, u, xi, sigma, zeta) if xi < 1 else None for q in (99, 99.9)}
+    try:
+        current_dist = risk_model.build_impact_distribution(impact)
+        current = {f"p{q:g}": float(current_dist.ppf(q / 100)) for q in (99, 99.9)} if current_dist else None
+    except (ValueError, TypeError, AttributeError):
+        current = None
+    ratio = gpd["p99"] / current["p99"] if current and gpd["p99"] and current["p99"] > 0 else None
+    verdict = None if ratio is None else "heavier" if ratio > HEAVIER else "lighter" if ratio < LIGHTER \
+        else "similar"
+    warnings = []
+    if xi >= 1:
+        warnings.append("xi >= 1: the fitted tail has an infinite mean, so it cannot be used as it is.")
+    elif xi >= 0.5:
+        warnings.append("xi >= 0.5: the fitted tail has an infinite variance; TVaR and P99.9 are very uncertain.")
+    if k < 30:
+        warnings.append(f"Only {k} losses above the threshold: the shape is very uncertain.")
+    suggested = None
+    if xi < 1:
+        # the body: the current lognormal, or one fitted to the observed losses
+        if impact.get("dist") == "lognorm_p10_p90":
+            body = {"dist": "lognorm_p10_p90", "p10": impact["p10"], "p90": impact["p90"]}
+        else:
+            logs = [math.log(x) for x in data]
+            m = sum(logs) / len(logs)
+            sd = math.sqrt(sum((v - m) ** 2 for v in logs) / (len(logs) - 1))
+            body = {"dist": "lognorm_p10_p90", "p10": round(math.exp(m - Z90 * sd), 2),
+                    "p90": round(math.exp(m + Z90 * sd), 2)}
+        suggested = {"dist": "spliced", "body": body, "threshold": round(u, 2), "tail_share": round(zeta, 6),
+                     "xi": round(xi, 6), "scale": round(sigma, 2)}
+        try:
+            risk_model.build_impact_distribution(suggested)
+        except ValueError:  # e.g. a threshold below all of the body
+            suggested = None
+    return {**out, "status": "fitted", "threshold": u, "exceedances": k, "share_above": zeta,
+            "xi": xi, "sigma": sigma,
+            "xi_interval": [float(xi - Z90_TWO_SIDED * se), float(xi + Z90_TWO_SIDED * se)] if se is not None else None,
+            "gpd": gpd, "current": current, "ratio_p99": ratio, "verdict": verdict, "warnings": warnings,
+            "suggested": suggested}
 
 
 def years_between(first: str, last: str) -> float:

@@ -22,6 +22,15 @@
   the 5x5 heat map between two closed periods, or over every consecutive pair
   of one period type. Risks whose estimates never changed are listed.
 
+- **The tail of the loss per event** (`riskmesh calibrate`, the risk's
+  calibration in the API): with 50 or more observed losses, a generalised
+  Pareto distribution is fitted to the largest 20%. The calibration shows its
+  shape with a 90% interval, P99 and P99.9 beside the current estimate, a
+  verdict (heavier, lighter, similar) and warnings. `--apply --tail` makes
+  the loss a new `spliced` distribution (a lognormal body cut off at the
+  threshold and a GPD tail). It is exact in both engines and can be scaled in
+  scenarios.
+
 ## 1.0.0 - 2026-12-13
 
 The first release of RiskMesh: quantitative enterprise risk management with

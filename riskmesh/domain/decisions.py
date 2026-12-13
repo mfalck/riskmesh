@@ -44,6 +44,10 @@ def scale_impact(spec: Dict[str, Any], k: float) -> Optional[Dict[str, Any]]:
     if spec.get("dist") in ("mixture", "sum"):
         parts = [{**p, "impact": scale_impact(p["impact"], k)} for p in spec["parts"]]
         return {**spec, "parts": parts} if all(p["impact"] for p in parts) else None
+    if spec.get("dist") == "spliced":  # every amount scales; the shape and the tail's share stay
+        body = scale_impact(spec["body"], k)
+        return {**spec, "body": body, "threshold": round(float(spec["threshold"]) * k, 4),
+                "scale": round(float(spec["scale"]) * k, 4)} if body else None
     keys = SCALE_KEYS.get(str(spec.get("dist")))
     if not keys:
         return None

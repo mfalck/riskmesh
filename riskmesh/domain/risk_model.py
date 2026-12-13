@@ -21,6 +21,8 @@ A risk is described by two distributions:
                                          # one of several kinds of events (the events under a risk)
     {"dist": "sum", "parts": [{"name": "Fine", "impact": <spec>}, ...]}
                                          # independent losses that happen together (the consequences of an event)
+    {"dist": "spliced", "body": {"dist": "lognorm_p10_p90", ...}, "threshold": u, "tail_share": 0.1,
+     "xi": 0.3, "scale": 50_000}         # a lognormal body below u and a GPD tail above it (Spliced)
     {"dist": "<one of SCIPY_DISTRIBUTIONS>", "params": {...}}   # e.g. "gamma"
 
 Annual loss for one risk = sum of `impact` over `frequency` events.
@@ -304,6 +306,87 @@ class Mixture:
         return out
 
 
+class Spliced:
+    """
+    The loss of one event as a lognormal body below a threshold u and a generalised Pareto tail
+    above it (peaks over threshold):
+
+        {"dist": "spliced", "body": {"dist": "lognorm_p10_p90", ...}, "threshold": u,
+         "tail_share": P(X > u), "xi": shape, "scale": sigma}
+
+    Below u the body is cut off at u and scaled to 1 - tail_share; above u, X - u is GPD(xi, sigma)
+    with weight tail_share. xi < 1, so the mean is finite; xi >= 0.5 has an infinite variance.
+    Mean, variance, cdf and percentiles are exact (closed forms), so both engines can use it.
+    """
+
+    def __init__(self, spec: Dict[str, Any]):
+        _require(spec, "body", "threshold", "tail_share", "xi", "scale")
+        body = spec["body"]
+        if not isinstance(body, dict) or body.get("dist") != "lognorm_p10_p90":
+            raise ValueError("the body of a spliced loss must be a lognormal (low P10 / high P90)")
+        self.body = build_impact_distribution(body)
+        self.mu, self.s = math.log(float(self.body.kwds["scale"])), float(self.body.kwds["s"])
+        self.u = _finite(spec["threshold"], "threshold")
+        self.zeta = _finite(spec["tail_share"], "tail_share")
+        self.xi = _finite(spec["xi"], "xi")
+        self.sigma = _finite(spec["scale"], "scale")
+        if self.u <= 0 or not 0 < self.zeta < 1 or self.sigma <= 0:
+            raise ValueError("a spliced loss needs threshold > 0, tail_share between 0 and 1 and scale > 0")
+        if self.xi >= 1:
+            raise ValueError("a spliced loss needs xi < 1 (otherwise the average loss is infinite)")
+        self.fu = float(self.body.cdf(self.u))
+        if self.fu <= 0:
+            raise ValueError("the threshold of a spliced loss is below all of its body")
+        self.tail = stats.genpareto(self.xi, loc=self.u, scale=self.sigma)
+
+    def support(self):
+        return 0.0, float(self.tail.support()[1])
+
+    def _partial(self, k: int) -> float:
+        """E[X^k; X < u] of the body, divided by P(X < u): the k-th moment of the cut-off body."""
+        z = (math.log(self.u) - self.mu - k * self.s ** 2) / self.s
+        return math.exp(k * self.mu + (k * self.s) ** 2 / 2) * float(stats.norm.cdf(z)) / self.fu
+
+    def mean(self) -> float:
+        return (1 - self.zeta) * self._partial(1) + self.zeta * float(self.tail.mean())
+
+    def var(self) -> float:
+        if self.xi >= 0.5:
+            return float("inf")
+        tail_square = float(self.tail.var()) + float(self.tail.mean()) ** 2
+        return (1 - self.zeta) * self._partial(2) + self.zeta * tail_square - self.mean() ** 2
+
+    def cdf(self, x):
+        x = np.asarray(x, dtype=float)
+        below = (1 - self.zeta) * np.asarray(self.body.cdf(np.minimum(x, self.u)), dtype=float) / self.fu
+        out = np.where(x < self.u, below, (1 - self.zeta) + self.zeta * np.asarray(self.tail.cdf(x), dtype=float))
+        return out if out.ndim else float(out)
+
+    def sf(self, x):
+        x = np.asarray(x, dtype=float)
+        below = 1 - (1 - self.zeta) * np.asarray(self.body.cdf(np.minimum(x, self.u)), dtype=float) / self.fu
+        out = np.where(x < self.u, below, self.zeta * np.asarray(self.tail.sf(x), dtype=float))
+        return out if out.ndim else float(out)
+
+    def ppf(self, q):
+        q = np.asarray(q, dtype=float)
+        body_q = np.clip(q / (1 - self.zeta), 0.0, 1.0) * self.fu
+        tail_q = np.clip((q - (1 - self.zeta)) / self.zeta, 0.0, 1.0)
+        out = np.where(q <= 1 - self.zeta, self.body.ppf(body_q), self.tail.ppf(tail_q))
+        return out if out.ndim else float(out)
+
+    def isf(self, p):
+        p = np.asarray(p, dtype=float)
+        out = np.where(p < self.zeta, self.tail.isf(np.clip(p / self.zeta, 0.0, 1.0)), self.ppf(1 - p))
+        return out if out.ndim else float(out)
+
+    def median(self) -> float:
+        return float(self.ppf(0.5))
+
+    def rvs(self, size: int, random_state: np.random.Generator) -> np.ndarray:
+        return np.asarray(self.ppf(random_state.random(size)), dtype=float)
+
+
 class Sum:
     """
     The loss of one event as the sum of several independent losses that happen together, e.g. the
@@ -393,6 +476,8 @@ def build_impact_distribution(spec: Dict[str, Any]):
         return Mixture(spec)
     if dist == "sum":
         return Sum(spec)
+    if dist == "spliced":
+        return Spliced(spec)
     if isinstance(dist, str) and dist in ("lognorm_p10_p90", "lognorm_min_p50_p90", "lognorm_percentiles", "pert",
                                           "triangular", "uniform", "fixed"):
         for name in ("p10", "p50", "p90", "min", "mode", "max", "value", "lambda", "low", "high", "p_low", "p_high"):
