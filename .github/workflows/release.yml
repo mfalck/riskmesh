@@ -1,0 +1,58 @@
+name: Release
+
+# Pushing a version tag (v1.0.0) builds the release and puts it in a draft GitHub release: the package
+# (wheel and source), two software bills of materials (CycloneDX) and their checksums. Nothing is
+# published: look at the draft and publish it yourself. PyPI and a container registry are not touched.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # the draft release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: The tag is the version in pyproject.toml
+        run: |
+          version=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          test "v$version" = "$GITHUB_REF_NAME" || { echo "::error::tag $GITHUB_REF_NAME, pyproject.toml $version"; exit 1; }
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Package (wheel and source)
+        run: |
+          python -m pip install "build==1.6.1"
+          python -m build --outdir dist
+      - name: SBOM of the Python packages in the image (from requirements.lock)
+        run: python -I tools/sbom.py requirements.lock > "dist/riskmesh-$VERSION-python.cdx.json"
+      - name: Image
+        run: docker build -t "riskmesh:$VERSION" .
+      # every package in the image, the operating system's included (Syft)
+      - name: SBOM of the image
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56  # v0.24.4
+        with:
+          image: riskmesh:${{ env.VERSION }}
+          format: cyclonedx-json
+          output-file: dist/riskmesh-${{ env.VERSION }}-image.cdx.json
+          upload-artifact: false
+          upload-release-assets: false
+      - name: The image has no known fixable vulnerability (Grype)
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6  # v7.4.3
+        with:
+          sbom: dist/riskmesh-${{ env.VERSION }}-image.cdx.json
+          fail-build: true
+          severity-cutoff: high
+          only-fixed: true
+          output-format: table
+      - name: Checksums
+        run: cd dist && sha256sum * > SHA256SUMS
+      - uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5  # v3.0.6
+        with:
+          draft: true
+          files: dist/*

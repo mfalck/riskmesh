@@ -53,3 +53,22 @@ def test_images_and_actions_are_locked_and_ci_can_only_read():
 
 def test_the_api_is_only_open_to_this_computer_by_default():
     assert '"${RISKMESH_BIND:-127.0.0.1}:${RISKMESH_PORT:-8000}:8000"' in read("docker-compose.yml")
+
+
+def test_the_release_is_a_locked_draft_and_writes_only_its_release():
+    release = read(".github/workflows/release.yml")
+    actions = re.findall(r"uses: (\S+)", release)
+    assert actions and all(re.search(r"@[0-9a-f]{40}$", a) for a in actions)
+    assert "\npermissions:\n  contents: read\n" in release
+    assert re.findall(r"^\s+(\w[\w-]*): write", release, flags=re.M) == ["contents"]
+    assert "draft: true" in release and "pypi" not in release.lower().replace("pypi and", "")
+    assert re.search(r'pip install "build==[0-9.]+"', release)
+
+
+def test_the_weekly_run_checks_the_supply_chain_only():
+    ci = read(".github/workflows/ci.yml")
+    assert re.search(r"^  schedule:\n    - cron: ", ci, flags=re.M)
+    jobs = dict(re.findall(r"^  ([\w-]+):\n((?:    .*\n|\n)*)", ci.split("\njobs:\n", 1)[1], flags=re.M))
+    skipped = {name for name, body in jobs.items() if "if: github.event_name != 'schedule'" in body.split("\n", 1)[0]}
+    assert skipped == {"test", "databases"} and {"supply-chain", "docker"} <= set(jobs)
+    assert "anchore/scan-action@" in jobs["docker"] and "image: riskmesh:latest" in jobs["docker"]
