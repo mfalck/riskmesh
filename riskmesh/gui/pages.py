@@ -1,6 +1,7 @@
 """The pages of the main window. Each has refresh(); the window calls it after any change."""
 
 import functools
+import html
 import json
 from concurrent.futures import Future
 from typing import Any, Callable, Dict, Optional
@@ -456,11 +457,11 @@ def appetite_summary(report: Dict[str, Any]) -> str:
         worst = [p for p in a["points"] if p["breached"]]
         if worst:
             p = max(worst, key=lambda p: p["ratio"] or 0)
-            lines.append(f"<span style='color:#b91c1c'>✗ <b>{a['name']}</b>: outside – "
+            lines.append(f"<span style='color:#b91c1c'>✗ <b>{html.escape(a['name'])}</b>: outside – "
                          f"{p['actual']:.1%} chance of losing more than {money(p['loss']).strip()}, "
                          f"accepted {p['tolerance']:.1%}</span>")
         else:
-            lines.append(f"<span style='color:#15803d'>✓ <b>{a['name']}</b>: within appetite</span>")
+            lines.append(f"<span style='color:#15803d'>✓ <b>{html.escape(a['name'])}</b>: within appetite</span>")
     return "<br>".join(lines)
 
 
@@ -588,10 +589,10 @@ class AnalysisPage(Page):
         self.current_run = {**run, "_historic": historic}
         status = "data has changed since" if run["stale"] else "matches current data"
         how = "stored result" if (historic or run.get("cached")) else "calculated now"
-        label = f" – <b>{run['label']}</b>" if run.get("label") else ""
+        label = f" – <b>{html.escape(run['label'])}</b>" if run.get("label") else ""
         self.run_info.setText(
             f"<b>Run #{run['number']}</b>{label} · {how}, {run['created_at'][:16].replace('T', ' ')} by "
-            f"{run['created_by']} · {status} · fingerprint <code>{run['fingerprint'][:12]}</code>")
+            f"{html.escape(run['created_by'])} · {status} · fingerprint <code>{run['fingerprint'][:12]}</code>")
         inh, res = report["inherent"]["total"], report["residual"]["total"]
         self.stats.fill([[label_, money(inh[k]), money(res[k]), money(inh[k] - res[k])] for k, label_ in self.STATS])
         rows = [[r["name"], money(r["mean"]), money(r["p90"]), money(r["p99"]), f"{r['prob_any_loss'] * 100:.0f}%"]
@@ -1403,9 +1404,9 @@ class IncidentsPage(Page):
         if not key:
             return
         d = self.svc.incident_deadlines(key)
-        services = ", ".join(f"{s['name']} ({s['how']})" for s in d["services"]) or "none registered"
+        services = ", ".join(html.escape(f"{s['name']} ({s['how']})") for s in d["services"]) or "none registered"
         self.affected.setText(f"<b>Services hit:</b> {services}<br><b>Customers:</b> "
-                              + (", ".join(c["name"] for c in d["customers"]) or "none")
+                              + (", ".join(html.escape(c["name"]) for c in d["customers"]) or "none")
                               + ("" if d["nis2_assessed"] else "<br><span style='color:#b45309'>NIS2 significance not "
                                  "assessed yet: the reporting deadlines are not shown until it is.</span>"))
         rows = [[x["label"], x["to"], (x["due"] or "-").replace("T", " "), DEADLINE_TEXT[x["status"]],

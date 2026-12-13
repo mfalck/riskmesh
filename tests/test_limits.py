@@ -367,6 +367,25 @@ def test_a_workbook_that_grows_when_it_is_unpacked_is_refused_unread(monkeypatch
             svc.import_findings(content, "f.xlsx")
 
 
+
+def test_a_workbook_with_two_parts_of_one_name_is_refused(monkeypatch):
+    import warnings
+
+    import openpyxl
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(book())) as src, zipfile.ZipFile(out, "w") as z:
+        for part in src.namelist():
+            z.writestr(part, src.read(part))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # zipfile warns about the duplicate name
+            z.writestr("/" + SHEET1.upper(), sheet("<row/>"))
+    monkeypatch.setattr(openpyxl, "load_workbook", lambda *a, **k: pytest.fail("it was opened"))
+    with pytest.raises(ValueError, match="same name"):
+        xlsx.open_workbook(out.getvalue())
+    svc, _ = make()
+    with pytest.raises(ValidationError):
+        svc.import_excel(out.getvalue(), dry_run=True)
+
 def repeated(unit, size=3_000_000):
     return unit * (size // len(unit))
 

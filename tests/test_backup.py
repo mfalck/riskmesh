@@ -6,8 +6,10 @@ import pytest
 
 from riskmesh.domain import audit
 from riskmesh.domain.errors import ConflictError, ValidationError
+from riskmesh.domain.models import AnalysisRun, ApiToken
 from riskmesh.services import RiskService
 from riskmesh.services.demo import seed_demo
+from riskmesh.services.users import token_hash
 from riskmesh.storage import MemoryRepository
 
 
@@ -131,3 +133,90 @@ def test_the_command_line_refuses_a_rewritten_backup(tmp_path, capsys):
     assert RiskService(repo).list_persons() == []
     repo.close()
     assert restore("--accept-failed-verification") == 2 and "VERIFICATION FAILED" in capsys.readouterr().out
+
+
+def test_restore_never_brings_back_tokens(svc):
+    """
+    Tokens are not compared with the audit trail, so a rewritten backup (checksum recomputed)
+    could give an existing user a token whose secret the writer knows. Restore drops them all.
+    """
+    source = RiskService(MemoryRepository())
+    admin = source.create_user("admin", "admin", "correct horse battery")
+    real_key, _ = source.issue_token(admin.id, "api", name="nightly script")
+    backup = source.backup_data()
+
+    forged = copy.deepcopy(backup)
+    known = "rm_invented-test-token-not-a-secret"
+    forged["content"][ApiToken.kind] = [
+        ApiToken(user_id=admin.id, token_hash=token_hash(known), token_type="api", name="x").to_dict(),
+        source.list_tokens()[0].to_dict(),  # an older backup that still held the real key
+    ]
+    result = svc.restore_data(_rehashed(forged))
+    assert svc.resolve_token(known) is None and svc.resolve_token(real_key) is None
+    assert svc.list_tokens() == [] and result["tokens_not_restored"] == 2
+    assert result["verification"]["ok"], result["verification"]
+    assert svc.authenticate("admin", "correct horse battery").id == admin.id  # logging in still works
+    assert ApiToken.kind not in backup["content"]  # and new backups hold none
+
+
+# -- runs: their figures are reused as the current result, so they are verified too ---------------
+
+def _with_run():
+    source = RiskService(MemoryRepository())
+    seed_demo(source)
+    run = source.run_analysis(label="Board")["run"]
+    source.label_run(run["id"], "Board, final")
+    return source, run
+
+
+def test_a_run_whose_figures_were_changed_in_a_backup_is_not_restored(svc):
+    source, run = _with_run()
+    assert source.verify_audit()["ok"]
+    forged = copy.deepcopy(source.backup_data())
+    row = next(r for r in forged["content"][AnalysisRun.kind] if r["id"] == run["id"])
+    row["report"]["inherent"]["expected_annual_loss"] = 1.0
+    _refused(svc, _rehashed(forged), "changed outside RiskMesh")
+
+
+def test_a_run_added_to_a_backup_is_not_restored(svc):
+    source, run = _with_run()
+    forged = copy.deepcopy(source.backup_data())
+    extra = copy.deepcopy(next(r for r in forged["content"][AnalysisRun.kind] if r["id"] == run["id"]))
+    extra["id"], extra["number"] = "added-run", 99
+    forged["content"][AnalysisRun.kind].append(extra)
+    _refused(svc, _rehashed(forged), "not in the audit log")
+
+
+def test_a_run_changed_in_the_storage_is_found(svc):
+    seed_demo(svc)
+    run = svc.run_analysis()["run"]
+    stored = svc.repo.get(AnalysisRun, run["id"])
+    stored.report = {**stored.report, "note": "edited"}
+    svc.repo.save(stored)
+    errors = svc.verify_audit()["data_errors"]
+    assert {"entity_type": AnalysisRun.kind, "entity_id": run["id"],
+            "error": "changed outside RiskMesh (differs from the last audited state)"} in errors
+
+
+def test_runs_made_before_their_state_was_recorded_still_verify(svc, monkeypatch):
+    seed_demo(svc)
+    with monkeypatch.context() as m:  # as an older RiskMesh recorded a run: without its state
+        m.setattr(audit, "state_hash", lambda entity: None)
+        old = svc.run_analysis()["run"]
+    assert next(e for e in svc.repo.list(audit.AuditEntry) if e.entity_id == old["id"]).state_hash is None
+    assert svc.verify_audit()["ok"]
+    restored = RiskService(MemoryRepository())
+    assert restored.restore_data(svc.backup_data())["verification"]["ok"]
+
+
+def test_two_workspaces_with_the_same_data_do_not_share_remembered_results():
+    """The time an answer takes cannot tell one workspace what another has just calculated."""
+    from riskmesh.services.memo import MEMO
+    a, b = RiskService(MemoryRepository()), RiskService(MemoryRepository())
+    seed_demo(a)
+    b.restore_data(a.backup_data())
+    calls = []
+    a._remembered("probe", {}, None, lambda: calls.append("a") or 1)
+    b._remembered("probe", {}, None, lambda: calls.append("b") or 1)
+    assert calls == ["a", "b"]
+    MEMO.clear()

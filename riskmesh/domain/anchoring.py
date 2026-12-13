@@ -37,6 +37,7 @@ import secrets
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from ..private_files import make_private
 from .errors import ValidationError
 
 STATEMENT_VERSION = 2   # 1: anchors made before they recorded their signature algorithm
@@ -148,7 +149,7 @@ def generate_key(path: Path, overwrite: bool = False) -> Tuple[Path, str]:
     fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
     try:
         with os.fdopen(fd, "wb") as f:
-            os.chmod(tmp, 0o600)
+            make_private(tmp)
             f.write(pem)
             f.flush()
             os.fsync(f.fileno())
