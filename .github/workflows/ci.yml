@@ -3,12 +3,18 @@ name: CI
 on:
   push:
   pull_request:
+  # Weekly, so a vulnerability found in a locked package or in the image's base is reported even when
+  # nothing is pushed. Only the supply-chain and docker jobs run then.
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   test:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -42,6 +48,7 @@ jobs:
           name: sbom
           path: sbom.cdx.json
       - name: Keys and tokens in the new commits
+        if: github.event_name != 'schedule'
         env:
           BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
           AFTER: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -56,6 +63,7 @@ jobs:
 
   # The same test suite against real PostgreSQL and Neo4j servers.
   databases:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -89,7 +97,7 @@ jobs:
       - run: pip install -e ".[dev,postgres]" pytest-github-actions-annotate-failures
       - run: python -m pytest -q -rf -k "postgres or neo4j"
 
-  # The container image builds, starts with PostgreSQL, and a login works.
+  # The container image builds, has no known fixable vulnerability, starts with PostgreSQL, and a login works.
   docker:
     runs-on: ubuntu-latest
     steps:
@@ -98,6 +106,17 @@ jobs:
         run: |
           printf 'POSTGRES_PASSWORD=ci-db-password\nRISKMESH_DB_PASSWORD=ci-app-password\nRISKMESH_ADMIN_PASSWORD=ci-admin-password\n' > .env
           docker compose up -d --build --wait --wait-timeout 180 db api
+      # The image's operating-system packages and Python packages against the Grype database. Fails on a
+      # high or critical finding that has a fix: then update the base image (Dependabot proposes it) or
+      # the lock. Findings without a fix are listed, not failed on.
+      - name: Known vulnerabilities in the image (Grype)
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6  # v7.4.3
+        with:
+          image: riskmesh:latest
+          fail-build: true
+          severity-cutoff: high
+          only-fixed: true
+          output-format: table
       - name: Log in and call the API
         run: |
           curl -fsS http://localhost:8000/health
