@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QGridLayout,
     QHBoxLayout,
+    QHeaderView,
     QInputDialog,
     QLabel,
     QLineEdit,
@@ -23,6 +24,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSpinBox,
     QSplitter,
+    QTabWidget,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -936,6 +938,189 @@ class ReportsPage(Page):
 
 # ---------------------------------------------------------------------------
 
+VERDICT_WORDS = {"as_expected": "as expected", "more_than_expected": "MORE than expected",
+                 "fewer_than_expected": "FEWER than expected"}
+LEVEL_NAMES = ("Very Low", "Low", "Medium", "High", "Very High")
+
+
+def describe_count_test(label: str, t: Optional[Dict[str, Any]]) -> str:
+    """One line for a backtest's count test (domain/backtest.count_test)."""
+    if t is None:
+        return f"{label}: not tested"
+    low, high = t["interval_90"]
+    return (f"{label}: {t['observed']} of {t['risks']}, expected {t['expected']:.1f} (90%: {low}-{high}), "
+            f"p = {t['p_value']:.2f}: {VERDICT_WORDS[t['verdict']]}"
+            + (" - too few to find small errors" if t["power_note"] else ""))
+
+
+class ForecastChecksPage(Page):
+    """Did the forecasts hold (backtest), and how did the risks move between the heat-map levels?"""
+
+    def __init__(self, svc, on_change):
+        super().__init__(svc, on_change)
+        self.layout_.addWidget(heading("Forecast checks"))
+        intro = QLabel("From the frozen figures of closed periods. The backtest compares a period's forecast with the "
+                       "incidents of the year after it; the transitions show how the risks moved between the levels "
+                       "of the 5x5 heat map. Both only read.")
+        intro.setWordWrap(True)
+        self.layout_.addWidget(intro)
+        self.tabs = QTabWidget()
+        self.layout_.addWidget(self.tabs, 1)
+
+        # -- backtest
+        bt = QWidget()
+        bt_l = QVBoxLayout(bt)
+        bar = QHBoxLayout()
+        self.bt_period = QComboBox()
+        self.bt_period.currentIndexChanged.connect(self.backtest)
+        bar.addWidget(QLabel("Forecast of period"))
+        bar.addWidget(self.bt_period)
+        bar.addStretch()
+        bt_l.addLayout(bar)
+        self.bt_summary = QLabel()
+        self.bt_summary.setWordWrap(True)
+        self.bt_summary.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        bt_l.addWidget(self.bt_summary)
+        row = QHBoxLayout()
+        self.bt_calibration = Table(["Forecast chance of an incident", "Risks", "Expected", "Had one"],
+                                    numeric=[1, 2, 3])
+        self.bt_risks = Table(["Risk", "Chance", "Incidents", "Loss", "Over"], numeric=[1, 2, 3])
+        row.addWidget(self.bt_calibration, 2)
+        row.addWidget(self.bt_risks, 3)
+        bt_l.addLayout(row, 1)
+        self.tabs.addTab(bt, "Backtest")
+
+        # -- transitions
+        tr = QWidget()
+        tr_l = QVBoxLayout(tr)
+        bar = QHBoxLayout()
+        self.tr_mode = QComboBox()
+        for label, data in (("Two periods", None), ("Every year", "year"), ("Every quarter", "quarter"),
+                            ("Every month", "month")):
+            self.tr_mode.addItem(label, data)
+        self.tr_a, self.tr_b = QComboBox(), QComboBox()
+        self.tr_after = QComboBox()
+        self.tr_after.addItem("After controls", "residual")
+        self.tr_after.addItem("Before controls", "inherent")
+        for w in (self.tr_mode, self.tr_a, self.tr_b, self.tr_after):
+            w.currentIndexChanged.connect(self.transitions)
+            bar.addWidget(w)
+        bar.addStretch()
+        tr_l.addLayout(bar)
+        self.tr_summary = QLabel()
+        self.tr_summary.setWordWrap(True)
+        tr_l.addWidget(self.tr_summary)
+        self.tr_matrix = Table(["From \\ to", *LEVEL_NAMES, "Removed"], numeric=[1, 2, 3, 4, 5, 6])
+        tr_l.addWidget(self.tr_matrix, 1)
+        row = QHBoxLayout()
+        self.tr_moves = Table(["Periods", "Risk", "From", "To"])
+        self.tr_unchanged = Table(["Same estimate in every period", "Level", "Periods"], numeric=[2])
+        row.addWidget(self.tr_moves, 3)
+        row.addWidget(self.tr_unchanged, 2)
+        tr_l.addLayout(row, 1)
+        self.tabs.addTab(tr, "Transitions")
+
+    def refresh(self) -> None:
+        closed = [p.key for p in sorted(self.svc.list_periods(), key=lambda p: p.end) if p.status == "closed"]
+        for combo, default in ((self.bt_period, 0), (self.tr_a, -2), (self.tr_b, -1)):
+            current = combo.currentText()
+            with QSignalBlocker(combo):
+                combo.clear()
+                combo.addItems(closed)
+                if current in closed:
+                    combo.setCurrentText(current)
+                elif closed:
+                    combo.setCurrentIndex(max(0, len(closed) + default) if default < 0 else 0)
+        self.backtest()
+        self.transitions()
+
+    def backtest(self) -> None:
+        key = self.bt_period.currentText()
+        if not key:
+            self.bt_summary.setText("No closed periods yet.")
+            self.bt_calibration.fill([])
+            self.bt_risks.fill([])
+            return
+        b = guarded(self, lambda: self.svc.backtest(key))
+        if not b:
+            return
+        year = b["test_year"]
+        lines = [f"<b>Forecast of {b['period']}</b> (run #{b['run_number']}, {b['method']}, after controls) "
+                 f"against the incidents of {year['start']} to {year['end']}."]
+        if b["complete"]:
+            lines += [html.escape(describe_count_test("Risks with an incident", b["frequency"])),
+                      html.escape(describe_count_test("Risks with a loss over their P90", b["exceedance"]["p90"])),
+                      html.escape(describe_count_test("Risks with a loss over their P99", b["exceedance"]["p99"]))]
+            if b["brier"] is not None:
+                lines.append(f"Brier score {b['brier']:.3f} (0 is perfect; always guessing 50% gives 0.25).")
+        t = b["total"]
+        if t["actual_loss"] is not None:
+            where = {"below_p50": "below P50", "p50_p90": "between P50 and P90", "p90_p99": "between P90 and P99",
+                     "above_p99": "ABOVE P99", None: "so far"}[t["position"]]
+            lines.append(f"Actual total loss {money(t['actual_loss']).strip()} ({where}; forecast P50 "
+                         f"{money(t['p50'] or 0).strip()}, P99 {money(t['p99'] or 0).strip()}).")
+        lines += [html.escape(n) for n in b["notes"]]
+        lines.append("The tests assume independent risks; correlated risks make clusters of incidents more likely.")
+        self.bt_summary.setText("<br>".join(lines))
+        self.bt_calibration.fill([[f"{c['from']:.0%} - {c['to']:.0%}", c["risks"], f"{c['expected']:.1f}",
+                                   c["observed"]] for c in b["calibration"] if c["risks"]] if b["complete"] else [])
+        rows, colors = [], {}
+        for i, r in enumerate(b["risks"]):
+            over = "P99" if r["over_p99"] else "P90" if r["over_p90"] else ""
+            rows.append([r["name"] or r["id"], f"{r['prob_any_loss']:.0%}", r["events"],
+                         money(r["loss"]) if r["loss"] is not None else "-", over])
+            if over:
+                colors[(i, 4)] = "#fecaca" if over == "P99" else "#fef08a"
+        for r in b["not_forecast"]:
+            rows.append([r["name"] or r["id"], "not in forecast", r["events"], money(r["loss"]), ""])
+            colors[(len(rows) - 1, 1)] = "#fed7aa"
+        self.bt_risks.fill(rows, colors=colors)
+
+    def transitions(self) -> None:
+        mode = self.tr_mode.currentData()
+        self.tr_a.setVisible(mode is None)
+        self.tr_b.setVisible(mode is None)
+        a, b = self.tr_a.currentText(), self.tr_b.currentText()
+        if mode is None and (not a or not b or a == b):
+            self.tr_summary.setText("Choose two different closed periods, or a period type.")
+            for table in (self.tr_matrix, self.tr_moves, self.tr_unchanged):
+                table.fill([])
+            return
+        basis = self.tr_after.currentData()
+        try:
+            t = self.svc.transitions(a, b, None, basis) if mode is None else \
+                self.svc.transitions(period_type=mode, basis=basis)
+        except DomainError as e:  # e.g. fewer than two closed periods of the type
+            self.tr_summary.setText(html.escape(str(e)))
+            for table in (self.tr_matrix, self.tr_moves, self.tr_unchanged):
+                table.fill([])
+            return
+        s = t["summary"]
+        self.tr_summary.setText(f"Periods {', '.join(t['periods'])}: {s['moves']} moves, <b>{s['worse']} worse</b>, "
+                                f"{s['better']} better, {s['same']} on the same level ({s['same_estimate']} with "
+                                f"exactly the same estimate); {s['new']} new, {s['removed']} removed.")
+        names = {"new": "New"}
+        rows, colors = [], {}
+        for i, r in enumerate(t["rows"]):
+            rows.append([names.get(r, r)] + [t["counts"][r][c] or "" for c in t["columns"]])
+            for j, c in enumerate(t["columns"], start=1):
+                if not t["counts"][r][c] or r == "new" or c == "removed":
+                    continue
+                worse, better = LEVEL_NAMES.index(c) > LEVEL_NAMES.index(r), LEVEL_NAMES.index(c) < LEVEL_NAMES.index(r)
+                colors[(i, j)] = "#fecaca" if worse else "#bbf7d0" if better else "#f1f5f9"
+        self.tr_matrix.fill(rows, colors=colors)
+        self.tr_matrix.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)  # a matrix: equal columns
+        self.tr_matrix.setSortingEnabled(False)
+        moves = [(p["from"], p["to"], m) for p in t["pairs"] for m in p["moves"]]
+        self.tr_moves.fill([[f"{x} -> {y}", m["name"] or m["id"], m["from"] or "new", m["to"] or "removed"]
+                            for x, y, m in moves],
+                           colors={(i, 3): {"worse": "#fecaca", "better": "#bbf7d0"}.get(m["direction"], "#fed7aa")
+                                   for i, (_, _, m) in enumerate(moves)})
+        self.tr_unchanged.fill([[u["name"] or u["id"], u["level"], u["periods"]] for u in t["unchanged_throughout"]])
+
+
+# ---------------------------------------------------------------------------
+
 SEVERITY_COLORS = {"high": "#fecaca", "medium": "#fef08a", "low": "#e5e7eb"}
 
 
@@ -1823,6 +2008,12 @@ class EvidencePage(Page):
         self.apply_btn.clicked.connect(self.apply)
         self.edit_buttons.append(self.apply_btn)
         bar.addWidget(self.apply_btn)
+        self.tail_btn = QPushButton("Apply with fitted tail")
+        self.tail_btn.setToolTip("The loss becomes the calibrated lognormal below the threshold and the fitted "
+                                 "generalised Pareto tail above it (needs at least 50 observed losses)")
+        self.tail_btn.clicked.connect(lambda: self.apply(tail=True))
+        self.tail_btn.setEnabled(False)  # only for a risk with a fitted tail, and for editors (show_detail)
+        bar.addWidget(self.tail_btn)
         for text, slot in (("New", self.add), ("Edit", self.edit), ("Delete", self.delete)):
             b = QPushButton(text)
             b.setProperty("primary", slot == self.add)  # the main action, in the accent colour
@@ -1847,6 +2038,8 @@ class EvidencePage(Page):
     def refresh(self) -> None:
         tab = self._tab()
         self.apply_btn.setVisible(tab == "Calibration")
+        self.tail_btn.setVisible(tab == "Calibration")
+        self.tail_btn.setEnabled(False)
         units = unit_names(self.svc)
         sups = {s.id: s.name for s in self.svc.list_suppliers()}
         risks = {r.id: r.name for r in self.svc.list_risks()}
@@ -1900,21 +2093,24 @@ class EvidencePage(Page):
                          f"{money(i['suggested']['p90']).strip()} ({i['observed']['count']} observed losses)")
         else:
             lines.append(c["impact_note"])
+        lines += tail_fit_lines(c["tail"])
+        self.tail_btn.setEnabled(bool(c["tail"].get("suggested")) and self.can_edit)
         lines += [""] + [f"  {o['date']}  {o['category']:<18} x{o['count']:<4} {money(o['loss']) if o['loss'] else '':>14}"
                          f"  {o['level']}" for o in c["observations"]]
         lines += [f"  benchmark  {b['name']} (weight {b['weight']:g})" for b in c["benchmarks"]]
         self.detail.setPlainText("\n".join(lines))
 
-    def apply(self) -> None:
+    def apply(self, tail: bool = False) -> None:
         key = self.table.selected_key()
         if not key or self._tab() != "Calibration":
             QMessageBox.information(self, "Calibration", "Select a risk in the Calibration list first.")
             return
         name = self.svc.get_risk(key).name
-        if QMessageBox.question(self, "Apply suggestion", f"Replace the estimate of '{name}' with the suggestion?\n\n"
+        what = "the suggestion with the fitted tail of the loss" if tail else "the suggestion"
+        if QMessageBox.question(self, "Apply suggestion", f"Replace the estimate of '{name}' with {what}?\n\n"
                                 "It is recorded in the audit log with the data it is based on.") != QMessageBox.Yes:
             return
-        if guarded(self, lambda: self.svc.apply_calibration(key, expert_years=float(self.expert.value()))):
+        if guarded(self, lambda: self.svc.apply_calibration(key, expert_years=float(self.expert.value()), tail=tail)):
             self.changed()
 
     def _ops(self):
@@ -1952,6 +2148,23 @@ class EvidencePage(Page):
         if QMessageBox.question(self, "Delete", "Delete the selected row?") == QMessageBox.Yes:
             if guarded(self, lambda: remove(key)) is not None:
                 self.changed()
+
+
+def tail_fit_lines(t: Dict[str, Any]) -> list:
+    """The GPD fitted to the largest observed losses (domain/calibration.fit_tail), as lines of text."""
+    if t["status"] != "fitted":
+        return [f"Loss tail: not fitted ({t['count']} observed losses; at least {t['min_losses']} are needed)"]
+    interval = (f" (90% {t['xi_interval'][0]:.2f} to {t['xi_interval'][1]:.2f})" if t["xi_interval"] else "")
+    lines = [f"Loss tail: GPD over {money(t['threshold']).strip()} fitted to the largest {t['exceedances']} of "
+             f"{t['count']} losses: xi {t['xi']:.2f}{interval}"]
+    for q in ("p99", "p99.9"):
+        fitted, current = t["gpd"].get(q), (t["current"] or {}).get(q)
+        lines.append(f"  {q.upper()} per event: fitted {money(fitted).strip() if fitted is not None else '-'}"
+                     + (f", current estimate {money(current).strip()}" if current is not None else ""))
+    if t["verdict"]:
+        lines.append(f"  The observed tail is {t['verdict']} than the current estimate.")
+    lines += [f"  Warning: {w}" for w in t["warnings"]]
+    return lines
 
 
 def _editor_only(method):

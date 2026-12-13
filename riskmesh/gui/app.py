@@ -41,6 +41,7 @@ from .pages import (
     DecisionsPage,
     DriversPage,
     EvidencePage,
+    ForecastChecksPage,
     IncidentsPage,
     ObjectivesPage,
     OrganisationPage,
@@ -57,7 +58,7 @@ from .widgets import DependenceBox, guarded
 class MainWindow(QMainWindow):
     PAGES = ["Overview", "Organisation", "Objectives", "Risks", "Heat map", "Aggregation", "Non-monetary", "Owners",
              "Controls", "Incidents", "Data", "Third parties", "Drivers", "Appetite", "Analysis", "Decisions",
-             "Reports", "Audit log"]
+             "Reports", "Forecast checks", "Audit log"]
 
     def __init__(self, settings: Settings, svc=None, user=None):
         super().__init__()
@@ -92,7 +93,7 @@ class MainWindow(QMainWindow):
                       ThirdPartyPage(self.svc, self.refresh_all), DriversPage(self.svc, self.refresh_all),
                       PortfolioPage(self.svc, self.refresh_all),
                       AnalysisPage(self.svc, self.refresh_all, defaults), DecisionsPage(self.svc, self.refresh_all),
-                      ReportsPage(self.svc, self.refresh_all),
+                      ReportsPage(self.svc, self.refresh_all), ForecastChecksPage(self.svc, self.refresh_all),
                       AuditPage(self.svc, self.refresh_all)]
         for p in self.pages:
             self.stack.addWidget(p)

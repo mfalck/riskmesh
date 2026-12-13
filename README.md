@@ -935,6 +935,7 @@ would be as concentrated), the largest share, the share of the three largest,
 and the fewest parts that make half. On the demo the bad years come from 2.7
 effective risks, the expected loss from 5.9: a few risks drive the tail even
 though the cost is spread.
+The desktop application's heat map says it under the map in its tail version.
 
 `riskmesh tail --engine ...` and `riskmesh heatmap --engine ...` take the same
 values. It is not stored as a run: the same data and seed give the same
@@ -1444,6 +1445,8 @@ it, with the observed share above u:
 
 Its mean, variance and percentiles are exact, so the analytic engine and
 Monte Carlo both use it, and scenarios scale it like any other loss.
+The desktop application shows the fit with a risk's calibration on the *Data*
+page, where *Apply with fitted tail* applies it.
 
 ```bash
 riskmesh calibrate                       # every risk with evidence: estimate, data, suggestion
@@ -2011,6 +2014,9 @@ The tests assume independent risks; correlated risks make clusters of
 incidents more likely than the test allows. With few risks or rare events they
 can only find large errors, and the output says so. Losses are not tested when
 the data has been converted to another currency since the period was closed.
+
+The desktop application shows both the backtest and the transitions (below) on
+its *Forecast checks* page.
 
 ### Transitions between heat-map levels
 

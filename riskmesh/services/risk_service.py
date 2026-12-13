@@ -1407,7 +1407,8 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
             tail = {"level": t["level"], "tvar": t["tvar"], "engine": t["engine"], "n_trials": t["n_trials"],
                     "seed": t["seed"], "tail_years": t["tail_years"], "note": t.get("note"),
                     "contributions": {r["id"]: r["contribution"] for r in t["risks"]},
-                    "std_errors": {r["id"]: r["std_error"] for r in t["risks"]}}
+                    "std_errors": {r["id"]: r["std_error"] for r in t["risks"]},
+                    "concentration": t.get("concentration")}
         return heatmap.build(engine, residual, tail, {u.id: u.name for u in self.repo.list(BusinessUnit)})
 
     def simulation_report(self, n_trials: int = 10_000, seed: Optional[int] = None,

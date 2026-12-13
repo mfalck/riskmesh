@@ -31,6 +31,11 @@
   threshold and a GPD tail). It is exact in both engines and can be scaled in
   scenarios.
 
+- **Desktop application**: a *Forecast checks* page with the backtest and the
+  transition matrices. The heat map's tail version states the concentration.
+  The calibration on the *Data* page shows the fitted loss tail, and *Apply
+  with fitted tail* applies it.
+
 ## 1.0.0 - 2026-12-13
 
 The first release of RiskMesh: quantitative enterprise risk management with

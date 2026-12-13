@@ -16,6 +16,18 @@ from .widgets import DependenceBox, Table, guarded, heading, money, money_spin
 
 # ---------------------------------------------------------------------------
 
+def concentration_text(c: Optional[Dict[str, Any]]) -> str:
+    """How concentrated the bad years are, against the expected loss (domain/concentration.py)."""
+    if not c or not c["tail"]["risks"]:
+        return ""
+    tail, mean = c["tail"]["risks"], c["expected_loss"]["risks"]
+    text = (f"Concentration: the bad years come from {tail['effective_number']:.1f} effective risks "
+            f"(half from {tail['half_count']}, the largest {tail['largest_share']:.0%})")
+    if mean:
+        text += f", the expected loss from {mean['effective_number']:.1f}"
+    return text + "."
+
+
 class HeatMapPage(Page):
     """The quantitative heat map, with the profile of the risk clicked on it."""
 
@@ -76,6 +88,7 @@ class HeatMapPage(Page):
             if tail.get("engine") == "monte_carlo":
                 lines.append(f"From {tail['n_trials']:,} simulated years; the bars show the 90% interval of "
                              "each contribution.")
+            lines.append(concentration_text(tail.get("concentration")))
         self.off_map.setText(" ".join(lines))
         if self.units.isChecked():
             names = unit_names(self.svc)
