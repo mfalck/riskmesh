@@ -927,6 +927,15 @@ without simulation*), and otherwise simulated, with a note that says why.
 | `independent` | Exact, as if the risks were independent: the dependence is left out, and a note says what |
 | `monte_carlo` | Always simulated, with the correlations and drivers' variation |
 
+**Concentration.** The result also says how concentrated the bad years are
+(`concentration`), for the risks, the categories and the units' own risks, and
+the same for the expected loss: the Herfindahl-Hirschman index (the sum of the
+squared shares), the effective number of parts (1 / HHI: as many equal parts
+would be as concentrated), the largest share, the share of the three largest,
+and the fewest parts that make half. On the demo the bad years come from 2.7
+effective risks, the expected loss from 5.9: a few risks drive the tail even
+though the cost is spread.
+
 `riskmesh tail --engine ...` and `riskmesh heatmap --engine ...` take the same
 values. It is not stored as a run: the same data and seed give the same
 figures. A simulated contribution has a standard error. With few years in the

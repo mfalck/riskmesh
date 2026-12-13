@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Backtesting** (`riskmesh period backtest KEY`, `GET /api/reports/backtest`):
+  a closed period's forecast after controls tested against the incidents of
+  the year after it. The tests compare the risks with an incident with the
+  forecast's probabilities (Poisson-binomial) and count the risks with a loss
+  over their own P90 or P99. The output also has the Brier score, a
+  calibration table, where the actual total lies in the forecast, and the
+  risks with incidents that were not in the forecast.
+- **Concentration** in the tail contributions (`riskmesh tail`,
+  `POST /api/simulations/tail`): the Herfindahl-Hirschman index, the effective
+  number of parts, the largest and top-3 shares and the fewest parts that make
+  half. It is given for the bad years (TVaR) and for the expected loss, by
+  risk, category and unit.
+
 ## 1.0.0 - 2026-12-13
 
 The first release of RiskMesh: quantitative enterprise risk management with

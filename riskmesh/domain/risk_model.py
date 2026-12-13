@@ -39,6 +39,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 import numpy as np
 from scipy import stats
 
+from . import concentration
 from .errors import ValidationError
 
 Z90 = stats.norm.ppf(0.9)  # ~1.2816
@@ -964,8 +965,20 @@ def allocation_breakdown(alloc: Dict[str, Any], risks: Dict[str, Dict[str, Any]]
         by_category.setdefault(risks[rid].get("category") or None, []).append(rid)
     categories = sorted(({"category": k, **row(v)} for k, v in by_category.items()),
                         key=lambda c: c["contribution"], reverse=True)
+    mean_by_category: Dict[Optional[str], float] = {}
+    for rid in mine:
+        key = risks[rid].get("category") or None
+        mean_by_category[key] = mean_by_category.get(key, 0.0) + float(means[rid])
+    own_units = [u["own"]["contribution"] for u in units]
+    concentration_ = {
+        "tail": {"risks": concentration.measure(c["contribution"] for c in mine.values()),
+                 "categories": concentration.measure(c["contribution"] for c in categories),
+                 "business_units": concentration.measure(own_units)},
+        "expected_loss": {"risks": concentration.measure(float(means[rid]) for rid in mine),
+                          "categories": concentration.measure(mean_by_category.values())},
+    }
     return {"level": alloc["level"], "var": alloc["var"], "tvar": tvar, "tail_years": alloc.get("tail_years"),
-            "risks": rows, "business_units": units, "categories": categories}
+            "risks": rows, "business_units": units, "categories": categories, "concentration": concentration_}
 
 
 def loss_exceedance_curve(losses: np.ndarray, n_points: int = 20) -> List[Dict[str, float]]:

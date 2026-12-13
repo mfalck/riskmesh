@@ -145,6 +145,23 @@ def print_tail(result: Dict[str, Any]) -> None:
         ru = u["rolled_up"]
         print(f"{_plain(u['name'])[:31]:<32}{money(ru['contribution'])}{pct(ru['share'])}{ru['risk_count']:>7}")
     print("\nThe contributions of the risks add up to the TVaR. A unit's figure includes the units below it.")
+    print_concentration(result.get("concentration"))
+
+
+def print_concentration(c: Optional[Dict[str, Any]]) -> None:
+    """How concentrated the bad years and the expected loss are (see domain/concentration.py)."""
+    if not c:
+        return
+    print(f"\n{'Concentration':<32}{'Parts':>7}{'HHI':>7}{'Effective':>11}{'Largest':>9}{'Top 3':>8}{'Half in':>9}")
+    for label, m in (("Bad years (TVaR): risks", c["tail"]["risks"]),
+                     ("Bad years (TVaR): categories", c["tail"]["categories"]),
+                     ("Bad years (TVaR): units (own)", c["tail"]["business_units"]),
+                     ("Expected loss: risks", c["expected_loss"]["risks"]),
+                     ("Expected loss: categories", c["expected_loss"]["categories"])):
+        if m:
+            print(f"{label:<32}{m['count']:>7}{m['hhi']:>7.2f}{m['effective_number']:>11.1f}"
+                  f"{m['largest_share']:>9.0%}{m['top3_share']:>8.0%}{m['half_count']:>9}")
+    print("Effective: as many equal parts would be as concentrated. Half in: the fewest parts that make half.")
 
 
 def print_report(report: Dict[str, Any], title: str) -> None:
