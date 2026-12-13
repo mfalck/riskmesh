@@ -34,17 +34,22 @@ from PySide6.QtWidgets import (
 )
 
 from ..domain import risk_model
+from ..domain.kri import METRIC_INFO
 from ..domain.methods import QUANTITATIVE
 from ..domain.models import (
     CONTROL_TYPES,
+    FINDING_SOURCES,
+    FINDING_STATUSES,
     IMPLEMENTATION_STATUSES,
     INCIDENT_STATUSES,
+    KRI_METRICS,
     OBJECTIVE_CRITICALITIES,
     ORGANIZATION_TYPES,
     REGULATIONS,
     RISK_EVENT_STATUSES,
     RISK_EVENT_TYPES,
     SERVICE_CRITICALITIES,
+    SEVERITIES,
     SUPPLIER_TIERS,
     Appetite,
     Benchmark,
@@ -54,7 +59,10 @@ from ..domain.models import (
     Customer,
     Driver,
     DriverEffect,
+    Finding,
     Incident,
+    Kri,
+    KriReading,
     Objective,
     Observation,
     Risk,
@@ -1157,6 +1165,166 @@ class RiskEventDialog(BaseDialog):
                 "financial_impact": _float(self.loss),
                 "impact_description": self.impact_description.text().strip() or None,
                 "description": self.description.toPlainText().strip() or None}
+
+
+def _choice_combo(items, selected: Optional[str], none_label: str, label=lambda x: x.name) -> QComboBox:
+    """A combo with '(none)' first and then the items, by their id."""
+    combo = QComboBox()
+    combo.addItem(none_label, None)
+    for x in items:
+        combo.addItem(label(x), x.id)
+    if selected:
+        combo.setCurrentIndex(max(0, combo.findData(selected)))
+    return combo
+
+
+def _date_edit(value: Optional[str], hint: str) -> QLineEdit:
+    w = QLineEdit(value or "")
+    w.setPlaceholderText(hint)
+    return w
+
+
+def _number_edit(value: Optional[float], hint: str) -> QLineEdit:
+    w = QLineEdit("" if value is None else f"{value:g}")
+    w.setPlaceholderText(hint)
+    return w
+
+
+class FindingDialog(BaseDialog):
+    """A finding from an audit, an ISAE 3402 report, a penetration test or a supplier review."""
+
+    def __init__(self, svc: RiskService, finding: Optional[Finding] = None, parent: Optional[QWidget] = None):
+        super().__init__("Edit finding" if finding else "New finding", finding is not None, parent)
+        f = finding
+        from datetime import date
+        self.title_ = QLineEdit(f.title if f else "")
+        self.reference = QLineEdit((f.reference or "") if f else "")
+        self.reference.setPlaceholderText("its id in the report, e.g. ISAE-2026-03")
+        self.source = _enum_combo(FINDING_SOURCES, f.source_type if f else "AUDIT")
+        self.severity = _enum_combo(SEVERITIES, f.severity if f else "MEDIUM")
+        self.status = _enum_combo(FINDING_STATUSES, f.status if f else "OPEN")
+        self.found = _date_edit(f.found_at if f else date.today().isoformat(), "YYYY-MM-DD - the day it was found")
+        self.due = _date_edit(f.due_at if f else None, "YYYY-MM-DD - when it must be closed")
+        self.closed = _date_edit(f.closed_at if f else None, "YYYY-MM-DD - today if left empty when closed")
+        self.iso = QLineEdit((f.iso_control or "") if f else "")
+        self.iso.setPlaceholderText("ISO 27001 Annex A control, e.g. A.8.8")
+        self.control = _choice_combo(svc.list_controls(), f.control_id if f else None, "(no control)")
+        self.unit = _choice_combo(svc.list_business_units(), f.business_unit_id if f else None, "(no unit)")
+        self.supplier = _choice_combo(svc.list_suppliers(), f.supplier_id if f else None, "(no supplier)")
+        self.owner = _person_combo(svc, f.owner_id if f else None)
+        self.description = QPlainTextEdit((f.description or "") if f else "")
+        self.description.setFixedHeight(60)
+        hint = QLabel("A finding mapped to a control, or to one of its ISO 27001 references, counts as a failed "
+                      "check of that control in its failure rate (Data).")
+        hint.setWordWrap(True)
+        role(hint, "muted")
+        for label, w in (("Finding", self.title_), ("Reference", self.reference), ("Source", self.source),
+                         ("Severity", self.severity), ("Status", self.status), ("Found", self.found),
+                         ("Due", self.due), ("Closed", self.closed), ("ISO control", self.iso),
+                         ("Control", self.control), ("Organisation", self.unit), ("Supplier", self.supplier),
+                         ("Owner", self.owner), ("Description", self.description), ("", hint)):
+            self.form.addRow(label, w)
+        self.finish()
+
+    def values(self) -> Dict[str, Any]:
+        return {"title": self.title_.text(), "reference": self.reference.text().strip() or None,
+                "source_type": self.source.currentData(), "severity": self.severity.currentData(),
+                "status": self.status.currentData(), "found_at": self.found.text().strip(),
+                "due_at": self.due.text().strip() or None, "closed_at": self.closed.text().strip() or None,
+                "iso_control": self.iso.text().strip() or None, "control_id": self.control.currentData(),
+                "business_unit_id": self.unit.currentData(), "supplier_id": self.supplier.currentData(),
+                "owner_id": self.owner.currentData(), "description": self.description.toPlainText().strip() or None}
+
+
+class KriDialog(BaseDialog):
+    """A key risk indicator: what it measures, its thresholds and the driver it tells about."""
+
+    def __init__(self, svc: RiskService, kri: Optional[Kri] = None, parent: Optional[QWidget] = None):
+        super().__init__("Edit KRI" if kri else "New KRI", kri is not None, parent)
+        x = kri
+        params = {**METRIC_INFO[x.metric]["params"], **x.params} if x else {}
+        self.name = QLineEdit(x.name if x else "")
+        self.metric = QComboBox()
+        for m in KRI_METRICS:
+            self.metric.addItem(METRIC_INFO[m]["label"], m)
+        self.metric.setCurrentIndex(max(0, self.metric.findData(x.metric if x else "manual")))
+        self.severity = _enum_combo(SEVERITIES, str(params.get("severity", "CRITICAL")).upper())
+        self.severity.setToolTip("This severity and the more severe ones are counted")
+        self.days = QSpinBox()
+        self.days.setRange(1, 3650)
+        self.days.setValue(int(params.get("days", 14)))
+        self.days.setToolTip("The deadline a vulnerability must be fixed within")
+        self.window = QSpinBox()
+        self.window.setRange(1, 3650)
+        self.window.setValue(int(params.get("window", 90)))
+        self.window.setToolTip("How many days back are measured")
+        self.unit_text = QLineEdit((x.unit or "") if x else "")
+        self.unit_text.setPlaceholderText("e.g. % or count - the metric's own unit if left empty")
+        self.green = _number_edit(x.green if x else None, "the value that is good enough")
+        self.red = _number_edit(x.red if x else None, "the value that needs action")
+        self.higher = QCheckBox("Higher values are better")
+        self.higher.setChecked(bool(x.higher_is_better) if x else False)
+        self.higher.setToolTip("With both thresholds the direction follows from them")
+        self.driver = _choice_combo(svc.list_drivers(), x.driver_id if x else None, "(no driver)")
+        self.at_green = _number_edit(x.driver_at_green if x else None, "driver level at green, e.g. 0.8")
+        self.at_red = _number_edit(x.driver_at_red if x else None, "driver level at red, e.g. 1.5")
+        self.unit = _choice_combo(svc.list_business_units(), x.business_unit_id if x else None, "(no unit)")
+        self.owner = _person_combo(svc, x.owner_id if x else None)
+        self.description = QPlainTextEdit((x.description or "") if x else "")
+        self.description.setFixedHeight(50)
+        hint = QLabel("Built-in metrics are computed from the vulnerability scans and the findings; a KRI measured "
+                      "by hand gets its values from readings. With a driver, the value suggests the driver's level: "
+                      "the level at green at the green threshold, the level at red at the red one, in between on a "
+                      "line.")
+        hint.setWordWrap(True)
+        role(hint, "muted")
+        for label, w in (("Name", self.name), ("Measures", self.metric), ("Severity", self.severity),
+                         ("Days", self.days), ("Window (days)", self.window), ("Unit", self.unit_text),
+                         ("Green", self.green), ("Red", self.red), ("", self.higher), ("Driver", self.driver),
+                         ("Level at green", self.at_green), ("Level at red", self.at_red),
+                         ("Organisation", self.unit), ("Owner", self.owner), ("Description", self.description),
+                         ("", hint)):
+            self.form.addRow(label, w)
+        self.metric.currentIndexChanged.connect(self._metric_changed)
+        self._metric_changed()
+        self.finish()
+
+    def _metric_changed(self, *_: Any) -> None:
+        wanted = METRIC_INFO[self.metric.currentData()]["params"]
+        for key, w in (("severity", self.severity), ("days", self.days), ("window", self.window)):
+            w.setEnabled(key in wanted)
+
+    def values(self) -> Dict[str, Any]:
+        metric = self.metric.currentData()
+        current = {"severity": self.severity.currentData(), "days": self.days.value(), "window": self.window.value()}
+        return {"name": self.name.text(), "metric": metric,
+                "params": {key: current[key] for key in METRIC_INFO[metric]["params"] if key in current},
+                "unit": self.unit_text.text().strip() or None, "green": _float(self.green), "red": _float(self.red),
+                "higher_is_better": self.higher.isChecked(), "driver_id": self.driver.currentData(),
+                "driver_at_green": _float(self.at_green), "driver_at_red": _float(self.at_red),
+                "business_unit_id": self.unit.currentData(), "owner_id": self.owner.currentData(),
+                "description": self.description.toPlainText().strip() or None}
+
+
+class KriReadingDialog(BaseDialog):
+    """A measured value of a KRI measured by hand."""
+
+    def __init__(self, svc: RiskService, kri: Optional[Kri] = None, reading: Optional[KriReading] = None,
+                 parent: Optional[QWidget] = None):
+        of = f" of {kri.name}" if kri else ""
+        super().__init__(f"Edit reading{of}" if reading else f"New reading{of}", reading is not None, parent)
+        r = reading
+        from datetime import date
+        self.date = _date_edit(r.date if r else date.today().isoformat(), "YYYY-MM-DD - the day it was measured")
+        unit = kri.unit if kri else None
+        self.value = _number_edit(r.value if r else None, f"the value{f' in {unit}' if unit else ''}")
+        self.note = QLineEdit((r.note or "") if r else "")
+        for label, w in (("Date", self.date), ("Value", self.value), ("Note", self.note)):
+            self.form.addRow(label, w)
+        self.finish()
+
+    def values(self) -> Dict[str, Any]:
+        return {"date": self.date.text().strip(), "value": _float(self.value), "note": self.note.text().strip() or None}
 
 
 def _category_combo(svc: RiskService, value: str) -> QComboBox:

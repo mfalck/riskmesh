@@ -46,6 +46,14 @@
   type, status and risk, with the last 12 months' incidents and loss. Events
   are made, edited and deleted there; the backtest counts the incidents.
 
+- **Desktop application**: a *KRIs* page and a *Findings* page. KRIs show
+  their value against the green and red thresholds, the change since last
+  month and a 12-month trend; KRIs measured by hand get their readings there,
+  and the driver level a KRI suggests is applied after a question. Findings
+  are filtered by status, source and severity, overdue ones are marked, and a
+  findings list (CSV or Excel) is imported into the raw archive. KRIs,
+  readings and findings are made, edited and deleted there.
+
 ### Changed
 
 - The backtest also counts the incident register's incidents that name the risk

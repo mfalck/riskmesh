@@ -3,6 +3,7 @@
 import functools
 import html
 import json
+import os
 from concurrent.futures import Future
 from typing import Any, Callable, Dict, List, Optional
 
@@ -31,9 +32,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..domain import backtest
+from ..domain import backtest, files
 from ..domain.errors import DomainError
-from ..domain.models import RISK_EVENT_TYPES
+from ..domain.models import FINDING_SOURCES, FINDING_STATUSES, RISK_EVENT_TYPES, SEVERITIES
 from ..services import RiskService
 from ..services.closing import PreparationStopped, UncertainFigures, describe_uncertain
 from . import theme
@@ -45,7 +46,10 @@ from .dialogs import (
     CustomerDialog,
     DriverDialog,
     DriverEffectDialog,
+    FindingDialog,
     IncidentDialog,
+    KriDialog,
+    KriReadingDialog,
     ObjectiveDialog,
     ObservationDialog,
     RiskDialog,
@@ -2444,6 +2448,414 @@ class ScenariosPage(Page):
                 self.changed()
 
 
+KRI_STATUS_COLORS = {"green": "#bbf7d0", "amber": "#fde68a", "red": "#fecaca"}
+FINDING_COLORS = {"CRITICAL": "#fecaca", "HIGH": "#fed7aa", "MEDIUM": "#fef08a", "LOW": "#e5e7eb", "INFO": "#e5e7eb"}
+
+
+def _kri_value(value: Optional[float], unit: Optional[str]) -> str:
+    if value is None:
+        return "–"
+    text = f"{round(value, 1):g}"
+    if unit == "%":
+        return f"{text}%"
+    return f"{text} {unit}" if unit and unit != "count" else text
+
+
+class KrisPage(Page):
+    """Key risk indicators: their value now against the thresholds, the trend, and the driver levels they suggest."""
+
+    def __init__(self, svc, on_change):
+        super().__init__(svc, on_change)
+        self.layout_.addWidget(heading("KRIs"))
+        intro = QLabel("Key risk indicators, measured from the vulnerability scans and the findings, or by hand. "
+                       "Each has a green and a red threshold and a trend over 12 months. A KRI linked to a driver "
+                       "suggests the driver's level, which can be applied here.")
+        intro.setWordWrap(True)
+        self.layout_.addWidget(intro)
+        self.cards = {k: Card(k) for k in ("Red", "Amber", "Green", "Driver suggestions")}
+        row = QHBoxLayout()
+        for c in self.cards.values():
+            row.addWidget(c)
+        self.layout_.addLayout(row)
+        bar = QHBoxLayout()
+        bar.addStretch()
+        for text, slot in (("New", self.add), ("Edit", self.edit), ("Delete", self.delete),
+                           ("Apply driver level", self.apply_driver)):
+            b = QPushButton(text)
+            b.setProperty("primary", slot == self.add)
+            b.clicked.connect(slot)
+            self.edit_buttons.append(b)
+            bar.addWidget(b)
+        self.layout_.addLayout(bar)
+        split = QSplitter(Qt.Vertical)
+        self.table = Table(["KRI", "Measures", "Value", "Change", "Green", "Red", "Status", "Driver"],
+                           numeric=[2, 3, 4, 5])
+        self.table.doubleClicked.connect(lambda *_: self.edit())
+        self.table.itemSelectionChanged.connect(self.show_detail)
+        split.addWidget(self.table)
+        bottom = QWidget()
+        bottom_l = QHBoxLayout(bottom)
+        bottom_l.setContentsMargins(0, 0, 0, 0)
+        self.chart = QChartView()
+        self.chart.setRenderHint(QPainter.Antialiasing)
+        self.chart.setMinimumHeight(220)
+        bottom_l.addWidget(self.chart, 3)
+        readings = QWidget()
+        readings_l = QVBoxLayout(readings)
+        readings_l.setContentsMargins(0, 0, 0, 0)
+        self.readings_label = QLabel("Select a KRI to see its trend")
+        self.readings_label.setWordWrap(True)
+        readings_l.addWidget(self.readings_label)
+        self.readings = Table(["Date", "Value", "Note"], numeric=[1])
+        self.readings.doubleClicked.connect(lambda *_: self.edit_reading())
+        readings_l.addWidget(self.readings, 1)
+        reading_bar = QHBoxLayout()
+        self.reading_buttons = []
+        for text, slot in (("New reading", self.add_reading), ("Edit reading", self.edit_reading),
+                           ("Delete reading", self.delete_reading)):
+            b = QPushButton(text)
+            b.clicked.connect(slot)
+            self.edit_buttons.append(b)
+            self.reading_buttons.append(b)
+            reading_bar.addWidget(b)
+        readings_l.addLayout(reading_bar)
+        bottom_l.addWidget(readings, 2)
+        split.addWidget(bottom)
+        split.setSizes([360, 260])
+        self.layout_.addWidget(split, 1)
+        self._overview: Dict[str, Any] = {"kris": [], "driver_suggestions": []}
+
+    def _row(self, key: Optional[str]) -> Optional[Dict[str, Any]]:
+        return next((x for x in self._overview["kris"] if x["id"] == key), None)
+
+    def refresh(self) -> None:
+        chosen = self.table.selected_key()
+        self._overview = self.svc.kri_overview(months=12)
+        kris = self._overview["kris"]
+        for name, status in (("Red", "red"), ("Amber", "amber"), ("Green", "green")):
+            self.cards[name].set(str(sum(1 for x in kris if x["status"] == status)))
+        self.cards["Driver suggestions"].set(str(len(self._overview["driver_suggestions"])))
+        rows, colors = [], {}
+        for n, x in enumerate(kris):
+            change = "" if x["change"] is None else f"{x['change']:+.1f}"
+            driver = ""
+            if x["driver"]:
+                d = x["driver"]
+                driver = d["name"] if d["suggested"] is None else \
+                    f"{d['name']}: {d['level']:g} -> {d['suggested']:g}"
+            rows.append([x["name"], x["label"], _kri_value(x["value"], x["unit"]), change,
+                         _kri_value(x["green"], x["unit"]) if x["green"] is not None else "",
+                         _kri_value(x["red"], x["unit"]) if x["red"] is not None else "",
+                         title(x["status"]), driver])
+            if x["status"] in KRI_STATUS_COLORS:
+                colors[(n, 6)] = KRI_STATUS_COLORS[x["status"]]
+        self.table.fill(rows, keys=[x["id"] for x in kris], colors=colors)
+        if chosen:
+            for i in range(self.table.rowCount()):
+                if self.table.item(i, 0).data(Qt.UserRole) == chosen:
+                    self.table.selectRow(i)
+                    break
+        self.show_detail()
+
+    def show_detail(self) -> None:
+        x = self._row(self.table.selected_key())
+        manual = bool(x and x["metric"] == "manual")
+        for b in self.reading_buttons:
+            b.setEnabled(manual and self.can_edit)
+        if x is None:
+            self.readings_label.setText("Select a KRI to see its trend")
+            self.readings.fill([])
+            self.chart.setChart(QChart())
+            return
+        if manual:
+            self.readings_label.setText(f"<b>Readings</b> of {html.escape(x['name'])}")
+            readings = self.svc.list_kri_readings(x["id"])
+            self.readings.fill([[r.date, _kri_value(r.value, x["unit"]), r.note or ""] for r in reversed(readings)],
+                               keys=[r.id for r in reversed(readings)])
+        else:
+            self.readings_label.setText(f"{html.escape(x['label'])}: computed from the data, so it has no readings.")
+            self.readings.fill([])
+        self._draw_trend(x)
+
+    def _draw_trend(self, x: Dict[str, Any]) -> None:
+        from PySide6.QtCharts import QDateTimeAxis
+        from PySide6.QtCore import QDate, QDateTime, QTime
+        chart = QChart()
+        chart.setTitle(f"{x['name']}, month by month")
+        chart.legend().setVisible(False)
+        x_axis = QDateTimeAxis()
+        x_axis.setFormat("MMM yy")
+        y_axis = QValueAxis()
+        chart.addAxis(x_axis, Qt.AlignBottom)
+        chart.addAxis(y_axis, Qt.AlignLeft)
+
+        def ms(day: str) -> float:
+            return float(QDateTime(QDate.fromString(day, "yyyy-MM-dd"), QTime(0, 0)).toMSecsSinceEpoch())
+        points = [(ms(p["date"]), p["value"]) for p in x["trend"] if p["value"] is not None]
+        values = [v for _, v in points] + [v for v in (x["green"], x["red"]) if v is not None]
+        if x["trend"]:
+            x_axis.setRange(QDateTime.fromMSecsSinceEpoch(int(ms(x["trend"][0]["date"]))),
+                            QDateTime.fromMSecsSinceEpoch(int(ms(x["trend"][-1]["date"]))))
+        if values:
+            lo, hi = min(values + [0.0]), max(values)
+            y_axis.setRange(lo, hi + (hi - lo) * 0.1 or 1.0)
+        series = QLineSeries()
+        series.setPen(QPen(QColor(theme.ACCENT), 2))
+        for t, v in points:
+            series.append(t, v)
+        chart.addSeries(series)
+        series.attachAxis(x_axis)
+        series.attachAxis(y_axis)
+        if x["trend"]:
+            first, last = ms(x["trend"][0]["date"]), ms(x["trend"][-1]["date"])
+            for threshold, color in ((x["green"], theme.SUCCESS), (x["red"], theme.DANGER)):
+                if threshold is None:
+                    continue
+                line = QLineSeries()
+                pen = QPen(QColor(color), 1.5)
+                pen.setStyle(Qt.DashLine)
+                line.setPen(pen)
+                line.append(first, threshold)
+                line.append(last, threshold)
+                chart.addSeries(line)
+                line.attachAxis(x_axis)
+                line.attachAxis(y_axis)
+        self.chart.setChart(chart)
+
+    def add(self):
+        dialog = KriDialog(self.svc, parent=self)
+        if dialog.exec():
+            def create():
+                v = dialog.values()
+                return self.svc.create_kri(v.pop("name"), v.pop("metric"), **v)
+            if guarded(self, create):
+                self.changed()
+
+    def edit(self):
+        key = self.table.selected_key()
+        if not key:
+            return
+        dialog = KriDialog(self.svc, self.svc.get_kri(key), parent=self)
+        if dialog.exec():
+            with self.svc.context(reason=dialog.change_reason()):
+                if guarded(self, lambda: self.svc.update_kri(key, **dialog.values())):
+                    self.changed()
+
+    def delete(self):
+        key = self.table.selected_key()
+        if key and QMessageBox.question(self, "Delete", f"Delete the KRI '{self.svc.get_kri(key).name}' and its "
+                                        "readings?") == QMessageBox.Yes:
+            if guarded(self, lambda: self.svc.delete_kri(key)) is not None:
+                self.changed()
+
+    def apply_driver(self):
+        x = self._row(self.table.selected_key())
+        if x is None:
+            return
+        s = next((s for s in self._overview["driver_suggestions"]
+                  if x["driver"] and s["driver_id"] == x["driver"]["id"]), None)
+        if s is None:
+            QMessageBox.information(self, "Apply driver level", "This KRI does not suggest a driver level: it needs "
+                                    "a driver, levels at green and red, and a value.")
+            return
+        if QMessageBox.question(self, "Apply driver level",
+                                f"Set the driver '{s['name']}' from level {s['level']:g} to {s['suggested']:g}, as "
+                                f"suggested by {', '.join(s['kris'])}?") == QMessageBox.Yes:
+            if guarded(self, lambda: self.svc.apply_kri_suggestion(s["driver_id"])):
+                self.changed()
+
+    def add_reading(self):
+        x = self._row(self.table.selected_key())
+        if x is None or x["metric"] != "manual":
+            return
+        dialog = KriReadingDialog(self.svc, self.svc.get_kri(x["id"]), parent=self)
+        if dialog.exec():
+            def create():
+                v = dialog.values()
+                return self.svc.create_kri_reading(x["id"], v.pop("date"), v.pop("value"), **v)
+            if guarded(self, create):
+                self.changed()
+
+    def edit_reading(self):
+        x = self._row(self.table.selected_key())
+        key = self.readings.selected_key()
+        if x is None or not key:
+            return
+        reading = next(r for r in self.svc.list_kri_readings(x["id"]) if r.id == key)
+        dialog = KriReadingDialog(self.svc, self.svc.get_kri(x["id"]), reading, parent=self)
+        if dialog.exec():
+            with self.svc.context(reason=dialog.change_reason()):
+                if guarded(self, lambda: self.svc.update_kri_reading(key, **dialog.values())):
+                    self.changed()
+
+    def delete_reading(self):
+        key = self.readings.selected_key()
+        if key and QMessageBox.question(self, "Delete", "Delete the selected reading?") == QMessageBox.Yes:
+            if guarded(self, lambda: self.svc.delete_kri_reading(key)) is not None:
+                self.changed()
+
+
+class FindingsPage(Page):
+    """Findings from audits, ISAE 3402 reports, penetration tests and supplier reviews."""
+
+    def __init__(self, svc, on_change):
+        super().__init__(svc, on_change)
+        self.layout_.addWidget(heading("Findings"))
+        intro = QLabel("Findings from audits, ISAE 3402 reports, penetration tests and supplier reviews. A finding "
+                       "mapped to a control counts in that control's failure rate (Data), and the findings feed the "
+                       "KRIs.")
+        intro.setWordWrap(True)
+        self.layout_.addWidget(intro)
+        self.cards = {k: Card(k) for k in ("Open", "Overdue", "Open critical and high", "Not mapped to a control")}
+        row = QHBoxLayout()
+        for c in self.cards.values():
+            row.addWidget(c)
+        self.layout_.addLayout(row)
+        bar = QHBoxLayout()
+        self.status_filter = QComboBox()
+        self.status_filter.addItem("All statuses", None)
+        self.status_filter.addItem("Not closed", "not_closed")
+        for s in FINDING_STATUSES:
+            self.status_filter.addItem(title(s), s)
+        self.source_filter = QComboBox()
+        self.source_filter.addItem("All sources", None)
+        for s in FINDING_SOURCES:
+            self.source_filter.addItem(title(s), s)
+        self.severity_filter = QComboBox()
+        self.severity_filter.addItem("All severities", None)
+        for s in SEVERITIES:
+            self.severity_filter.addItem(title(s), s)
+        for combo in (self.status_filter, self.source_filter, self.severity_filter):
+            combo.currentIndexChanged.connect(self.fill)
+            bar.addWidget(combo)
+        bar.addStretch()
+        for text, slot in (("New", self.add), ("Edit", self.edit), ("Delete", self.delete),
+                           ("Import list...", self.import_list)):
+            b = QPushButton(text)
+            b.setProperty("primary", slot == self.add)
+            b.clicked.connect(slot)
+            self.edit_buttons.append(b)
+            bar.addWidget(b)
+        self.layout_.addLayout(bar)
+        split = QSplitter(Qt.Vertical)
+        self.table = Table(["Found", "Finding", "Source", "Severity", "Status", "Due", "Control", "Owner"])
+        self.table.doubleClicked.connect(lambda *_: self.edit())
+        self.table.itemSelectionChanged.connect(self.show_detail)
+        split.addWidget(self.table)
+        self.detail = QPlainTextEdit()
+        self.detail.setReadOnly(True)
+        self.detail.setPlaceholderText("Select a finding to see its description")
+        split.addWidget(self.detail)
+        split.setSizes([500, 160])
+        self.layout_.addWidget(split, 1)
+        self._findings: List[Any] = []
+        self._controls: Dict[str, str] = {}
+        self._people: Dict[str, str] = {}
+
+    def refresh(self) -> None:
+        self._findings = self.svc.list_findings()
+        self._controls = {c.id: c.name for c in self.svc.list_controls()}
+        self._people = {p.id: p.name for p in self.svc.list_persons()}
+        s = self.svc.finding_summary()
+        self.cards["Open"].set(str(s["open"]))
+        self.cards["Overdue"].set(str(s["overdue"]))
+        self.cards["Open critical and high"].set(str(s["open_by_severity"]["CRITICAL"] + s["open_by_severity"]["HIGH"]))
+        self.cards["Not mapped to a control"].set(str(s["unmapped"]), "no control and no ISO reference")
+        self.fill()
+
+    @staticmethod
+    def _open(f: Any) -> bool:
+        return f.status in ("OPEN", "IN_PROGRESS")
+
+    def fill(self) -> None:
+        from datetime import date
+        today = date.today().isoformat()
+        status, source, severity = (self.status_filter.currentData(), self.source_filter.currentData(),
+                                    self.severity_filter.currentData())
+        shown = [f for f in self._findings
+                 if (status is None or (self._open(f) if status == "not_closed" else f.status == status))
+                 and (source is None or f.source_type == source) and (severity is None or f.severity == severity)]
+        rows, colors = [], {}
+        for n, f in enumerate(shown):
+            control = self._controls.get(f.control_id or "", "") or f.iso_control or ""
+            rows.append([f.found_at, f.title, title(f.source_type), title(f.severity), title(f.status),
+                         f.due_at or "", control, self._people.get(f.owner_id or "", "")])
+            colors[(n, 3)] = FINDING_COLORS.get(f.severity, "")
+            if self._open(f) and f.due_at and f.due_at < today:
+                colors[(n, 5)] = "#fecaca"
+        self.table.fill(rows, keys=[f.id for f in shown], colors=colors)
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.Stretch)  # the finding's title gets the spare width
+        self.detail.clear()
+
+    def show_detail(self) -> None:
+        key = self.table.selected_key()
+        f = next((f for f in self._findings if f.id == key), None)
+        if f is None:
+            return
+        head = f"{f.title} ({title(f.severity).lower()}, {title(f.source_type)}"
+        lines = [head + (f", {f.reference})" if f.reference else ")")]
+        lines.append(f"Found {f.found_at}" + (f", due {f.due_at}" if f.due_at else "")
+                     + (f", closed {f.closed_at}" if f.closed_at else ""))
+        if f.control_id or f.iso_control:
+            lines.append("Control: " + ", ".join(x for x in (self._controls.get(f.control_id or ""), f.iso_control)
+                                                 if x))
+        if f.supplier_id:
+            supplier = next((s.name for s in self.svc.list_suppliers() if s.id == f.supplier_id), f.supplier_id)
+            lines.append(f"Supplier: {supplier}")
+        if f.description:
+            lines += ["", f.description]
+        self.detail.setPlainText("\n".join(lines))
+
+    def add(self):
+        dialog = FindingDialog(self.svc, parent=self)
+        if dialog.exec():
+            def create():
+                v = dialog.values()
+                return self.svc.create_finding(v.pop("title"), v.pop("found_at"), **v)
+            if guarded(self, create):
+                self.changed()
+
+    def edit(self):
+        key = self.table.selected_key()
+        if not key:
+            return
+        dialog = FindingDialog(self.svc, self.svc.get_finding(key), parent=self)
+        if dialog.exec():
+            with self.svc.context(reason=dialog.change_reason()):
+                if guarded(self, lambda: self.svc.update_finding(key, **dialog.values())):
+                    self.changed()
+
+    def delete(self):
+        key = self.table.selected_key()
+        if key and QMessageBox.question(self, "Delete", f"Delete the finding '{self.svc.get_finding(key).title}'?"
+                                        ) == QMessageBox.Yes:
+            if guarded(self, lambda: self.svc.delete_finding(key)) is not None:
+                self.changed()
+
+    def import_list(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Import a findings list", "", "Findings list (*.csv *.xlsx)")
+        if not path:
+            return
+        kinds = [title(s) for s in FINDING_SOURCES]
+        kind, ok = QInputDialog.getItem(self, "Import a findings list", "Where the findings come from (rows that do "
+                                        "not say):", kinds, 0, False)
+        if not ok:
+            return
+        content = guarded(self, lambda: files.read_at_most(path, files.MAX_UPLOAD_BYTES))
+        if content is None:
+            return
+        result = guarded(self, lambda: self.svc.import_findings(content, os.path.basename(path),
+                                                                source_type=FINDING_SOURCES[kinds.index(kind)]))
+        if result:
+            QMessageBox.information(self, "Import a findings list",
+                                    f"{result['rows']} rows read: {result['created']} new, {result['updated']} "
+                                    f"changed, {result['unchanged']} unchanged. The file is kept in the raw "
+                                    "archive.")
+            self.changed()
+
+
 def _editor_only(method):
     """Viewers can open pages but not change anything (double-clicks included)."""
     @functools.wraps(method)
@@ -2465,6 +2877,9 @@ for _cls, _names in ((OrganisationPage, ("add", "add_child", "edit", "delete")),
                      (DriversPage, ("add", "edit", "delete", "add_effect", "edit_effect")),
                      (ScenariosPage, ("add", "edit", "copy", "delete")),
                      (RiskEventsPage, ("add", "edit", "delete")),
+                     (KrisPage, ("add", "edit", "delete", "apply_driver", "add_reading", "edit_reading",
+                                 "delete_reading")),
+                     (FindingsPage, ("add", "edit", "delete", "import_list")),
                      (PortfolioPage, ("add_appetite", "edit_appetite", "delete_appetite", "add_correlation",
                                       "edit_correlation", "delete_correlation"))):
     for _name in _names:

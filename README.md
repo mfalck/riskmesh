@@ -310,9 +310,13 @@ a desktop window that works directly on the configured backend - no server
 needed. Pages: overview, organisation tree, objectives, risks (with a live
 preview of the derived scores while you edit), the quantitative views below,
 controls, incidents with their reporting deadlines, the register of risk events
-(incidents with their loss, near misses and audit findings), data and calibration
+(incidents with their loss, near misses and audit findings), findings (from audits,
+ISAE 3402 reports, penetration tests and supplier reviews, with overdue ones marked
+and a findings list imported from CSV or Excel), data and calibration
 (observed events and benchmarks, and the fitted loss tail), third parties,
-drivers, scenarios, appetite, analysis with run history and loss exceedance chart,
+drivers, KRIs (value against the thresholds, a 12-month trend, readings of the
+ones measured by hand, and the driver level a KRI suggests, applied after a
+question), scenarios, appetite, analysis with run history and loss exceedance chart,
 decisions, reports, forecast checks (the backtest and the transitions between
 heat-map levels), and the audit log with integrity check. Changes are recorded
 with source `gui`, your configured name and an optional reason. File menu:
@@ -361,8 +365,8 @@ profile), the aggregation and the owners page too. The API behind them:
 `GET /api/accountability` and `GET /api/scenario-overlap`.
 
 Requires `pip install "riskmesh[gui]"` (PySide6). Not yet in the desktop app:
-control tests, asset editing, reference data, KRIs and findings, users, and making and
-moving sandboxes. Use the CLI or the API (the parked web app has them too). These
+control tests, asset editing, reference data, users, and making and moving
+sandboxes. Use the CLI or the API (the parked web app has them too). These
 are the desktop application's gaps on the roadmap.
 
 ## Describing a risk
