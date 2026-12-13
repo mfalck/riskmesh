@@ -1535,8 +1535,9 @@ riskmesh reference list
 riskmesh reference show <id>
 ```
 
-API: `/api/reference-data` (`/preview`, `/import` and `/{id}`). The web app has
-a *Reference data* page. The desktop application does not have one yet.
+API: `/api/reference-data` (`/preview`, `/import` and `/{id}`). `/import` needs
+the `sha256` that `/preview` returned and stores only that file, so nothing is
+stored that was not checked first. The web app has a *Reference data* page. The desktop application does not have one yet.
 
 ## Incidents: the reporting clock
 

@@ -432,6 +432,17 @@ def test_roles_and_audit(api):
     assert len(entries) == 2 and {e.user_id for e in entries} == {"editor"}
 
 
+@pytest.mark.parametrize("sha256", [None, "", "  "])
+def test_the_api_stores_only_a_file_that_was_checked(api, sha256):
+    """Without the checksum from the preview, a client could store a file nobody saw."""
+    url = "/api/reference-data/import?filename=e.json&name=Figures"
+    if sha256 is not None:
+        url += f"&sha256={sha256}"
+    refused = api.call("editor", "POST", url, content=raw(EXTERNAL))
+    assert refused.status_code == 422 and "preview" in refused.text
+    assert api.svc.list_reference_data() == []
+
+
 def test_the_api_refuses_bad_files_without_failing(api):
     api.svc.import_findings(b"Title,Found,Severity\nOne,2026-01-10,Low\n")
     finding = api.svc.list_import_files()[0]["id"]

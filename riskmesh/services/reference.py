@@ -172,7 +172,9 @@ class ReferenceData(ServiceCore):
                               sha256: Optional[str] = None) -> Dict[str, Any]:
         """
         Stores a file that has no errors. sha256: the file that was shown and
-        approved; any other file is refused.
+        approved; any other file is refused. The API requires it, so a client
+        cannot store a file nobody saw; callers that read the file themselves
+        (the command line checks it first, the demo data) may leave it out.
         """
         if sha256 and sha256.lower() != hashlib.sha256(content).hexdigest():
             raise ConflictError("This is not the file that was checked. Check it again before it is stored.")

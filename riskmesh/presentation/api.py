@@ -1810,8 +1810,11 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
                                     sha256: Optional[str] = None):
         """
         Archives a JSON file without errors as a new version. It changes no risk or calculation.
-        sha256: from the preview, so that only the file that was checked is stored.
+        sha256 (required): from the preview, so that only the file that was checked is stored.
         """
+        if not (sha256 or "").strip():
+            raise ValidationError("Check the file first (POST /api/reference-data/preview) and send its sha256, "
+                                  "so that only the file that was checked is stored.")
         return svc.import_reference_data(await _upload(request), filename, name, source, data_date, sha256)
 
     @api.get("/reference-data/{file_id}", tags=["reference data"])
