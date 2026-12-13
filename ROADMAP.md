@@ -45,7 +45,7 @@ Built in this order:
    - KRIs with trends, such as critical patches within 14 days, age of open critical vulnerabilities and finding recurrence.
    - KRIs suggest driver levels, and findings mapped to ISO 27001 controls give control failure rates.
 
-## Before version 1 is released
+## Before version 1 was released - done
 
 **A security review of the whole program: the server, web app, desktop app, CLI and installation - done.** No critical or high findings are open; what was accepted, and what was not covered, is in [SECURITY.md](SECURITY.md#security-review-before-version-1). An independent penetration test is still recommended.
 

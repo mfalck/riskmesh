@@ -1,0 +1,82 @@
+# Changelog
+
+## 1.0.0 - 2026-12-13
+
+The first release of RiskMesh: quantitative enterprise risk management with
+exact and simulated loss distributions, a tamper-evident audit trail and four
+clients (REST API, CLI, desktop application and web app).
+
+### What is in it
+
+- **Quantified risks** with two engines: an exact analytic engine and Monte
+  Carlo. Every run is reproducible through the run register and its
+  fingerprint. P50 and P80 are the headline figures; the tail (P99, TVaR) is
+  shown with appetite. Experts can give percentiles for the loss of one event.
+- **Assessment methods** as plugins: quantitative, ISO/IEC 27005 (likelihood x
+  consequence) and FAIR, each with a stored method version.
+- **Portfolio view:** correlations, drivers (common causes, what-if and
+  tornado), scenarios, risk appetite and objectives with tolerances.
+- **Decisions:** what each control is worth, and investment plans within a
+  budget.
+- **Data:** observations and public benchmarks calibrate the estimates with
+  Bayesian updating; versioned reference data.
+- **Third parties:** suppliers and fourth parties, common-shock outages,
+  stress tests, the DORA register extract and a customer assurance report with
+  only that customer's figures.
+- **An organisation that changes:** permanent department numbers, history with
+  effective dates, splits and mergers, and trends on the old or the current
+  structure.
+- **KRIs and findings:** vulnerability scans and findings lists in an immutable
+  raw archive, KRIs with trends, and NIS2 incident deadlines.
+- **Governance:** a hash-chained audit trail, anchors signed with Ed25519 and
+  ML-DSA-65 together (both must hold), closed reporting periods with the
+  `closing-3` method, roles, single sign-on (OIDC) and workspaces with
+  watertight separation.
+- **Sandboxes:** temporary analyses in storage of their own, marked in every
+  report, with chosen results moved back after a preview.
+- **Storage:** JSON files, SQLite, PostgreSQL and Neo4j; complete backups that
+  restore on any of them.
+- **Demo data:** a fictional organisation with a two-to-three-year story
+  (`riskmesh demo --dataset demo-history`).
+- **The model explained** from the estimate to the total in
+  [docs/MODEL.md](docs/MODEL.md), with reference cases that have known answers.
+
+### Security
+
+The server, web app, desktop app, CLI and installation were reviewed before
+this release. No critical or high findings are open; what was accepted, and
+what was not covered, is in
+[SECURITY.md](SECURITY.md#security-review-before-version-1). The review was
+done by those who built RiskMesh, with AI: have an independent penetration test
+done before RiskMesh holds real customer data or can be reached from the
+internet.
+
+Each release comes with software bills of materials (CycloneDX, for the Python
+packages and for the Docker image) and checksums. CI checks the locked
+packages for known vulnerabilities and allowed licences, and scans the image.
+
+### Upgrading from a 0.x installation
+
+- **Take a backup first** (`riskmesh backup`) and check that it restores.
+- **Login sessions and API keys are not restored** from a backup, also not
+  from older backups that contain them. After a restore, users log in again
+  and scripts need new API keys (`riskmesh users token`).
+- **Analysis runs are now verified** against the audit trail. Runs made before
+  1.0 did not record their state and are not checked; new runs are.
+- **Files are made private:** data, lock, SQLite, backup, signing key and
+  configuration files are readable by their owner only (0600 on Linux and
+  macOS, an access list with the user and SYSTEM on Windows). A service that
+  reads them as another user needs to run as the owner.
+- **The reference data API** stores a file only with the `sha256` its preview
+  returned.
+- **Remembered results** are recalculated once: they include the package
+  version.
+
+### Known limitations
+
+- Data and backups are not encrypted by RiskMesh; use full-disk encryption
+  (design for built-in encryption: [docs/ENCRYPTION.md](docs/ENCRYPTION.md)).
+- Login attempts are counted per server process, not across several servers.
+- The desktop application cannot make sandboxes or reference data; use the web
+  app or the CLI.
+- MySQL is not supported yet (see [ROADMAP.md](ROADMAP.md)).

@@ -2,14 +2,15 @@
 
 ## Supported versions
 
-RiskMesh has not been released yet (version 0.9.0). Until version 1, only the
-newest commit on `main` gets security fixes. When versions are released, this
-table will say which of them are supported.
+Security fixes are made on `main` and released as a new 1.x version. Only the
+newest 1.x release is supported: update to it to get a fix.
 
 | Version | Supported |
 | --- | --- |
-| `main` | yes |
-| anything older | no |
+| newest 1.x | yes |
+| `main` | yes (fixes land here first) |
+| older 1.x | no, update to the newest |
+| 0.x (before the first release) | no |
 
 ## Reporting a vulnerability
 
