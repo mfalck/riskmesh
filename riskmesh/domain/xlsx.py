@@ -109,6 +109,10 @@ def open_workbook(content: bytes) -> Any:
     try:
         with zipfile.ZipFile(io.BytesIO(content)) as z:
             parts = z.infolist()
+            # two parts with one name: the checks below would see both, openpyxl only one of them
+            names = [p.filename.lower().lstrip("/") for p in parts]
+            if len(set(names)) != len(names):
+                raise ValueError("the workbook has two parts with the same name")
             # zipfile never unpacks more of a part than the size stated here
             if len(parts) > MAX_PARTS or sum(p.file_size for p in parts) > MAX_UNPACKED:
                 raise ValueError("the workbook is too large when it is unpacked "

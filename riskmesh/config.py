@@ -34,6 +34,8 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from .private_files import make_private
+
 if sys.version_info >= (3, 11):
     import tomllib
 else:  # pragma: no cover
@@ -659,7 +661,7 @@ def write_template(path: Path, overwrite: bool = False) -> Path:
     fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
     try:
         with os.fdopen(fd, "wb") as f:
-            os.chmod(tmp, 0o600)   # mkstemp already does on POSIX; says so for readers
+            make_private(tmp)   # mkstemp already does on POSIX; Windows needs an access list
             f.write(TEMPLATE.encode("utf-8"))
             f.flush()
             os.fsync(f.fileno())

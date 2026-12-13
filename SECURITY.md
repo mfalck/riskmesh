@@ -78,17 +78,27 @@ RiskMesh is safe only when it is set up as the README describes:
   chain; rewriting the whole chain is not, so keep a copy of the anchors
   (e.g. `riskmesh audit anchors`) somewhere the database writer cannot reach.
   `tsa_url` must be https (plain http only for a TSA on the same computer).
-- **Keep `riskmesh.toml` private.** `riskmesh config init` writes it readable
-  only by you on Linux and macOS, never through a symbolic link and never over
-  an existing file without `--force`. On Windows it takes the folder's
-  permissions, so keep it in your user folder (`--user-dir`) or a folder only
-  you and the service can read. Put secrets in environment variables, not in
-  the file.
+- **Files only their owner can read.** The JSON data and its lock file, SQLite
+  databases (also sandboxes), backups made with `riskmesh backup`, the audit
+  signing key and `riskmesh.toml` from `riskmesh config init` are made readable
+  only by the user who runs RiskMesh: mode 0600 on Linux and macOS, and on
+  Windows an access list with that user and SYSTEM only, nothing inherited
+  from the folder (outside your user folder, e.g. on `D:\`, Windows otherwise
+  lets every signed-in user read and change new files). SQLite's temporary
+  journal files and PostgreSQL dumps are not covered, so keep the data folder
+  private too. If the file system has no permissions (e.g. FAT on a USB
+  stick), RiskMesh logs a warning. `config init` never writes through a
+  symbolic link or over an existing file without `--force`. Put secrets in
+  environment variables, not in the file.
 - **Protect the backups.** They contain password hashes and are not encrypted.
   Keep encrypted copies somewhere else, and check regularly that they can be
-  restored. `restore` refuses a backup whose audit chain or data do not verify,
-  but a backup is not signed: someone who can rewrite it and its whole chain
-  can make one that verifies.
+  restored. `restore` refuses a backup whose audit chain, data or analysis runs
+  do not verify, but a backup is not signed: someone who can rewrite it and its
+  whole chain can make one that verifies. A backup leaves out login sessions
+  and API keys, and `restore` never restores them, also not from older backups:
+  they are not compared with the audit trail, so a token added to an edited
+  backup could not be told from a real one. After a restore, users log in again
+  and create new API keys. Database dumps still contain token hashes.
 
 ## Sandboxes
 
@@ -139,6 +149,40 @@ What it does not do:
   not deleted. `max` (default 20 per workspace) limits how many there are, not
   how large: each copy of a workspace takes its size on disk again.
 
-RiskMesh has had no independent security review or penetration test yet. Have
-one done before it holds real customer data or can be reached from the
-internet.
+## Security review before version 1
+
+Before version 1, the server, web app, desktop app, CLI and installation were
+reviewed against a short threat model, in three rounds and against five
+external reports. The review covered access (login, sessions, tokens, single
+sign-on, roles on every API call, login limits), the separation of workspaces,
+sandboxes and customer extracts, file and input handling (Excel, CSV, JSON,
+reports, file names), integrity (the audit trail, anchors and signing keys,
+closed periods, the raw archive, analysis runs, backup and restore), data
+(database privileges, secrets, file permissions, logs), operation (safe
+defaults, CORS, headers, Docker, the load one request can cause) and the
+supply chain (locked packages, known vulnerabilities, licences, an SBOM, CI
+permissions, secrets in the history). Each finding that was fixed has a test
+that fails without the fix. The web app was also tested in a browser.
+
+No critical or high findings are open. Accepted, with the reason:
+
+- **Data and backups are not encrypted by RiskMesh.** Use full-disk encryption
+  and private folders; see [docs/ENCRYPTION.md](docs/ENCRYPTION.md) for the
+  planned design.
+- **Imported vulnerability rows and the closing job's status are not compared
+  with the audit trail.** Vulnerabilities are rebuilt from the verified scan
+  archive (`riskmesh vulns rebuild`); a forged job only delays closing.
+- **Deleting a sandbox whose file cannot be removed** (e.g. open on Windows)
+  reports `file_removed: false` instead of failing; the file stays where only
+  those with access to the folder can read it.
+- **Development-only packages** may have low findings that do not reach the
+  built web app.
+
+Not covered: real single sign-on providers, reverse proxies and TLS, browsers
+other than Chromium, several servers behind a load balancer (login attempts
+are counted per server), and SQLite journal files and database dumps, which do
+not get the private file permissions.
+
+The review was done by those who built RiskMesh, with AI. It does not replace
+an independent review: have a penetration test done before RiskMesh holds real
+customer data or can be reached from the internet.

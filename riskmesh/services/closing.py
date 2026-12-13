@@ -372,7 +372,8 @@ class Closing(ServiceCore):
         self._audit("ACCEPT", run.kind, run.id,
                     f"uncertain figures accepted for period {period.key} (run #{run.number}): {shown}. "
                     f"Reason: {accepted['reason']}",
-                    changes={"accepted": [None, [f["id"] for f in accepted["figures"]]]})
+                    changes={"accepted": [None, [f["id"] for f in accepted["figures"]]]},
+                    state=audit.state_hash(run))
 
     @staticmethod
     def _parse_open_period(key: str, existing: List[ReportingPeriod]):

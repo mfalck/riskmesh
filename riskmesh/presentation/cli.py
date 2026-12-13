@@ -29,6 +29,7 @@ from ..config import FILE_NAME, load_settings, user_config_dir, write_template
 from ..domain import closing, files, heatmap, jsonfile, reference, risk_model
 from ..domain.errors import DomainError, NotFoundError, ValidationError
 from ..domain.models import AnalysisRun
+from ..private_files import make_private
 from ..services import RiskService
 from ..services.closing import describe_uncertain
 from ..services.datasets import dataset_names
@@ -1598,6 +1599,7 @@ def run(args, svc: RiskService) -> int:
     elif args.command == "backup":
         data = svc.backup_data()
         with open(args.file, "w", encoding="utf-8") as f:
+            make_private(args.file)  # before anything is written: it holds password and token hashes
             json.dump(data, f, ensure_ascii=False)
         print(f"Backup written to {args.file}: audit head #{data['audit_head_seq']} {data['audit_head_hash'][:16]}…, "
               f"checksum {data['content_sha256'][:16]}…")
@@ -1607,6 +1609,9 @@ def run(args, svc: RiskService) -> int:
         result = svc.restore_data(jsonfile.loads_object(raw, "The backup file"), force=args.force,
                                   accept_failed_verification=args.accept_failed_verification)
         print("Restored:", ", ".join(f"{v} {k}" for k, v in result["restored"].items() if v))
+        if result["tokens_not_restored"]:
+            print(f"Not restored: {result['tokens_not_restored']} login sessions and API keys. "
+                  "Users log in again and create new API keys.")
         v = result["verification"]
         print("Audit chain verified" if v["ok"] else f"VERIFICATION FAILED: {v['chain_errors'] + v['data_errors']}")
         return 0 if v["ok"] else 2

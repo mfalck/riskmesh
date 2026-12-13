@@ -343,7 +343,7 @@ def make_old(svc, change):
             figures.update(mean=fact.eal_residual if side == "residual" else fact.eal_inherent, grid_step=0.1)
     for side in ("inherent", "residual"):
         change(run.report[side])
-    svc.repo.save(run)
+    store_as_older(svc, run)
 
 
 def test_affected_periods_can_be_found_and_nothing_changes():
@@ -388,3 +388,13 @@ def test_period_accuracy_on_the_command_line(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "2026-10 (run #1, analytic-2): 1 with signs of error" in out
     assert "P50 rounded to 0" in out and "mean -100.0%" in out
+
+
+def store_as_older(svc, run):
+    """
+    Saves a run as an older RiskMesh left it. The change is audited, so that verify_audit(), which
+    compares every run with its last audited state, sees it as RiskMesh's own.
+    """
+    from riskmesh.domain import audit
+    svc.repo.save(run)
+    svc._audit("LABEL", run.kind, run.id, "stored as an older version left it (test)", state=audit.state_hash(run))

@@ -2260,7 +2260,10 @@ docker compose up -d --build
 
 This starts PostgreSQL, the API (two worker processes, login on, first admin
 from `RISKMESH_ADMIN_USER`/`RISKMESH_ADMIN_PASSWORD`) and a daily `pg_dump`
-into `./backups`. Extra settings go in `./config/riskmesh.toml`. The API can only
+into `./backups`. The admin password is only used while there are no users,
+but it stays in the container's environment (`docker inspect` shows it): after
+the first login, change the password in RiskMesh, so the one in `.env` no
+longer opens anything. Extra settings go in `./config/riskmesh.toml`. The API can only
 be reached from the same computer unless `RISKMESH_BIND` says otherwise.
 
 `riskmesh serve` refuses to listen on anything but this computer (`127.0.0.1`,
@@ -2303,8 +2306,10 @@ against their checksums. Images and CI actions are locked too. Locked versions g
 no security updates by themselves: take in Dependabot's proposals, run
 `python tools/lock.py` regularly, and let CI build and test the result. CI also
 looks up every locked version in the OSV database of known vulnerabilities
-(`tools/check_packages.py`) and scans the commits it is given for keys and tokens
-(`tools/check_secrets.py`); either fails the build.
+(`tools/check_packages.py`), checks each one's licence against an allowed list and
+keeps a software bill of materials (CycloneDX, the `sbom` artifact of each run;
+`tools/sbom.py`), and scans the commits it is given for keys and tokens
+(`tools/check_secrets.py`); any of them fails the build.
 
 **Backups.** A backup is only saved once `pg_dump` has succeeded and the file is
 complete. Backups older than 30 days are deleted, but only after a new one has
@@ -2342,13 +2347,20 @@ with their defaults.
 **Backups.** Besides database dumps:
 
 ```powershell
-py -m riskmesh backup riskmesh-backup.json      # everything: data, audit trail, runs, users
+py -m riskmesh backup riskmesh-backup.json      # data, audit trail, runs, users (no logins or API keys)
 py -m riskmesh restore riskmesh-backup.json     # into empty storage; verifies the audit chain
 ```
 
 A RiskMesh backup can be restored on a different backend (e.g. JSON to
-PostgreSQL) with the audit chain intact. It contains password and token
-hashes: keep it as confidential as the database.
+PostgreSQL) with the audit chain intact. It contains password hashes: keep it
+as confidential as the database. Login sessions and API keys are not restored,
+also not from older backups that contain them: after a restore users log in
+again, and scripts need new API keys (`riskmesh users token`). The audit trail
+cannot vouch for a stored token, so one added to an edited backup would
+otherwise work. Database dumps (`pg_dump`) still contain the token hashes.
+Analysis runs are verified like the data: a run whose figures were changed, or
+one that is not in the audit trail, is not restored (runs made before version
+1.0 did not record their state and are not checked).
 
 `restore` checks the whole backup before it keeps anything: its format, its
 checksum, the audit chain, the data against the chain and the head the backup

@@ -48,6 +48,7 @@ from sqlalchemy.exc import OperationalError
 
 from ..domain.audit import sha256 as audit_sha
 from ..domain.models import ENTITY_TYPES, ApiToken, AuditEntry, Entity, User
+from ..private_files import make_private_if_exists
 from .base import E, Repository, StorageError
 
 log = logging.getLogger(__name__)
@@ -163,6 +164,9 @@ class SqlRepository(Repository):
             self.engine = create_engine(url, **kwargs)
             self._local = threading.local()
             self._migrate()
+            if self.engine.url.get_backend_name() == "sqlite" and self.engine.url.database not in (None, "", ":memory:"):
+                db = str(self.engine.url.database)
+                make_private_if_exists(db, db + "-wal", db + "-shm", db + "-journal")
         except OperationalError as e:
             raise StorageError(f"Cannot open the database {self.engine.url.render_as_string(hide_password=True)}: "
                                f"{e.orig}") from e
