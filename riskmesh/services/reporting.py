@@ -19,7 +19,7 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence
 
-from ..domain import analytic, audit, backtest, closing
+from ..domain import analytic, audit, backtest, closing, transitions
 from ..domain.errors import ConflictError, NotFoundError, ValidationError
 from ..domain.models import (
     AnalysisRun,
@@ -317,6 +317,46 @@ class Reporting(ServiceCore):
                 errors.append({"entity_type": "reporting_period", "entity_id": p.id,
                                "error": f"the frozen figures of period {p.key} were changed"})
         return errors
+
+    def transitions(self, a: Optional[str] = None, b: Optional[str] = None, period_type: Optional[str] = None,
+                    basis: str = "residual") -> Dict[str, Any]:
+        """
+        How the risks moved between the levels of the 5x5 heat map (see domain/transitions.py), from
+        the frozen scores of closed periods. Either two periods (`a`, `b`), or every consecutive
+        pair of the closed periods of one type (`period_type`: year, quarter or month), added up.
+        `basis`: residual (after controls, the default) or inherent. Only reads.
+        """
+        if basis not in ("residual", "inherent"):
+            raise ValidationError("basis must be residual or inherent.")
+        if a and b and not period_type:
+            periods = [self.get_period(a), self.get_period(b)]
+            for p in periods:
+                if p.status != "closed":
+                    raise ConflictError(f"Period {p.key} is not closed.")
+        elif period_type and not (a or b):
+            if period_type not in ("year", "quarter", "month"):
+                raise ValidationError("period_type must be year, quarter or month.")
+            periods = sorted((p for p in self.repo.list(ReportingPeriod)
+                              if p.status == "closed" and p.period_type == period_type), key=lambda p: p.end)
+            if len(periods) < 2:
+                raise ConflictError(f"There are fewer than two closed periods of type {period_type}.")
+        else:
+            raise ValidationError("Give two periods, or a period type.")
+
+        def scores(key: str) -> Dict[str, Dict[str, Any]]:
+            return {f.entity_id: {"name": f.name, "likelihood": getattr(f, f"likelihood_{basis}"),
+                                  "impact": getattr(f, f"impact_{basis}"), "score": getattr(f, f"score_{basis}"),
+                                  "eal_inherent": f.eal_inherent, "eal_residual": f.eal_residual}
+                    for f in self.repo.list(PeriodFact, period_key=key, level="risk") if f.entity_id}
+
+        pairs = []
+        for x, y in zip(periods, periods[1:]):
+            pairs.append((x.key, y.key, transitions.moves(scores(x.key), scores(y.key))))
+        everything = [m for _, _, pair_moves in pairs for m in pair_moves]
+        return {"basis": basis, "periods": [p.key for p in periods], **transitions.matrix(everything),
+                "pairs": [{"from": x, "to": y, "moves": [m for m in pair_moves if m["direction"] != "same"]}
+                          for x, y, pair_moves in pairs],
+                "unchanged_throughout": transitions.unchanged_throughout(pairs) if len(periods) > 2 else []}
 
     def backtest(self, key: str, today: Optional[date] = None) -> Dict[str, Any]:
         """

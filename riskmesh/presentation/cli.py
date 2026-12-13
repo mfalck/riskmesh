@@ -797,6 +797,11 @@ def _period(args, svc: RiskService) -> int:
         _period_accuracy(svc)
     elif cmd == "backtest":
         _period_backtest(svc.backtest(args.key))
+    elif cmd == "transitions":
+        if (args.type and (args.a or args.b)) or (not args.type and not (args.a and args.b)):
+            print("Error: give two periods, or --type", file=sys.stderr)
+            return 1
+        _period_transitions(svc.transitions(args.a, args.b, args.type, "inherent" if args.inherent else "residual"))
     return 0
 
 
@@ -907,6 +912,28 @@ def _period_backtest(b: Dict[str, Any]) -> None:
     for note in b["notes"]:
         print(f"Note: {note}")
     print("The tests assume independent risks; correlated risks make clusters of incidents more likely.")
+
+
+def _period_transitions(t: Dict[str, Any]) -> None:
+    basis = "after" if t["basis"] == "residual" else "before"
+    print(f"Moves between the levels of the 5x5 heat map ({basis} controls), periods {', '.join(t['periods'])}")
+    short = {"Very Low": "V.Low", "Low": "Low", "Medium": "Medium", "High": "High", "Very High": "V.High",
+             "new": "New", "removed": "Removed"}
+    corner = "From \\ to"
+    print(f"\n{corner:<10}" + "".join(f"{short[c]:>9}" for c in t["columns"]))
+    for r in t["rows"]:
+        print(f"{short[r]:<10}" + "".join(f"{t['counts'][r][c] or '.':>9}" for c in t["columns"]))
+    s = t["summary"]
+    print(f"\n{s['moves']} moves: {s['worse']} worse, {s['better']} better, {s['same']} on the same level "
+          f"({s['same_estimate']} with exactly the same estimate); {s['new']} new, {s['removed']} removed")
+    for pair in t["pairs"]:
+        for m in pair["moves"]:
+            print(f"  {pair['from']} -> {pair['to']}  {(m['name'] or m['id'])[:40]:<41}"
+                  f"{m['from'] or 'new'} -> {m['to'] or 'removed'}")
+    if t["unchanged_throughout"]:
+        print("\nThe same estimate in every period (were they reviewed?):")
+        for u in t["unchanged_throughout"]:
+            print(f"  {(u['name'] or u['id'])[:50]:<51}{u['level']:<10} {u['periods']} periods")
 
 
 def _period_accuracy(svc: RiskService) -> None:
@@ -1292,6 +1319,12 @@ def build_parser() -> argparse.ArgumentParser:
     ptr.add_argument("--level", default="total", choices=["total", "unit", "category", "risk"])
     ptr.add_argument("--entity", help="unit id, category or risk id")
     per_sub.add_parser("export", help="all period facts as CSV").add_argument("file")
+    ptn = per_sub.add_parser("transitions", help="how the risks moved between heat-map levels: two periods, "
+                                                  "or --type for every consecutive pair")
+    ptn.add_argument("a", nargs="?")
+    ptn.add_argument("b", nargs="?")
+    ptn.add_argument("--type", choices=["year", "quarter", "month"])
+    ptn.add_argument("--inherent", action="store_true", help="the scores before controls")
     per_sub.add_parser("backtest", help="test a closed period's forecast against the incidents of the year after "
                                         "it").add_argument("key")
     per_sub.add_parser("accuracy", help="closed figures that may be inaccurate (before analytic-3, closing-1, "

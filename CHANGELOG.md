@@ -17,6 +17,11 @@
   half. It is given for the bad years (TVaR) and for the expected loss, by
   risk, category and unit.
 
+- **Transition matrices** (`riskmesh period transitions`,
+  `GET /api/reports/transitions`): how the risks moved between the levels of
+  the 5x5 heat map between two closed periods, or over every consecutive pair
+  of one period type. Risks whose estimates never changed are listed.
+
 ## 1.0.0 - 2026-12-13
 
 The first release of RiskMesh: quantitative enterprise risk management with

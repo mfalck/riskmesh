@@ -1950,6 +1950,8 @@ py -m riskmesh period trend --metric p99
 py -m riskmesh period export facts.csv
 py -m riskmesh period accuracy        # closed figures that may be inaccurate (read-only)
 py -m riskmesh period backtest 2025   # the forecast tested against the year after it (read-only)
+py -m riskmesh period transitions 2025-Q3 2025-Q4   # moves between heat-map levels (read-only)
+py -m riskmesh period transitions --type quarter   # every consecutive pair of closed quarters
 ```
 
 Closing writes a flat **fact table** for the total, every business unit (incl.
@@ -1986,6 +1988,18 @@ The tests assume independent risks; correlated risks make clusters of
 incidents more likely than the test allows. With few risks or rare events they
 can only find large errors, and the output says so. Losses are not tested when
 the data has been converted to another currency since the period was closed.
+
+### Transitions between heat-map levels
+
+`riskmesh period transitions A B` (API `GET /api/reports/transitions?a=A&b=B`)
+counts how the risks moved between the five levels of the 5x5 heat map (the
+score likelihood x impact, after controls; `--inherent` for before) from one
+closed period to another, with new and removed risks, and lists the risks
+that got worse or better. With `--type quarter` (or year, month;
+`period_type=` in the API) the moves of every consecutive pair of closed
+periods of that type are added up, and the risks whose scores and expected
+losses were exactly the same in every period are listed: estimates that never
+change may not have been reviewed. It uses the frozen figures of the periods.
 
 ### How closed figures are calculated (`closing-3`)
 
