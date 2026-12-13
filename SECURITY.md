@@ -212,4 +212,5 @@ not get the private file permissions.
 The review was done by those who built RiskMesh, with AI. It does not replace
 an independent review: whoever runs RiskMesh has a penetration test of their own
 installation done before it holds real customer data or can be reached from the
-internet (see *Who is responsible for what*).
+internet (see *Who is responsible for what*). [docs/DOCKER.md](docs/DOCKER.md)
+shows how to set up a test installation and run a first scan.
