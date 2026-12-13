@@ -36,6 +36,25 @@ it is a vulnerability, agree on a date for publishing it, and credit you in the
 advisory unless you prefer not to be named. A fix comes with a test that fails
 without it.
 
+## Who is responsible for what
+
+RiskMesh is open source under the Apache License 2.0 and comes "as is", without
+warranty (sections 7 and 8 of the license). The project and the organization
+that runs it share the work like this:
+
+- **The project** fixes vulnerabilities that are reported (above), tests each
+  fix, documents a safe setup (below) and says what its own review covered and
+  did not (*Security review before version 1*).
+- **The organization that runs RiskMesh** is responsible for its installation
+  and the data in it: the servers, network, reverse proxy and TLS, single
+  sign-on, accounts and roles, backups and encryption, monitoring, updates, and
+  the legal duties that come with the data (for example GDPR article 32, NIS2
+  or DORA). That includes having its own installation tested, with a
+  penetration test, before it holds real customer data or can be reached from
+  the internet. This document, the project's tests and its review do not
+  replace that test, and they do not meet those duties for anyone who runs
+  RiskMesh.
+
 ## A secure setup
 
 RiskMesh is safe only when it is set up as the README describes:
@@ -191,5 +210,6 @@ are counted per server), and SQLite journal files and database dumps, which do
 not get the private file permissions.
 
 The review was done by those who built RiskMesh, with AI. It does not replace
-an independent review: have a penetration test done before RiskMesh holds real
-customer data or can be reached from the internet.
+an independent review: whoever runs RiskMesh has a penetration test of their own
+installation done before it holds real customer data or can be reached from the
+internet (see *Who is responsible for what*).
