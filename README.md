@@ -9,7 +9,7 @@ hierarchy) and in total.
 ## Architecture: three tiers
 
 ```
-presentation/   REST API (FastAPI) for web front ends, e.g. the Lovable app
+presentation/   REST API (FastAPI) for integrations, reporting tools and web front ends
                 CLI for local use
 gui/            Desktop application (PySide6/Qt), runs the services in-process
       │  calls
@@ -25,6 +25,15 @@ storage/        Repository interface
 Each tier only knows the one below it. The service layer contains every rule,
 so all backends behave identically, and the same tests run against all of them.
 Data can be moved between backends with `export` / `import` (IDs are kept).
+
+**Clients.** The desktop application is the primary client: new features are
+built for it, the CLI and the API. The REST API stays for integrations and for
+reporting tools such as Power BI. The web app
+([riskmesh-web](https://github.com/mfalck/riskmesh-web)) is parked: it still
+works against the API, and the pages it has are described below, but it does
+not get the new features for now. Because every calculation, note and warning
+comes from the service layer, it can be taken up again without rewriting the
+logic.
 
 ## Getting started
 
@@ -301,9 +310,10 @@ a desktop window that works directly on the configured backend - no server
 needed. Pages: overview, organisation tree, objectives, risks (with a live
 preview of the derived scores while you edit), the quantitative views below,
 controls, incidents with their reporting deadlines, data and calibration
-(observed events and benchmarks), third parties, drivers, appetite, analysis
-with run history and loss exceedance chart, decisions, reports, and the audit
-log with integrity check. Changes are recorded
+(observed events and benchmarks, and the fitted loss tail), third parties,
+drivers, appetite, analysis with run history and loss exceedance chart,
+decisions, reports, forecast checks (the backtest and the transitions between
+heat-map levels), and the audit log with integrity check. Changes are recorded
 with source `gui`, your configured name and an optional reason. File menu:
 import/export JSON, load example data (the demo or one of the example
 organisations), open another configuration file.
@@ -344,13 +354,16 @@ The quantitative views, drawn from the analytic engine (no simulation needed):
   control dialog the events a control acts on and how much of it is **in place
   today**, showing its effect today against fully in place.
 
-The web app has the heat map (with its tail variant and a risk's profile), the
-aggregation and the owners page too. The API behind them:
+The (parked) web app has the heat map (with its tail variant and a risk's
+profile), the aggregation and the owners page too. The API behind them:
 `GET /api/heatmap?tail_level=99`, `GET /api/risks/{id}/curves`, `GET /api/curves`,
 `GET /api/accountability` and `GET /api/scenario-overlap`.
 
 Requires `pip install "riskmesh[gui]"` (PySide6). Not yet in the desktop app:
-the register of risk events (near misses, audit findings) and control tests, and asset editing (use the web app, CLI or API).
+the register of risk events (near misses, audit findings) and control tests, asset
+editing, scenarios, reference data, KRIs and findings, users, and making and
+moving sandboxes. Use the CLI or the API (the parked web app has them too). These
+are the desktop application's gaps on the roadmap.
 
 ## Describing a risk
 
@@ -1263,8 +1276,8 @@ riskmesh scenarios "Geopolitical crisis"
 
 The web app has a *Scenarios* page and the Excel workbook a *Scenarios* sheet
 (`Economic climate=1.5`, `Ransomware attack: frequency 3, impact 1.5`). The
-desktop application does not have a scenarios page yet: use the web app, the
-command line or Excel.
+desktop application does not have a scenarios page yet: use the command line
+or Excel.
 
 ## Drivers: the causes behind the risks
 
@@ -2239,7 +2252,8 @@ browser. Main endpoints (all under `/api`, full list at `/docs`, which is off wh
 | Import/Export, Excel upload | `GET /api/export`, `POST /api/import?replace=false` |
 | Form values | `GET /api/meta` |
 
-The web front end (Lovable) lives in https://github.com/mfalck/riskmesh-web.
+The web front end (Lovable) lives in https://github.com/mfalck/riskmesh-web. It
+is parked for now (see *Clients* at the top); the API is unchanged for it.
 
 Start the API with the app's origin allowed:
 

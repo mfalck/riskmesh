@@ -16,7 +16,8 @@ empirically adequate). Every item below is checked against them.
 - Third parties: suppliers and fourth parties, common-shock outages, stress tests, the DORA register extract and the customer assurance report.
 - An organisation that changes: permanent department numbers, history with effective dates, splits and mergers, the organisation on any date, trends on the old or current structure, and matrix dimensions where a risk counts once in each total.
 - Governance: tamper-evident audit trail, signed anchors, closed reporting periods, roles, SSO and the incident register with NIS2 deadlines.
-- Clients: REST API, CLI, desktop application and web app, plus the Excel workbook for bulk data.
+- Clients: the desktop application (primary), the CLI and the REST API, plus the Excel workbook for bulk data. The web app is parked in its own repository.
+- Checking the forecasts: backtests of closed periods against the incidents that followed, transition matrices between heat-map levels, the concentration of the bad years, and a generalised Pareto tail fitted to observed losses.
 - Sandboxes: temporary analyses of a workspace in storage of their own, marked in every report, with chosen results moved back after a preview.
 - Dependence without simulation where it can be integrated out: drivers that vary from year to year, and correlations written as common factors (conditional FFT), with exact tail contributions. Monte Carlo covers the rest, with stratified draws and honest error margins. Pages are exact while browsing and full for reports, and the server prepares the full figures in the background.
 
@@ -141,18 +142,20 @@ Built in this order:
    - **Sensitivity of each input.** The tornado exists for drivers. Extend it to every risk's frequency and loss estimates and the correlation coefficients, on the total's P80/P99 and on appetite, exact with the analytic engine. Local and quick; the global analysis (Sobol) stays in version 2.
    - **Risk transfer: insurance and limits.** Policies with deductible, limit per event, aggregate deductible and limit, and premium, mapped to risks. Net of insurance per event is a transformation of the loss of one event (exact on the FFT grids); aggregate terms act on the annual loss. Gross, net and premium side by side, appetite on net, and alternative programmes compared like controls (`domain/decisions.py`).
    - **Calibration in the workflow.** When a risk's incidents disagree with its estimate, the risk says so, with the calibrated value and its interval one click away and a review list. Nothing changes without a decision, as today.
-   - **Backtesting.** Each closed period's forecast against the losses that followed: how often the annual loss exceeded P80/P90/P99 (Kupiec and Christoffersen tests), and per risk observed against expected events. It closes the loop between estimates and incidents, and is what auditors and supervisors ask for.
+   - **Backtesting - done.** A closed period's forecast against the incidents of the year after it: the risks with an incident against the forecast's probabilities (Poisson-binomial), the risks with a loss over their own P90 and P99 (as in a Kupiec test), the Brier score, a calibration table and where the actual total lies. Transition matrices show how the risks moved between heat-map levels and which estimates never changed, and the tail contributions state how concentrated the bad years are. It counts the incident register's incidents that name a risk, and the risk events of type incident, once each. Still to do: an independence test of the exceedances over several years (Christoffersen).
    - **Tail dependence.** The Gaussian copula links risks less in the very worst years than practice suggests. A t-copula as an option, and a switch to stress the correlations in the tail. The common-factor form of the exact engine extends to it (one more dimension to integrate).
-   - **Heavy tails for one event.** A spliced loss distribution: the expert's body with a Pareto (GPD) tail above a threshold, with guidance on the threshold and a view of how much the tail moves P99.5.
+   - **Heavy tails for one event - done.** With 50 or more observed losses, calibration fits a GPD to the largest 20% and compares its P99 and P99.9 with the estimate. A `spliced` loss (lognormal body cut off at the threshold, GPD tail) can be applied, and it is exact in both engines. Still to do: a mean-excess plot to choose the threshold, and a tail for risks with few losses of their own (from benchmarks).
    - **Reverse stress tests.** The most likely combinations of events that take the loss beyond appetite or capital, from the tail split at the breach, presented as scenarios to discuss.
-9. **Interfaces: one model, two clients**
-   - The desktop application and the web app both stay. To keep the double maintenance small, notes, warnings, the choice of engine and texts that explain a figure come from the service or the API, never from a view (as the calculation notes already do), so a feature is mostly built once and shown twice.
-   - A parity list in the repository of which features exist in which client, checked when a feature lands. Deliberate differences are fine (closing a period on one machine, many people in the web app); silent ones are not.
-   - Contract tests: a change in the shape of an API response the web app reads fails a test.
+9. **Interfaces: the desktop application first**
+   - Decided December 2026: the desktop application is the primary client, and the web app is parked in its repository. New features are built for the desktop application, the CLI and the API. The API stays for integrations and reporting tools.
+   - Notes, warnings, the choice of engine and texts that explain a figure still come from the service, never from a view, so the web app (or another client) can be taken up again without rewriting the logic.
+   - The desktop application's gaps, which the web app or the CLI covers today: scenarios, reference data, KRIs and findings, the register of risk events and control tests, assets, users, and making and moving sandboxes.
+   - Several people on one set of data: the SQL backend (PostgreSQL) with the desktop application. Roles and the audit trail work there. Single sign-on is for the API, so desktop users sign in locally.
+   - If the web app is taken up again: a parity list of which features exist in which client, and contract tests on the API responses it reads.
    - **An overview of RiskMesh's own figures, per role.** The dashboard becomes a set of panels to show, hide and arrange: appetite, the largest contributors to the bad years, the loss exceedance curve, KRIs in red, incidents since last time, overdue reviews, estimates to recalibrate, input uncertainty. A default per role (board, risk manager, risk owner) and the layout saved per user. The panels are defined once in the service and drawn by each client. Every figure can be followed down to the risks, inputs and method behind it. Workflows (estimating a risk, closing a period) stay guided pages. This is not a report designer: combining with other data and free layout stay in reporting tools (item 5).
    - Later, if useful: the desktop application against a server's API, so a team shares one database and one set of prepared figures.
 
-Suggested order for items 8 and 9: input uncertainty and sensitivity per input first (they change what the figures mean), then the overview per role, insurance, calibration in the workflow and backtesting, and last tail dependence, heavy tails and reverse stress tests. The way of working in item 9 applies from now on.
+Suggested order for items 8 and 9: the desktop application's gaps first (above all scenarios and the register of risk events), then input uncertainty and sensitivity per input (they change what the figures mean), the overview per role, insurance and calibration in the workflow, and last tail dependence and reverse stress tests. Backtesting and heavy tails are done. The way of working in item 9 applies from now on.
 
 Smaller items to fit in along the way:
 
@@ -163,12 +166,12 @@ Smaller items to fit in along the way:
 - **Control objectives**: from a provision (NIS2 art. 21, DORA) to a measurable target, its evidence and who is responsible, linked to controls and to the customer contracts that demand it.
 - **Reports**: Word and PowerPoint, and a read-only token for one customer's report.
 - **Desktop application**
-  - A scenarios page and a reference data page.
+  - The gaps in item 9, starting with the register of risk events and a scenarios page.
   - Driver fields in the control dialog.
 - **Release**
-  - Version tag, CHANGELOG, PyPI package and Docker image.
+  - PyPI package and Docker image (the version tag and CHANGELOG are done).
   - CONTRIBUTING.md (SECURITY.md is part of the security review above).
-  - A decision on whether the web app becomes open source.
+  - The web app is parked; whether it is taken up again, and as open source, is decided later.
 
 ## Version 2 - advanced analyses
 
