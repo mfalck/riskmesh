@@ -42,6 +42,8 @@ from ..domain.models import (
     OBJECTIVE_CRITICALITIES,
     ORGANIZATION_TYPES,
     REGULATIONS,
+    RISK_EVENT_STATUSES,
+    RISK_EVENT_TYPES,
     SERVICE_CRITICALITIES,
     SUPPLIER_TIERS,
     Appetite,
@@ -56,6 +58,7 @@ from ..domain.models import (
     Objective,
     Observation,
     Risk,
+    RiskEvent,
     Scenario,
     Service,
     Supplier,
@@ -1116,6 +1119,43 @@ class IncidentDialog(BaseDialog):
                 "risk_id": self.risk.currentData(), "owner_id": self.owner.currentData(),
                 "resolved_at": self.resolved.text().strip() or None, "financial_impact": _float(self.impact),
                 "root_cause": self.root_cause.text().strip() or None,
+                "description": self.description.toPlainText().strip() or None}
+
+
+class RiskEventDialog(BaseDialog):
+    """Something that happened on a risk: an incident, a near miss or an audit finding."""
+
+    def __init__(self, svc: RiskService, event: Optional[RiskEvent] = None, risk_id: Optional[str] = None,
+                 parent: Optional[QWidget] = None):
+        super().__init__("Edit risk event" if event else "New risk event", event is not None, parent)
+        e = event
+        from datetime import date
+        self.risk = _risk_combo(svc, e.risk_id if e else risk_id)
+        self.name = QLineEdit(e.name if e else "")
+        self.date = QLineEdit(e.date if e else date.today().isoformat())
+        self.date.setPlaceholderText("YYYY-MM-DD - the day it happened")
+        self.event_type = _enum_combo(RISK_EVENT_TYPES, e.event_type if e else "INCIDENT")
+        self.status = _enum_combo(RISK_EVENT_STATUSES, e.status if e else "OPEN")
+        self.loss = QLineEdit("" if not e or e.financial_impact is None else f"{e.financial_impact:g}")
+        self.loss.setPlaceholderText("the loss in money, if known")
+        self.impact_description = QLineEdit((e.impact_description or "") if e else "")
+        self.description = QPlainTextEdit((e.description or "") if e else "")
+        self.description.setFixedHeight(60)
+        hint = QLabel("Incidents count in the backtest of closed periods; near misses and audit findings do not. An "
+                      "incident that is also in the incident register on the same risk and day counts once.")
+        hint.setWordWrap(True)
+        role(hint, "muted")
+        for label, w in (("Risk", self.risk), ("Event", self.name), ("Date", self.date), ("Type", self.event_type),
+                         ("Status", self.status), ("Loss", self.loss), ("Consequence", self.impact_description),
+                         ("Description", self.description), ("", hint)):
+            self.form.addRow(label, w)
+        self.finish()
+
+    def values(self) -> Dict[str, Any]:
+        return {"risk_id": self.risk.currentData(), "name": self.name.text(), "date": self.date.text().strip(),
+                "event_type": self.event_type.currentData(), "status": self.status.currentData(),
+                "financial_impact": _float(self.loss),
+                "impact_description": self.impact_description.text().strip() or None,
                 "description": self.description.toPlainText().strip() or None}
 
 

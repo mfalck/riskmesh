@@ -41,6 +41,11 @@
   objectives it breaks or brings back within), and the selected one shows the
   risks it moves. Scenarios are made, edited, copied and deleted there.
 
+- **Desktop application**: a *Risk events* page, the register of incidents
+  (with their loss), near misses and audit findings on each risk, filtered by
+  type, status and risk, with the last 12 months' incidents and loss. Events
+  are made, edited and deleted there; the backtest counts the incidents.
+
 ### Changed
 
 - The backtest also counts the incident register's incidents that name the risk

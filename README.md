@@ -309,7 +309,8 @@ riskmesh sandbox delete q3-acquisition --yes              # data gone, fingerpri
 a desktop window that works directly on the configured backend - no server
 needed. Pages: overview, organisation tree, objectives, risks (with a live
 preview of the derived scores while you edit), the quantitative views below,
-controls, incidents with their reporting deadlines, data and calibration
+controls, incidents with their reporting deadlines, the register of risk events
+(incidents with their loss, near misses and audit findings), data and calibration
 (observed events and benchmarks, and the fitted loss tail), third parties,
 drivers, scenarios, appetite, analysis with run history and loss exceedance chart,
 decisions, reports, forecast checks (the backtest and the transitions between
@@ -360,8 +361,7 @@ profile), the aggregation and the owners page too. The API behind them:
 `GET /api/accountability` and `GET /api/scenario-overlap`.
 
 Requires `pip install "riskmesh[gui]"` (PySide6). Not yet in the desktop app:
-the register of risk events (near misses, audit findings) and control tests, asset
-editing, reference data, KRIs and findings, users, and making and
+control tests, asset editing, reference data, KRIs and findings, users, and making and
 moving sandboxes. Use the CLI or the API (the parked web app has them too). These
 are the desktop application's gaps on the roadmap.
 
@@ -2013,7 +2013,8 @@ against. It uses the figures after controls of the run the period was closed
 with. The incidents are those of the incident register that name the risk that
 materialised (*Risk that materialised* in the desktop application), with the
 date they were detected and their financial impact, and the risk events of type
-incident (not near misses or audit findings). An incident in both, on the same
+incident (the desktop application's *Risk events* page; not near misses or audit
+findings). An incident in both, on the same
 risk and day, counts once, with the register's amount when it has one; the
 *From* column shows where each risk's incidents come from. Register incidents
 that name no risk are not counted, and a note says how many there are. Until

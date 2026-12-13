@@ -149,13 +149,13 @@ Built in this order:
 9. **Interfaces: the desktop application first**
    - Decided December 2026: the desktop application is the primary client, and the web app is parked in its repository. New features are built for the desktop application, the CLI and the API. The API stays for integrations and reporting tools.
    - Notes, warnings, the choice of engine and texts that explain a figure still come from the service, never from a view, so the web app (or another client) can be taken up again without rewriting the logic.
-   - The desktop application's gaps, which the web app or the CLI covers today: reference data, KRIs and findings, the register of risk events and control tests, assets, users, and making and moving sandboxes.
+   - The desktop application's gaps, which the web app or the CLI covers today: reference data, KRIs and findings, control tests, assets, users, and making and moving sandboxes.
    - Several people on one set of data: the SQL backend (PostgreSQL) with the desktop application. Roles and the audit trail work there. Single sign-on is for the API, so desktop users sign in locally.
    - If the web app is taken up again: a parity list of which features exist in which client, and contract tests on the API responses it reads.
    - **An overview of RiskMesh's own figures, per role.** The dashboard becomes a set of panels to show, hide and arrange: appetite, the largest contributors to the bad years, the loss exceedance curve, KRIs in red, incidents since last time, overdue reviews, estimates to recalibrate, input uncertainty. A default per role (board, risk manager, risk owner) and the layout saved per user. The panels are defined once in the service and drawn by each client. Every figure can be followed down to the risks, inputs and method behind it. Workflows (estimating a risk, closing a period) stay guided pages. This is not a report designer: combining with other data and free layout stay in reporting tools (item 5).
    - Later, if useful: the desktop application against a server's API, so a team shares one database and one set of prepared figures.
 
-Suggested order for items 8 and 9: the desktop application's gaps first (above all the register of risk events), then input uncertainty and sensitivity per input (they change what the figures mean), the overview per role, insurance and calibration in the workflow, and last tail dependence and reverse stress tests. Backtesting and heavy tails are done. The way of working in item 9 applies from now on.
+Suggested order for items 8 and 9: the desktop application's gaps first, then input uncertainty and sensitivity per input (they change what the figures mean), the overview per role, insurance and calibration in the workflow, and last tail dependence and reverse stress tests. Backtesting and heavy tails are done. The way of working in item 9 applies from now on.
 
 Smaller items to fit in along the way:
 
@@ -166,7 +166,7 @@ Smaller items to fit in along the way:
 - **Control objectives**: from a provision (NIS2 art. 21, DORA) to a measurable target, its evidence and who is responsible, linked to controls and to the customer contracts that demand it.
 - **Reports**: Word and PowerPoint, and a read-only token for one customer's report.
 - **Desktop application**
-  - The gaps in item 9, starting with the register of risk events (the scenarios page is done).
+  - The gaps in item 9 (the scenarios page and the register of risk events are done).
   - Driver fields in the control dialog.
 - **Release**
   - PyPI package and Docker image (the version tag and CHANGELOG are done).

@@ -4,7 +4,7 @@ import functools
 import html
 import json
 from concurrent.futures import Future
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from PySide6.QtCharts import QChart, QChartView, QLineSeries, QLogValueAxis, QValueAxis
 from PySide6.QtCore import QSignalBlocker, Qt
@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
 
 from ..domain import backtest
 from ..domain.errors import DomainError
+from ..domain.models import RISK_EVENT_TYPES
 from ..services import RiskService
 from ..services.closing import PreparationStopped, UncertainFigures, describe_uncertain
 from . import theme
@@ -48,6 +49,7 @@ from .dialogs import (
     ObjectiveDialog,
     ObservationDialog,
     RiskDialog,
+    RiskEventDialog,
     ScenarioDialog,
     ServiceDialog,
     SupplierDialog,
@@ -2170,6 +2172,143 @@ def tail_fit_lines(t: Dict[str, Any]) -> list:
     return lines
 
 
+class RiskEventsPage(Page):
+    """The register of what happened on the risks: incidents, near misses and audit findings."""
+
+    def __init__(self, svc, on_change):
+        super().__init__(svc, on_change)
+        self.layout_.addWidget(heading("Risk events"))
+        intro = QLabel("What happened on each risk: incidents with their loss, near misses and audit findings. The "
+                       "incidents are tested against the forecasts of closed periods (Forecast checks).")
+        intro.setWordWrap(True)
+        self.layout_.addWidget(intro)
+        self.cards = {k: Card(k) for k in ("Open", "Incidents, last 12 months", "Loss, last 12 months",
+                                           "Near misses, last 12 months")}
+        row = QHBoxLayout()
+        for c in self.cards.values():
+            row.addWidget(c)
+        self.layout_.addLayout(row)
+        bar = QHBoxLayout()
+        self.type_filter = QComboBox()
+        self.type_filter.addItem("All types", None)
+        for t in RISK_EVENT_TYPES:
+            self.type_filter.addItem(title(t), t)
+        self.status_filter = QComboBox()
+        self.status_filter.addItem("Open and closed", None)
+        self.status_filter.addItem("Not closed", "open")
+        self.risk_filter = QComboBox()
+        for combo in (self.type_filter, self.status_filter, self.risk_filter):
+            combo.currentIndexChanged.connect(self.fill)
+            bar.addWidget(combo)
+        bar.addStretch()
+        for text, slot in (("New", self.add), ("Edit", self.edit), ("Delete", self.delete)):
+            b = QPushButton(text)
+            b.setProperty("primary", slot == self.add)
+            b.clicked.connect(slot)
+            self.edit_buttons.append(b)
+            bar.addWidget(b)
+        self.layout_.addLayout(bar)
+        split = QSplitter(Qt.Vertical)
+        self.table = Table(["Date", "Event", "Risk", "Type", "Status", "Loss"], numeric=[5])
+        self.table.doubleClicked.connect(lambda *_: self.edit())
+        self.table.itemSelectionChanged.connect(self.show_detail)
+        split.addWidget(self.table)
+        self.detail = QPlainTextEdit()
+        self.detail.setReadOnly(True)
+        self.detail.setPlaceholderText("Select an event to see its description")
+        split.addWidget(self.detail)
+        split.setSizes([500, 160])
+        self.layout_.addWidget(split, 1)
+        self._events: List[Any] = []
+        self._names: Dict[str, str] = {}
+
+    def refresh(self) -> None:
+        from datetime import date, timedelta
+        risks = sorted(self.svc.list_risks(), key=lambda r: r.name)
+        self._names = {r.id: r.name for r in risks}
+        chosen = self.risk_filter.currentData()
+        self.risk_filter.blockSignals(True)
+        self.risk_filter.clear()
+        self.risk_filter.addItem("All risks", None)
+        for r in risks:
+            self.risk_filter.addItem(r.name, r.id)
+        self.risk_filter.setCurrentIndex(max(0, self.risk_filter.findData(chosen)))
+        self.risk_filter.blockSignals(False)
+        self._events = self.svc.list_risk_events()
+        since = (date.today() - timedelta(days=365)).isoformat()
+        recent = [e for e in self._events if e.date[:10] >= since]
+        incidents = [e for e in recent if e.event_type == "INCIDENT"]
+        self.cards["Open"].set(str(sum(1 for e in self._events if e.status != "CLOSED")))
+        self.cards["Incidents, last 12 months"].set(str(len(incidents)))
+        unknown = sum(1 for e in incidents if e.financial_impact is None)
+        self.cards["Loss, last 12 months"].set(money(sum(e.financial_impact or 0 for e in incidents)).strip(),
+                                               f"{unknown} without an amount" if unknown else "")
+        self.cards["Near misses, last 12 months"].set(str(sum(1 for e in recent if e.event_type == "NEAR_MISS")))
+        self.fill()
+
+    def fill(self) -> None:
+        kind, status, risk = (self.type_filter.currentData(), self.status_filter.currentData(),
+                              self.risk_filter.currentData())
+        shown = [e for e in self._events if (kind is None or e.event_type == kind)
+                 and (status is None or e.status != "CLOSED") and (risk is None or e.risk_id == risk)]
+        rows, colors = [], {}
+        for n, e in enumerate(shown):
+            rows.append([e.date, e.name, self._names.get(e.risk_id, e.risk_id), title(e.event_type), title(e.status),
+                         money(e.financial_impact) if e.financial_impact is not None else ""])
+            if e.event_type == "INCIDENT":
+                colors[(n, 3)] = "#fecaca"
+            elif e.event_type == "NEAR_MISS":
+                colors[(n, 3)] = "#fef08a"
+        self.table.fill(rows, keys=[e.id for e in shown], colors=colors)
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.Stretch)  # the event's name gets the spare width
+        self.detail.clear()
+
+    def show_detail(self) -> None:
+        key = self.table.selected_key()
+        e = next((e for e in self._events if e.id == key), None)
+        if e is None:
+            return
+        lines = [f"{e.name} ({title(e.event_type).lower()}, {e.date}) on {self._names.get(e.risk_id, e.risk_id)}"]
+        if e.financial_impact is not None:
+            lines.append(f"Loss: {money(e.financial_impact).strip()}")
+        if e.impact_description:
+            lines.append(f"Consequence: {e.impact_description}")
+        if e.description:
+            lines += ["", e.description]
+        self.detail.setPlainText("\n".join(lines))
+
+    def add(self):
+        if not self.svc.list_risks():
+            QMessageBox.information(self, "Risk events", "Create a risk first.")
+            return
+        dialog = RiskEventDialog(self.svc, risk_id=self.risk_filter.currentData(), parent=self)
+        if dialog.exec():
+            def create():
+                v = dialog.values()
+                return self.svc.create_risk_event(v.pop("risk_id"), v.pop("name"), v.pop("date"), **v)
+            if guarded(self, create):
+                self.changed()
+
+    def edit(self):
+        key = self.table.selected_key()
+        if not key:
+            return
+        dialog = RiskEventDialog(self.svc, self.svc.get_risk_event(key), parent=self)
+        if dialog.exec():
+            with self.svc.context(reason=dialog.change_reason()):
+                if guarded(self, lambda: self.svc.update_risk_event(key, **dialog.values())):
+                    self.changed()
+
+    def delete(self):
+        key = self.table.selected_key()
+        if key and QMessageBox.question(self, "Delete", f"Delete the risk event '{self.svc.get_risk_event(key).name}'?"
+                                        ) == QMessageBox.Yes:
+            if guarded(self, lambda: self.svc.delete_risk_event(key)) is not None:
+                self.changed()
+
+
 class ScenariosPage(Page):
     """What if the world turns: every scenario next to today, and what one does in detail."""
 
@@ -2325,6 +2464,7 @@ for _cls, _names in ((OrganisationPage, ("add", "add_child", "edit", "delete")),
                      (DecisionsPage, ("implement",)),
                      (DriversPage, ("add", "edit", "delete", "add_effect", "edit_effect")),
                      (ScenariosPage, ("add", "edit", "copy", "delete")),
+                     (RiskEventsPage, ("add", "edit", "delete")),
                      (PortfolioPage, ("add_appetite", "edit_appetite", "delete_appetite", "add_correlation",
                                       "edit_correlation", "delete_correlation"))):
     for _name in _names:

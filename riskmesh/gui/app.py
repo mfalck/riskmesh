@@ -47,6 +47,7 @@ from .pages import (
     OrganisationPage,
     PortfolioPage,
     ReportsPage,
+    RiskEventsPage,
     RisksPage,
     ScenariosPage,
     ThirdPartyPage,
@@ -58,7 +59,7 @@ from .widgets import DependenceBox, guarded
 
 class MainWindow(QMainWindow):
     PAGES = ["Overview", "Organisation", "Objectives", "Risks", "Heat map", "Aggregation", "Non-monetary", "Owners",
-             "Controls", "Incidents", "Data", "Third parties", "Drivers", "Scenarios", "Appetite", "Analysis", "Decisions",
+             "Controls", "Incidents", "Risk events", "Data", "Third parties", "Drivers", "Scenarios", "Appetite", "Analysis", "Decisions",
              "Reports", "Forecast checks", "Audit log"]
 
     def __init__(self, settings: Settings, svc=None, user=None):
@@ -90,7 +91,8 @@ class MainWindow(QMainWindow):
                       AggregationPage(self.svc, self.refresh_all), ConsequencesPage(self.svc, self.refresh_all),
                       OwnersPage(self.svc, self.refresh_all),
                       ControlsPage(self.svc, self.refresh_all),
-                      IncidentsPage(self.svc, self.refresh_all), EvidencePage(self.svc, self.refresh_all),
+                      IncidentsPage(self.svc, self.refresh_all),
+                      RiskEventsPage(self.svc, self.refresh_all), EvidencePage(self.svc, self.refresh_all),
                       ThirdPartyPage(self.svc, self.refresh_all), DriversPage(self.svc, self.refresh_all),
                       ScenariosPage(self.svc, self.refresh_all), PortfolioPage(self.svc, self.refresh_all),
                       AnalysisPage(self.svc, self.refresh_all, defaults), DecisionsPage(self.svc, self.refresh_all),
