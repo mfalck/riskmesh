@@ -908,6 +908,9 @@ ENTITY_TYPES = DATA_TYPES + (AuditEntry, AnalysisRun, User, ApiToken, AuditAncho
                              Vulnerability, NumberSeries, ClosingJob)
 # entities whose stored state verify_audit() compares with the audit trail
 VERIFIED_TYPES = DATA_TYPES + (User, ReportingPeriod)
+# what a backup holds and a restore writes. Never login sessions or API keys: they are not
+# verified, so a restored token could only be trusted if nobody could have edited the file.
+BACKUP_TYPES = tuple(cls for cls in ENTITY_TYPES if cls is not ApiToken)
 
 # (from type, field, to type, field is a list, graph relationship name)
 REFERENCES = [

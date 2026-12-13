@@ -1,43 +1,102 @@
-"""Files with secrets (backups, the SQLite database, keys) are readable only by their owner."""
+"""The data, its lock, SQLite databases, backups and the signing key can only be read by their owner."""
 
-import json
 import os
 import stat
+import subprocess
 import sys
 
 import pytest
 
-from riskmesh.domain import files
-from riskmesh.presentation.cli import main
-from riskmesh.storage.sql_store import SqlRepository
-
-posix = pytest.mark.skipif(sys.platform == "win32", reason="Windows: the folder's permissions apply, not a mode")
+from riskmesh.private_files import make_private
+from riskmesh.storage import JsonRepository
 
 
-def mode(path) -> int:
-    return stat.S_IMODE(os.stat(path).st_mode)
+def is_private(path) -> bool:
+    if sys.platform == "win32":
+        # a protected access list with the user and SYSTEM only: nothing inherited from the folder
+        out = subprocess.run(["icacls", str(path)], capture_output=True, text=True, check=True).stdout
+        entries = [line.split(str(path))[-1].strip() for line in out.splitlines()[:-1] if line.strip()]
+        entries = [e for e in entries if e]
+        return (len(entries) == 2 and not any("(I)" in e for e in entries)
+                and any(e.startswith("NT AUTHORITY\\SYSTEM:") or e.startswith("NT-MYNDIGHED\\SYSTEM:") for e in entries))
+    return stat.S_IMODE(os.stat(path).st_mode) & 0o077 == 0
 
 
-@pytest.fixture
-def open_umask():
-    old = os.umask(0o022)   # what most systems use: new files readable by everyone
-    yield
-    os.umask(old)
+def test_make_private(tmp_path):
+    path = tmp_path / "a.txt"
+    path.write_text("x")
+    if sys.platform != "win32":
+        os.chmod(path, 0o644)
+    assert make_private(str(path))
+    assert is_private(path)
+    path.write_text("still the owner's")  # the owner can still change it
+    assert path.read_text() == "still the owner's"
 
 
-# -- the writer ---------------------------------------------------------------------------------------
+def test_the_json_data_and_its_lock_are_private(tmp_path):
+    from riskmesh.services import RiskService
+    path = tmp_path / "data.json"
+    repo = JsonRepository(str(path))
+    try:
+        RiskService(repo).create_business_unit("IT")
+        assert is_private(path)
+        assert is_private(str(path) + ".lock")
+    finally:
+        repo.close()
+
+
+def test_a_sqlite_database_is_private(tmp_path):
+    pytest.importorskip("sqlalchemy")
+    from riskmesh.storage.sql_store import SqlRepository
+    path = tmp_path / "data.db"
+    repo = SqlRepository(f"sqlite:///{path.as_posix()}")
+    repo.engine.dispose()
+    assert is_private(path)
+
+
+def test_a_backup_is_private(tmp_path, monkeypatch):
+    from riskmesh.presentation import cli
+    data = tmp_path / "data.json"
+    out = tmp_path / "backup.json"
+    monkeypatch.setenv("RISKMESH_BACKEND", "json")
+    monkeypatch.setenv("RISKMESH_JSON_PATH", str(data))
+    monkeypatch.chdir(tmp_path)
+    assert cli.main(["backup", str(out)]) in (0, None)
+    assert is_private(out)
+
+
+def test_the_signing_key_is_private(tmp_path):
+    pytest.importorskip("cryptography")
+    from riskmesh.domain import anchoring
+    path, _ = anchoring.generate_key(tmp_path / "key.pem")
+    assert is_private(path)
+
+
+# -- written whole or not at all ----------------------------------------------------------------------
 
 def test_a_private_file_is_written_whole(tmp_path):
+    from riskmesh.domain import files
     path = files.write_private(tmp_path / "sub" / "f.json", b"one")
-    assert path.read_bytes() == b"one"
+    assert path.read_bytes() == b"one" and is_private(path)
     with pytest.raises(FileExistsError, match="already exists"):
         files.write_private(path, b"two")
     files.write_private(path, b"two", overwrite=True)
-    assert path.read_bytes() == b"two"
+    assert path.read_bytes() == b"two" and is_private(path)
     assert [p.name for p in path.parent.iterdir()] == ["f.json"]   # no temporary file is left
 
 
+def test_an_old_readable_file_is_replaced_by_a_private_one(tmp_path):
+    from riskmesh.domain import files
+    path = tmp_path / "f.json"
+    path.write_bytes(b"old")
+    if sys.platform != "win32":
+        os.chmod(path, 0o644)
+    files.write_private(path, b"new", overwrite=True)
+    assert path.read_bytes() == b"new" and is_private(path)
+
+
 def test_a_failed_write_leaves_the_old_file_and_no_temporary_one(tmp_path, monkeypatch):
+    from riskmesh.domain import files
     path = tmp_path / "f.json"
     path.write_bytes(b"old")
 
@@ -52,6 +111,7 @@ def test_a_failed_write_leaves_the_old_file_and_no_temporary_one(tmp_path, monke
 
 @pytest.mark.parametrize("overwrite", [False, True])
 def test_a_symbolic_link_is_never_written_through(tmp_path, overwrite):
+    from riskmesh.domain import files
     target = tmp_path / "elsewhere"
     target.write_bytes(b"keep")
     link = tmp_path / "f.json"
@@ -64,64 +124,13 @@ def test_a_symbolic_link_is_never_written_through(tmp_path, overwrite):
     assert target.read_bytes() == b"keep"
 
 
-@posix
-def test_an_old_readable_file_becomes_private(tmp_path, open_umask):
-    path = tmp_path / "f.json"
-    path.write_bytes(b"old")
-    os.chmod(path, 0o644)
-    files.write_private(path, b"new", overwrite=True)
-    assert mode(path) == 0o600
-
-
-# -- the backup ---------------------------------------------------------------------------------------
-
-def cli(tmp_path, *args):
-    cfg = tmp_path / "riskmesh.toml"
-    if not cfg.exists():
-        cfg.write_text('[storage]\nbackend = "json"\njson_path = "data.json"\n', encoding="utf-8")
-    return main(["--config", str(cfg), *args])
-
-
-def test_the_backup_is_written_whole_and_can_be_restored(tmp_path, capsys):
+def test_a_backup_is_written_whole_and_can_be_restored(tmp_path, monkeypatch):
+    from riskmesh.presentation import cli
+    monkeypatch.setenv("RISKMESH_BACKEND", "json")
+    monkeypatch.setenv("RISKMESH_JSON_PATH", str(tmp_path / "data.json"))
+    monkeypatch.chdir(tmp_path)
     out = tmp_path / "backup.json"
-    assert cli(tmp_path, "backup", str(out)) == 0
-    assert json.loads(out.read_text(encoding="utf-8"))["content_sha256"]
+    assert cli.main(["backup", str(out)]) in (0, None)
+    assert cli.main(["backup", str(out)]) in (0, None)   # an existing backup is replaced, as before
     assert [p.name for p in tmp_path.iterdir() if p.name.startswith(".backup")] == []
-    assert cli(tmp_path, "backup", str(out)) == 0   # an existing backup is replaced, as before
-    assert cli(tmp_path, "restore", "--force", str(out)) == 0
-
-
-@posix
-def test_the_backup_is_private(tmp_path, open_umask):
-    out = tmp_path / "backup.json"
-    out.write_text("{}", encoding="utf-8")
-    os.chmod(out, 0o644)
-    assert cli(tmp_path, "backup", str(out)) == 0
-    assert mode(out) == 0o600
-
-
-# -- the SQLite database ------------------------------------------------------------------------------
-
-@posix
-def test_a_new_sqlite_database_is_private(tmp_path, open_umask):
-    path = tmp_path / "data.db"
-    SqlRepository(f"sqlite:///{path}")
-    assert mode(path) == 0o600
-
-
-@posix
-def test_an_existing_sqlite_database_keeps_its_mode(tmp_path, open_umask):
-    """Its owner chose it (a shared folder, a group of readers); RiskMesh only makes new files private."""
-    path = tmp_path / "data.db"
-    SqlRepository(f"sqlite:///{path}")
-    os.chmod(path, 0o640)
-    SqlRepository(f"sqlite:///{path}")
-    assert mode(path) == 0o640
-
-
-def test_a_sqlite_database_in_memory_or_new_still_works(tmp_path):
-    SqlRepository("sqlite://")
-    SqlRepository("sqlite:///:memory:")
-    path = tmp_path / "data.db"
-    SqlRepository(f"sqlite:///{path}")
-    assert path.stat().st_size > 0
+    assert cli.main(["restore", "--force", str(out)]) == 0

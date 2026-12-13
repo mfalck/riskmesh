@@ -6,6 +6,7 @@ keeps the dialog, so it is never freed (a method does not keep its object alive)
 without a parent then lives until Python shuts down, where deleting it can crash the process.
 """
 
+import html
 from typing import Any, Dict, Optional
 
 from PySide6.QtCore import Qt
@@ -395,7 +396,7 @@ class RiskDialog(BaseDialog):
             try:
                 specs = risk_events.derive(risk_events.check(self.events))
             except ValueError as e:
-                self.preview.setText(f"<span style='color:#b91c1c'>{e}</span>")
+                self.preview.setText(f"<span style='color:#b91c1c'>{html.escape(str(e))}</span>")
                 return
             self.freq.set_spec(specs["frequency"])
             self.impact.set_spec(specs["impact"])
@@ -456,7 +457,7 @@ class RiskDialog(BaseDialog):
                 impact = self.svc.risk_severity(probe, False)
             s = risk_model.risk_scores(freq, impact, self.svc.scoring.likelihood_bands, self.svc.scoring.impact_bands)
         except (ValueError, TypeError) as e:
-            return f"<b>{label}:</b> <span style='color:#b91c1c'>{e}</span>"
+            return f"<b>{label}:</b> <span style='color:#b91c1c'>{html.escape(str(e))}</span>"
         color = LEVEL_COLORS.get(s["level"], "#eee")
         return (f"<b>{label}:</b> <span style='background:{color}'>&nbsp;{s['score']} ({s['likelihood']} × "
                 f"{s['impact']}) {s['level']}&nbsp;</span> &nbsp; expected loss {money(s['expected_annual_loss'])} "

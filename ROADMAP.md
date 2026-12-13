@@ -47,7 +47,7 @@ Built in this order:
 
 ## Before version 1 is released
 
-**A security review of the whole program: the server, web app, desktop app, CLI and installation.** Version 1 is not released until it is done.
+**A security review of the whole program: the server, web app, desktop app, CLI and installation - done.** No critical or high findings are open; what was accepted, and what was not covered, is in [SECURITY.md](SECURITY.md#security-review-before-version-1). An independent penetration test is still recommended.
 
 - **Scope.** The review starts with a short threat model (what must be protected, from whom, and what RiskMesh does not protect against) and covers one named commit. Later changes to the areas below are reviewed again before the release.
 - **What is reviewed**

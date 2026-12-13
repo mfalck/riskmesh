@@ -14,6 +14,7 @@ import tempfile
 from pathlib import Path
 from typing import Union
 
+from ..private_files import make_private
 from .errors import ValidationError
 
 MAX_UPLOAD_BYTES = 20_000_000    # CSV and Excel files: scans, findings, workbooks
@@ -36,8 +37,8 @@ def write_private(path: Union[str, Path], content: bytes, overwrite: bool = Fals
     name in one step, so no half-written file is ever under it and an old file's permissive mode is
     never kept. A symbolic link at the path is never followed or replaced. Without `overwrite` an
     existing file is kept: the name is taken with a hard link, which fails if it is there. On Windows
-    the mode only sets the read-only flag; the file gets the folder's permissions (your user folder,
-    e.g. %APPDATA%, is private; another folder may not be). `what` names the file in errors ("a key").
+    the temporary file gets an access list for the current user and SYSTEM (private_files) before
+    anything is written. `what` names the file in errors ("a key").
     """
     path = Path(path)
     through = f"{path} is a symbolic link; RiskMesh does not write {what + ' ' if what else ''}through it"
@@ -52,7 +53,7 @@ def write_private(path: Union[str, Path], content: bytes, overwrite: bool = Fals
     fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
     try:
         with os.fdopen(fd, "wb") as f:
-            os.chmod(tmp, 0o600)   # mkstemp already does on POSIX; says so for readers
+            make_private(tmp)   # mkstemp already does on POSIX; Windows needs an access list
             f.write(content)
             f.flush()
             os.fsync(f.fileno())
@@ -74,12 +75,3 @@ def write_private(path: Union[str, Path], content: bytes, overwrite: bool = Fals
             os.unlink(tmp)
     return path
 
-
-def create_private(path: Union[str, Path]) -> bool:
-    """Creates an empty file readable only by its owner, if nothing has the name; True if it did."""
-    try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
-    except FileExistsError:
-        return False
-    os.close(fd)
-    return True

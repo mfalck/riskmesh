@@ -637,15 +637,7 @@ def _load_workspaces(s: Settings, tables: Dict[str, Any], base: Path) -> None:
 
 
 def write_template(path: Path, overwrite: bool = False) -> Path:
-    """Writes the template whole or not at all, readable only by its owner.
-
-    It goes to a temporary file in the same folder (created 0o600 on POSIX,
-    like `riskmesh audit keygen`'s key) and then takes the name in one step, so
-    no half-written file is ever under it. A symbolic link at the path is never
-    followed or replaced. Without `overwrite` an existing file is kept: the
-    name is taken with a hard link, which fails if it is there. On Windows the
-    mode only sets the read-only flag; the file gets the folder's permissions
-    (your user folder, e.g. %APPDATA%, is private; another folder may not be).
-    """
+    """Writes the template whole or not at all, readable only by its owner (domain.files.write_private,
+    like `riskmesh audit keygen`'s key and `riskmesh backup`)."""
     from .domain import files
     return files.write_private(path, TEMPLATE.encode("utf-8"), overwrite)

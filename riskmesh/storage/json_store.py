@@ -13,6 +13,7 @@ from datetime import datetime
 from typing import Any, Dict, Iterator, List, Optional, Type
 
 from ..domain.models import ENTITY_TYPES, Entity
+from ..private_files import make_private
 from .base import E, Repository, StorageError, matches
 
 log = logging.getLogger(__name__)
@@ -115,6 +116,7 @@ class _ProcessLock:
     def __init__(self, path: str):
         self.path = path
         self.handle = open(path, "a+b")  # noqa: SIM115 - held open for the lock's lifetime, closed in release()
+        make_private(path)
         try:
             if sys.platform == "win32":  # sys.platform, so type checkers see one branch per platform
                 import msvcrt
@@ -175,6 +177,7 @@ class JsonRepository(MemoryRepository):
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(payload, f, indent=2)
+            make_private(tmp)  # the new file takes the old one's place, with its rights
             _replace(tmp, self.path)
         except BaseException:
             if os.path.exists(tmp):

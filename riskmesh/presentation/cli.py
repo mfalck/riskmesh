@@ -1608,6 +1608,9 @@ def run(args, svc: RiskService) -> int:
         result = svc.restore_data(jsonfile.loads_object(raw, "The backup file"), force=args.force,
                                   accept_failed_verification=args.accept_failed_verification)
         print("Restored:", ", ".join(f"{v} {k}" for k, v in result["restored"].items() if v))
+        if result["tokens_not_restored"]:
+            print(f"Not restored: {result['tokens_not_restored']} login sessions and API keys. "
+                  "Users log in again and create new API keys.")
         v = result["verification"]
         print("Audit chain verified" if v["ok"] else f"VERIFICATION FAILED: {v['chain_errors'] + v['data_errors']}")
         return 0 if v["ok"] else 2
