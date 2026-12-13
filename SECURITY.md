@@ -166,6 +166,13 @@ that fails without the fix. The web app was also tested in a browser.
 
 No critical or high findings are open. Accepted, with the reason:
 
+- **Access is per workspace, not per customer.** RiskMesh is a tool for the
+  provider's own risk staff: everyone with a role in a workspace can read all
+  of its customers, suppliers, contracts and analyses. Customers do not log
+  in. What leaves for a customer is an extract: the customer report and the
+  customer workbook carry only that customer's own records and figures. Keep
+  each customer whose data only some of your staff may see in a workspace of
+  its own.
 - **Data and backups are not encrypted by RiskMesh.** Use full-disk encryption
   and private folders; see [docs/ENCRYPTION.md](docs/ENCRYPTION.md) for the
   planned design.
