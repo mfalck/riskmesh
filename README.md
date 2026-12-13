@@ -2310,7 +2310,18 @@ looks up every locked version in the OSV database of known vulnerabilities
 (`tools/check_packages.py`), checks each one's licence against an allowed list and
 keeps a software bill of materials (CycloneDX, the `sbom` artifact of each run;
 `tools/sbom.py`), and scans the commits it is given for keys and tokens
-(`tools/check_secrets.py`); any of them fails the build.
+(`tools/check_secrets.py`); any of them fails the build. It also scans the built
+image, operating-system packages included, with Grype and fails on a high or
+critical vulnerability that has a fix. The package and image checks also run
+every Monday, so a vulnerability found later is reported even when nothing is
+pushed.
+
+**Releases.** Pushing a version tag (`v1.0.0`, the version in `pyproject.toml`)
+makes a draft GitHub release with the wheel and source package, two software
+bills of materials in CycloneDX format (the Python packages from
+`requirements.lock`, made by `tools/sbom.py`, and the whole image, made by
+Syft) and `SHA256SUMS`. Look at it and publish it yourself; nothing is sent to
+PyPI or a container registry.
 
 **Backups.** A backup is only saved once `pg_dump` has succeeded and the file is
 complete. Backups older than 30 days are deleted, but only after a new one has
