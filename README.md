@@ -1940,6 +1940,7 @@ py -m riskmesh period compare 2026-Q3 2026-Q4
 py -m riskmesh period trend --metric p99
 py -m riskmesh period export facts.csv
 py -m riskmesh period accuracy        # closed figures that may be inaccurate (read-only)
+py -m riskmesh period backtest 2025   # the forecast tested against the year after it (read-only)
 ```
 
 Closing writes a flat **fact table** for the total, every business unit (incl.
@@ -1949,6 +1950,33 @@ actual losses in the period - records the facts' SHA-256 in the audit trail (so
 `verify` detects later edits) and anchors the chain if configured. The figures
 come from a stored run ("Period 2026-Q4"). Reopening (admin) removes the facts
 and is recorded too.
+
+### Backtesting the forecast
+
+`riskmesh period backtest 2025` (API `GET /api/reports/backtest?period=2025`)
+tests a closed period's forecast against what happened in the **year after the
+period's end**, so the forecast was made before the events it is tested
+against. It uses the figures after controls of the run the period was closed
+with, and the incidents recorded on the risks (not near misses or audit
+findings). Until that year is over it only shows what has happened so far.
+
+* **Risks with an incident.** Each risk had, according to the forecast, a
+  probability p of at least one loss event in the year. The number of risks
+  that had an incident is compared with the Poisson-binomial distribution of
+  those probabilities: expected count, 90% interval and a two-sided p-value.
+* **Risks with a loss over their P90 / P99**, as in a backtest of value at
+  risk: under the forecast that happens with probability 10% (1%) for each
+  risk, or with the probability of any loss when the percentile is 0.
+* The **Brier score** of the probabilities, a **calibration table** (risks
+  given 10-30% had an incident how often?) and where the actual total loss
+  lies in the forecast (below P50, P50-P90, P90-P99 or above P99).
+* Risks that had incidents but were not in the forecast are listed: the
+  register did not foresee them.
+
+The tests assume independent risks; correlated risks make clusters of
+incidents more likely than the test allows. With few risks or rare events they
+can only find large errors, and the output says so. Losses are not tested when
+the data has been converted to another currency since the period was closed.
 
 ### How closed figures are calculated (`closing-3`)
 

@@ -21,7 +21,7 @@ import logging
 import os
 import sys
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from .. import bootstrap
 from ..bootstrap import make_service
@@ -778,6 +778,8 @@ def _period(args, svc: RiskService) -> int:
         print(f"Period facts written to {args.file}")
     elif cmd == "accuracy":
         _period_accuracy(svc)
+    elif cmd == "backtest":
+        _period_backtest(svc.backtest(args.key))
     return 0
 
 
@@ -843,6 +845,51 @@ def _sign(p: Dict[str, Any]) -> str:
     else:
         text = f"{figure} {p['value']:,.0f}: {SIGNS[p['sign']]}"
     return text + (" (before controls)" if p["basis"] == "inherent" else "")
+
+
+VERDICTS = {"as_expected": "as expected", "more_than_expected": "MORE THAN EXPECTED",
+            "fewer_than_expected": "FEWER THAN EXPECTED"}
+
+
+def _period_backtest(b: Dict[str, Any]) -> None:
+    year = b["test_year"]
+    print(f"Forecast of period {b['period']} (run #{b['run_number']}, {b['method']}), after controls, "
+          f"against the incidents of {year['start']} to {year['end']}")
+
+    def test(label: str, t: Optional[Dict[str, Any]]) -> None:
+        if t is None:
+            return
+        low, high = t["interval_90"]
+        print(f"  {label:<34}{t['observed']:>4} of {t['risks']}   expected {t['expected']:.1f} "
+              f"(90%: {low}-{high})   p = {t['p_value']:.2f}   {VERDICTS[t['verdict']]}"
+              + ("   (too few to find small errors)" if t["power_note"] else ""))
+
+    test("Risks with an incident", b["frequency"])
+    test("Risks with a loss over their P90", b["exceedance"]["p90"])
+    test("Risks with a loss over their P99", b["exceedance"]["p99"])
+    if b["brier"] is not None:
+        print(f"  Brier score {b['brier']:.3f} (0 is perfect; always guessing 50% gives 0.25)")
+    t = b["total"]
+    if t["actual_loss"] is not None:
+        where = {"below_p50": "below P50", "p50_p90": "between P50 and P90", "p90_p99": "between P90 and P99",
+                 "above_p99": "ABOVE P99", None: "so far"}[t["position"]]
+        print(f"  Actual total loss {money(t['actual_loss']).strip()} ({where}; "
+              f"forecast P50 {money(t['p50'] or 0).strip()}, P99 {money(t['p99'] or 0).strip()})")
+    if b["complete"]:
+        print(f"\n  {'Forecast chance of an incident':<34}{'Risks':>6}{'Expected':>10}{'Had one':>9}")
+        for c in b["calibration"]:
+            if c["risks"]:
+                print(f"  {c['from']:>4.0%} - {c['to']:<4.0%}{'':<23}{c['risks']:>6}{c['expected']:>10.1f}{c['observed']:>9}")
+    print(f"\n{'Risk':<32}{'Chance':>8}{'Incidents':>11}{'Loss':>16}  Over")
+    for r in b["risks"]:
+        over = "P99" if r["over_p99"] else "P90" if r["over_p90"] else ""
+        loss = money(r["loss"]) if r["loss"] is not None else f"{'-':>14}"
+        print(f"{(r['name'] or r['id'])[:31]:<32}{r['prob_any_loss']:>8.0%}{r['events']:>11}{loss}  {over}")
+    for r in b["not_forecast"]:
+        print(f"{(r['name'] or r['id'])[:31]:<32}{'not in forecast':>19}{r['events']:>3}")
+    for note in b["notes"]:
+        print(f"Note: {note}")
+    print("The tests assume independent risks; correlated risks make clusters of incidents more likely.")
 
 
 def _period_accuracy(svc: RiskService) -> None:
@@ -1228,6 +1275,8 @@ def build_parser() -> argparse.ArgumentParser:
     ptr.add_argument("--level", default="total", choices=["total", "unit", "category", "risk"])
     ptr.add_argument("--entity", help="unit id, category or risk id")
     per_sub.add_parser("export", help="all period facts as CSV").add_argument("file")
+    per_sub.add_parser("backtest", help="test a closed period's forecast against the incidents of the year after "
+                                        "it").add_argument("key")
     per_sub.add_parser("accuracy", help="closed figures that may be inaccurate (before analytic-3, closing-1, "
                                         "or drivers with correlations before closing-3); only shows them")
 

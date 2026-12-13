@@ -1635,6 +1635,11 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     async def compare_periods(a: str, b: str):
         return svc.compare_periods(a, b)
 
+    @api.get("/reports/backtest", tags=["reports"])
+    async def backtest(period: str):
+        """A closed period's forecast (after controls) tested against the incidents of the year after it."""
+        return svc.backtest(period)
+
     # -- audit anchors ----------------------------------------------------------
 
     @api.get("/audit-log/anchors", tags=["audit"])

@@ -16,10 +16,10 @@ in both periods and "control effect" is inherent minus residual loss.
 """
 
 from collections import defaultdict
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence
 
-from ..domain import analytic, audit, closing
+from ..domain import analytic, audit, backtest, closing
 from ..domain.errors import ConflictError, NotFoundError, ValidationError
 from ..domain.models import (
     AnalysisRun,
@@ -317,6 +317,74 @@ class Reporting(ServiceCore):
                 errors.append({"entity_type": "reporting_period", "entity_id": p.id,
                                "error": f"the frozen figures of period {p.key} were changed"})
         return errors
+
+    def backtest(self, key: str, today: Optional[date] = None) -> Dict[str, Any]:
+        """
+        Tests the forecast of a closed period against the incidents of the year after it (the test
+        year), risk by risk, after controls: see domain/backtest.py. Only reads.
+
+        Until the test year is over `complete` is False and there are no tests, only what has
+        happened so far. Near misses and audit findings do not count, only incidents. Risks that
+        were not in the forecast but had incidents are listed in `not_forecast`.
+        """
+        period = self.get_period(key)
+        if period.status != "closed":
+            raise ConflictError(f"Period {period.key} is not closed.")
+        run = self._period_run(period)
+        if run is None:
+            raise ConflictError(f"The analysis run of period {period.key} is not stored, so its forecast is not known.")
+        end = date.fromisoformat(period.end)
+        start = end + timedelta(days=1)
+        try:
+            last = start.replace(year=start.year + 1) - timedelta(days=1)
+        except ValueError:  # 29 February
+            last = start.replace(year=start.year + 1, day=28)
+        today = today or date.today()
+        complete = today > last
+
+        forecast_currency = period.currency or run.currency
+        comparable = forecast_currency is None or forecast_currency == self.currency_code
+        forecasts = run.report["residual"]["risks"]
+        outcomes: Dict[str, Dict[str, Any]] = defaultdict(lambda: {"events": 0, "loss": 0.0, "unknown_loss": 0})
+        for e in self.repo.list(RiskEvent):
+            if e.event_type != "INCIDENT" or not start.isoformat() <= e.date[:10] <= min(last, today).isoformat():
+                continue
+            o = outcomes[e.risk_id]
+            o["events"] += 1
+            if e.financial_impact is None:
+                o["unknown_loss"] += 1
+            else:
+                o["loss"] += float(e.financial_impact)
+        in_forecast = {f["id"] for f in forecasts}
+        names = {r.id: r.name for r in self.repo.list(Risk)}
+        not_forecast = [{"id": rid, "name": names.get(rid), **o} for rid, o in sorted(outcomes.items())
+                        if rid not in in_forecast]
+
+        result = backtest.evaluate(forecasts, outcomes, comparable)
+        total = run.report["residual"]["total"]
+        actual = sum(o["loss"] for o in outcomes.values())
+        notes = []
+        if not complete:
+            notes.append(f"The test year ends on {last.isoformat()}; until then there are no tests.")
+            result.update(frequency=None, brier=None, exceedance={level: None for level, _ in backtest.LEVELS})
+        if not comparable:
+            notes.append(f"The forecast is in {forecast_currency} and the losses in {self.currency_code}, "
+                         "so the losses are not tested.")
+        unknown = sum(o["unknown_loss"] for o in outcomes.values())
+        if unknown:
+            notes.append(f"{unknown} incidents have no amount and count as no loss.")
+        if not_forecast:
+            notes.append(f"{len(not_forecast)} risks had incidents but were not in the forecast.")
+        return {
+            "period": period.key, "run_id": run.id, "run_number": run.number, "method": self._method_of(run),
+            "test_year": {"start": start.isoformat(), "end": last.isoformat()}, "complete": complete,
+            "currency": forecast_currency or self.currency_code,
+            **result,
+            "total": {"actual_loss": actual if comparable else None, "mean": total.get("mean"),
+                      "p50": total.get("p50"), "p90": total.get("p90"), "p99": total.get("p99"),
+                      "position": backtest.position(actual, total) if comparable and complete else None},
+            "not_forecast": not_forecast, "notes": notes,
+        }
 
     def period_accuracy(self) -> List[Dict[str, Any]]:
         """
