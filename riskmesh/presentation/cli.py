@@ -26,7 +26,7 @@ from typing import Any, Dict, List, Optional
 from .. import bootstrap
 from ..bootstrap import make_service
 from ..config import FILE_NAME, load_settings, user_config_dir, write_template
-from ..domain import closing, files, heatmap, jsonfile, reference, risk_model
+from ..domain import backtest, closing, files, heatmap, jsonfile, reference, risk_model
 from ..domain.errors import DomainError, NotFoundError, ValidationError
 from ..domain.models import AnalysisRun
 from ..services import RiskService
@@ -902,13 +902,15 @@ def _period_backtest(b: Dict[str, Any]) -> None:
         for c in b["calibration"]:
             if c["risks"]:
                 print(f"  {c['from']:>4.0%} - {c['to']:<4.0%}{'':<23}{c['risks']:>6}{c['expected']:>10.1f}{c['observed']:>9}")
-    print(f"\n{'Risk':<32}{'Chance':>8}{'Incidents':>11}{'Loss':>16}  Over")
+    print(f"\n{'Risk':<32}{'Chance':>8}{'Incidents':>11}{'Loss':>16}  {'Over':<6}From")
     for r in b["risks"]:
         over = "P99" if r["over_p99"] else "P90" if r["over_p90"] else ""
         loss = money(r["loss"]) if r["loss"] is not None else f"{'-':>14}"
-        print(f"{(r['name'] or r['id'])[:31]:<32}{r['prob_any_loss']:>8.0%}{r['events']:>11}{loss}  {over}")
+        print(f"{(r['name'] or r['id'])[:31]:<32}{r['prob_any_loss']:>8.0%}{r['events']:>11}{loss}  {over:<6}"
+              f"{backtest.sources(r)}".rstrip())
     for r in b["not_forecast"]:
-        print(f"{(r['name'] or r['id'])[:31]:<32}{'not in forecast':>19}{r['events']:>3}")
+        print(f"{(r['name'] or r['id'])[:31]:<32}{'not in forecast':>19}{r['events']:>3}"
+              f"{'':<24}{backtest.sources(r)}".rstrip())
     for note in b["notes"]:
         print(f"Note: {note}")
     print("The tests assume independent risks; correlated risks make clusters of incidents more likely.")

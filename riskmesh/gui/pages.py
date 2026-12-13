@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..domain import backtest
 from ..domain.errors import DomainError
 from ..services import RiskService
 from ..services.closing import PreparationStopped, UncertainFigures, describe_uncertain
@@ -984,7 +985,7 @@ class ForecastChecksPage(Page):
         row = QHBoxLayout()
         self.bt_calibration = Table(["Forecast chance of an incident", "Risks", "Expected", "Had one"],
                                     numeric=[1, 2, 3])
-        self.bt_risks = Table(["Risk", "Chance", "Incidents", "Loss", "Over"], numeric=[1, 2, 3])
+        self.bt_risks = Table(["Risk", "Chance", "Incidents", "Loss", "Over", "From"], numeric=[1, 2, 3])
         row.addWidget(self.bt_calibration, 2)
         row.addWidget(self.bt_risks, 3)
         bt_l.addLayout(row, 1)
@@ -1068,11 +1069,12 @@ class ForecastChecksPage(Page):
         for i, r in enumerate(b["risks"]):
             over = "P99" if r["over_p99"] else "P90" if r["over_p90"] else ""
             rows.append([r["name"] or r["id"], f"{r['prob_any_loss']:.0%}", r["events"],
-                         money(r["loss"]) if r["loss"] is not None else "-", over])
+                         money(r["loss"]) if r["loss"] is not None else "-", over, backtest.sources(r)])
             if over:
                 colors[(i, 4)] = "#fecaca" if over == "P99" else "#fef08a"
         for r in b["not_forecast"]:
-            rows.append([r["name"] or r["id"], "not in forecast", r["events"], money(r["loss"]), ""])
+            rows.append([r["name"] or r["id"], "not in forecast", r["events"], money(r["loss"]), "",
+                         backtest.sources(r)])
             colors[(len(rows) - 1, 1)] = "#fed7aa"
         self.bt_risks.fill(rows, colors=colors)
 

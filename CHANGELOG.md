@@ -36,6 +36,13 @@
   The calibration on the *Data* page shows the fitted loss tail, and *Apply
   with fitted tail* applies it.
 
+### Changed
+
+- The backtest also counts the incident register's incidents that name the risk
+  that materialised. An incident that is also a risk event on the same risk and
+  day counts once, with the register's amount; a *From* column shows the source,
+  and a note counts register incidents that name no risk.
+
 ## 1.0.0 - 2026-12-13
 
 The first release of RiskMesh: quantitative enterprise risk management with

@@ -152,3 +152,37 @@ def test_cli_and_api(closed, capsys):
     with TestClient(create_app(closed, Settings(backend="memory"))) as client:
         response = client.get("/api/reports/backtest", params={"period": "2026-11"})
     assert response.status_code == 200 and response.json()["period"] == "2026-11"
+
+
+def test_the_incident_register_counts_and_the_same_incident_counts_once(closed):
+    risks = closed.repo.get(AnalysisRun, closed.get_period("2026-11").run_id).report["residual"]["risks"]
+    a, b = risks[0]["id"], risks[1]["id"]
+    # in the register only
+    closed.create_incident("Outage", "2027-02-01T09:00", risk_id=a, financial_impact=7_000.0)
+    # in both, same risk and day: once, with the register's amount
+    closed.create_incident("Breach", "2027-03-05T14:30", risk_id=b, financial_impact=50_000.0)
+    closed.create_risk_event(b, "Breach", "2027-03-05", financial_impact=45_000.0)
+    # the register has no amount: the risk event's
+    closed.create_incident("Fraud", "2027-04-02T08:00", risk_id=a)
+    closed.create_risk_event(a, "Fraud", "2027-04-02", financial_impact=3_000.0)
+    # names no risk (the demo has one already in the test year), and one before the test year
+    closed.create_incident("Unknown cause", "2027-05-01T10:00")
+    closed.create_incident("Old", "2026-11-30T10:00", risk_id=a, financial_impact=1e9)
+    out = closed.backtest("2026-11", today=AFTER)
+    rows = {r["id"]: r for r in out["risks"]}
+    assert (rows[a]["events"], rows[a]["loss"], rows[a]["from_register"], rows[a]["from_risk_events"]) == \
+        (2, 10_000.0, 2, 0)
+    assert (rows[b]["events"], rows[b]["loss"], rows[b]["from_register"], rows[b]["from_risk_events"]) == \
+        (1, 50_000.0, 1, 0)
+    assert out["total"]["actual_loss"] == 60_000.0
+    assert any("count once" in n and n.startswith("2 incidents") for n in out["notes"])
+    assert any("name no risk" in n and n.startswith("2 incidents") for n in out["notes"])
+
+
+def test_two_risk_events_and_one_register_incident_on_a_day(closed):
+    rid = closed.repo.get(AnalysisRun, closed.get_period("2026-11").run_id).report["residual"]["risks"][0]["id"]
+    closed.create_incident("First", "2027-06-01T09:00", risk_id=rid, financial_impact=100.0)
+    closed.create_risk_event(rid, "First", "2027-06-01", financial_impact=90.0)
+    closed.create_risk_event(rid, "Second", "2027-06-01", financial_impact=10.0)
+    row = next(r for r in closed.backtest("2026-11", today=AFTER)["risks"] if r["id"] == rid)
+    assert (row["events"], row["loss"], row["from_register"], row["from_risk_events"]) == (2, 110.0, 1, 1)

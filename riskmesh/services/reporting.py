@@ -28,6 +28,7 @@ from ..domain.models import (
     Control,
     Driver,
     DriverEffect,
+    Incident,
     PeriodFact,
     ReportingPeriod,
     Risk,
@@ -364,8 +365,11 @@ class Reporting(ServiceCore):
         year), risk by risk, after controls: see domain/backtest.py. Only reads.
 
         Until the test year is over `complete` is False and there are no tests, only what has
-        happened so far. Near misses and audit findings do not count, only incidents. Risks that
-        were not in the forecast but had incidents are listed in `not_forecast`.
+        happened so far. The incidents are those of the incident register that name the risk that
+        materialised, and the risk events of type INCIDENT (near misses and audit findings do not
+        count). One of each on the same risk and day is the same incident, counted once, with the
+        register's amount when it has one. Risks that were not in the forecast but had incidents are
+        listed in `not_forecast`; register incidents that name no risk are only counted in a note.
         """
         period = self.get_period(key)
         if period.status != "closed":
@@ -385,16 +389,38 @@ class Reporting(ServiceCore):
         forecast_currency = period.currency or run.currency
         comparable = forecast_currency is None or forecast_currency == self.currency_code
         forecasts = run.report["residual"]["risks"]
-        outcomes: Dict[str, Dict[str, Any]] = defaultdict(lambda: {"events": 0, "loss": 0.0, "unknown_loss": 0})
+        first, upto = start.isoformat(), min(last, today).isoformat()
+        # (risk, day) -> the amounts of the register's incidents and of the risk events that day
+        register: Dict[tuple, List[Optional[float]]] = defaultdict(list)
+        unlinked = 0
+        for i in self.repo.list(Incident):
+            if first <= i.detected_at[:10] <= upto:
+                if i.risk_id:
+                    register[(i.risk_id, i.detected_at[:10])].append(i.financial_impact)
+                else:
+                    unlinked += 1
+        logged: Dict[tuple, List[Optional[float]]] = defaultdict(list)
         for e in self.repo.list(RiskEvent):
-            if e.event_type != "INCIDENT" or not start.isoformat() <= e.date[:10] <= min(last, today).isoformat():
-                continue
-            o = outcomes[e.risk_id]
-            o["events"] += 1
-            if e.financial_impact is None:
-                o["unknown_loss"] += 1
-            else:
-                o["loss"] += float(e.financial_impact)
+            if e.event_type == "INCIDENT" and first <= e.date[:10] <= upto:
+                logged[(e.risk_id, e.date[:10])].append(e.financial_impact)
+        outcomes: Dict[str, Dict[str, Any]] = defaultdict(
+            lambda: {"events": 0, "loss": 0.0, "unknown_loss": 0, "from_register": 0, "from_risk_events": 0})
+        in_both = 0
+        for key_ in register.keys() | logged.keys():
+            reg, log = register.get(key_, []), logged.get(key_, [])
+            # paired one to one: the register's amount, else the risk event's
+            paired = min(len(reg), len(log))
+            in_both += paired
+            amounts = [r if r is not None else e for r, e in zip(reg, log)] + reg[paired:] + log[paired:]
+            o = outcomes[key_[0]]
+            o["events"] += len(amounts)
+            o["from_register"] += len(reg)
+            o["from_risk_events"] += len(log) - paired
+            for amount in amounts:
+                if amount is None:
+                    o["unknown_loss"] += 1
+                else:
+                    o["loss"] += float(amount)
         in_forecast = {f["id"] for f in forecasts}
         names = {r.id: r.name for r in self.repo.list(Risk)}
         not_forecast = [{"id": rid, "name": names.get(rid), **o} for rid, o in sorted(outcomes.items())
@@ -415,6 +441,15 @@ class Reporting(ServiceCore):
             notes.append(f"{unknown} incidents have no amount and count as no loss.")
         if not_forecast:
             notes.append(f"{len(not_forecast)} risks had incidents but were not in the forecast.")
+        if in_both:
+            notes.append(f"{in_both} {'incident is' if in_both == 1 else 'incidents are'} both in the incident "
+                         "register and among the risk events (same risk and day) and "
+                         f"{'counts' if in_both == 1 else 'count'} once.")
+        if unlinked:
+            notes.append(f"{unlinked} {'incident' if unlinked == 1 else 'incidents'} in the register "
+                         f"{'names' if unlinked == 1 else 'name'} no risk that materialised, so "
+                         f"{'it is' if unlinked == 1 else 'they are'} not counted: link "
+                         f"{'it' if unlinked == 1 else 'them'} to a risk.")
         return {
             "period": period.key, "run_id": run.id, "run_number": run.number, "method": self._method_of(run),
             "test_year": {"start": start.isoformat(), "end": last.isoformat()}, "complete": complete,
