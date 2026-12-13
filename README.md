@@ -1994,8 +1994,14 @@ and is recorded too.
 tests a closed period's forecast against what happened in the **year after the
 period's end**, so the forecast was made before the events it is tested
 against. It uses the figures after controls of the run the period was closed
-with, and the incidents recorded on the risks (not near misses or audit
-findings). Until that year is over it only shows what has happened so far.
+with. The incidents are those of the incident register that name the risk that
+materialised (*Risk that materialised* in the desktop application), with the
+date they were detected and their financial impact, and the risk events of type
+incident (not near misses or audit findings). An incident in both, on the same
+risk and day, counts once, with the register's amount when it has one; the
+*From* column shows where each risk's incidents come from. Register incidents
+that name no risk are not counted, and a note says how many there are. Until
+that year is over it only shows what has happened so far.
 
 * **Risks with an incident.** Each risk had, according to the forecast, a
   probability p of at least one loss event in the year. The number of risks

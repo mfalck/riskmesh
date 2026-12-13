@@ -102,7 +102,8 @@ def evaluate(forecasts: Sequence[Dict[str, Any]], outcomes: Dict[str, Dict[str, 
     """
     forecasts: the run's rows after controls ({"id", "name", "prob_any_loss", "mean", "p90", "p99"}).
     outcomes: risk id -> {"events": incidents in the test year, "loss": their total loss,
-    "unknown_loss": incidents without an amount}. Risks without incidents may be left out.
+    "unknown_loss": incidents without an amount, and where they come from: "from_register",
+    "from_risk_events"}. Risks without incidents may be left out.
     losses_comparable: False when the amounts are in another currency than the forecast.
     """
     rows = []
@@ -111,7 +112,8 @@ def evaluate(forecasts: Sequence[Dict[str, Any]], outcomes: Dict[str, Dict[str, 
         events, loss = int(o.get("events", 0)), float(o.get("loss", 0.0))
         row = {"id": f["id"], "name": f.get("name"), "prob_any_loss": float(f.get("prob_any_loss") or 0.0),
                "mean": f.get("mean"), "p90": f.get("p90"), "p99": f.get("p99"), "events": events,
-               "loss": loss if losses_comparable else None, "unknown_loss": int(o.get("unknown_loss", 0))}
+               "loss": loss if losses_comparable else None, "unknown_loss": int(o.get("unknown_loss", 0)),
+               "from_register": int(o.get("from_register", 0)), "from_risk_events": int(o.get("from_risk_events", 0))}
         for level, _ in LEVELS:
             row[f"over_{level}"] = (loss > float(f.get(level) or 0.0)) if losses_comparable else None
         rows.append(row)
@@ -131,6 +133,13 @@ def evaluate(forecasts: Sequence[Dict[str, Any]], outcomes: Dict[str, Dict[str, 
         probs = [exceedance_probability(f, level, q) for f in forecasts]
         out["exceedance"][level] = count_test(probs, sum(1 for r in rows if r[f"over_{level}"]))
     return out
+
+
+def sources(row: Dict[str, Any]) -> str:
+    """Where a risk's incidents come from, for a table: "register 2, risk events 1"."""
+    parts = [f"{label} {row.get(k, 0)}" for k, label in (("from_register", "register"),
+                                                          ("from_risk_events", "risk events")) if row.get(k)]
+    return ", ".join(parts)
 
 
 def position(actual: float, figures: Dict[str, Any]) -> str:
