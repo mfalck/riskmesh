@@ -522,7 +522,7 @@ def close_the_old_way(svc, key, version=None, factor=1.0):
     for figures in [run.report["residual"]["total"], *run.report["residual"]["risks"],
                     *[u["rolled_up"] for u in run.report["residual"]["business_units"]]]:
         figures["p99"] *= factor
-    svc.repo.save(run)
+    store_as_older(svc, run)
     period_key, kind, start, end = parse_period(key)
     svc._store_period(None, period_key, kind, start, end, run.id, svc._build_facts(period_key, start, end, run.report), None)
     return version or analytic.ENGINE_VERSION
@@ -665,7 +665,7 @@ def make_closing_1(svc, key, figures=None, accepted=None):
     if accepted:
         run.report["closing"]["uncertain"] = accepted
         run.report["closing"]["accepted"] = [{"period": key, "figures": accepted, "reason": REASON, "by": "ada", "at": "x"}]
-    svc.repo.save(run)
+    store_as_older(svc, run)
     return run
 
 
@@ -772,7 +772,7 @@ def as_closing_2(svc, key):
     run.params["method"] = run.report["closing"]["method"] = "closing-2"
     run.params["monte_carlo_version"] = "monte_carlo-2"
     run.fingerprint = svc.analysis_fingerprint(run.params)
-    svc.repo.save(run)
+    store_as_older(svc, run)
     return run
 
 
@@ -1083,3 +1083,13 @@ def test_heavy_work_reserves_its_place_before_anything_is_registered():
     with pytest.raises(RuntimeError):  # no new work after that: what was registered is ended
         heavy.start(lambda: (lambda: None, lambda: log.append("never ran")))
     assert log == ["never ran"] and not heavy._active
+
+
+def store_as_older(svc, run):
+    """
+    Saves a run as an older RiskMesh left it. The change is audited, so that verify_audit(), which
+    compares every run with its last audited state, sees it as RiskMesh's own.
+    """
+    from riskmesh.domain import audit
+    svc.repo.save(run)
+    svc._audit("LABEL", run.kind, run.id, "stored as an older version left it (test)", state=audit.state_hash(run))

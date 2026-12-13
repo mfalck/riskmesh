@@ -1,86 +1,114 @@
 """
-Writes a software bill of materials (CycloneDX 1.6, JSON) for the Python packages that the Docker image
-installs: exactly the versions in requirements.lock, with their checksums, and RiskMesh itself.
+A software bill of materials (CycloneDX 1.5 JSON) for the locked packages, and a check of their licences.
 
-    python tools/sbom.py [requirements.lock] > riskmesh.cdx.json
+Reads every package, version and hash in requirements.lock and asks PyPI for the licence of that exact
+version (sends package names and versions only). Writes the SBOM and prints one line per package.
+Exits with 1 if a licence is unknown or not in ALLOWED, so CI fails until the licence is judged and
+added (with a reason) or the package is replaced.
 
-Needs nothing outside the standard library and does not use the network. The image's operating-system
-packages are listed by the release workflow's image SBOM.
+    python tools/sbom.py [requirements.lock] [sbom.cdx.json]
 """
 
 import json
 import re
 import sys
+import time
+import urllib.request
 import uuid
 from datetime import datetime, timezone
-from pathlib import Path
-from typing import Optional
 
-try:
-    import tomllib
-except ModuleNotFoundError:  # Python 3.10
-    import tomli as tomllib
-
-ROOT = Path(__file__).parent.parent
-
-
-def canonical(name: str) -> str:
-    return re.sub(r"[-_.]+", "-", name).lower()
-
-
-def locked(path: Path) -> list:
-    """[(name, version, [sha256, ...])] from a pip lock file with --hash lines, in file order."""
-    packages: list = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        m = re.match(r"^([A-Za-z0-9._-]+)==([^\s;\\]+)", line)
-        if m:
-            packages.append((canonical(m.group(1)), m.group(2), []))
-        for digest in re.findall(r"--hash=sha256:([0-9a-f]{64})", line):
-            if packages:
-                packages[-1][2].append(digest)
-    return packages
+# Licences RiskMesh (Apache-2.0) may depend on. Weak copyleft (MPL, LGPL) is fine for a package that is
+# used unchanged and installed separately; strong copyleft (GPL, AGPL) is not on the list.
+ALLOWED = {
+    "MIT", "MIT-CMU", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Apache-2.0", "PSF-2.0", "Python-2.0",
+    "0BSD", "MIT-0", "CC0-1.0", "Unlicense", "MPL-2.0", "LGPL-3.0-only", "LGPL-3.0-or-later", "Zlib",
+}
+# Trove classifiers and free-text licence fields, mapped to SPDX ids
+CLASSIFIERS = {
+    "MIT License": "MIT", "BSD License": "BSD-3-Clause", "Apache Software License": "Apache-2.0",
+    "Mozilla Public License 2.0 (MPL 2.0)": "MPL-2.0", "ISC License (ISCL)": "ISC",
+    "Python Software Foundation License": "PSF-2.0",
+}
+TEXT = {"mit": "MIT", "mit license": "MIT", "bsd": "BSD-3-Clause", "bsd-3-clause": "BSD-3-Clause", "bsd-2-clause": "BSD-2-Clause",
+        "apache 2.0": "Apache-2.0", "apache-2.0": "Apache-2.0", "apache license 2.0": "Apache-2.0",
+        "mpl-2.0": "MPL-2.0", "isc": "ISC", "psf": "PSF-2.0"}
 
 
-def component(name: str, version: str, hashes: list) -> dict:
-    purl = f"pkg:pypi/{name}@{version}"
-    entry = {"type": "library", "bom-ref": purl, "name": name, "version": version, "purl": purl}
-    if hashes:
-        # pip installs one of these files (a wheel for the platform, or the source): each is allowed
-        entry["properties"] = [{"name": "riskmesh:lock:sha256", "value": h} for h in hashes]
-    return entry
+def locked(path: str) -> list:
+    """[(name, version, [sha256, ...])] in the order of the lock file."""
+    found: list = []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            m = re.match(r"^([A-Za-z0-9._-]+)==([^\s;\\]+)", line)
+            if m:
+                found.append((re.sub(r"[-_.]+", "-", m.group(1)).lower(), m.group(2), []))
+            for h in re.findall(r"--hash=sha256:([0-9a-f]{64})", line):
+                found[-1][2].append(h)
+    return found
 
 
-def sbom(lock: Path, project: Path = ROOT / "pyproject.toml", now: Optional[datetime] = None,
-         serial: Optional[str] = None) -> dict:
-    meta = tomllib.loads(project.read_text(encoding="utf-8"))["project"]
-    me = f"pkg:pypi/{canonical(meta['name'])}@{meta['version']}"
-    components = [component(*p) for p in locked(lock)]
-    if not components:
-        raise SystemExit(f"{lock} lists no packages")
-    return {
-        "bomFormat": "CycloneDX",
-        "specVersion": "1.6",
-        "serialNumber": f"urn:uuid:{serial or uuid.uuid4()}",
-        "version": 1,
-        "metadata": {
-            "timestamp": (now or datetime.now(timezone.utc)).isoformat(timespec="seconds"),
-            "tools": {"components": [{"type": "application", "name": "riskmesh tools/sbom.py"}]},
-            "component": {"type": "application", "bom-ref": me, "name": meta["name"], "version": meta["version"],
-                          "purl": me, "licenses": [{"license": {"id": meta["license"]}}]
-                          if isinstance(meta.get("license"), str) else []},
-            "properties": [{"name": "riskmesh:source", "value": lock.name}],
-        },
-        "components": components,
-        "dependencies": [{"ref": me, "dependsOn": [c["bom-ref"] for c in components]}],
-    }
+def licence(info: dict) -> str:
+    """The SPDX expression of a PyPI release, or "" if it cannot be told."""
+    if info.get("license_expression"):
+        return info["license_expression"].strip()
+    text = (info.get("license") or "").strip()
+    if text and "\n" not in text and len(text) < 60:
+        return TEXT.get(text.lower(), text)
+    ids = {CLASSIFIERS[c.split(" :: ")[-1]] for c in info.get("classifiers", [])
+           if c.startswith("License :: OSI Approved :: ") and c.split(" :: ")[-1] in CLASSIFIERS}
+    return " OR ".join(sorted(ids))
 
 
-def main(argv: list) -> int:
-    lock = Path(argv[1]) if len(argv) > 1 else ROOT / "requirements.lock"
-    json.dump(sbom(lock), sys.stdout, indent=2)
-    sys.stdout.write("\n")
+def allowed(expression: str) -> bool:
+    """An OR expression is fine if one choice is; an AND expression if all are."""
+    if not expression:
+        return False
+    return any(all(part.strip("() ") in ALLOWED for part in choice.split(" AND "))
+               for choice in expression.split(" OR "))
+
+
+def pypi(name: str, version: str) -> dict:
+    url = f"https://pypi.org/pypi/{name}/{version}/json"
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(url, timeout=30) as response:
+                return json.load(response)["info"]
+        except OSError:
+            if attempt == 2:
+                raise
+            time.sleep(2 ** attempt)
+    return {}
+
+
+def main(lock: str = "requirements.lock", out: str = "sbom.cdx.json") -> int:
+    components, refused = [], []
+    for name, version, hashes in locked(lock):
+        spdx = licence(pypi(name, version))
+        ok = allowed(spdx)
+        print(f"{'ok  ' if ok else 'NOT '} {name} {version}: {spdx or 'unknown licence'}")
+        if not ok:
+            refused.append(name)
+        component = {"type": "library", "name": name, "version": version,
+                     "purl": f"pkg:pypi/{name}@{version}",
+                     "hashes": [{"alg": "SHA-256", "content": h} for h in hashes]}
+        if spdx:
+            component["licenses"] = [{"expression": spdx}]
+        components.append(component)
+    sbom = {"bomFormat": "CycloneDX", "specVersion": "1.5", "serialNumber": f"urn:uuid:{uuid.uuid4()}",
+            "version": 1,
+            "metadata": {"timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                         "component": {"type": "application", "name": "riskmesh",
+                                       "licenses": [{"expression": "Apache-2.0"}]}},
+            "components": components}
+    with open(out, "w", encoding="utf-8") as f:
+        json.dump(sbom, f, indent=2)
+    print(f"{len(components)} packages in {out}")
+    if refused:
+        print("Licence not allowed or unknown: " + ", ".join(refused) + ". Judge it and add it to ALLOWED "
+              "with a reason, or replace the package.", file=sys.stderr)
+        return 1
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    sys.exit(main(*sys.argv[1:3]))

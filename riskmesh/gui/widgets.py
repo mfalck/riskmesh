@@ -1,5 +1,6 @@
 """Shared helpers for the desktop GUI: formatting, tables, error handling, distribution editors."""
 
+import html
 import re
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -101,7 +102,9 @@ def describe_impact(i: Optional[Dict[str, Any]]) -> str:
 
 
 def show_error(parent: Optional[QWidget], error: Exception) -> None:
-    QMessageBox.warning(parent, "RiskMesh", str(error))
+    # a message can quote names from the data, which Qt would read as markup: escaped, as rich text
+    text = html.escape(str(error)).replace("\n", "<br>")
+    QMessageBox.warning(parent, "RiskMesh", f"<p>{text}</p>")
 
 
 @contextmanager
@@ -481,7 +484,7 @@ class ImpactEditor(QWidget):
             figures = event_preview(spec)
         except (ValueError, ArithmeticError) as e:
             self.chart.set_preview(None)
-            self.figures.setText(f"<span style='color:#b91c1c'>{e}</span>")
+            self.figures.setText(f"<span style='color:#b91c1c'>{html.escape(str(e))}</span>")
             return
         self.chart.set_preview(figures, given)
         self.figures.setText(

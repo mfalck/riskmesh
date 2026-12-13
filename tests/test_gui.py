@@ -692,8 +692,27 @@ def test_impact_editor_shows_the_curve_through_two_percentiles(app, monkeypatch)
     assert editor.spec() == spec and editor.preview.isVisibleTo(editor)
     assert "P99" in editor.figures.text() and editor.chart.preview is not None
     editor.fields["lognorm_percentiles"]["high"].setValue(30_000)   # below the lower point
-    assert editor.chart.preview is None and "low < high" in editor.figures.text()
+    assert editor.chart.preview is None and "low &lt; high" in editor.figures.text()
     editor.kind.setCurrentIndex(0)
     assert not editor.preview.isVisibleTo(editor)
     assert describe_impact(spec) == "P50 40 t. EUR, P80 90 t. EUR"
     assert ImpactEditor(hours=True).preview is None
+
+
+def test_names_from_the_data_are_shown_as_text_not_markup(window, monkeypatch):
+    """A name in an imported workbook cannot change what the desktop app shows."""
+    hostile = "<b>Bank</b><img src='x'>"
+    customer = window.svc.list_customers()[0]
+    window.svc.update_customer(customer.id, name=hostile)
+    page = window.pages[window.PAGES.index("Incidents")]
+    window.nav.setCurrentRow(window.PAGES.index("Incidents"))
+    page.refresh()
+    page.table.selectRow(0)
+    text = page.affected.text()
+    assert "&lt;b&gt;Bank&lt;/b&gt;&lt;img" in text and "<img" not in text
+
+    from riskmesh.gui import widgets
+    shown = []
+    monkeypatch.setattr(QtWidgets.QMessageBox, "warning", lambda *a, **k: shown.append(a[2]))
+    widgets.show_error(window, ValueError(hostile + "\nnext line"))
+    assert shown == ["<p>&lt;b&gt;Bank&lt;/b&gt;&lt;img src=&#x27;x&#x27;&gt;<br>next line</p>"]

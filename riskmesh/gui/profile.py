@@ -1,6 +1,7 @@
 """
 The profile of one risk (or one of its events) as in a spreadsheet: the inputs beside its loss curve.
 """
+import html
 from typing import Any, Dict, Optional, Tuple
 
 from PySide6.QtCore import QTimer, Signal
@@ -21,7 +22,7 @@ from ..domain import curves
 from ..domain.consequences import Severity
 from ..services import RiskService
 from .charts import BarChart, LossCurveChart
-from .widgets import guarded, money_spin
+from .widgets import guarded, money_spin, show_error
 
 
 def _rate_spin() -> QDoubleSpinBox:
@@ -147,7 +148,7 @@ class RiskProfile(QWidget):
             self.stored = self.svc.risk_spec(self.risk_id, residual, event_id)
             figures = self.svc.risk_curves(self.risk_id, residual, event_id)
         except Exception as e:  # shown, not raised: the profile is a side panel
-            self.note.setText(f"<span style='color:#b91c1c'>{e}</span>")
+            self.note.setText(f"<span style='color:#b91c1c'>{html.escape(str(e))}</span>")
             self.curve.set_curves(None)
             self.counts.set_bars([], [])
             return
@@ -181,7 +182,7 @@ class RiskProfile(QWidget):
             spec: Any = Severity(impact, stored.duration, stored.terms) if isinstance(stored, Severity) else impact
             figures = curves.risk_curves(freq, spec)
         except Exception as e:
-            self.note.setText(f"<span style='color:#b91c1c'>{e}</span>")
+            self.note.setText(f"<span style='color:#b91c1c'>{html.escape(str(e))}</span>")
             return
         self.note.setText("<b>What-if</b>: not saved. Save writes these inputs to the "
                           + ("event." if self.part.currentData() else "risk."))
@@ -193,7 +194,7 @@ class RiskProfile(QWidget):
         try:
             freq, impact = self.inputs()
         except ValueError as e:
-            QMessageBox.warning(self, "RiskMesh", str(e))
+            show_error(self, e)
             return
         risk = self.svc.get_risk(self.risk_id)
         residual, event_id = self.after.isChecked(), self.part.currentData()

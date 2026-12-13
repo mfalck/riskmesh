@@ -19,6 +19,7 @@ from ..domain import events as risk_events
 from ..domain.consequences import Severity
 from ..domain.errors import ConflictError, NotFoundError, ValidationError
 from ..domain.models import (
+    BACKUP_TYPES,
     CONTROL_EVENT_STATUSES,
     CONTROL_EVENT_TYPES,
     CONTROL_TYPES,
@@ -176,12 +177,13 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
 
     def backup_data(self) -> Dict[str, Any]:
         """
-        A complete copy: risk data, audit trail, runs, users and token hashes.
-        Unlike export_data() it can rebuild a system with its history intact,
-        also on a different backend. Contains password and token hashes: keep
-        backups as confidential as the database itself.
+        A complete copy: risk data, audit trail, runs and users. Unlike
+        export_data() it can rebuild a system with its history intact, also on
+        a different backend. Contains password hashes: keep backups as
+        confidential as the database itself. Login sessions and API keys are
+        not in it (see restore_data).
         """
-        content = {cls.kind: [e.to_dict() for e in self.repo.list(cls)] for cls in ENTITY_TYPES}
+        content = {cls.kind: [e.to_dict() for e in self.repo.list(cls)] for cls in BACKUP_TYPES}
         head = self.repo.latest(AuditEntry, "seq")
         return {
             "format": "riskmesh-backup",
@@ -206,6 +208,11 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         storage keeps what it had. The checksum alone proves nothing: whoever rewrites a backup
         can compute it again. accept_failed_verification=True keeps a backup that fails (to
         recover a system whose own verification already failed) and reports the failure.
+
+        Login sessions and API keys are never restored, also not from older backups that contain
+        them: users log in again and create new API keys. The audit trail does not record them in
+        a form verify_audit() can compare, so a backup rewritten with a token whose secret the
+        writer knows would otherwise be restored as valid.
         """
         content = self._backup_content(backup)
         try:
@@ -215,7 +222,7 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
                         raise ConflictError("The target storage is not empty; restore with force=True to replace it.")
                     self.repo.clear()
                 counts = {}
-                for cls in ENTITY_TYPES:
+                for cls in BACKUP_TYPES:
                     rows = content.get(cls.kind, [])
                     for row in rows:
                         try:
@@ -240,7 +247,36 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         finally:
             self._head = None  # a refused restore leaves the chain as it was; read its head again
             self._last_audit_ts = None
-        return {"restored": counts, "verification": result}
+        return {"restored": counts, "verification": result,
+                "tokens_not_restored": len(content.get(ApiToken.kind) or [])}
+
+    def _check_runs(self, entries: List[AuditEntry]) -> List[Dict[str, Any]]:
+        """
+        Every stored run must be in the audit trail, as it was last recorded there: a run's figures
+        are shown and reused as the current result while the data is unchanged, so a run edited in
+        the storage or in a backup would otherwise pass as RiskMesh's own. Runs made before their
+        state was recorded (no state_hash) are reported as not verifiable, not as errors.
+        """
+        latest: Dict[str, AuditEntry] = {}
+        for e in entries:
+            if e.entity_type == AnalysisRun.kind and e.entity_id:
+                latest[e.entity_id] = e
+        errors: List[Dict[str, Any]] = []
+        for run in self.repo.list(AnalysisRun):
+            last = latest.get(run.id)
+            if last is None:
+                error = "not in the audit log"
+            elif last.state_hash is None:
+                if any(e.state_hash for e in entries if e.entity_type == AnalysisRun.kind and e.entity_id == run.id):
+                    error = "changed outside RiskMesh (differs from the last audited state)"
+                else:
+                    continue  # made before runs recorded their state
+            elif last.state_hash != audit.state_hash(run):
+                error = "changed outside RiskMesh (differs from the last audited state)"
+            else:
+                continue
+            errors.append({"entity_type": AnalysisRun.kind, "entity_id": run.id, "error": error})
+        return errors
 
     @staticmethod
     def _backup_content(backup: Any) -> Dict[str, Any]:
@@ -316,6 +352,7 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
                     else:
                         continue
                     data_errors.append({"entity_type": cls.kind, "entity_id": entity.id, "error": error})
+            data_errors.extend(self._check_runs(entries))
             for key, last in latest.items():
                 if key not in seen and last.action != "DELETE":
                     data_errors.append({"entity_type": key[0], "entity_id": key[1],
@@ -1161,6 +1198,9 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         risks = self._scoped_risks(unit_id)
         engine = self._scoped_engine(risks, unit_id) if risks else {}
         key = audit.sha256({
+            # the storage too: two workspaces with the same data never share a result, so the time an
+            # answer takes cannot tell one workspace what another has just calculated
+            "store": id(self.repo),
             "kind": kind, "params": params, "unit_id": unit_id, "inputs": self._analysis_inputs(unit_id),
             "objectives": self.objective_specs(), "categories": {rid: d.get("category") for rid, d in engine.items()},
             "versions": [analytic.ENGINE_VERSION, analytic.DEFAULT_POINTS, risk_model.ENGINE_VERSION, risk_model.SAMPLING,
@@ -1563,7 +1603,7 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         self.repo.save(run)
         self._audit("RUN", run.kind, run.id,
                     f"run #{run.number}: {mode} {engine}" + (f" '{label}'" if label else ""),
-                    changes={"fingerprint": [None, fingerprint]})
+                    changes={"fingerprint": [None, fingerprint]}, state=audit.state_hash(run))
         return run
 
     def run_meta(self, run: AnalysisRun, cached: Optional[bool] = None,
@@ -1598,7 +1638,8 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         old, run.label = run.label, (label or "").strip()[:200] or None
         run.updated_at = _now()
         self.repo.save(run)
-        self._audit("LABEL", run.kind, run.id, f"run #{run.number}", changes={"label": [old, run.label]})
+        self._audit("LABEL", run.kind, run.id, f"run #{run.number}", changes={"label": [old, run.label]},
+                    state=audit.state_hash(run))
         return run
 
     def reproduce_run(self, run_id: str) -> Dict[str, Any]:

@@ -1,6 +1,7 @@
 """Main window of the RiskMesh desktop application."""
 
 import hashlib
+import html
 import json
 import os
 from typing import Optional
@@ -276,9 +277,9 @@ class MainWindow(QMainWindow):
             s.neo4j_uri if s.backend == "neo4j" else "in memory (not saved)"
         cfg = os.path.basename(s.config_file) if s.config_file else "no config file (defaults)"
         role = f" ({self.role})" if self.user is not None else ""
-        ws = f"Workspace: <b>{s.workspace_title}</b> &nbsp;|&nbsp; " if len(s.workspace_ids()) > 1 else ""
-        label = QLabel(f"{ws}Backend: <b>{s.backend}</b> – {where} &nbsp;|&nbsp; Config: {cfg} &nbsp;|&nbsp; "
-                       f"User: <b>{self.svc.actor}</b>{role}")
+        ws = f"Workspace: <b>{html.escape(s.workspace_title)}</b> &nbsp;|&nbsp; " if len(s.workspace_ids()) > 1 else ""
+        label = QLabel(f"{ws}Backend: <b>{s.backend}</b> – {html.escape(str(where))} &nbsp;|&nbsp; Config: {html.escape(cfg)} &nbsp;|&nbsp; "
+                       f"User: <b>{html.escape(str(self.svc.actor))}</b>{role}")
         label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.statusBar().addWidget(label)
 
@@ -435,7 +436,8 @@ class MainWindow(QMainWindow):
             self.close()
 
     def show_config(self) -> None:
-        lines = [f"<tr><td>{k}</td><td><b>{v}</b></td></tr>" for k, v in self.settings.public().items()]
+        lines = [f"<tr><td>{html.escape(str(k))}</td><td><b>{html.escape(str(v))}</b></td></tr>"
+                 for k, v in self.settings.public().items()]
         QMessageBox.information(self, "Configuration", "<table>" + "".join(lines) + "</table>")
 
     def closeEvent(self, event) -> None:
