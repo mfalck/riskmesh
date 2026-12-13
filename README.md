@@ -2259,6 +2259,10 @@ copy .env.example .env      # set POSTGRES_PASSWORD, RISKMESH_DB_PASSWORD and RI
 docker compose up -d --build
 ```
 
+New to Docker? [docs/DOCKER.md](docs/DOCKER.md) goes step by step from
+installing it on Windows or Linux to a test installation with TLS in front and
+a first security scan.
+
 This starts PostgreSQL, the API (two worker processes, login on, first admin
 from `RISKMESH_ADMIN_USER`/`RISKMESH_ADMIN_PASSWORD`) and a daily `pg_dump`
 into `./backups`. The admin password is only used while there are no users,
