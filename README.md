@@ -308,6 +308,14 @@ riskmesh sandbox delete q3-acquisition --yes              # data gone, fingerpri
 
 ## Desktop application
 
+**In Danish.** The desktop application speaks English or Danish: `[ui] language
+= "da"` in the configuration for everyone, or *Help > Language…* for one person
+on one computer (from the next start). The texts come from
+`riskmesh/gui/locale/da.json`; names and other data are never translated, and
+neither are stored values, the API, the audit log or exported files. A test
+opens every page and dialog with the demo data in Danish and fails on a text
+without a translation.
+
 `riskmesh gui` (or `riskmesh-gui`, or `py -m riskmesh.gui --config FILE`) opens
 a desktop window that works directly on the configured backend - no server
 needed. Pages: overview, organisation tree (with each unit's assets), objectives, risks (with a live

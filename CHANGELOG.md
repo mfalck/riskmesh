@@ -4,6 +4,11 @@
 
 ### Added
 
+- **The desktop application in Danish**: `[ui] language = "da"`, or *Help >
+  Language…* per person. The texts are in `riskmesh/gui/locale/da.json` (a new
+  language is a file, not code); data, the API, the audit log and exports are
+  not translated. CI fails on a text the application shows without a
+  translation.
 - **The multi-year horizon's inputs** ([docs/HORIZON.md](docs/HORIZON.md),
   step 1 of 5): a threat's uncertain arrival (`arrival`: the years by which it
   has arrived with a 10% and a 90% chance), a risk's growth over the years

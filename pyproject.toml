@@ -51,6 +51,9 @@ Source = "https://github.com/mfalck/riskmesh"
 [tool.setuptools.packages.find]
 include = ["riskmesh*"]
 
+[tool.setuptools.package-data]
+"riskmesh.gui" = ["locale/*.json"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 

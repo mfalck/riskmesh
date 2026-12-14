@@ -1,0 +1,122 @@
+"""The desktop application in Danish (offscreen): every text it shows with the demo data has a translation.
+A new text without one in riskmesh/gui/locale/da.json fails here."""
+
+import inspect
+import os
+import re
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+QtWidgets = pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
+
+from riskmesh.config import Settings  # noqa: E402
+from riskmesh.gui import i18n  # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def app():
+    return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+
+@pytest.fixture
+def danish(app):
+    i18n.set_language("da")
+    yield
+    i18n.set_language("en")
+
+
+def test_texts_patterns_and_lines(danish):
+    assert i18n.tr("New risk") == "Ny risiko"
+    assert i18n.tr("7 risks, a year") == "7 risici, om året"
+    assert i18n.tr("Unit: Finance") == "Enhed: Finance"                   # the name is data: kept
+    assert i18n.tr("Risks\nControls") == "Risici\nKontroller"
+    assert i18n.tr("Some name nobody translates") == "Some name nobody translates"
+    assert i18n.tr(None) is None and i18n.tr("") == ""
+
+
+def test_english_is_left_as_it_is(app):
+    i18n.set_language("en")
+    assert i18n.tr("New risk") == "New risk"
+    assert QtWidgets.QMessageBox.information.__name__ != "box"
+    assert i18n.set_language("xx") == "en"
+
+
+def test_the_language_file_is_well_formed():
+    table = i18n.load("da")
+    assert all(k.count("{}") == v.count("{}") for k, v in table.items())
+    assert all(v.strip() for v in table.values())
+
+
+def visible_texts(root):
+    out = set()
+    widgets = [root, *root.findChildren(QtWidgets.QWidget)]
+    for w in widgets:
+        for getter in ("text", "title", "placeholderText", "toolTip"):
+            f = getattr(w, getter, None)
+            if callable(f):
+                try:
+                    t = f()
+                except TypeError:
+                    continue
+                if isinstance(t, str):
+                    out.add(t)
+        if isinstance(w, QtWidgets.QComboBox):
+            out.update(w.itemText(i) for i in range(w.count()))
+        if isinstance(w, QtWidgets.QTabWidget):
+            out.update(w.tabText(i) for i in range(w.count()))
+        if isinstance(w, QtWidgets.QTableWidget):
+            for c in range(w.columnCount()):
+                item = w.horizontalHeaderItem(c)
+                if item is not None:
+                    out.add(item.text())
+        if isinstance(w, QtWidgets.QTreeWidget):
+            head = w.headerItem()
+            out.update(head.text(c) for c in range(head.columnCount()))
+        if isinstance(w, QtWidgets.QListWidget) and w.objectName() == "Nav":
+            out.update(w.item(i).text() for i in range(w.count()))
+    return out
+
+
+def test_every_text_the_application_shows_is_translated(danish):
+    from riskmesh.domain.models import ENTITY_TYPES
+    from riskmesh.gui import dialogs
+    from riskmesh.gui.app import MainWindow
+    from riskmesh.services.demo import seed_demo
+    w = MainWindow(Settings(backend="memory", user_name="tester"))
+    seed_demo(w.svc)
+    w.show()
+    data = {str(v) for cls in ENTITY_TYPES for e in w.svc.repo.list(cls) for v in e.to_dict().values()
+            if isinstance(v, str)}
+    danish_texts = set(i18n.load("da").values())
+    shown = set()
+    for i in range(len(w.PAGES)):
+        w.nav.setCurrentRow(i)
+        w.pages[i].refresh()
+        i18n.translate(w)
+        shown |= visible_texts(w)
+    for _, cls in inspect.getmembers(dialogs, inspect.isclass):
+        if issubclass(cls, QtWidgets.QDialog) and cls.__module__ == dialogs.__name__ and cls is not dialogs.BaseDialog:
+            try:
+                d = cls(w.svc)
+            except TypeError:
+                continue
+            i18n.translate(d)
+            shown |= visible_texts(d)
+    w.close()
+
+    def untranslated(t):
+        t = t.strip()
+        if not re.search(r"[A-Za-z]{2}", t) or t in data or t in danish_texts:
+            return False
+        if re.fullmatch(r"[\d.,\s%–\-+/:()×→]*(DKK|EUR|USD|mio\.|t\.|h|P\d+|BU-\d+)?[\d.,\s%–\-+/:()]*", t):
+            return False
+        rest = t
+        for name in sorted(data, key=len, reverse=True):      # made only of data, e.g. "Jane Doe – CIO"
+            if len(name) > 1:
+                rest = rest.replace(name, " ")
+        if not re.search(r"[A-Za-z]{2}", rest):
+            return False
+        return i18n.missing(t)
+    missing = sorted(t for t in shown if untranslated(t))
+    assert not missing, "Add these to riskmesh/gui/locale/da.json:\n" + "\n".join(missing)

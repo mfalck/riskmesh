@@ -277,6 +277,22 @@ class MainWindow(QMainWindow):
             "management.<br>Apache License 2.0<br><a href='https://github.com/mfalck/riskmesh'>"
             "github.com/mfalck/riskmesh</a>"))
         help_menu.addAction(about)
+        language = QAction("Language…", self)
+        language.triggered.connect(self.choose_language)
+        help_menu.addAction(language)
+
+    def choose_language(self) -> None:
+        """Each person's own choice, kept on this computer; it applies from the next start."""
+        from PySide6.QtWidgets import QInputDialog
+
+        from . import i18n
+        names = list(i18n.LANGUAGES.values())
+        current = names.index(i18n.LANGUAGES[i18n.language()])
+        name, ok = QInputDialog.getItem(self, i18n.tr("Language"), i18n.tr("Language"), names, current, False)
+        if ok:
+            code = next(k for k, v in i18n.LANGUAGES.items() if v == name)
+            i18n.remember(code)
+            QMessageBox.information(self, "RiskMesh", "Language changes when RiskMesh is opened again.")
 
     def _set_interactive(self, full: bool) -> None:
         """How much the pages one clicks through calculate (this session; the config sets the start)."""

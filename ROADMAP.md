@@ -98,7 +98,7 @@ Built in this order:
    - Add MySQL on the same terms: an install extra, the full test suite against a real server in CI, and a documented setup. Decide whether MariaDB is supported too.
    - The same guarantees as on PostgreSQL: one writer at a time for the audit chain, database protection of the audit log, and room for large archived files (MySQL's plain TEXT stops at 64 KB).
    - PostgreSQL: a guide for production use (backup, restore, upgrades and least-privilege database users), and a tested way to move data between backends with the audit trail intact.
-3. **Translated user interface**
+3. **Translated user interface** - the desktop application is done: English and Danish, chosen in the configuration or per person, the texts in a language file per language, and a CI check that the application shows no text without a translation. Left: messages from the service (errors and notes) are still English, numbers and dates follow the Danish form whatever the language, and reports in the reader's language.
    - Today: the texts are in English and written directly in the code, while the web app formats numbers the Danish way.
    - Buttons, menus, forms, messages and help texts in the desktop and web apps come from language files. English and Danish first; a new language needs a file, not code.
    - The language is chosen per user, with a default in the configuration. Dates and numbers follow the chosen locale.
