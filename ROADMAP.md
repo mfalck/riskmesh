@@ -86,8 +86,8 @@ Built in this order:
 1. **Temporary, independent analyses (sandboxes)** - design in [docs/SANDBOXES.md](docs/SANDBOXES.md).
    Done: making them (empty, a copy, or chosen units), the register in the workspace, access with its users,
    expiry, archiving and deleting, in the API, CLI and web app, the mark in every report and file name, and moving
-   results back with a preview (see the README), and the threat model in SECURITY.md. Perhaps later: making
-   sandboxes from the desktop app, which opens and marks them but leaves making and moving to the web app and CLI.
+   results back with a preview (see the README), and the threat model in SECURITY.md. The desktop app
+   makes, opens, extends, archives and deletes them and moves results back too.
    - Run a risk analysis that is marked as not affecting the overall picture: a project, an acquisition target, a proposed change or a workshop's what-if.
    - Start it empty or as a copy of the main analysis (or part of it). Changes in it never touch the main analysis: not its data, reports, closed periods, appetite, KRIs or audit trail.
    - Clearly marked in every client and report as "temporary - not part of the overall risk picture", with an owner, a purpose and an expiry date. It is archived or deleted when done.
@@ -156,13 +156,13 @@ Built in this order:
 9. **Interfaces: the desktop application first**
    - Decided December 2026: the desktop application is the primary client, and the web app is parked in its repository. New features are built for the desktop application, the CLI and the API. The API stays for integrations and reporting tools.
    - Notes, warnings, the choice of engine and texts that explain a figure still come from the service, never from a view, so the web app (or another client) can be taken up again without rewriting the logic.
-   - The desktop application's gaps, which the web app or the CLI covers today: reference data, control tests, assets, users, and making and moving sandboxes.
+   - The desktop application's gaps are closed: scenarios, risk events, KRIs and findings, reference data, control tests, assets, users and sandboxes all have pages. Left out on purpose: single sign-on (it is for the API) and splitting or merging units (the CLI).
    - Several people on one set of data: the SQL backend (PostgreSQL) with the desktop application. Roles and the audit trail work there. Single sign-on is for the API, so desktop users sign in locally.
    - If the web app is taken up again: a parity list of which features exist in which client, and contract tests on the API responses it reads.
    - **An overview of RiskMesh's own figures, per role.** The dashboard becomes a set of panels to show, hide and arrange: appetite, the largest contributors to the bad years, the loss exceedance curve, KRIs in red, incidents since last time, overdue reviews, estimates to recalibrate, input uncertainty. A default per role (board, risk manager, risk owner) and the layout saved per user. The panels are defined once in the service and drawn by each client. Every figure can be followed down to the risks, inputs and method behind it. Workflows (estimating a risk, closing a period) stay guided pages. This is not a report designer: combining with other data and free layout stay in reporting tools (item 5).
    - Later, if useful: the desktop application against a server's API, so a team shares one database and one set of prepared figures.
 
-Suggested order for items 8 and 9: the desktop application's gaps first, then input uncertainty and sensitivity per input (they change what the figures mean), the overview per role, insurance and calibration in the workflow, the multi-year horizon, and last tail dependence and reverse stress tests. Backtesting and heavy tails are done. The way of working in item 9 applies from now on.
+Suggested order for items 8 and 9: input uncertainty and sensitivity per input (they change what the figures mean), the overview per role, insurance and calibration in the workflow, the multi-year horizon, and last tail dependence and reverse stress tests. Backtesting and heavy tails are done. The way of working in item 9 applies from now on.
 
 Smaller items to fit in along the way:
 
@@ -173,7 +173,7 @@ Smaller items to fit in along the way:
 - **Control objectives**: from a provision (NIS2 art. 21, DORA) to a measurable target, its evidence and who is responsible, linked to controls and to the customer contracts that demand it.
 - **Reports**: Word and PowerPoint, and a read-only token for one customer's report.
 - **Desktop application**
-  - The gaps in item 9 (the scenarios page, the register of risk events, and the KRI and findings pages are done).
+  - The gaps in item 9 are done.
   - Driver fields in the control dialog.
 - **Release**
   - PyPI package and Docker image (the version tag and CHANGELOG are done).

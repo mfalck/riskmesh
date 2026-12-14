@@ -7,7 +7,7 @@ without a parent then lives until Python shuts down, where deleting it can crash
 """
 
 import html
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -37,6 +37,8 @@ from ..domain import risk_model
 from ..domain.kri import METRIC_INFO
 from ..domain.methods import QUANTITATIVE
 from ..domain.models import (
+    CONTROL_EVENT_STATUSES,
+    CONTROL_EVENT_TYPES,
     CONTROL_TYPES,
     FINDING_SOURCES,
     FINDING_STATUSES,
@@ -48,13 +50,16 @@ from ..domain.models import (
     REGULATIONS,
     RISK_EVENT_STATUSES,
     RISK_EVENT_TYPES,
+    ROLES,
     SERVICE_CRITICALITIES,
     SEVERITIES,
     SUPPLIER_TIERS,
     Appetite,
+    Asset,
     Benchmark,
     BusinessUnit,
     Control,
+    ControlEvent,
     Correlation,
     Customer,
     Driver,
@@ -70,6 +75,7 @@ from ..domain.models import (
     Scenario,
     Service,
     Supplier,
+    User,
 )
 from ..services import RiskService
 from .theme import role
@@ -1325,6 +1331,368 @@ class KriReadingDialog(BaseDialog):
 
     def values(self) -> Dict[str, Any]:
         return {"date": self.date.text().strip(), "value": _float(self.value), "note": self.note.text().strip() or None}
+
+
+def _password_field(placeholder: str) -> QLineEdit:
+    w = QLineEdit()
+    w.setEchoMode(QLineEdit.Password)
+    w.setPlaceholderText(placeholder)
+    return w
+
+
+class UserDialog(BaseDialog):
+    """Someone who can sign in to this workspace, with a role: viewer, editor or admin."""
+
+    def __init__(self, svc: RiskService, user: Optional[User] = None, parent: Optional[QWidget] = None):
+        super().__init__("Edit user" if user else "New user", user is not None, parent)
+        u = user
+        self.username = QLineEdit(u.username if u else "")
+        self.username.setEnabled(u is None)  # the name signs in, and stays
+        self.username.setPlaceholderText("letters, digits and . _ @ -")
+        self.display_name = QLineEdit((u.display_name or "") if u else "")
+        self.email = QLineEdit((u.email or "") if u else "")
+        self.role_ = _enum_combo(ROLES, u.role if u else "viewer")
+        self.active = QCheckBox("Can sign in")
+        self.active.setChecked(u.active if u else True)
+        self.active.setEnabled(u is not None)
+        self.password = _password_field("at least 12 characters")
+        self.repeat = _password_field("the same again")
+        rows = [("Username", self.username), ("Name", self.display_name), ("Email", self.email),
+                ("Role", self.role_), ("", self.active)]
+        if u is None:
+            rows += [("Password", self.password), ("Repeat password", self.repeat)]
+        else:
+            source = QLabel("single sign-on" if u.auth_source != "local" else "a RiskMesh password")
+            rows.append(("Signs in with", source))
+        hint = QLabel("Viewer: can look. Editor: can also change the data. Admin: can also manage users, close "
+                      "periods and replace data. A user who can no longer sign in loses every session and API token.")
+        hint.setWordWrap(True)
+        role(hint, "muted")
+        rows.append(("", hint))
+        for label, w in rows:
+            self.form.addRow(label, w)
+        self.finish()
+
+    def values(self) -> Dict[str, Any]:
+        out: Dict[str, Any] = {"display_name": self.display_name.text().strip() or None,
+                               "email": self.email.text().strip() or None, "role": self.role_.currentData()}
+        if self.editing:
+            out["active"] = self.active.isChecked()
+        else:
+            out["username"] = self.username.text().strip()
+            out["password"] = self.password.text()
+            out["repeat"] = self.repeat.text()
+        return out
+
+
+class PasswordDialog(BaseDialog):
+    """A new password for a user who signs in with a RiskMesh password."""
+
+    def __init__(self, svc: RiskService, user: Optional[User] = None, parent: Optional[QWidget] = None):
+        super().__init__(f"New password for {user.username}" if user else "New password", False, parent)
+        self.password = _password_field("at least 12 characters")
+        self.repeat = _password_field("the same again")
+        self.revoke = QCheckBox("Also revoke the user's API tokens (when someone else may have had access)")
+        hint = QLabel("The user's sessions end; API tokens for scripts go on working unless revoked here.")
+        hint.setWordWrap(True)
+        role(hint, "muted")
+        for label, w in (("Password", self.password), ("Repeat password", self.repeat), ("", self.revoke),
+                         ("", hint)):
+            self.form.addRow(label, w)
+        self.finish()
+
+    def values(self) -> Dict[str, Any]:
+        return {"password": self.password.text(), "repeat": self.repeat.text(),
+                "revoke_api_tokens": self.revoke.isChecked()}
+
+
+ASSET_TYPES = ["information", "software", "infrastructure", "physical", "virtual", "people", "service"]
+ASSET_CRITICALITIES = ["low", "medium", "high", "critical"]
+
+
+class AssetDialog(BaseDialog):
+    """Something of value that risks can hit: information, systems, sites, people."""
+
+    def __init__(self, svc: RiskService, asset: Optional[Asset] = None, unit_id: Optional[str] = None,
+                 parent: Optional[QWidget] = None):
+        super().__init__("Edit asset" if asset else "New asset", asset is not None, parent)
+        a = asset
+        self.name = QLineEdit(a.name if a else "")
+        self.asset_type = QComboBox()
+        self.asset_type.setEditable(True)  # a type of one's own is allowed
+        self.asset_type.addItems(ASSET_TYPES)
+        self.asset_type.setCurrentText(a.asset_type if a else "information")
+        self.unit = _unit_combo(svc, a.business_unit_id if a else unit_id)
+        self.criticality = QComboBox()
+        self.criticality.addItem("(not set)", None)
+        for c in ASSET_CRITICALITIES:
+            self.criticality.addItem(c.capitalize(), c)
+        if a and a.criticality and self.criticality.findData(a.criticality) < 0:
+            self.criticality.addItem(a.criticality, a.criticality)  # keep a value from elsewhere as it is
+        self.criticality.setCurrentIndex(max(0, self.criticality.findData(a.criticality if a else None)))
+        self.value = _number_edit(a.value if a else None, "what it is worth, if known")
+        self.description = QPlainTextEdit((a.description or "") if a else "")
+        self.description.setFixedHeight(50)
+        for label, w in (("Name", self.name), ("Type", self.asset_type), ("Organisation", self.unit),
+                         ("Criticality", self.criticality), ("Value", self.value), ("Description", self.description)):
+            self.form.addRow(label, w)
+        self.finish()
+
+    def values(self) -> Dict[str, Any]:
+        return {"name": self.name.text(), "asset_type": self.asset_type.currentText().strip(),
+                "business_unit_id": self.unit.currentData(), "criticality": self.criticality.currentData(),
+                "value": _float(self.value), "description": self.description.toPlainText().strip() or None}
+
+
+class ControlTestDialog(BaseDialog):
+    """A test, review or audit of a control: its result counts in the control's failure rate."""
+
+    def __init__(self, svc: RiskService, event: Optional[ControlEvent] = None, control_id: Optional[str] = None,
+                 parent: Optional[QWidget] = None):
+        super().__init__("Edit control test" if event else "New control test", event is not None, parent)
+        from datetime import date
+        e = event
+        self.control = QComboBox()
+        for c in sorted(svc.list_controls(), key=lambda c: c.name.lower()):
+            self.control.addItem(c.name, c.id)
+        self.control.setCurrentIndex(max(0, self.control.findData(e.control_id if e else control_id)))
+        self.control.setEnabled(e is None)
+        self.date = QLineEdit(e.date if e else date.today().isoformat())
+        self.date.setPlaceholderText("YYYY-MM-DD")
+        self.event_type = _enum_combo(CONTROL_EVENT_TYPES, e.event_type if e else "TEST")
+        self.status = _enum_combo(CONTROL_EVENT_STATUSES, e.status if e else "PASSED")
+        self.description = QPlainTextEdit((e.description or "") if e else "")
+        self.description.setFixedHeight(60)
+        hint = QLabel("Passed, failed and partial results count in the control's failure rate (a partial one as half "
+                      "a failure; a finding against the control counts as a failure); one in progress does not "
+                      "count yet.")
+        hint.setWordWrap(True)
+        role(hint, "muted")
+        for label, w in (("Control", self.control), ("Date", self.date), ("Kind", self.event_type),
+                         ("Result", self.status), ("Description", self.description), ("", hint)):
+            self.form.addRow(label, w)
+        self.finish()
+
+    def values(self) -> Dict[str, Any]:
+        out = {"date": self.date.text().strip(), "event_type": self.event_type.currentData(),
+               "status": self.status.currentData(), "description": self.description.toPlainText().strip() or None}
+        if not self.editing:
+            out["control_id"] = self.control.currentData()
+        return out
+
+
+class SandboxDialog(BaseDialog):
+    """A new sandbox: a temporary analysis in storage of its own, empty or a copy of everything or of chosen units."""
+
+    def __init__(self, svc: RiskService, parent: Optional[QWidget] = None):
+        super().__init__("New sandbox", False, parent)
+        from datetime import date, timedelta
+        self.title_ = QLineEdit()
+        self.title_.setPlaceholderText("what the analysis is about, e.g. New supplier for hosting")
+        self.expires = QLineEdit((date.today() + timedelta(days=90)).isoformat())
+        self.expires.setPlaceholderText("YYYY-MM-DD, the last day it can be changed")
+        self.purpose = QPlainTextEdit()
+        self.purpose.setFixedHeight(50)
+        self.source = QComboBox()
+        for text, value in (("Empty", "empty"), ("A copy of everything", "copy"),
+                            ("A copy of chosen organisations (with those below them)", "units")):
+            self.source.addItem(text, value)
+        self.units = _check_list(sorted(svc.list_business_units(), key=lambda u: u.name.lower()), set(), height=140)
+        self.units.setEnabled(False)
+        self.source.currentIndexChanged.connect(self._source_changed)
+        hint = QLabel("Nothing done in a sandbox affects the workspace's figures. Chosen results can be moved back "
+                      "after a preview. Every report and file from it is marked as a sandbox.")
+        hint.setWordWrap(True)
+        role(hint, "muted")
+        for label, w in (("Title", self.title_), ("Expires", self.expires), ("Purpose", self.purpose),
+                         ("Starts as", self.source), ("Organisations", self.units), ("", hint)):
+            self.form.addRow(label, w)
+        self.finish()
+
+    def _source_changed(self) -> None:
+        self.units.setEnabled(self.source.currentData() == "units")
+
+    def values(self) -> Dict[str, Any]:
+        source = self.source.currentData()
+        return {"title": self.title_.text().strip(), "expires_on": self.expires.text().strip() or None,
+                "purpose": self.purpose.toPlainText().strip() or None, "source": source,
+                "unit_ids": _checked(self.units) if source == "units" else []}
+
+
+class PromoteDialog(QDialog):
+    """Moves chosen results of a sandbox to the workspace, after a preview of what it would do."""
+
+    STATUS = {"new": "new", "update": "changed", "conflict": "changed in both", "unchanged": "unchanged"}
+
+    def __init__(self, svc: RiskService, sandbox: Optional[RiskService] = None, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.svc, self.sandbox = svc, sandbox
+        self.setWindowTitle("Move results to the workspace")
+        self.setMinimumSize(780, 560)
+        layout = QVBoxLayout(self)
+        intro = QLabel("Tick what to move. Something changed in both places is a conflict: tick 'As a new copy' to "
+                       "move it as a new one instead. Check first; moving is one change of the workspace, recorded "
+                       "with the sandbox as its source.")
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+        self.table = QTableWidget(0, 5)
+        self.table.setHorizontalHeaderLabels(["Move", "As a new copy", "Kind", "Name", "Compared with the workspace"])
+        self.table.verticalHeader().setVisible(False)
+        self.table.setEditTriggers(QTableWidget.NoEditTriggers)
+        layout.addWidget(self.table, 2)
+        self.result = QPlainTextEdit()
+        self.result.setReadOnly(True)
+        self.result.setPlaceholderText("Press Check to see what moving the ticked results would do")
+        layout.addWidget(self.result, 1)
+        buttons = QDialogButtonBox(QDialogButtonBox.Cancel)
+        self.check_btn = buttons.addButton("Check", QDialogButtonBox.ActionRole)
+        self.move_btn = buttons.addButton("Move", QDialogButtonBox.AcceptRole)
+        self.move_btn.setEnabled(False)
+        self.check_btn.clicked.connect(self.check)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self._ids: List[str] = []
+        self.preview: Optional[Dict[str, Any]] = None
+        self.moved: Optional[Dict[str, Any]] = None
+        if sandbox is not None:
+            self._load()
+
+    def _load(self) -> None:
+        from ..services.sandboxes import MOVABLE
+        assert self.sandbox is not None
+        ids = [e.id for cls in MOVABLE for e in self.sandbox.repo.list(cls)]
+        if not ids:
+            self.result.setPlainText("The sandbox has nothing to move.")
+            return
+        everything = self.svc.promotion_preview(self.sandbox, ids)
+        items = [i for i in everything["items"] if i["status"] != "unchanged"]
+        items.sort(key=lambda i: (i["kind"], str(i["name"]).lower()))
+        for item in items:
+            row = self.table.rowCount()
+            self.table.insertRow(row)
+            for col in (0, 1):
+                box = QTableWidgetItem()
+                box.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled)
+                box.setCheckState(Qt.Unchecked)
+                self.table.setItem(row, col, box)
+            self.table.setItem(row, 2, QTableWidgetItem(title(item["kind"])))
+            self.table.setItem(row, 3, QTableWidgetItem(str(item["name"])))
+            self.table.setItem(row, 4, QTableWidgetItem(self.STATUS.get(item["status"], item["status"])))
+            self._ids.append(item["id"])
+        self.table.resizeColumnsToContents()
+        self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.Stretch)
+        if not items:
+            self.result.setPlainText("Everything in the sandbox is as in the workspace: there is nothing to move.")
+        self.table.itemChanged.connect(self._changed)
+
+    def _changed(self) -> None:
+        self.move_btn.setEnabled(False)  # check again after a change
+
+    def chosen(self) -> Tuple[List[str], List[str]]:
+        ids, as_new = [], []
+        for row, entity_id in enumerate(self._ids):
+            if self.table.item(row, 1).checkState() == Qt.Checked:
+                as_new.append(entity_id)
+            elif self.table.item(row, 0).checkState() == Qt.Checked:
+                ids.append(entity_id)
+        return ids, as_new
+
+    def check(self) -> None:
+        from .widgets import guarded
+        ids, as_new = self.chosen()
+        assert self.sandbox is not None
+        preview = guarded(self, lambda: self.svc.promotion_preview(self.sandbox, ids + as_new, None, as_new))
+        if not preview:
+            return
+        self.preview = preview
+        lines = [f"{self.STATUS.get(i['status'], i['status']):<16} {title(i['kind']):<16} {i['name']}"
+                 + (f"  ({i['reason']})" if i.get("reason") else "")
+                 + (f"  ({', '.join(i['changes'])})" if i.get("changes") else "") for i in preview["items"]]
+        for gap in preview["missing"]:
+            lines.append(f"missing          {title(gap['kind']):<16} {gap['name'] or gap['id']} (needed by "
+                         f"{', '.join(gap['needed_by'])}): tick it too")
+        lines.append("")
+        lines.append("Ready to move." if preview["ok"] else
+                     "Nothing can be moved yet: resolve the conflicts and missing references first.")
+        self.result.setPlainText("\n".join(lines))
+        self.move_btn.setEnabled(bool(preview["ok"]))
+
+    def accept(self) -> None:
+        from .widgets import guarded
+        if self.preview is None or not self.preview["ok"]:
+            return
+        ids, as_new = self.chosen()
+        assert self.sandbox is not None
+        preview_hash = self.preview["preview_hash"]
+        moved = guarded(self, lambda: self.svc.promote_from(self.sandbox, ids + as_new, preview_hash, None, as_new))
+        if moved:
+            self.moved = moved
+            super().accept()
+
+
+def reference_lines(d: Dict[str, Any]) -> List[str]:
+    """What a set of reference data has, what to be aware of and what changed: for the page and the preview."""
+    lines: List[str] = []
+    for label, items, more in (("Errors", d.get("errors") or [], d.get("more_errors") or 0),
+                               ("Warnings", d.get("warnings") or [], d.get("more_warnings") or 0),
+                               ("Notes", d.get("notes") or [], 0)):
+        if items:
+            lines.append(f"{label}:")
+            lines += [f"  - {x}" for x in items]
+            if more:
+                lines.append(f"  (and {more} more)")
+    if d.get("summary"):
+        lines.append("What it has:")
+        lines += [f"  {s['label']}: {s['value']}" for s in d["summary"]]
+    changes = d.get("changes")
+    if changes:
+        c = changes["compared_with"]
+        lines.append(f"Changes since version {c.get('number')} ({c.get('date')}):")
+        for key in ("added", "removed", "changed"):
+            part = changes.get(key) or {}
+            if part.get("count"):
+                names = ", ".join(part.get("names") or [])
+                lines.append(f"  {key.capitalize()}: {part['count']}" + (f" - {names}" if names else ""))
+    if d.get("entries"):
+        lines.append("First entries:")
+        lines += [f"  {e['id']}  {e['name']}" + (f" ({e['detail']})" if e.get("detail") else "") for e in d["entries"]]
+    return lines
+
+
+class ReferencePreviewDialog(BaseDialog):
+    """A checked file of reference data: what it is and what is wrong with it, before it is stored."""
+
+    def __init__(self, svc: RiskService, preview: Optional[Dict[str, Any]] = None, parent: Optional[QWidget] = None):
+        super().__init__("Store reference data", False, parent)
+        self.setMinimumWidth(720)
+        p = preview or {}
+        self.preview = p
+        self.name = QLineEdit(str(p.get("name") or ""))
+        self.name.setPlaceholderText("the same name as stored data makes a new version of it")
+        self.source = QLineEdit()
+        self.source.setPlaceholderText("where it comes from, e.g. the publisher")
+        self.data_date = QLineEdit("" if p.get("date_in_file") else str(p.get("date") or ""))
+        self.data_date.setPlaceholderText("YYYY-MM-DD, the date of the data")
+        self.data_date.setEnabled(not p.get("date_in_file"))
+        head = QLabel(f"{p.get('type_label', '')}, {p.get('rows') or 0} rows, from {p.get('filename', '')}; "
+                      + ("it becomes the current version." if p.get("becomes_current", True) else
+                         "it is older than the current version, so it will not become current."))
+        head.setWordWrap(True)
+        self.report = QPlainTextEdit("\n".join(reference_lines(p)) or "No errors or warnings.")
+        self.report.setReadOnly(True)
+        self.report.setMinimumHeight(260)
+        for label, w in (("", head), ("Name", self.name), ("Source", self.source), ("Date of the data", self.data_date),
+                         ("Check", self.report)):
+            self.form.addRow(label, w)
+        self.finish()
+        ok = self.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok)
+        ok.setText("Store")
+        ok.setEnabled(bool(p.get("can_be_stored")))
+
+    def values(self) -> Dict[str, Any]:
+        return {"name": self.name.text().strip() or None, "source": self.source.text().strip() or None,
+                "data_date": self.data_date.text().strip() or None if self.data_date.isEnabled() else None}
 
 
 def _category_combo(svc: RiskService, value: str) -> QComboBox:
