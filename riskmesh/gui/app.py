@@ -45,6 +45,7 @@ from .pages import (
     ForecastChecksPage,
     IncidentsPage,
     KrisPage,
+    MatrixPage,
     ObjectivesPage,
     OrganisationPage,
     PortfolioPage,
@@ -64,7 +65,7 @@ from .widgets import DependenceBox, guarded
 
 
 class MainWindow(QMainWindow):
-    PAGES = ["Overview", "Organisation", "Objectives", "Risks", "Heat map", "Aggregation", "Sensitivity", "Non-monetary", "Owners",
+    PAGES = ["Overview", "Organisation", "Matrix", "Objectives", "Risks", "Heat map", "Aggregation", "Sensitivity", "Non-monetary", "Owners",
              "Controls", "Threats", "Incidents", "Risk events", "Findings", "Data", "Reference data", "Third parties", "Drivers",
              "KRIs", "Scenarios", "Appetite", "Analysis", "Decisions", "Reports", "Forecast checks", "Sandboxes", "Audit log",
              "Users"]
@@ -93,6 +94,7 @@ class MainWindow(QMainWindow):
         self.stack = QStackedWidget()
         defaults = {"engine": settings.engine, "n_trials": settings.n_trials, "seed": settings.seed}
         self.pages = [DashboardPage(self.svc, self.refresh_all), OrganisationPage(self.svc, self.refresh_all),
+                      MatrixPage(self.svc, self.refresh_all),
                       ObjectivesPage(self.svc, self.refresh_all),
                       RisksPage(self.svc, self.refresh_all), HeatMapPage(self.svc, self.refresh_all),
                       AggregationPage(self.svc, self.refresh_all), SensitivityPage(self.svc, self.refresh_all),
@@ -277,6 +279,22 @@ class MainWindow(QMainWindow):
             "management.<br>Apache License 2.0<br><a href='https://github.com/mfalck/riskmesh'>"
             "github.com/mfalck/riskmesh</a>"))
         help_menu.addAction(about)
+        language = QAction("Language…", self)
+        language.triggered.connect(self.choose_language)
+        help_menu.addAction(language)
+
+    def choose_language(self) -> None:
+        """Each person's own choice, kept on this computer; it applies from the next start."""
+        from PySide6.QtWidgets import QInputDialog
+
+        from . import i18n
+        names = list(i18n.LANGUAGES.values())
+        current = names.index(i18n.LANGUAGES[i18n.language()])
+        name, ok = QInputDialog.getItem(self, i18n.tr("Language"), i18n.tr("Language"), names, current, False)
+        if ok:
+            code = next(k for k, v in i18n.LANGUAGES.items() if v == name)
+            i18n.remember(code)
+            QMessageBox.information(self, "RiskMesh", "Language changes when RiskMesh is opened again.")
 
     def _set_interactive(self, full: bool) -> None:
         """How much the pages one clicks through calculate (this session; the config sets the start)."""

@@ -48,6 +48,7 @@ from .dialogs import (
     ControlTestDialog,
     CorrelationDialog,
     CustomerDialog,
+    DimensionDialog,
     DriverDialog,
     DriverEffectDialog,
     FindingDialog,
@@ -56,6 +57,7 @@ from .dialogs import (
     KriReadingDialog,
     ManagementReportDialog,
     ModelCardDialog,
+    NodeDialog,
     ObjectiveDialog,
     ObservationDialog,
     PasswordDialog,
@@ -376,7 +378,9 @@ class RisksPage(Page):
         self.search.textChanged.connect(self.refresh)
         bar.addWidget(self.unit)
         bar.addWidget(self.search, 1)
-        for text, slot in (("New risk", self.add), ("Edit", self.edit), ("Delete", self.delete)):
+        for text, slot in (("New risk", self.add), ("Edit", self.edit), ("Delete", self.delete),
+                           ("Import sheet…", self.import_sheet), ("Sheet to send out…", self.send_out),
+                           ("Drafts", self.show_drafts)):
             b = QPushButton(text)
             b.setProperty("primary", slot == self.add)  # the main action, in the accent colour
             b.clicked.connect(slot)
@@ -394,6 +398,29 @@ class RisksPage(Page):
         split.addWidget(self.profile)
         split.setSizes([300, 460])
         self.layout_.addWidget(split, 1)
+
+    def import_sheet(self) -> None:
+        """An organisation's own assessment sheet: columns, preview, scale, import."""
+        from .sheet_import import SheetImportDialog
+        dialog = SheetImportDialog(self.svc, self)
+        if dialog.exec() and dialog.result:
+            r = dialog.result
+            self.changed()
+            QMessageBox.information(self, "Import an assessment sheet",
+                                    f"{len(r['created'])} new and {len(r['updated'])} updated risks, "
+                                    f"{r['unchanged']} unchanged. {len(r['drafts'])} drafts to assess, "
+                                    f"{len(r['errors'])} rows not imported. The file is archived.")
+
+    def send_out(self) -> None:
+        from .sheet_import import save_template
+        path = save_template(self, self.svc, self.unit.currentData() or None)
+        if path:
+            QMessageBox.information(self, "Sheet to send out", f"Written to {path}. Import it again with "
+                                    "Import sheet… when it has been filled in.")
+
+    def show_drafts(self) -> None:
+        from .sheet_import import drafts_text
+        QMessageBox.information(self, "Drafts from imported sheets", drafts_text(self.svc))
 
     def show_profile(self) -> None:
         rid = self.table.selected_key()
@@ -3653,6 +3680,231 @@ class ThreatsPage(Page):
                 self.changed()
 
 
+class MatrixPage(Page):
+    """The risk across the line organisation, per value of a dimension (product, project, geography ...)."""
+
+    COLUMNS = ["Value", "Risks", "Expected loss", "P80", "P99", "Own risks", "Own expected loss"]
+
+    def __init__(self, svc, on_change):
+        super().__init__(svc, on_change)
+        self.layout_.addWidget(heading("Matrix"))
+        intro = QLabel("The risk seen across the line organisation: per value of a dimension, with everything "
+                       "below it. A risk that several values share counts in each of them, but only once in every "
+                       "row above and in the total. Units choose their values in the unit dialog; a value they do "
+                       "not have is inherited from the nearest unit above.")
+        intro.setWordWrap(True)
+        self.layout_.addWidget(intro)
+        self.cards = {k: Card(k) for k in ("Expected loss", "P99", "Shared risks", "Not assigned")}
+        row = QHBoxLayout()
+        for c in self.cards.values():
+            row.addWidget(c)
+        self.layout_.addLayout(row)
+        bar = QHBoxLayout()
+        self.dimension = QComboBox()
+        self.dimension.currentIndexChanged.connect(self.fill)
+        self.residual = QCheckBox("After controls")
+        self.residual.setChecked(True)
+        self.residual.toggled.connect(self.fill)
+        self.dependence = QComboBox()
+        for text, value in (("Dependence when there is any", "auto"), ("Risks independent (exact)", "independent"),
+                            ("Simulate with dependence", "simulated")):
+            self.dependence.addItem(text, value)
+        self.dependence.setToolTip("With dependence, every value's figures come from the same simulated years "
+                                   "with the correlations and the drivers' variation")
+        self.dependence.currentIndexChanged.connect(self.fill)
+        for w in (QLabel("Dimension"), self.dimension, self.residual, self.dependence):
+            bar.addWidget(w)
+        bar.addStretch()
+        self.layout_.addLayout(bar)
+        edit_bar = QHBoxLayout()
+        for text, slot in (("New dimension", self.add_dimension), ("Edit dimension", self.edit_dimension),
+                           ("Delete dimension", self.delete_dimension), ("New value", self.add),
+                           ("New value below", self.add_child), ("Edit value", self.edit),
+                           ("Delete value", self.delete)):
+            b = QPushButton(text)
+            b.setProperty("primary", slot == self.add)
+            b.clicked.connect(slot)
+            self.edit_buttons.append(b)
+            edit_bar.addWidget(b)
+        edit_bar.addStretch()
+        self.layout_.addLayout(edit_bar)
+        split = QSplitter(Qt.Vertical)
+        self.tree = QTreeWidget()
+        self.tree.setHeaderLabels(self.COLUMNS)
+        self.tree.header().setStretchLastSection(False)
+        self.tree.itemSelectionChanged.connect(self.show_detail)
+        self.tree.itemDoubleClicked.connect(lambda *_: self.edit())
+        split.addWidget(self.tree)
+        self.detail = QPlainTextEdit()
+        self.detail.setReadOnly(True)
+        self.detail.setPlaceholderText("Select a value to see its units and the risks placed there")
+        split.addWidget(self.detail)
+        split.setSizes([420, 160])
+        self.layout_.addWidget(split, 1)
+        self.note = QLabel()
+        self.note.setWordWrap(True)
+        role(self.note, "muted")
+        self.layout_.addWidget(self.note)
+        self._overview: Dict[str, Any] = {}
+
+    def refresh(self) -> None:
+        with QSignalBlocker(self.dimension):
+            current = self.dimension.currentData()
+            self.dimension.clear()
+            for d in self.svc.list_org_dimensions():
+                self.dimension.addItem(d.name, d.id)
+            self.dimension.setCurrentIndex(max(0, self.dimension.findData(current)))
+        self.fill()
+
+    def _selected_node(self) -> Optional[str]:
+        item = self.tree.currentItem()
+        return item.data(0, Qt.UserRole) if item is not None else None
+
+    def fill(self) -> None:
+        self.tree.clear()
+        self.detail.clear()
+        dim = self.dimension.currentData()
+        if not dim:
+            self._overview = {}
+            self.note.setText("No dimensions yet. Add one, e.g. Product or Geography, and its values; then choose "
+                              "the values of each unit in the unit dialog (Organisation).")
+            for c in self.cards.values():
+                c.set("–")
+            return
+        o = guarded(self, lambda: self.svc.dimension_overview(dim, self.residual.isChecked(),
+                                                              self.dependence.currentData()))
+        if o is None:
+            return
+        self._overview = o
+
+        def cells(name: str, f: Dict[str, Any], own: Optional[Dict[str, Any]] = None) -> List[str]:
+            out = [name, str(f["risk_count"]), money(f["mean"]), money(f["p80"]), money(f["p99"])]
+            return out + ([str(own["risk_count"]), money(own["mean"])] if own else ["", ""])
+
+        items: Dict[str, QTreeWidgetItem] = {}
+        pending = list(o["nodes"])
+        while pending:  # parents before their children
+            rest = []
+            for n in pending:
+                if n["parent_id"] and n["parent_id"] not in items:
+                    rest.append(n)
+                    continue
+                item = QTreeWidgetItem(cells(n["name"], n["rolled_up"], n["own"]))
+                item.setData(0, Qt.UserRole, n["id"])
+                for col in range(1, len(self.COLUMNS)):
+                    item.setTextAlignment(col, Qt.AlignRight | Qt.AlignVCenter)
+                (items[n["parent_id"]].addChild(item) if n["parent_id"] else self.tree.addTopLevelItem(item))
+                items[n["id"]] = item
+            if len(rest) == len(pending):
+                break
+            pending = rest
+        for label, f in (("Not assigned", o["unassigned"]), ("Total", o["total"])):
+            item = QTreeWidgetItem(cells(label, f))
+            font = item.font(0)
+            font.setBold(label == "Total")
+            for col in range(len(self.COLUMNS)):
+                item.setFont(col, font)
+                if col:
+                    item.setTextAlignment(col, Qt.AlignRight | Qt.AlignVCenter)
+            self.tree.addTopLevelItem(item)
+        self.tree.expandAll()
+        for col in range(len(self.COLUMNS)):
+            self.tree.resizeColumnToContents(col)
+        self.cards["Expected loss"].set(money(o["total"]["mean"]), f"{o['total']['risk_count']} risks, a year")
+        self.cards["P99"].set(money(o["total"]["p99"]), "with dependence" if o["dependence"]["simulated"]
+                              else "risks independent")
+        self.cards["Shared risks"].set(str(o["shared_risks"]), f"{o['placed_risks']} placed in the dimension")
+        self.cards["Not assigned"].set(str(len(o["unassigned_units"])), "units without a value")
+        self.note.setText(o["note"])
+
+    def show_detail(self) -> None:
+        key = self._selected_node()
+        n = next((x for x in self._overview.get("nodes", []) if x["id"] == key), None)
+        if n is None:
+            self.detail.clear()
+            return
+        lines = [n["name"] + (f" ({n['code']})" if n["code"] else "")]
+        if n["units"]:
+            lines.append("Units: " + ", ".join(u["name"] + (" (inherited)" if u["inherited"] else "")
+                                               for u in n["units"]))
+        else:
+            lines.append("No unit has this value.")
+        if n["placed_risks"]:
+            lines.append("Risks placed here: " + ", ".join(r["name"] for r in n["placed_risks"]))
+        if n["description"]:
+            lines += ["", n["description"]]
+        self.detail.setPlainText("\n".join(lines))
+
+    # -- editing ------------------------------------------------------------------------------------------
+
+    def add_dimension(self):
+        dialog = DimensionDialog(self.svc, parent=self)
+        if dialog.exec():
+            v = dialog.values()
+            made = guarded(self, lambda: self.svc.create_org_dimension(v.pop("name"), **v))
+            if made:
+                self.changed()
+                self.dimension.setCurrentIndex(max(0, self.dimension.findData(made.id)))
+
+    def edit_dimension(self):
+        dim = self.dimension.currentData()
+        if not dim:
+            return
+        d = next(x for x in self.svc.list_org_dimensions() if x.id == dim)
+        dialog = DimensionDialog(self.svc, d, parent=self)
+        if dialog.exec():
+            with self.svc.context(reason=dialog.change_reason()):
+                if guarded(self, lambda: self.svc.update_org_dimension(dim, **dialog.values())):
+                    self.changed()
+
+    def delete_dimension(self):
+        dim = self.dimension.currentData()
+        if dim and QMessageBox.question(self, "Delete", f"Delete the dimension '{self.dimension.currentText()}'? "
+                                        "It must have no values left.") == QMessageBox.Yes:
+            if guarded(self, lambda: self.svc.delete_org_dimension(dim)) is not None:
+                self.changed()
+
+    def _add(self, parent_id: Optional[str]):
+        dim = self.dimension.currentData()
+        if not dim:
+            QMessageBox.information(self, "Matrix", "Add a dimension first.")
+            return
+        dialog = NodeDialog(self.svc, dimension_id=dim, parent_id=parent_id, parent=self)
+        if dialog.exec():
+            v = dialog.values()
+            if guarded(self, lambda: self.svc.create_org_node(dim, v.pop("name"), **v)):
+                self.changed()
+
+    def add(self):
+        self._add(None)
+
+    def add_child(self):
+        key = self._selected_node()
+        if key:
+            self._add(key)
+
+    def edit(self):
+        key = self._selected_node()
+        if not key:
+            return
+        node = next(x for x in self.svc.list_org_nodes() if x.id == key)
+        dialog = NodeDialog(self.svc, node, parent=self)
+        if dialog.exec():
+            with self.svc.context(reason=dialog.change_reason()):
+                if guarded(self, lambda: self.svc.update_org_node(key, **dialog.values())):
+                    self.changed()
+
+    def delete(self):
+        key = self._selected_node()
+        if not key:
+            return
+        name = next(x.name for x in self.svc.list_org_nodes() if x.id == key)
+        if QMessageBox.question(self, "Delete", f"Delete the value '{name}'? Units no longer belong to it, "
+                                "which is recorded in their history.") == QMessageBox.Yes:
+            if guarded(self, lambda: self.svc.delete_org_node(key)) is not None:
+                self.changed()
+
+
 def _admin_only(method):
     """Only administrators manage users."""
     @functools.wraps(method)
@@ -3681,7 +3933,7 @@ def _editor_only(method):
 
 for _cls, _names in ((OrganisationPage, ("add", "add_child", "edit", "delete", "add_asset", "edit_asset",
                                          "delete_asset")),
-                     (RisksPage, ("add", "edit", "delete")),
+                     (RisksPage, ("add", "edit", "delete", "import_sheet")),
                      (ControlsPage, ("add", "edit", "delete", "add_test", "edit_test", "delete_test",
                                      "use_failure_rate")),
                      (AnalysisPage, ("name_run",)), (ThirdPartyPage, ("add", "edit", "delete")),
@@ -3698,6 +3950,8 @@ for _cls, _names in ((OrganisationPage, ("add", "add_child", "edit", "delete", "
                                  "delete_reading")),
                      (FindingsPage, ("add", "edit", "delete", "import_list")),
                      (ThreatsPage, ("add", "edit", "delete")),
+                     (MatrixPage, ("add_dimension", "edit_dimension", "delete_dimension", "add", "add_child", "edit",
+                                   "delete")),
                      (PortfolioPage, ("add_appetite", "edit_appetite", "delete_appetite", "add_correlation",
                                       "edit_correlation", "delete_correlation"))):
     for _name in _names:

@@ -12,6 +12,19 @@
   period and the model card's conditions. `riskmesh report FILE.docx|.pptx`,
   *Reports > Management report…* and `GET /api/reports/management`. The files
   are written without a new dependency.
+- **The desktop application in Danish**: `[ui] language = "da"`, or *Help >
+  Language…* per person. The texts are in `riskmesh/gui/locale/da.json` (a new
+  language is a file, not code); data, the API, the audit log and exports are
+  not translated. CI fails on a text the application shows without a
+  translation.
+- **Your own assessment sheet into the register** ([docs/SHEET_IMPORT.md](docs/SHEET_IMPORT.md)):
+  `riskmesh sheet preview/import/template/drafts`, `/api/sheet-import`, and
+  *Import sheet…* on the desktop application's *Risks* page. English and Danish
+  headers are recognised or chosen by hand, every row is previewed, levels 1-5
+  are converted on the scoring scale only when it is confirmed, a combined
+  score or colour is kept as a draft to assess, the file is archived with its
+  SHA-256, and each risk says where it came from (`sheet_source`). A sheet to
+  send out has the department's risks, drop-down lists and the scale.
 - **The multi-year horizon's inputs** ([docs/HORIZON.md](docs/HORIZON.md),
   step 1 of 5): a threat's uncertain arrival (`arrival`: the years by which it
   has arrived with a 10% and a 90% chance), a risk's growth over the years
@@ -24,6 +37,19 @@
   /api/periods/{key}/model-card`, *Model card…* on the desktop application's
   *Reports* page); reopening removes it with the frozen figures. The customer
   report (version 5) says how far its figures can be relied on.
+
+### Changed
+
+- **The matrix includes the dependence.** A dimension's figures
+  (`riskmesh org matrix`, `GET /api/org-dimensions/{id}/overview`) come from
+  the same simulated years for every value, with the correlations and the
+  drivers' variation, when there are any; before, the risks were always treated
+  as independent there. `dependence=independent` gives the exact independent
+  figures. The command line also shows P99.
+- **A *Matrix* page in the desktop application**: a dimension's values as a
+  tree with the risks, expected loss, P80 and P99 with everything below, and
+  the units and placed risks of each value. Dimensions and their values are
+  added, edited and deleted there.
 
 ### Fixed
 

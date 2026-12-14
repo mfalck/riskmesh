@@ -73,6 +73,8 @@ from ..domain.models import (
     KriReading,
     Objective,
     Observation,
+    OrgDimension,
+    OrgNode,
     Risk,
     RiskEvent,
     Scenario,
@@ -2133,6 +2135,64 @@ class WeaknessDialog(BaseDialog):
                 "description": self.description.toPlainText().strip() or None}
 
 
+
+# -- the matrix ------------------------------------------------------------------------------------------------
+
+class DimensionDialog(BaseDialog):
+    """A way to look across the line organisation: product, project, geography, legal entity ..."""
+
+    def __init__(self, svc: RiskService, dimension: Optional[OrgDimension] = None, parent: Optional[QWidget] = None):
+        super().__init__("Edit dimension" if dimension else "New dimension", dimension is not None, parent)
+        d = dimension
+        self.name = QLineEdit(d.name if d else "")
+        self.name.setPlaceholderText("e.g. Product, Project, Geography, Legal entity")
+        self.description = QPlainTextEdit((d.description or "") if d else "")
+        self.description.setFixedHeight(60)
+        self.accountable = QCheckBox("It places accountability: each risk has exactly one owner in it")
+        self.accountable.setChecked(bool(d and d.accountable))
+        for label, w in (("Name", self.name), ("Description", self.description), ("", self.accountable)):
+            self.form.addRow(label, w)
+        self.finish()
+
+    def values(self) -> Dict[str, Any]:
+        return {"name": self.name.text().strip(), "description": self.description.toPlainText().strip() or None,
+                "accountable": self.accountable.isChecked()}
+
+
+class NodeDialog(BaseDialog):
+    """One value of a dimension, e.g. "Denmark" below "Nordics"."""
+
+    def __init__(self, svc: RiskService, node: Optional[OrgNode] = None, dimension_id: Optional[str] = None,
+                 parent_id: Optional[str] = None, parent: Optional[QWidget] = None):
+        super().__init__("Edit value" if node else "New value", node is not None, parent)
+        n = node
+        dimension_id = n.dimension_id if n else dimension_id
+        self.name = QLineEdit(n.name if n else "")
+        self.code = QLineEdit((n.code or "") if n else "")
+        below = set()
+        if n:  # a value cannot be placed below itself or below a value under it
+            nodes = svc.list_org_nodes(dimension_id)
+            below, grew = {n.id}, True
+            while grew:
+                more = {x.id for x in nodes if x.parent_id in below} - below
+                grew = bool(more)
+                below |= more
+        candidates = [x for x in (svc.list_org_nodes(dimension_id) if dimension_id else []) if x.id not in below]
+        self.parent_node = _choice_combo(candidates, n.parent_id if n else parent_id, "(top level)")
+        self.owner = _person_combo(svc, n.owner_id if n else None)
+        self.description = QPlainTextEdit((n.description or "") if n else "")
+        self.description.setFixedHeight(60)
+        for label, w in (("Name", self.name), ("Code", self.code), ("Below", self.parent_node),
+                         ("Owner", self.owner), ("Description", self.description)):
+            self.form.addRow(label, w)
+        self.finish()
+
+    def values(self) -> Dict[str, Any]:
+        return {"name": self.name.text().strip(), "code": self.code.text().strip() or None,
+                "parent_id": self.parent_node.currentData(), "owner_id": self.owner.currentData(),
+                "description": self.description.toPlainText().strip() or None}
+
+
 class LoginDialog(QDialog):
     """Local RiskMesh account. (Single sign-on is for the web app; ask an admin for a local account.)"""
 
@@ -2190,6 +2250,8 @@ class ManagementReportDialog(QDialog):
         self.language = QComboBox()
         self.language.addItem("English", "en")
         self.language.addItem("Dansk", "da")
+        from . import i18n
+        self.language.setCurrentIndex(max(0, self.language.findData(i18n.language())))   # as the application
         form.addRow("Scope", self.unit)
         form.addRow("Language", self.language)
         layout.addLayout(form)

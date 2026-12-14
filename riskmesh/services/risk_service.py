@@ -73,6 +73,7 @@ from .reference import REFERENCE_WRITE_METHODS, ReferenceData
 from .reporting import REPORTING_WRITE_METHODS, Reporting
 from .sandboxes import SANDBOX_WRITE_METHODS, Promotion, Sandboxes
 from .scenarios import SCENARIO_WRITE_METHODS, Scenarios
+from .sheet_import import SHEET_IMPORT_WRITE_METHODS, SheetImport
 from .significance import Significance
 from .third_party import THIRD_PARTY_WRITE_METHODS, ThirdParty
 from .threats import THREAT_WRITE_METHODS, Threats
@@ -102,7 +103,7 @@ def _finite(e: Entity) -> None:
 class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfolio, Incidents, DoraExtract, Evidence,
                   Objectives, Threats, Decisions, Drivers,
                   Scenarios, CustomerReport, ManagementReport, Significance, ExcelExchange, KrisFindings,
-                  ReferenceData, Organisation, Accountability, Tour, Sandboxes, Promotion, Branding):
+                  ReferenceData, Organisation, Accountability, Tour, Sandboxes, Promotion, Branding, SheetImport):
 
     # How much to calculate (analysis.interactive / analysis.reports in the config): "exact" adds the
     # risks up exactly with the analytic engine and leaves their dependence out (said in a note);
@@ -448,6 +449,8 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
                                                        if str(c).strip()))
             e.scenario_ids = list(dict.fromkeys(str(c).strip() for c in e.scenario_ids or [] if str(c).strip()))
             from ..domain.uncertainty import SOURCES
+            from .sheet_import import check_source
+            check_source(e.sheet_source)
             if e.estimate_source is not None and e.estimate_source not in SOURCES:
                 raise ValidationError(f"Risk '{e.name}': the source of the estimates must be one of "
                                       f"{', '.join(SOURCES)}.")
@@ -710,6 +713,11 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
             self._estimates_to_events(stored, changes)
         if "method" in changes or "method_inputs" in changes:
             self._use_current_method(changes.get("method"), changes, stored)
+        source = stored.sheet_source or {}
+        if (source.get("from_score") and "sheet_source" not in changes
+                and any(f in changes for f in ("method", "method_inputs", *self.ESTIMATES))):
+            # assessed in RiskMesh: no longer only a score converted on the scale
+            changes["sheet_source"] = {**source, "from_score": False, "assessed_on": date.today().isoformat()}
         key = (changes["method"] or methods.QUANTITATIVE) if "method" in changes else stored.method
         if key and key != methods.QUANTITATIVE:
             given = {f: changes.pop(f) for f in self.ESTIMATES if f in changes}
@@ -2237,7 +2245,8 @@ WRITE_METHODS = (
      + EVIDENCE_WRITE_METHODS + OBJECTIVE_WRITE_METHODS + THREAT_WRITE_METHODS
      + DECISION_WRITE_METHODS + DRIVER_WRITE_METHODS
      + SCENARIO_WRITE_METHODS + KRI_WRITE_METHODS + REFERENCE_WRITE_METHODS
-     + ORGANISATION_WRITE_METHODS + ACCOUNTABILITY_WRITE_METHODS + SANDBOX_WRITE_METHODS)
+     + ORGANISATION_WRITE_METHODS + ACCOUNTABILITY_WRITE_METHODS + SANDBOX_WRITE_METHODS
+     + SHEET_IMPORT_WRITE_METHODS)
 
 
 def _write(method):

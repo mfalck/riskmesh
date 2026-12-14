@@ -25,8 +25,11 @@ def main(settings: Optional[Settings] = None, argv: Optional[List[str]] = None) 
     app.setApplicationName("RiskMesh")
     from .theme import apply_theme
     apply_theme(app)
+    from . import i18n
+    settings = settings or load_settings()
+    i18n.set_language(i18n.remembered() or settings.language)
     try:
-        window = open_window(settings or load_settings())
+        window = open_window(settings)
     except Exception as e:  # configuration or database problems: show them instead of a traceback
         QMessageBox.critical(None, "RiskMesh", f"Could not start:\n\n{e}")
         return 1

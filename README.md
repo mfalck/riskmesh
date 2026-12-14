@@ -308,6 +308,14 @@ riskmesh sandbox delete q3-acquisition --yes              # data gone, fingerpri
 
 ## Desktop application
 
+**In Danish.** The desktop application speaks English or Danish: `[ui] language
+= "da"` in the configuration for everyone, or *Help > Language…* for one person
+on one computer (from the next start). The texts come from
+`riskmesh/gui/locale/da.json`; names and other data are never translated, and
+neither are stored values, the API, the audit log or exported files. A test
+opens every page and dialog with the demo data in Danish and fails on a text
+without a translation.
+
 `riskmesh gui` (or `riskmesh-gui`, or `py -m riskmesh.gui --config FILE`) opens
 a desktop window that works directly on the configured backend - no server
 needed. Pages: overview, organisation tree (with each unit's assets), objectives, risks (with a live
@@ -584,6 +592,40 @@ that the assessment already includes it (`--included`). Nothing changes until
 then, and closed periods and stored runs keep what was reported. Lost
 calibrations and edits made in a form are not listed. Nor is data that was
 imported without its audit log: check those risks by hand.
+
+### Your own assessment sheet into the register
+
+Most organisations already have their risks in a workbook of their own. RiskMesh
+reads it as it is ([docs/SHEET_IMPORT.md](docs/SHEET_IMPORT.md)): it finds the
+header row and the columns (English and Danish headers, or columns chosen by
+hand and saved under a name), and shows what each row would do before anything
+is stored - new, updated, unchanged, a draft to assess first, or not imported
+and why, with unknown departments and owners and possible duplicates.
+
+- **Likelihood and consequence 1-5** become ISO 27005 assessments on the
+  scoring scale, only once you have seen the scale and confirmed it. Each such
+  risk is marked as converted from a score until it is assessed in RiskMesh.
+- **Min, likely and max** for the events per year and the loss of one event
+  become FAIR assessments.
+- **A combined score or a colour** ("12", "red") is never converted, because it
+  does not say what the likelihood and the consequence were. Such rows are kept
+  as drafts to assess (`riskmesh sheet drafts`).
+- Departments are matched by number first, then name; a new version of the
+  sheet updates the same risks (by its ID, or the same name in the same
+  department) and keeps what the sheet does not contain. The file goes into the
+  raw archive with its SHA-256, and each risk says which file, sheet and row it
+  came from (`sheet_source`).
+
+```bash
+riskmesh sheet preview register.xlsx                  # nothing is stored
+riskmesh sheet import register.xlsx --confirm-scale --mapping "Our register" --source "Annual review 2026"
+riskmesh sheet template hr.xlsx --unit HR             # a sheet to send out and import again
+```
+
+The sheet to send out has a guide with the scale in words, the department's
+risks with their IDs, drop-down lists for department and owner, and levels
+limited to 1-5. The desktop application has *Import sheet…*, *Sheet to send
+out…* and *Drafts* on the *Risks* page; the API has `/api/sheet-import`.
 
 ### A local FAIR analysis from a sheet
 
@@ -1221,8 +1263,15 @@ became what, so risks and figures can be followed through a reorganisation.
   belongs to. A unit without a value in a dimension follows the nearest unit
   above that has one. Each dimension rolls up by itself. A risk that several
   values share counts in each of them, but only once in every row above and
-  in the total. The figures come from the analytic engine, so risks are
-  treated as independent. Membership is part of each unit's history; the names
+  in the total. When risks are correlated or share a varying driver, every
+  value's figures come from the same 50,000 simulated years (seed 42), so risks
+  that have their bad years together count so in each roll-up, as they do in
+  the line; otherwise they are exact with independent risks.
+  `riskmesh org matrix --dependence independent` (or `dependence=independent`
+  in the API) gives the exact independent figures to compare. The desktop
+  application's *Matrix* page shows the values as a tree with these figures,
+  lets you choose the dimension and the dependence, and adds, edits and deletes
+  dimensions and their values. Membership is part of each unit's history; the names
   and hierarchy of the values themselves are not (changes to them are in the
   audit log).
 - **Where line and project meet.** In a matrix, many risks arise between a

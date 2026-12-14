@@ -91,6 +91,9 @@ significant_loss = 3750000
 logo = ""                           # PNG or JPEG (max 1 MB) shown on customer reports, Excel workbooks and the
                                     # web app's charts; relative to this file; "" = none
 
+[ui]
+language = "en"                     # the desktop application: en | da (each user can choose another in Help)
+
 [user]
 name = ""                           # name recorded in the audit log by the GUI/CLI (default: login name)
                                     # and by the API without login (default: "anonymous")
@@ -188,6 +191,7 @@ class Settings:
     significant_loss: Optional[float] = 3_750_000
     significant_outage_hours: Optional[float] = None
     user_name: Optional[str] = None
+    language: str = "en"               # [ui] language of the desktop application (en, da)
     logo: Optional[str] = None         # [branding] logo (or the workspace's): a PNG/JPEG file, see domain/branding.py
     audit_signing_key: Optional[str] = None
     audit_tsa_url: Optional[str] = None
@@ -519,6 +523,7 @@ def load_settings(path: Optional[str] = None) -> Settings:
         s.significant_loss = nis2.get("significant_loss", s.significant_loss)
         s.significant_outage_hours = nis2.get("significant_outage_hours", s.significant_outage_hours)
         s.user_name = data.get("user", {}).get("name") or None
+        s.language = str(data.get("ui", {}).get("language") or s.language)
         if data.get("branding", {}).get("logo"):
             s.logo = _resolve_path(data["branding"]["logo"], base)
         audit_cfg = data.get("audit", {})

@@ -1,0 +1,256 @@
+"""
+The desktop application in another language (Danish first).
+
+The texts are written in English in the code. A language file (`locale/<code>.json`) maps each
+English text to its translation; a text with `{}` is a pattern whose parts are kept, e.g.
+"{} risks, a year" -> "{} risici om året". Once a language is chosen, every window is translated
+when it is shown and after each click or key, by walking its widgets: labels, buttons, group boxes,
+tabs, table and tree headers and cells, combo items, placeholders, tool tips, menus and message boxes.
+A text that is not in the file stays as it is, so data (names of risks, units, people) is never
+changed. Stored values, API fields, the audit log and exported files are never translated.
+
+tests/test_gui_i18n.py checks that every text the application shows with the demo data has a
+translation, so a new text without one fails CI.
+"""
+
+import json
+import re
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+
+LANGUAGES = {"en": "English", "da": "Dansk"}
+LOCALE = Path(__file__).with_name("locale")
+_language = "en"
+_table: Dict[str, str] = {}
+_patterns: List[Tuple["re.Pattern[str]", str]] = []
+_filter: Any = None
+_originals: Dict[str, Callable[..., Any]] = {}
+_cache: Dict[str, str] = {}        # what each text became: a window is walked after every click
+CACHE_LIMIT = 100_000
+
+
+def language() -> str:
+    return _language
+
+
+def load(code: str) -> Dict[str, str]:
+    path = LOCALE / f"{code}.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in data.items()):
+        raise ValueError(f"{path} must map texts to texts.")
+    return data
+
+
+def set_language(code: Optional[str]) -> str:
+    """Chooses the language (an unknown one is English) and translates windows from now on."""
+    global _language, _table, _patterns
+    code = (code or "en").strip().lower()[:2]
+    if code not in LANGUAGES:
+        code = "en"
+    _language = code
+    _table = {} if code == "en" else load(code)
+    _patterns = []
+    _cache.clear()
+    for key, value in _table.items():
+        if "{}" in key:
+            regex = "^" + re.escape(key).replace(r"\{\}", "(.*?)") + "$"
+            _patterns.append((re.compile(regex, re.S), value))
+    _patterns.sort(key=lambda p: -len(p[0].pattern))   # the most specific first
+    _install()
+    return code
+
+
+def tr(text: Any) -> Any:
+    """The text in the chosen language, or as it is."""
+    if _language == "en" or not isinstance(text, str) or not text.strip():
+        return text
+    hit = _cache.get(text)
+    if hit is None:
+        hit = _translate(text)
+        if len(_cache) >= CACHE_LIMIT:
+            _cache.clear()
+        _cache[text] = hit
+    return hit
+
+
+def _translate(text: str) -> str:
+    hit = _table.get(text)
+    if hit is not None:
+        return hit
+    stripped = text.strip()
+    if stripped != text and stripped in _table:
+        return text.replace(stripped, _table[stripped])
+    for regex, value in _patterns:
+        m = regex.match(text)
+        if m:
+            parts = iter(tr(g) for g in m.groups())
+            return re.sub(r"\{\}", lambda _, parts=parts: next(parts), value)
+    if "\n" in text:
+        lines = text.split("\n")
+        out = [tr(line) for line in lines]
+        if out != lines:
+            return "\n".join(out)
+    return text
+
+
+def missing(text: str) -> bool:
+    """Whether a text shown in the chosen language has no translation (for the CI check)."""
+    if text in _table or tr(text) != text:
+        return False
+    if any(regex.match(text) for regex, _ in _patterns):
+        return False
+    # already translated: the text is a translation, or made from one of the patterns
+    for value in _table.values():
+        if value == text:
+            return False
+        if "{}" in value and re.match("^" + re.escape(value).replace(r"\{\}", "(.*?)") + "$", text, re.S):
+            return False
+    return True
+
+
+# -- walking the widgets ----------------------------------------------------------------------------
+
+def translate(root: Any) -> None:
+    """Translates a window (or any widget) and everything in it."""
+    if _language == "en" or root is None:
+        return
+    from PySide6.QtWidgets import (
+        QAbstractButton,
+        QComboBox,
+        QGroupBox,
+        QLabel,
+        QLineEdit,
+        QListWidget,
+        QMainWindow,
+        QMenu,
+        QPlainTextEdit,
+        QTableWidget,
+        QTabWidget,
+        QTreeWidget,
+        QWidget,
+    )
+    try:
+        widgets = [root, *root.findChildren(QWidget)]
+    except RuntimeError:     # the window is gone
+        return
+    for w in widgets:
+        try:
+            _set(w.toolTip, w.setToolTip)
+            if w.isWindow():
+                _set(w.windowTitle, w.setWindowTitle)
+            if isinstance(w, (QLabel, QAbstractButton)):
+                _set(w.text, w.setText)
+            elif isinstance(w, QGroupBox):
+                _set(w.title, w.setTitle)
+            elif isinstance(w, (QLineEdit, QPlainTextEdit)):
+                _set(w.placeholderText, w.setPlaceholderText)
+            elif isinstance(w, QComboBox):
+                for i in range(w.count()):
+                    _set(lambda i=i, w=w: w.itemText(i), lambda t, i=i, w=w: w.setItemText(i, t))
+            elif isinstance(w, QTabWidget):
+                for i in range(w.count()):
+                    _set(lambda i=i, w=w: w.tabText(i), lambda t, i=i, w=w: w.setTabText(i, t))
+            elif isinstance(w, QTableWidget):
+                for c in range(w.columnCount()):
+                    item = w.horizontalHeaderItem(c)
+                    if item is not None:
+                        _set(item.text, item.setText)
+                for r in range(w.rowCount()):
+                    for c in range(w.columnCount()):
+                        item = w.item(r, c)
+                        if item is not None:
+                            _set(item.text, item.setText)
+            elif isinstance(w, QTreeWidget):
+                head = w.headerItem()
+                for c in range(head.columnCount()):
+                    _set(lambda c=c, h=head: h.text(c), lambda t, c=c, h=head: h.setText(c, t))
+                stack = [w.topLevelItem(i) for i in range(w.topLevelItemCount())]
+                while stack:
+                    item = stack.pop()
+                    for c in range(item.columnCount()):
+                        _set(lambda c=c, item=item: item.text(c), lambda t, c=c, item=item: item.setText(c, t))
+                    stack.extend(item.child(i) for i in range(item.childCount()))
+            elif isinstance(w, QListWidget):
+                for i in range(w.count()):
+                    item = w.item(i)
+                    _set(item.text, item.setText)
+            if isinstance(w, QMainWindow):
+                for action in w.menuBar().actions():
+                    _set(action.text, action.setText)
+            if isinstance(w, QMenu):
+                for action in w.actions():
+                    _set(action.text, action.setText)
+                    _set(action.toolTip, action.setToolTip)
+        except RuntimeError:
+            continue
+
+
+def _set(get: Callable[[], str], put: Callable[[str], Any]) -> None:
+    text = get()
+    if text:
+        new = tr(text)
+        if new != text:
+            put(new)
+
+
+def _install() -> None:
+    """Translates windows when shown and after clicks and keys; message boxes as they are made."""
+    global _filter
+    try:
+        from PySide6.QtCore import QEvent, QObject, QTimer
+        from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
+    except ImportError:
+        return
+    if not _originals:
+        for name in ("information", "warning", "critical", "question", "about"):
+            _originals[name] = getattr(QMessageBox, name)
+    for name, original in _originals.items():
+        if _language == "en":
+            setattr(QMessageBox, name, original)
+        else:
+            setattr(QMessageBox, name, staticmethod(_translated_box(original)))
+    app = QApplication.instance()
+    if app is None:
+        return
+    if _filter is None:
+        class Translator(QObject):
+            def __init__(self) -> None:
+                super().__init__()
+                self.pending: Set[int] = set()
+
+            def eventFilter(self, obj: Any, event: Any) -> bool:
+                if _language != "en" and event.type() in (QEvent.Show, QEvent.MouseButtonRelease,
+                                                          QEvent.KeyRelease) and isinstance(obj, QWidget):
+                    win = obj.window()
+                    key = id(win)
+                    if key not in self.pending:
+                        self.pending.add(key)
+
+                        def run(win: Any = win, key: int = key) -> None:
+                            self.pending.discard(key)
+                            translate(win)
+                        QTimer.singleShot(0, run)
+                return False
+        _filter = Translator()
+        app.installEventFilter(_filter)
+
+
+def _translated_box(original: Callable[..., Any]) -> Callable[..., Any]:
+    def box(parent: Any, title: Any, text: Any, *args: Any, **kwargs: Any) -> Any:
+        return original(parent, tr(title), tr(text), *args, **kwargs)
+    return box
+
+
+def remembered() -> Optional[str]:
+    """The language this person chose in the application (per user of the computer), if any."""
+    try:
+        from PySide6.QtCore import QSettings
+    except ImportError:
+        return None
+    value = QSettings("RiskMesh", "RiskMesh").value("language")
+    return str(value) if value else None
+
+
+def remember(code: str) -> None:
+    from PySide6.QtCore import QSettings
+    QSettings("RiskMesh", "RiskMesh").setValue("language", code)
