@@ -1004,5 +1004,15 @@
 "Save the management report": "Gem ledelsesrapporten",
 "Word document (*.docx)": "Word-dokument (*.docx)",
 "PowerPoint presentation (*.pptx)": "PowerPoint-præsentation (*.pptx)",
-"Saved to {}": "Gemt i {}"
+"Saved to {}": "Gemt i {}",
+"Anonymise a file…": "Anonymisér en fil…",
+"Anonymise a file": "Anonymisér en fil",
+"Data export or sheet (*.json *.xlsx)": "Dataeksport eller ark (*.json *.xlsx)",
+"Choose a data export (.json) or a sheet (.xlsx).": "Vælg en dataeksport (.json) eller et ark (.xlsx).",
+"Save the anonymous copy": "Gem den anonyme kopi",
+"Save the anonymous copy next to the original, not over it.": "Gem den anonyme kopi ved siden af originalen, ikke oven i den.",
+"Could not read the file: {}": "Kunne ikke læse filen: {}",
+"Saved with {} texts replaced and the amounts multiplied by a factor that is not shown.\n\nAlso save the key (which pseudonym was which) as {}? Keep it yourself: it undoes the anonymisation.": "Gemt med {} tekster erstattet og beløbene ganget med en faktor, der ikke vises.\n\nGem også nøglen (hvilket pseudonym der var hvad) som {}? Behold den selv: den ophæver anonymiseringen.",
+"Kept as they are (fixed values and single words). Check that none of them identifies you:\n\n{}\n\nOpen the result and look through it before you share it.": "Bevaret som de er (faste værdier og enkeltord). Tjek, at ingen af dem afslører jer:\n\n{}\n\nÅbn resultatet og gennemse det, før du deler det.",
+"Open the result and look through it before you share it.": "Åbn resultatet og gennemse det, før du deler det."
 }

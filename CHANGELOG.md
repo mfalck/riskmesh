@@ -4,6 +4,18 @@
 
 ### Added
 
+- **Make real data anonymous before it is shared**
+  ([docs/ANONYMISE.md](docs/ANONYMISE.md)): `riskmesh anonymise` and *File >
+  Anonymise a file…* on a data export or an assessment sheet. Names, text,
+  e-mails, codes and other ids become consistent pseudonyms, amounts are
+  multiplied by a hidden factor, and a sheet is written again without formulas
+  or metadata. The copy can still be imported; an optional key, kept by the
+  person sharing, says which pseudonym was which.
+- **A guide to IT and cyber security as a routine**
+  ([docs/CYBER_GUIDE.md](docs/CYBER_GUIDE.md)): threats and ATT&CK coverage,
+  controls with ISO 27001, findings, incidents, KRIs and what to tell
+  management.
+- The sheet import recognises *Tab maks* and *Hyppighed maks*.
 - **The overview per role** ([docs/ROLE_DASHBOARD.md](docs/ROLE_DASHBOARD.md)):
   *Show as* on the desktop application's *Overview* page gives management
   (the expected loss, the bad year, appetite, the change since the last

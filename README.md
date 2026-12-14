@@ -310,6 +310,9 @@ riskmesh sandbox delete q3-acquisition --yes              # data gone, fingerpri
 
 **New to RiskMesh?** [docs/QUICK_GUIDE.md](docs/QUICK_GUIDE.md) walks through the
 desktop application in ten minutes with the demo company.
+For IT and cyber security as a routine (threats, ATT&CK coverage, findings,
+incidents and KRIs), see [docs/CYBER_GUIDE.md](docs/CYBER_GUIDE.md). To share real data
+for help or an example, make it anonymous first: [docs/ANONYMISE.md](docs/ANONYMISE.md).
 
 **What each role looks at first.** *Show as* on the *Overview* page gives the
 view for management, the risk manager (a to-do list for the register) or one

@@ -1,0 +1,133 @@
+# RiskMesh for IT and cyber security
+
+A short guide to using RiskMesh as the routine for information and cyber
+security risk: from threats and weaknesses to controls, findings, incidents
+and what to tell management. It builds on [QUICK_GUIDE.md](QUICK_GUIDE.md) and
+uses the invented demo company (*File > Load example data…*). The names in
+*italics* are pages in the left-hand menu.
+
+**Keep it local.** Penetration test reports, scan results and weaknesses are
+sensitive. Keep them in a workspace on your own computer or your organisation's
+server, consider encryption at rest ([ENCRYPTION.md](ENCRYPTION.md)), and never
+put them in tickets, e-mails or public repositories.
+
+## 1. Set up once
+
+### Cyber risks with figures
+
+Describe each cyber risk as a scenario with a frequency and a loss, not as a
+colour. *Risks > New risk*, risk type *cyber*:
+
+| Risk | Events a year (min / likely / max) | Loss per event (min / likely / max) |
+|---|---|---|
+| Ransomware on the server estate | 0.05 / 0.2 / 0.5 | 500,000 / 3m / 20m DKK |
+| Business e-mail compromise | 0.5 / 1 / 3 | 20,000 / 150,000 / 1m DKK |
+| Exploit of the customer web app | 0.1 / 0.3 / 1 | 100,000 / 800,000 / 5m DKK |
+
+These are invented examples. Use your own incidents, industry data or
+calibrated experts, and say which in *Source of the estimates*: it decides how
+uncertain the figures are.
+
+### Who, how and why: *Threats*
+
+- **Threat actors**: who could do it, such as a ransomware affiliate, an
+  invoice fraudster or a careless employee. Each has a type, a motivation and a
+  capability from 1 to 5.
+- **Threats**: what could happen, with the MITRE ATT&CK techniques it uses.
+  Example: *Ransomware through phishing or stolen VPN logins* uses phishing
+  (T1566), external remote services (T1133), valid accounts (T1078) and
+  encryption for impact (T1486).
+- **Weaknesses**: why it could succeed here. Examples: *VPN appliance patched
+  late*, *No MFA for the web app's admin logins*. Link the assets and the CVEs.
+
+Link each threat and weakness to its risks in the risk dialog.
+
+To check the technique IDs and see their names, upload MITRE's catalogue once
+(MITRE's `enterprise-attack.json`):
+
+```
+riskmesh reference attack enterprise-attack.json
+```
+
+### Controls with ISO 27001 and ATT&CK
+
+For each control in *Controls*:
+
+- **ISO/IEC 27001:2022 Annex A**, e.g. A.8.8 (management of technical
+  vulnerabilities) or A.5.17 (authentication information);
+- **ATT&CK mitigations** it implements, e.g. M1032 (multi-factor
+  authentication), or the techniques it stops directly;
+- **the effect**: the share of events it prevents or the share of the loss it
+  removes (MFA on remote access might prevent 60-80% of the events that come in
+  through stolen logins);
+- **an owner**, and its cost.
+
+### Suppliers
+
+*Third parties*: the suppliers and services you depend on (hosting, cloud,
+payment), how long an outage costs, and their findings. This is also what a
+DORA customer's register of information needs (`riskmesh third-party dora`).
+
+## 2. Is something missing? The coverage view
+
+*Threats > Coverage* lists the ATT&CK techniques your threats use and whether
+a control in place stops them, with the gaps first and ordered by the expected
+loss behind them. In the demo, 9 techniques are in use: 2 are covered, 1
+partly, and 6 are gaps, with about 251,000 DKK a year of expected loss behind
+them.
+
+*Export ATT&CK Navigator layer…* writes the same as a layer for MITRE's ATT&CK
+Navigator (*Open Existing Layer*), so you can show the gaps in a familiar
+picture.
+
+## 3. The routine
+
+| How often | What | Where |
+|---|---|---|
+| When it happens | Record the incident. The reporting clock starts: for NIS2, an early warning within 24 hours and a notification within 72 hours of a significant incident, and the notice to the customers whose contracts ask for it. Customers under DORA get a note, as they must classify the incident and report it themselves if it is major. *Mark sent now* records each report. | *Incidents* |
+| When it happens | Losses and near misses on the risk they belong to: they become the data the estimates are checked against. | *Risk events* |
+| After each scan | Import the scan export (Qualys, Nessus, OpenVAS or any CSV). The file is archived as received. | `riskmesh vulns import` |
+| Monthly | The KRIs: critical patches within 14 days, open critical vulnerabilities, findings past their due date, phishing click rate. An amber or red KRI can suggest a new level for its driver, e.g. *Patch and access hygiene*, which then moves the risks that depend on it. | *KRIs*, *Drivers* |
+| After each audit or pentest | *Findings > Import list…* (CSV or Excel), mapped to your controls or to Annex A. Findings on a control count towards how often it fails, so a control with repeated findings is worth less in the figures. | *Findings* |
+| Quarterly | Test the key controls (a failed test raises the risk), and work through the risk manager's to-do list. | *Controls*, *Overview* (show as Risk manager) |
+| Quarterly | The coverage view: new gaps after new threats or retired controls. | *Threats* |
+| Quarterly | Which security investments remove the most loss per krone. | *Decisions* |
+| Yearly | Reassess the estimates, close the period, send the management report. | *Risks*, *Reports* |
+
+## 4. What to tell management
+
+Management does not need technique IDs. It needs:
+
+- **What cyber costs us**: the expected loss a year, and the bad year (one in a
+  hundred), on *Overview* (show as Management).
+- **Whether we are within appetite**: e.g. "IT losses above 2m at most once in
+  50 years" on *Appetite*.
+- **What to do next**: *Decisions* ranks the planned controls by the loss they
+  remove against their cost. *Plan within budget* picks the best set for a
+  budget.
+- **How far the figures can be relied on**: the model card. It says what the
+  estimates rest on, and whether they have been checked against what happened
+  (*Forecast checks*).
+
+*Reports > Management report…* puts all of it in a Word document or a
+PowerPoint presentation, in English or Danish.
+
+## 5. Good habits
+
+- **One scenario, one risk.** "Ransomware" and "data breach" are separate
+  risks if they happen separately. Don't make one risk called "cyber".
+- **Write down why.** Put the reason for an estimate in its rationale, and the
+  reason for a change in the audit log. Next year you will be asked.
+- **Let data correct you.** Record the incidents and losses that do happen.
+  *Forecast checks* compares a closed year's forecast with what happened.
+- **Few, good KRIs.** Use four or five that you actually measure every month,
+  not twenty that nobody updates.
+- **The gaps are a question, not an answer.** A technique without a control
+  may be accepted. Say so, and why, in the risk.
+
+## Where to go next
+
+- [THREATS.md](THREATS.md): threats, weaknesses and the ATT&CK coverage in detail
+- [QUICK_GUIDE.md](QUICK_GUIDE.md): the desktop application in ten minutes
+- [MODEL.md](MODEL.md): how the figures are calculated
+- [ROLE_DASHBOARD.md](ROLE_DASHBOARD.md): the overview per role

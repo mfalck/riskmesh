@@ -4,6 +4,7 @@ import hashlib
 import html
 import json
 import os
+import zipfile
 from typing import Optional
 
 from PySide6.QtCore import Qt
@@ -237,6 +238,7 @@ class MainWindow(QMainWindow):
                                      (None, None, None),
                                      ("Import data (JSON)…", self.import_json, "Ctrl+I"),
                                      ("Export data (JSON)…", self.export_json, "Ctrl+E"),
+                                     ("Anonymise a file…", self.anonymise_file, None),
                                      (None, None, None),
                                      ("Load example data…", self.load_demo, None),
                                      (None, None, None),
@@ -386,6 +388,58 @@ class MainWindow(QMainWindow):
         if guarded(self, do_import):
             self.statusBar().showMessage("Workbook imported (recorded in the audit log)", 5000)
             self.refresh_all()
+
+    def anonymise_file(self) -> None:
+        """A data export or an assessment sheet made anonymous before it is shared (docs/ANONYMISE.md)."""
+        from PySide6.QtWidgets import QFileDialog
+
+        from ..services import anonymize as an
+        path, _ = QFileDialog.getOpenFileName(self, "Anonymise a file", "",
+                                              "Data export or sheet (*.json *.xlsx)")
+        if not path:
+            return
+        base, kind = os.path.splitext(path)
+        kind = kind.lower()
+        if kind not in (".json", ".xlsx"):
+            QMessageBox.warning(self, "Anonymise a file", "Choose a data export (.json) or a sheet (.xlsx).")
+            return
+        out, _ = QFileDialog.getSaveFileName(self, "Save the anonymous copy", f"{base}-anonymous{kind}",
+                                             f"*{kind}")
+        if not out:
+            return
+        if os.path.abspath(out) == os.path.abspath(path):
+            QMessageBox.warning(self, "Anonymise a file", "Save the anonymous copy next to the original, not over it.")
+            return
+        names = an.Pseudonyms()
+        try:
+            with open(path, "rb") as f:
+                content = f.read()
+            factor = an.random_factor()
+            if kind == ".json":
+                result = json.dumps(an.anonymise_export(json.loads(content.decode("utf-8")), factor, names),
+                                    indent=1).encode("utf-8")
+            else:
+                result = an.anonymise_workbook(content, factor, names)
+            with open(out, "wb") as f:
+                f.write(result)
+        except (OSError, ValueError, KeyError, zipfile.BadZipFile) as e:
+            QMessageBox.warning(self, "Anonymise a file", f"Could not read the file: {e}")
+            return
+        key = os.path.splitext(out)[0] + "-key.csv"
+        answer = QMessageBox.question(
+            self, "Anonymise a file",
+            f"Saved with {len(names.by_text)} texts replaced and the amounts multiplied by a factor that is not "
+            f"shown.\n\nAlso save the key (which pseudonym was which) as {os.path.basename(key)}? Keep it "
+            "yourself: it undoes the anonymisation.")
+        if answer == QMessageBox.Yes:
+            with open(key, "w", encoding="utf-8", newline="") as f:
+                f.write(an.key_file(names))
+        kept = an.kept(names)
+        QMessageBox.information(
+            self, "Anonymise a file",
+            ("Kept as they are (fixed values and single words). Check that none of them identifies you:\n\n"
+             + ", ".join(kept) + "\n\n" if kept else "")
+            + "Open the result and look through it before you share it.")
 
     def export_json(self) -> None:
         path, _ = QFileDialog.getSaveFileName(self, "Export RiskMesh data", "riskmesh-export.json", "JSON (*.json)")

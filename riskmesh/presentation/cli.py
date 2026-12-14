@@ -20,6 +20,7 @@ import json
 import logging
 import os
 import sys
+import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -1386,6 +1387,17 @@ def build_parser() -> argparse.ArgumentParser:
     sim.add_argument("--label", help="name the run, e.g. 'Board meeting 2026-12-01'")
     sim.add_argument("--no-cache", action="store_true", help="recalculate even if a stored run matches")
 
+    anp = sub.add_parser("anonymise", aliases=["anonymize"],
+                         help="make real data anonymous before it is shared: a data export (.json) or an "
+                              "assessment sheet (.xlsx) (docs/ANONYMISE.md)")
+    anp.add_argument("file", help="the data export (.json, File > Export data) or a sheet (.xlsx)")
+    anp.add_argument("out", help="the anonymous file to write (the same kind)")
+    anp.add_argument("--key", metavar="FILE", help="also write which pseudonym was which (CSV); keep it yourself, "
+                                                   "never share it")
+    anp.add_argument("--keep-amounts", action="store_true", help="leave the amounts as they are")
+    anp.add_argument("--factor", type=float, help="multiply the amounts by this (default: a random factor that is "
+                                                  "not shown)")
+
     asp = sub.add_parser("assess", help="a local FAIR analysis of a sheet with three-point estimates, in a workspace "
                                         "of its own (the main analysis is not touched)")
     asp.add_argument("file", help="the workbook (.xlsx)")
@@ -1603,6 +1615,50 @@ def _loopback(host: str) -> bool:
         return False   # a name: it may resolve to anything
 
 
+def _anonymise(args: argparse.Namespace) -> int:
+    """Without a workspace: it reads one file and writes another."""
+    from ..services import anonymize as an
+    kind = os.path.splitext(args.file)[1].lower()
+    if kind not in (".json", ".xlsx") or os.path.splitext(args.out)[1].lower() != kind:
+        print("The file must be a data export (.json) or a sheet (.xlsx), and the result the same kind.",
+              file=sys.stderr)
+        return 1
+    if os.path.abspath(args.out) == os.path.abspath(args.file):
+        print("Write the anonymous file next to the original, not over it.", file=sys.stderr)
+        return 1
+    factor = 1.0 if args.keep_amounts else (args.factor or an.random_factor())
+    names = an.Pseudonyms()
+    try:
+        with open(args.file, "rb") as source:
+            content = source.read()
+        if kind == ".json":
+            result = json.dumps(an.anonymise_export(json.loads(content.decode("utf-8")), factor, names), indent=1)
+            with open(args.out, "x", encoding="utf-8") as out_file:
+                out_file.write(result)
+        else:
+            sheet_bytes = an.anonymise_workbook(content, factor, names)
+            with open(args.out, "xb") as out_bytes:
+                out_bytes.write(sheet_bytes)
+    except FileExistsError:
+        print(f"{args.out} already exists: choose another name.", file=sys.stderr)
+        return 1
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile) as e:
+        print(f"Could not read {args.file}: {e}", file=sys.stderr)
+        return 1
+    print(f"Anonymous copy written to {args.out}: {len(names.by_text)} texts replaced"
+          + ("" if args.keep_amounts else ", the amounts multiplied by a factor that is not shown") + ".")
+    if args.key:
+        with open(args.key, "x", encoding="utf-8", newline="") as key_file:
+            key_file.write(an.key_file(names))
+        print(f"The key is in {args.key}. Keep it yourself: it undoes the anonymisation.")
+    kept = an.kept(names)
+    if kept:
+        print("Kept as they are (fixed values and single words). Check that none of them identifies you:")
+        print("  " + ", ".join(kept))
+    print("Open the result and look through it before you share it.")
+    return 0
+
+
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     logging.basicConfig(level=logging.INFO if args.verbose else logging.WARNING,
@@ -1619,6 +1675,8 @@ def main(argv=None) -> int:
 
     if args.command == "assess":
         return _assess(args)
+    if args.command in ("anonymise", "anonymize"):
+        return _anonymise(args)
 
     try:
         settings = load_settings(args.config)
