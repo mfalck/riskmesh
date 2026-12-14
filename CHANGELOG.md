@@ -15,6 +15,11 @@
   MITRE's STIX file is checked, versioned and archived. Technique names are
   shown, and IDs in use that are unknown, revoked or deprecated are listed with
   what replaces them.
+- **ATT&CK coverage** (`riskmesh threats coverage [--unit] [--category]
+  [--navigator FILE]`, `GET /api/threats/coverage` and
+  `/api/threats/coverage/navigator`): the techniques the threats on the risks
+  use, which controls in place stop them, and the gaps first by the expected
+  loss of their risks, by tactic. Exports an ATT&CK Navigator layer.
 
 - **Backtesting** (`riskmesh period backtest KEY`, `GET /api/reports/backtest`):
   a closed period's forecast after controls tested against the incidents of

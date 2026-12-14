@@ -21,6 +21,7 @@ storage, users and tokens, so a login only works in its own workspace.
 """
 
 import hmac
+import json
 import logging
 import math
 import os
@@ -745,6 +746,19 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     async def threat_register():
         """Actors, threats and weaknesses with their risks, and open scan findings with a weakness's CVEs."""
         return svc.threat_register()
+
+    @api.get("/threats/coverage", tags=["threats"])
+    async def threat_coverage(unit_id: Optional[str] = None, category: Optional[str] = None):
+        """The ATT&CK techniques the threats on the risks in scope use, which controls in place stop them,
+        and the gaps first, by the expected loss of their risks. Changes no figure."""
+        return svc.threat_coverage(unit_id, category)
+
+    @api.get("/threats/coverage/navigator", tags=["threats"])
+    async def threat_coverage_navigator(unit_id: Optional[str] = None, category: Optional[str] = None):
+        """The coverage as an ATT&CK Navigator layer (JSON), to open in MITRE's Navigator."""
+        layer = svc.threat_coverage_navigator(unit_id, category)
+        return Response(json.dumps(layer, indent=1), media_type="application/json", headers={
+            "Content-Disposition": f'attachment; filename="{_demo_prefix()}riskmesh-attack-coverage.json"'})
 
     @api.get("/threat-actors", response_model=List[s.ThreatActorOut], tags=["threats"])
     async def list_threat_actors():

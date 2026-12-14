@@ -177,3 +177,44 @@ def extract_bytes(content: bytes) -> bytes:
     """The extract of a STIX bundle, as the JSON file that is stored as reference data."""
     data = extract(read_stix(content), hashlib.sha256(content).hexdigest())
     return json.dumps(data, ensure_ascii=False, sort_keys=True, indent=1).encode("utf-8")
+
+
+# -- the Enterprise matrix's tactics in MITRE's order (their short names) -----------------------------------
+
+TACTIC_ORDER = ("reconnaissance", "resource-development", "initial-access", "execution", "persistence",
+                "privilege-escalation", "defense-evasion", "credential-access", "discovery", "lateral-movement",
+                "collection", "command-and-control", "exfiltration", "impact")
+
+
+def tactic_rank(shortname: str) -> int:
+    return TACTIC_ORDER.index(shortname) if shortname in TACTIC_ORDER else len(TACTIC_ORDER)
+
+
+# -- ATT&CK Navigator layer ------------------------------------------------------------------------------
+
+NAVIGATOR_COLORS = {"covered": "#57ab5a", "partly": "#f2c744", "gap": "#e5534b"}
+NAVIGATOR_SCORES = {"covered": 100, "partly": 50, "gap": 0}
+
+
+def navigator_layer(name: str, domain: str, attack_version: Optional[str], rows: List[Dict[str, Any]],
+                    description: str = "") -> Dict[str, Any]:
+    """
+    An ATT&CK Navigator layer (format 4.5) with each technique in use coloured by its coverage, for MITRE's
+    own Navigator. rows: {"id", "coverage" (covered/partly/gap), "comment"}.
+    """
+    versions: Dict[str, str] = {"navigator": "5.1.0", "layer": "4.5"}
+    if attack_version:
+        versions["attack"] = attack_version.split(".")[0]
+    return {
+        "name": name[:200], "versions": versions, "domain": domain, "description": description[:1000],
+        "techniques": [{"techniqueID": r["id"], "score": NAVIGATOR_SCORES[r["coverage"]],
+                        "color": NAVIGATOR_COLORS[r["coverage"]], "comment": r.get("comment", "")[:1000],
+                        "enabled": True, "showSubtechniques": "." in r["id"]} for r in rows],
+        "gradient": {"colors": [NAVIGATOR_COLORS["gap"], NAVIGATOR_COLORS["partly"], NAVIGATOR_COLORS["covered"]],
+                     "minValue": 0, "maxValue": 100},
+        "legendItems": [{"label": "Covered by a control in place", "color": NAVIGATOR_COLORS["covered"]},
+                        {"label": "Partly covered", "color": NAVIGATOR_COLORS["partly"]},
+                        {"label": "Gap: used by a threat, not covered", "color": NAVIGATOR_COLORS["gap"]}],
+        "hideDisabled": False, "selectTechniquesAcrossTactics": True, "selectSubtechniquesWithParent": False,
+        "metadata": [{"name": "made by", "value": "RiskMesh"}],
+    }

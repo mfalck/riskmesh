@@ -1527,6 +1527,17 @@ that MITRE has revoked or deprecated (with what replaces them), are listed by
 automatically. `--out FILE` writes the extract, which can be uploaded through
 the API like other reference data.
 
+**Coverage.** `riskmesh threats coverage` (optionally `--unit IT` or
+`--category cyber`) shows the techniques the threats on the risks use, which
+controls in place stop them (directly, through a parent technique, or through
+an ATT&CK mitigation in the catalogue) and the gaps first, ordered by the
+expected loss of the risks behind them and grouped by tactic. Partly
+implemented controls count as partly. It also lists controls whose techniques
+no threat uses, and, for an actor linked to an ATT&CK group, the group's other
+techniques as something to consider. `--navigator FILE` (or
+`GET /api/threats/coverage/navigator`) writes a layer for MITRE's ATT&CK
+Navigator: green covered, yellow partly, red gaps. It changes no figure.
+
 ATT&CK is a trademark of The MITRE Corporation. No part of its catalogue is
 shipped with RiskMesh.
 

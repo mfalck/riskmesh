@@ -11,7 +11,16 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 from ..domain import attack
 from ..domain import reference as ref
 from ..domain.errors import ValidationError
-from ..domain.models import THREAT_ACTOR_TYPES, WEAKNESS_TYPES, Control, Risk, Threat, ThreatActor, Weakness
+from ..domain.models import (
+    THREAT_ACTOR_TYPES,
+    WEAKNESS_TYPES,
+    BusinessUnit,
+    Control,
+    Risk,
+    Threat,
+    ThreatActor,
+    Weakness,
+)
 from .core import ServiceCore
 
 
@@ -31,6 +40,9 @@ class Threats(ServiceCore):
         from ..domain.models import ImportFile
         def _reference_versions(self) -> Dict[Tuple[str, str], List[ImportFile]]: ...
         def import_file_content(self, file_id: str) -> Tuple[str, bytes]: ...
+        def _descendant_ids(self, unit_id: str, units: Optional[List[BusinessUnit]] = None) -> List[str]: ...
+        def engine_risks(self, risks: List[Risk]) -> Dict[str, Dict[str, Any]]: ...
+        def get_business_unit(self, unit_id: str) -> BusinessUnit: ...
 
     _attack_cache: Optional[Tuple[Tuple[str, ...], Dict[str, Any]]] = None
 
@@ -220,6 +232,156 @@ class Threats(ServiceCore):
             "unlinked_risks": [{"id": r.id, "name": r.name} for r in risks
                                if (r.category or "").lower() == "cyber" and not r.threat_ids],
         }
+
+    # -- coverage ------------------------------------------------------------------------------------
+
+    def threat_coverage(self, unit_id: Optional[str] = None, category: Optional[str] = None) -> Dict[str, Any]:
+        """
+        Which ATT&CK techniques the threats on the risks in scope use, and which controls in place stop
+        them (directly, through a sub-technique's parent, or through a mitigation in the catalogue).
+        Gaps first, by the expected loss of their risks; by tactic when a catalogue is uploaded.
+        Describes only: no figure changes (docs/THREATS.md, section 3).
+        """
+        from .decisions import _eal
+        risks = self.repo.list(Risk)
+        units: Optional[List[str]] = None
+        if unit_id:
+            self.get_business_unit(unit_id)  # NotFound when it is not there
+            units = self._descendant_ids(unit_id)
+            risks = [r for r in risks if r.business_unit_id in units]
+        if category:
+            risks = [r for r in risks if (r.category or "").lower() == category.strip().lower()]
+        engine = self.engine_risks(risks) if risks else {}
+        eal: Dict[str, float] = {}
+        for r in risks:
+            try:
+                eal[r.id] = _eal(engine[r.id])
+            except (KeyError, ValueError, TypeError):
+                eal[r.id] = 0.0
+        in_scope = {r.id for r in risks}
+        threats = {t.id: t for t in self.repo.list(Threat)}
+        actors = {a.id: a for a in self.repo.list(ThreatActor)}
+        cat = self.attack_catalogue()
+        techniques = cat["techniques"] if cat else {}
+        mitigations = cat["mitigations"] if cat else {}
+
+        used: Dict[str, Dict[str, Any]] = {}
+        for r in risks:
+            for tid in r.threat_ids:
+                t = threats.get(tid)
+                if t is None:
+                    continue
+                for tech in t.technique_ids:
+                    u = used.setdefault(tech, {"risks": {}, "threats": set()})
+                    u["risks"][r.id] = r.name
+                    u["threats"].add(t.name)
+
+        controls = [c for c in self.repo.list(Control) if c.implementation_status != "RETIRED"
+                    and (units is None or c.business_unit_id in units or in_scope & set(c.risk_ids))]
+
+        def in_place(c: Control) -> float:
+            if c.implementation_status == "IMPLEMENTED":
+                return 1.0
+            return max(0.0, min(1.0, c.in_place or 0.0))
+
+        def stops(c: Control) -> Dict[str, str]:
+            """technique -> how this control stops it."""
+            out = dict.fromkeys(c.technique_ids, "directly")
+            for m in c.attack_mitigation_ids:
+                for t in (mitigations.get(m) or {}).get("techniques", []):
+                    out.setdefault(t, f"mitigation {m}")
+            return out
+        reach = {c.id: stops(c) for c in controls}
+
+        rows: List[Dict[str, Any]] = []
+        for tech, u in used.items():
+            found: List[Dict[str, Any]] = []
+            for c in controls:
+                how = reach[c.id].get(tech) or reach[c.id].get(attack.parent(tech))
+                if how:
+                    found.append({"id": c.id, "name": c.name, "status": c.implementation_status,
+                                  "in_place": in_place(c), "how": how})
+            degree = max((f["in_place"] for f in found), default=0.0)
+            info = techniques.get(tech) or techniques.get(attack.parent(tech)) or {}
+            tactics = sorted(info.get("tactics") or [], key=attack.tactic_rank)
+            rows.append({
+                "id": tech, "name": (techniques.get(tech) or {}).get("name"), "tactics": tactics,
+                "coverage": "covered" if degree >= 1 else "partly" if degree > 0 else "gap", "in_place": degree,
+                "expected_loss": sum(eal.get(rid, 0.0) for rid in u["risks"]),
+                "risks": [{"id": rid, "name": name} for rid, name in sorted(u["risks"].items(), key=lambda x: x[1])],
+                "threats": sorted(u["threats"]), "controls": sorted(found, key=lambda f: (-f["in_place"], f["name"])),
+                "planned": [f["name"] for f in found if f["in_place"] < 1],
+            })
+        order = {"gap": 0, "partly": 1, "covered": 2}
+        rows.sort(key=lambda x: (order[x["coverage"]], -x["expected_loss"], x["id"]))
+
+        by_tactic: Dict[str, List[str]] = {}
+        for row in rows:
+            for tac in row["tactics"] or ["(tactic not known)"]:
+                by_tactic.setdefault(tac, []).append(row["id"])
+        tactic_names = {t.get("shortname"): t.get("name") for t in (cat["tactics"].values() if cat else [])}
+        tactics_out = [{"tactic": tac, "name": tactic_names.get(tac) or tac, "techniques": ids,
+                        "gaps": sum(1 for r in rows if r["id"] in ids and r["coverage"] == "gap")}
+                       for tac, ids in sorted(by_tactic.items(), key=lambda x: attack.tactic_rank(x[0]))]
+
+        used_ids = set(used) | {attack.parent(t) for t in used}
+        idle = [{"id": c.id, "name": c.name, "techniques": sorted(reach[c.id])} for c in controls
+                if (c.technique_ids or c.attack_mitigation_ids) and reach[c.id]
+                and not any(t in used_ids or attack.parent(t) in used for t in reach[c.id])]
+
+        groups = cat["groups"] if cat else {}
+        suggestions = []
+        seen_groups = set()
+        for r in risks:
+            for tid in r.threat_ids:
+                t = threats.get(tid)
+                for aid in t.actor_ids if t else []:
+                    a = actors.get(aid)
+                    g = groups.get(a.attack_group_id) if a and a.attack_group_id else None
+                    if a is None or g is None or g["id"] in seen_groups:
+                        continue
+                    seen_groups.add(g["id"])
+                    ours = {x for th in threats.values() if aid in th.actor_ids for x in th.technique_ids}
+                    ours |= {attack.parent(x) for x in ours}
+                    other = [x for x in g.get("techniques", []) if x not in ours and attack.parent(x) not in ours]
+                    if other:
+                        suggestions.append({"actor": a.name, "group": g["id"], "group_name": g.get("name"),
+                                            "techniques": [{"id": x, "name": (techniques.get(x) or {}).get("name")}
+                                                           for x in other]})
+        notes = []
+        if cat is None:
+            notes.append("No ATT&CK catalogue is uploaded: mitigations cannot be matched to techniques and tactics "
+                         "are not known. Only techniques a control names directly count.")
+        if not used:
+            notes.append("No threat with ATT&CK techniques is linked to the risks in scope.")
+        gaps = [r for r in rows if r["coverage"] == "gap"]
+        return {
+            "scope": {"unit_id": unit_id, "category": category, "risks": len(risks)},
+            "catalogues": cat["catalogues"] if cat else [],
+            "summary": {"techniques": len(rows), "covered": sum(r["coverage"] == "covered" for r in rows),
+                        "partly": sum(r["coverage"] == "partly" for r in rows), "gaps": len(gaps),
+                        "gap_expected_loss": sum(r["expected_loss"] for r in gaps)},
+            "techniques": rows, "tactics": tactics_out, "idle_controls": idle,
+            "group_techniques": suggestions, "notes": notes,
+        }
+
+    def threat_coverage_navigator(self, unit_id: Optional[str] = None, category: Optional[str] = None
+                                  ) -> Dict[str, Any]:
+        """The coverage as an ATT&CK Navigator layer (JSON), to show in MITRE's Navigator."""
+        cov = self.threat_coverage(unit_id, category)
+        cat = (cov["catalogues"] or [{}])[0]
+        rows = [{"id": r["id"], "coverage": r["coverage"],
+                 "comment": "Risks: " + ", ".join(x["name"] for x in r["risks"])
+                            + (". Controls: " + ", ".join(c["name"] for c in r["controls"]) if r["controls"] else
+                               ". No control covers it.")} for r in cov["techniques"]]
+        scope = " ".join(x for x in (category, "risks") if x) if category else "all risks"
+        if unit_id:
+            scope += f" in {self.get_business_unit(unit_id).name} and below"
+        s = cov["summary"]
+        return attack.navigator_layer(
+            f"RiskMesh coverage: {scope}", "enterprise-attack", cat.get("version"), rows,
+            f"{s['techniques']} techniques used by threats: {s['covered']} covered, {s['partly']} partly, "
+            f"{s['gaps']} gaps. Made by RiskMesh; ATT&CK is a trademark of The MITRE Corporation.")
 
 
 THREAT_WRITE_METHODS = ("create_threat_actor", "update_threat_actor", "delete_threat_actor", "create_threat",

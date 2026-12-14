@@ -179,3 +179,111 @@ def test_a_stix_file_is_refused_where_only_reference_data_is_read():
     svc = RiskService(MemoryRepository())
     with pytest.raises(ValidationError):
         svc.preview_reference_data(bundle(), "enterprise-attack.json")
+
+
+# -- the coverage view and the Navigator layer (step 3) ------------------------------------------------------
+
+LOSS = {"dist": "lognorm_p10_p90", "p10": 100_000, "p90": 1_000_000}
+GROUP_ALSO_USES_BRUTE_FORCE = ({"type": "relationship", "id": "relationship--9", "relationship_type": "uses",
+                                "source_ref": "intrusion-set--1", "target_ref": "attack-pattern--4"},)
+
+
+def coverage_world(with_catalogue=True):
+    svc = RiskService(MemoryRepository())
+    if with_catalogue:
+        svc.import_reference_data(attack.extract_bytes(bundle(extra=GROUP_ALSO_USES_BRUTE_FORCE)), "enterprise-extract.json")
+    it, finance = svc.create_business_unit("IT"), svc.create_business_unit("Finance")
+    actor = svc.create_threat_actor("Crime group", attack_group_id="G9999")
+    ransom = svc.create_threat("Ransomware", actor_ids=[actor.id], technique_ids=["T1566.001", "T1486"])
+    spray = svc.create_threat("Password spraying", technique_ids=["T1110"])
+    big = svc.create_risk(it.id, "Ransomware", frequency={"type": "poisson", "rate": 0.5}, impact=LOSS,
+                          category="cyber", threat_ids=[ransom.id])
+    small = svc.create_risk(finance.id, "Account takeover", frequency={"type": "poisson", "rate": 0.1}, impact=LOSS,
+                            category="fraud", threat_ids=[spray.id])
+    svc.create_control(it.id, "MFA", implementation_status="IMPLEMENTED", attack_mitigation_ids=["M1032"])
+    svc.create_control(it.id, "Mail filtering", implementation_status="IN_PROGRESS", in_place=0.5,
+                       technique_ids=["T1566"])
+    svc.create_control(it.id, "WAF", implementation_status="IMPLEMENTED", technique_ids=["T1190"])
+    svc.create_control(it.id, "Old backup", implementation_status="RETIRED", technique_ids=["T1486"])
+    return svc, it, finance, big, small
+
+
+def test_coverage_shows_gaps_first_by_expected_loss():
+    svc, *_ = coverage_world()
+    before = svc.simulation_report(n_trials=500, seed=3)["total"]
+    cov = svc.threat_coverage()
+    rows = {r["id"]: r for r in cov["techniques"]}
+    assert [r["id"] for r in cov["techniques"]] == ["T1486", "T1566.001", "T1110"]
+    assert rows["T1486"]["coverage"] == "gap" and rows["T1486"]["controls"] == []  # a retired control counts not
+    assert rows["T1566.001"]["coverage"] == "partly" and rows["T1566.001"]["controls"][0]["how"] == "directly"
+    assert rows["T1566.001"]["planned"] == ["Mail filtering"]  # it stops the parent, T1566
+    assert rows["T1110"]["coverage"] == "covered" and rows["T1110"]["controls"][0]["how"] == "mitigation M1032"
+    assert rows["T1486"]["expected_loss"] > rows["T1110"]["expected_loss"] > 0
+    assert rows["T1486"]["name"] == "Data Encrypted for Impact" and rows["T1486"]["tactics"] == ["impact"]
+    assert cov["summary"] == {"techniques": 3, "covered": 1, "partly": 1, "gaps": 1,
+                              "gap_expected_loss": rows["T1486"]["expected_loss"]}
+    assert [t["tactic"] for t in cov["tactics"]] == ["initial-access", "credential-access", "impact"]  # MITRE's order
+    assert cov["tactics"][0]["name"] == "Initial Access"
+    assert [c["name"] for c in cov["idle_controls"]] == ["WAF"]
+    assert cov["group_techniques"] == [{"actor": "Crime group", "group": "G9999", "group_name": "Example Group",
+                                        "techniques": [{"id": "T1110", "name": "Brute Force"}]}]
+    assert cov["notes"] == []
+    assert svc.simulation_report(n_trials=500, seed=3)["total"] == before  # it describes only
+
+
+def test_coverage_for_a_unit_or_a_category():
+    svc, it, finance, big, small = coverage_world()
+    assert [r["id"] for r in svc.threat_coverage(unit_id=finance.id)["techniques"]] == ["T1110"]
+    by_category = svc.threat_coverage(category=" Cyber ")
+    assert by_category["scope"]["risks"] == 1 and {r["id"] for r in by_category["techniques"]} == {"T1486", "T1566.001"}
+    with pytest.raises(Exception):
+        svc.threat_coverage(unit_id="no-such-unit")
+
+
+def test_coverage_without_a_catalogue_counts_only_what_controls_name():
+    svc, *_ = coverage_world(with_catalogue=False)
+    cov = svc.threat_coverage()
+    rows = {r["id"]: r for r in cov["techniques"]}
+    assert rows["T1110"]["coverage"] == "gap"  # M1032 cannot be matched without the catalogue
+    assert rows["T1110"]["name"] is None and cov["tactics"][0]["tactic"] == "(tactic not known)"
+    assert "No ATT&CK catalogue" in cov["notes"][0]
+
+
+def test_the_navigator_layer():
+    svc, it, *_ = coverage_world()
+    layer = svc.threat_coverage_navigator()
+    assert layer["domain"] == "enterprise-attack" and layer["versions"]["attack"] == "16"
+    assert layer["versions"]["layer"] == "4.5"
+    t = {x["techniqueID"]: x for x in layer["techniques"]}
+    assert (t["T1486"]["score"], t["T1566.001"]["score"], t["T1110"]["score"]) == (0, 50, 100)
+    assert "No control covers it" in t["T1486"]["comment"] and "Mail filtering" in t["T1566.001"]["comment"]
+    assert "in IT and below" in svc.threat_coverage_navigator(unit_id=it.id)["name"]
+    json.dumps(layer)
+
+
+def test_coverage_in_the_api_and_on_the_command_line(tmp_path, capsys, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from riskmesh.config import Settings
+    from riskmesh.presentation import host_check
+    from riskmesh.presentation.api import create_app
+    from riskmesh.presentation.cli import run
+    svc, it, *_ = coverage_world()
+    monkeypatch.setattr(host_check, "LOCAL_NAMES", host_check.LOCAL_NAMES | {"testserver"})
+    with TestClient(create_app(svc, Settings(backend="memory", api_key=None))) as c:
+        cov = c.get("/api/threats/coverage", params={"category": "cyber"})
+        assert cov.status_code == 200 and cov.json()["summary"]["techniques"] == 2
+        nav = c.get("/api/threats/coverage/navigator", params={"unit_id": it.id})
+        assert nav.status_code == 200 and "attachment" in nav.headers["content-disposition"]
+        assert nav.json()["versions"]["layer"] == "4.5"
+        assert c.get("/api/threats/coverage", params={"unit_id": "nope"}).status_code == 404
+    out = tmp_path / "layer.json"
+    args = argparse.Namespace(command="threats", threats_command="coverage", unit=None, category=None,
+                              navigator=str(out))
+    assert run(args, svc) in (0, None)
+    text = capsys.readouterr().out
+    assert "1 covered, 1 partly, 1 gaps" in text and "GAP     T1486 Data Encrypted for Impact" in text
+    assert "Mail filtering (50% in place)" in text and "Controls whose ATT&CK techniques no threat" in text
+    assert json.loads(out.read_text(encoding="utf-8"))["techniques"]
+    args.unit = "Nowhere"
+    assert run(args, svc) == 1

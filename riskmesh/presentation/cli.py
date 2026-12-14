@@ -1152,8 +1152,13 @@ def build_parser() -> argparse.ArgumentParser:
     metp.add_argument("--update", metavar="RISK", help="recalculate this risk with the current version of its method")
     sub.add_parser("incidents", help="open incidents and the reporting / notification deadlines they start")
     sub.add_parser("objectives", help="objectives, the risks that threaten them and the risk to each")
-    sub.add_parser("threats", help="threat actors, threats (with their MITRE ATT&CK techniques) and weaknesses, "
-                   "and the risks they are linked to")
+    thp = sub.add_parser("threats", help="threat actors, threats (with their MITRE ATT&CK techniques) and weaknesses, "
+                         "and the risks they are linked to")
+    thp_sub = thp.add_subparsers(dest="threats_command")
+    thc = thp_sub.add_parser("coverage", help="the ATT&CK techniques in use, which controls stop them, and the gaps")
+    thc.add_argument("--unit", help="only risks in this business unit and below (name or id)")
+    thc.add_argument("--category", help="only risks in this category, e.g. cyber")
+    thc.add_argument("--navigator", metavar="FILE", help="also write an ATT&CK Navigator layer to FILE")
     scp = sub.add_parser("scenarios", help="named what-if cases compared with today")
     scp.add_argument("name", nargs="?", help="show one scenario in detail")
     krip = sub.add_parser("kris", help="key risk indicators: values, status, trend and the driver levels they suggest")
@@ -1989,6 +1994,43 @@ def run(args, svc: RiskService) -> int:
             print("\nRisks that threaten no objective: " + ", ".join(r["name"] for r in o["unmapped_risks"]))
         for f in o["findings"]:
             print(f"{f['severity'].upper():<7}{f['objective']}: {f['finding']}")
+    elif args.command == "threats" and getattr(args, "threats_command", None) == "coverage":
+        unit_id = None
+        if args.unit:
+            bu = _find(svc.list_business_units(), args.unit)
+            if bu is None:
+                print(f"Error: no business unit called {args.unit!r}", file=sys.stderr)
+                return 1
+            unit_id = bu.id
+        cov = svc.threat_coverage(unit_id, args.category)
+        sm = cov["summary"]
+        print(f"{cov['scope']['risks']} risks in scope. {sm['techniques']} ATT&CK techniques used by their threats: "
+              f"{sm['covered']} covered, {sm['partly']} partly, {sm['gaps']} gaps "
+              f"(expected loss of the risks behind the gaps {money(sm['gap_expected_loss'])}).")
+        cov_label = {"gap": "GAP", "partly": "partly", "covered": "covered"}
+        for tac in cov["tactics"]:
+            print(f"\n{tac['name']}")
+            for tid in tac["techniques"]:
+                row = next(r for r in cov["techniques"] if r["id"] == tid)
+                name = f" {row['name']}" if row["name"] else ""
+                ctl = ", ".join(c["name"] + ("" if c["in_place"] >= 1 else f" ({c['in_place']:.0%} in place)")
+                                for c in row["controls"]) or "no control"
+                print(f"  {cov_label[row['coverage']]:<8}{tid}{name[:40]:<41}{money(row['expected_loss'])[-14:]:>14}  {ctl}")
+        if cov["idle_controls"]:
+            print("\nControls whose ATT&CK techniques no threat in scope uses: "
+                  + ", ".join(c["name"] for c in cov["idle_controls"]))
+        for g in cov["group_techniques"]:
+            print(f"\n{g['actor']} is {g['group']} {g['group_name'] or ''}; that group also uses "
+                  f"{len(g['techniques'])} techniques none of its threats here include: "
+                  + ", ".join(x["id"] for x in g["techniques"][:12]) + (" ..." if len(g["techniques"]) > 12 else "")
+                  + ". To consider, not an error.")
+        for note in cov["notes"]:
+            print(f"\n{note}")
+        if args.navigator:
+            with open(args.navigator, "w", encoding="utf-8") as fh:
+                json.dump(svc.threat_coverage_navigator(unit_id, args.category), fh, indent=1)
+            print(f"\nATT&CK Navigator layer written to {args.navigator}.")
+        print("\nMITRE ATT&CK is a trademark of The MITRE Corporation.")
     elif args.command == "threats":
         reg = svc.threat_register()
         if not (reg["actors"] or reg["threats"] or reg["weaknesses"]):

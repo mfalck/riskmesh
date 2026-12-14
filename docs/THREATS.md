@@ -1,6 +1,6 @@
 # Threats, weaknesses and MITRE ATT&CK - design draft
 
-Status: **steps 1 and 2 of 5 built** (section 5). The decisions below were approved on 14 December 2026.
+Status: **steps 1 to 3 of 5 built** (section 5). The decisions below were approved on 14 December 2026.
 
 Today a cyber risk is a name, a category and its estimates. Who would attack, how, and through which
 weakness is only in its description, so nobody can ask "which of our risks use phishing?" or "which
@@ -71,6 +71,11 @@ For the risks in scope (all, a unit, or a category such as cyber):
   their risks, per tactic (initial access, execution, ...). Also controls whose techniques no
   threat uses.
 - **Export as an ATT&CK Navigator layer** (JSON), so the gaps can be shown in MITRE's own tool.
+- As built: a control in place is *implemented* (counts fully) or planned/in progress with a share
+  *in place* (counts as partly); retired controls do not count. A control that stops a technique
+  also stops its sub-techniques. Without a catalogue, mitigations cannot be matched to techniques,
+  so only techniques a control names directly count, and the view says so. With a unit, the
+  controls of that unit and below and those linked to its risks count.
 - With a group linked to an actor: the group's techniques that none of our threats include, as a
   question to consider, not an error.
 
@@ -92,7 +97,7 @@ For the risks in scope (all, a unit, or a category such as cyber):
    the Excel workbook; ATT&CK IDs checked by form. CLI and API.
 2. **Done.** The `attack` reference type: reading the STIX bundle, the extract, versions and
    revoked IDs.
-3. The coverage view and the Navigator export, in the service, API and CLI.
+3. **Done.** The coverage view and the Navigator export, in the service, API and CLI.
 4. The *Threats* page and the links in the risk and control dialogs in the desktop application.
 5. Demo data, README, ROADMAP (*Methods, part 2*) and CHANGELOG.
 
