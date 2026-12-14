@@ -1562,7 +1562,9 @@ techniques as something to consider. `--navigator FILE` (or
 `GET /api/threats/coverage/navigator`) writes a layer for MITRE's ATT&CK
 Navigator: green covered, yellow partly, red gaps. It changes no figure. The
 desktop application's *Threats* page has the registers and the coverage, and
-the risk and control dialogs carry the links.
+the risk and control dialogs carry the links. The demo data has invented
+actors, threats and weaknesses with real ATT&CK IDs, so the coverage has gaps,
+partly covered and covered techniques to look at.
 
 ATT&CK is a trademark of The MITRE Corporation. No part of its catalogue is
 shipped with RiskMesh.

@@ -222,3 +222,17 @@ def test_the_cli_refuses_to_load_demo_data_over_real_data(tmp_path, monkeypatch,
     assert main(["demo"]) == 1
     assert "workspace of its own" in capsys.readouterr().err
     assert [u.name for u in RiskService(JsonRepository(str(path))).list_business_units()] == ["Our company"]
+
+
+def test_the_demo_has_threats_and_a_coverage_story():
+    from riskmesh.services import RiskService
+    from riskmesh.services.demo import seed_demo
+    from riskmesh.storage import MemoryRepository
+    svc = RiskService(MemoryRepository())
+    seed_demo(svc)
+    reg, cov = svc.threat_register(), svc.threat_coverage()
+    assert len(reg["actors"]) == len(reg["threats"]) == len(reg["weaknesses"]) == 3
+    assert reg["unlinked_risks"] == []  # every cyber risk has a threat
+    s = cov["summary"]
+    assert s["covered"] and s["partly"] and s["gaps"]  # something to see in each colour
+    assert cov["notes"] and "No ATT&CK catalogue" in cov["notes"][0]

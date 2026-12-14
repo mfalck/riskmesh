@@ -137,13 +137,34 @@ def seed_demo(svc: RiskService, today: Optional[date] = None) -> None:
                         notification_hours=4, audit_rights=True, account_owner_id=robert.id,
                         penalty_per_hour=8_000, penalty_grace_hours=4, penalty_cap=400_000)
 
+    # Threats (docs/THREATS.md): invented actors, with real MITRE ATT&CK technique IDs. No catalogue is
+    # loaded, so the IDs are checked by their form; upload MITRE's file under Reference data for names.
+    affiliate = svc.create_threat_actor("Ransomware affiliate", actor_type="CRIMINAL", motivation="money",
+                                        capability=4, description="Buys access and runs a rented ransomware kit")
+    fraudster = svc.create_threat_actor("Invoice fraudster", actor_type="CRIMINAL", motivation="money", capability=2)
+    insider = svc.create_threat_actor("Careless employee", actor_type="ACCIDENTAL", capability=1)
+    ransom_threat = svc.create_threat("Ransomware through phishing or stolen VPN logins",
+                                      actor_ids=[affiliate.id, insider.id],
+                                      technique_ids=["T1566.001", "T1133", "T1078", "T1486", "T1490"])
+    web_threat = svc.create_threat("Exploit of the customer web app", actor_ids=[affiliate.id],
+                                   technique_ids=["T1190", "T1567"])
+    bec_threat = svc.create_threat("Business email compromise", actor_ids=[fraudster.id],
+                                   technique_ids=["T1566.002", "T1534"],
+                                   description="A supplier's mailbox is taken over and new bank details sent")
+    vpn_gap = svc.create_weakness("VPN appliance patched late", weakness_type="TECHNICAL", cves=["CVE-2024-3400"],
+                                  business_unit_id=it.id, owner_id=jane.id)
+    no_mfa = svc.create_weakness("No MFA for the web app's admin logins", weakness_type="TECHNICAL",
+                                 asset_ids=[webapp.id], business_unit_id=dev.id, owner_id=david.id)
+    payee_gap = svc.create_weakness("Bank details changed on an e-mail alone", weakness_type="PROCESS",
+                                    business_unit_id=finance.id, owner_id=john.id)
+
     ransomware = svc.create_risk(
         it.id, "Ransomware attack",
         frequency={"type": "poisson", "rate": 0.15},
         impact={"dist": "lognorm_p10_p90", "p10": 200_000, "p90": 5_000_000},
         category="cyber", asset_ids=[db.id], owner_id=jane.id,
         residual_frequency={"type": "poisson", "rate": 0.05}, service_ids=[portal.id, metering.id],
-        evidence_categories=["ransomware"],
+        evidence_categories=["ransomware"], threat_ids=[ransom_threat.id], weakness_ids=[vpn_gap.id],
     )
     outage = svc.create_risk(
         it.id, "Database outage",
@@ -161,13 +182,14 @@ def seed_demo(svc: RiskService, today: Optional[date] = None) -> None:
         impact={"dist": "lognorm_p10_p90", "p10": 100_000, "p90": 3_000_000},
         category="cyber", asset_ids=[webapp.id], owner_id=david.id, service_ids=[portal.id],
         residual_impact={"dist": "lognorm_p10_p90", "p10": 50_000, "p90": 1_500_000},
-        evidence_categories=["data breach"],
+        evidence_categories=["data breach"], threat_ids=[web_threat.id], weakness_ids=[no_mfa.id],
     )
     fraud = svc.create_risk(
         finance.id, "Payment fraud",
         frequency={"type": "poisson", "rate": 0.5},
         impact={"dist": "lognorm_p10_p90", "p10": 20_000, "p90": 400_000},
         category="financial", asset_ids=[records.id], owner_id=john.id, evidence_categories=["payment fraud"],
+        threat_ids=[bec_threat.id], weakness_ids=[payee_gap.id],
     )
     svc.create_risk(  # assessed the ISO 27005 way: levels 1-5, translated with the scoring scale
         hr.id, "Loss of key personnel", method="iso27005",
@@ -221,7 +243,8 @@ def seed_demo(svc: RiskService, today: Optional[date] = None) -> None:
     # A control that works through a driver: all risks the driver drives benefit
     svc.create_control(it.id, "Automated patching and privileged access management", control_type="PREVENTIVE",
                        owner_id=jane.id, implementation_cost=180_000, annual_cost=70_000, driver_id=hygiene.id,
-                       driver_reduction=0.35, description="Patches within 72 hours; no standing admin rights")
+                       driver_reduction=0.35, description="Patches within 72 hours; no standing admin rights",
+                       attack_mitigation_ids=["M1051", "M1026"], technique_ids=["T1133"])
 
     # Scenarios: what if the world turns? (compared with today on the total, appetite and objectives)
     svc.create_scenario("Geopolitical crisis", likelihood="plausible within 5 years",
@@ -285,18 +308,21 @@ def seed_demo(svc: RiskService, today: Optional[date] = None) -> None:
     edr = svc.create_control(it.id, "EDR on all endpoints", control_type="PREVENTIVE",
                              implementation_status="IMPLEMENTED", effectiveness_rating=4,
                              owner_id=jane.id, risk_ids=[ransomware.id], iso_refs=["A.8.7"],
-                             implementation_cost=150_000, annual_cost=90_000, frequency_reduction=0.6)
+                             implementation_cost=150_000, annual_cost=90_000, frequency_reduction=0.6,
+                             attack_mitigation_ids=["M1040"], technique_ids=["T1486"])
     backups = svc.create_control(it.id, "Offline backups", control_type="CORRECTIVE",
                                  implementation_status="IMPLEMENTED", effectiveness_rating=4,
                                  owner_id=jane.id, risk_ids=[ransomware.id], iso_refs=["A.8.13"],
-                                 implementation_cost=80_000, annual_cost=40_000, impact_reduction=0.5)
+                                 implementation_cost=80_000, annual_cost=40_000, impact_reduction=0.5,
+                                 attack_mitigation_ids=["M1053"], technique_ids=["T1490"])
     pentest = svc.create_control(dev.id, "Annual penetration test", control_type="DETECTIVE",
                                  implementation_status="IMPLEMENTED", effectiveness_rating=3,
                                  owner_id=david.id, risk_ids=[breach.id], annual_cost=60_000,
-                                 frequency_reduction=0.3, iso_refs=["A.8.8"])
+                                 frequency_reduction=0.3, iso_refs=["A.8.8"], attack_mitigation_ids=["M1016"])
     svc.create_control(dev.id, "Web application firewall", control_type="PREVENTIVE",
                        implementation_status="IN_PROGRESS", owner_id=david.id, risk_ids=[breach.id],
-                       implementation_cost=60_000, annual_cost=25_000, frequency_reduction=0.4)
+                       implementation_cost=60_000, annual_cost=25_000, frequency_reduction=0.4, in_place=0.5,
+                       attack_mitigation_ids=["M1050"], technique_ids=["T1190"])
     four_eyes = svc.create_control(finance.id, "Four-eyes approval of payments", control_type="PREVENTIVE",
                                    implementation_status="IMPLEMENTED", effectiveness_rating=3,
                                    owner_id=john.id, risk_ids=[fraud.id], annual_cost=25_000,
@@ -310,10 +336,10 @@ def seed_demo(svc: RiskService, today: Optional[date] = None) -> None:
                        frequency_reduction=0.3, impact_reduction=0.3, description="Also the exit plan DORA asks for")
     svc.create_control(finance.id, "Call-back verification of new payees", control_type="PREVENTIVE",
                        owner_id=john.id, risk_ids=[fraud.id], implementation_cost=20_000, annual_cost=15_000,
-                       frequency_reduction=0.6)
+                       frequency_reduction=0.6, technique_ids=["T1534"])
     svc.create_control(hq.id, "Phishing awareness training", control_type="DIRECTIVE", owner_id=mike.id,
                        risk_ids=[ransomware.id, breach.id], implementation_cost=10_000, annual_cost=30_000,
-                       frequency_reduction=0.25)
+                       frequency_reduction=0.25, attack_mitigation_ids=["M1017"], technique_ids=["T1566"])
 
     svc.create_control_event(edr.id, D("2026-09-15"), event_type="TEST", status="PASSED",
                              description="Quarterly EDR coverage check: 99.6% of endpoints")
