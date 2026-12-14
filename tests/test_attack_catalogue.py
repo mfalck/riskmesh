@@ -231,6 +231,17 @@ def test_coverage_shows_gaps_first_by_expected_loss():
     assert svc.simulation_report(n_trials=500, seed=3)["total"] == before  # it describes only
 
 
+def test_a_risk_behind_several_gaps_counts_once_in_their_total():
+    svc = RiskService(MemoryRepository())
+    unit = svc.create_business_unit("IT")
+    threat = svc.create_threat("Ransomware", technique_ids=["T1566", "T1486", "T1490"])
+    svc.create_risk(unit.id, "Ransomware", frequency={"type": "poisson", "rate": 0.5}, impact=LOSS,
+                    threat_ids=[threat.id])
+    cov = svc.threat_coverage()
+    assert cov["summary"]["gaps"] == 3
+    assert cov["summary"]["gap_expected_loss"] == pytest.approx(cov["techniques"][0]["expected_loss"])
+
+
 def test_coverage_for_a_unit_or_a_category():
     svc, it, finance, big, small = coverage_world()
     assert [r["id"] for r in svc.threat_coverage(unit_id=finance.id)["techniques"]] == ["T1110"]

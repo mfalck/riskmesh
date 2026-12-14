@@ -360,7 +360,9 @@ class Threats(ServiceCore):
             "catalogues": cat["catalogues"] if cat else [],
             "summary": {"techniques": len(rows), "covered": sum(r["coverage"] == "covered" for r in rows),
                         "partly": sum(r["coverage"] == "partly" for r in rows), "gaps": len(gaps),
-                        "gap_expected_loss": sum(r["expected_loss"] for r in gaps)},
+                        # each risk once, though it may be behind several gaps
+                        "gap_expected_loss": sum(eal.get(rid, 0.0) for rid in {x["id"] for r in gaps
+                                                                                 for x in r["risks"]})},
             "techniques": rows, "tactics": tactics_out, "idle_controls": idle,
             "group_techniques": suggestions, "notes": notes,
         }

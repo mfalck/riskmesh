@@ -24,6 +24,9 @@
   weaknesses (new, edit, delete) and the coverage view with filters and the
   Navigator export. The risk dialog links threats and weaknesses; the control
   dialog takes ATT&CK mitigations and techniques.
+- **Demo data**: three invented threat actors, threats and weaknesses with
+  real ATT&CK technique IDs on the demo's cyber risks and payment fraud, and
+  ATT&CK mitigations on its controls.
 
 - **Backtesting** (`riskmesh period backtest KEY`, `GET /api/reports/backtest`):
   a closed period's forecast after controls tested against the incidents of
