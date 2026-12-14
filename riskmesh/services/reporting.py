@@ -20,7 +20,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence
 
 from ..domain import analytic, audit, backtest, closing, transitions
-from ..domain.errors import ConflictError, NotFoundError, ValidationError
+from ..domain.errors import ConflictError, DomainError, NotFoundError, ValidationError
 from ..domain.models import (
     AnalysisRun,
     AuditEntry,
@@ -205,6 +205,8 @@ class Reporting(ServiceCore):
         def list_risk_views(self, **filters: Any) -> List[Dict[str, Any]]: ...
         def label_run(self, run_id: str, label: Optional[str]) -> AnalysisRun: ...
         def closing_run(self) -> Optional[AnalysisRun]: ...
+        def model_card(self, unit_id: Optional[str] = None, run_id: Optional[str] = None,
+                       checks: bool = False) -> Dict[str, Any]: ...
         def prepare_closing(self, stop: Any = None, report_progress: Any = None) -> AnalysisRun: ...
         def _check_accepted(self, run: AnalysisRun, accept: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]: ...
         def _record_accepted(self, run: AnalysisRun, period: ReportingPeriod, accepted: Dict[str, Any]) -> None: ...
@@ -260,12 +262,39 @@ class Reporting(ServiceCore):
         accepted = self._check_accepted(run, accept)
         run = self.label_run(run.id, f"Period {key}")
         facts = self._build_facts(key, start, end, run.report)
-        period = self._store_period(existing[0] if existing else None, key, ptype, start, end, run.id, facts, note)
+        card = self._closing_card(run.id)
+        period = self._store_period(existing[0] if existing else None, key, ptype, start, end, run.id, facts, note,
+                                    card)
         if accepted:
             self._record_accepted(run, period, accepted)
         return period
 
-    def _store_period(self, existing, key, ptype, start, end, run_id, facts, note) -> ReportingPeriod:
+    def _closing_card(self, run_id: str) -> Dict[str, Any]:
+        """
+        The model card of a closing's figures, to keep with the period: what they rested on and the
+        conditions for using them, as they were. A card that cannot be made does not stop the closing.
+        """
+        try:
+            card = self.model_card(run_id=run_id)
+        except (DomainError, ValueError) as e:
+            return {"error": str(e)}
+        return {k: v for k, v in card.items() if k != "markdown"}
+
+    def period_model_card(self, key: str) -> Dict[str, Any]:
+        """The model card kept with a closed period, with its Markdown."""
+        from ..domain import modelcard
+        period = self.get_period(key)
+        if period.status != "closed":
+            raise ConflictError(f"Period {period.key} is not closed.")
+        card = period.model_card or {}
+        if not card:
+            raise ConflictError(f"Period {period.key} was closed before model cards were kept with closings.")
+        if card.get("error"):
+            raise ConflictError(f"No model card could be made when period {period.key} was closed: {card['error']}")
+        return {**card, "period": period.key, "markdown": modelcard.markdown(card)}
+
+    def _store_period(self, existing, key, ptype, start, end, run_id, facts, note,
+                      card: Optional[Dict[str, Any]] = None) -> ReportingPeriod:
         before = ReportingPeriod.from_dict(existing.to_dict()) if existing else None
         period = existing or ReportingPeriod(key=key, period_type=ptype, start=start.isoformat(), end=end.isoformat())
         period.status = "closed"
@@ -275,6 +304,7 @@ class Reporting(ServiceCore):
         period.note = note
         period.anchor_id = None
         period.facts_hash = _facts_hash(facts)
+        period.model_card = card or {}
         run = self.repo.get(AnalysisRun, run_id) if run_id else None
         period.currency = (run.currency if run else None) or self.currency_code
         for fact in facts:
@@ -302,6 +332,7 @@ class Reporting(ServiceCore):
             self.repo.delete(PeriodFact, fact.id)
         period.status = "open"
         period.facts_hash = None
+        period.model_card = {}
         self._save(period, "UPDATE", before, details=f"period {period.key} reopened")
         return period
 

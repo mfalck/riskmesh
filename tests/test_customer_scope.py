@@ -57,6 +57,11 @@ def test_report_includes_the_customers_own_perspective_only(svc):
     # our loss from these risks includes what we owe other customers, so it is not in the customer's report
     assert "ours" not in r["analysis"] and r["analysis"]["customer"]["mean"] > 0
     assert "Your loss from outages of our services" in svc.customer_report_html(c.id)
+    # with the conditions for using the figures, from the model card of the customer's own loss
+    assert r["conditions"]["fit_for"] and "How far these figures can be relied on" in svc.customer_report_html(c.id)
+    card = svc.model_card(f"customer-own:{c.id}")
+    assert card["inputs"]["risks"] < len(svc._scoped_risks(f"customer:{c.id}")) + 1
+    assert svc.input_uncertainty(draws=20, unit_id=f"customer-own:{c.id}")["risks"]
 
 
 def test_the_internal_part_can_start_a_separate_analysis(svc):

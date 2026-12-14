@@ -11,6 +11,16 @@
   at the arrival while still confidential) and a control's first year in the
   projection and what it does to exposure. In the API, the Excel workbook,
   backups and the audit log. They change no figure; the projection follows.
+- **The model card is kept with each closing.** A closed period keeps its
+  card as it was at closing (`riskmesh model-card --period`, `GET
+  /api/periods/{key}/model-card`, *Model card…* on the desktop application's
+  *Reports* page); reopening removes it with the frozen figures. The customer
+  report (version 5) says how far its figures can be relied on.
+
+### Fixed
+
+- The ranges from the estimates (`riskmesh uncertainty`) failed for a
+  customer's own loss, where risks without an outage are left out.
 
 ## 1.1.0 - 2026-12-14
 

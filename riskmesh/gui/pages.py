@@ -949,7 +949,11 @@ class ReportsPage(Page):
         reopen = QPushButton("Reopen selected")
         reopen.clicked.connect(self.reopen_period)
         self.admin_buttons += [close, reopen]
-        for w in (QLabel("Period"), self.key, self.note, close, reopen):
+        card = QPushButton("Model card…")
+        card.setToolTip("What the selected period's figures rested on and the conditions for using them, as they "
+                        "were when it was closed")
+        card.clicked.connect(self.model_card)
+        for w in (QLabel("Period"), self.key, self.note, close, reopen, card):
             bar.addWidget(w)
         bar.addStretch()
         self.layout_.addLayout(bar)
@@ -1101,6 +1105,15 @@ class ReportsPage(Page):
         if not ok:
             return None
         return {"run_id": e.run_id, "figures": [f["id"] for f in e.figures], "reason": reason}
+
+    def model_card(self) -> None:
+        key = self.periods.selected_key()
+        if not key:
+            QMessageBox.information(self, "Model card", "Select a closed period first.")
+            return
+        card = guarded(self, lambda: self.svc.period_model_card(key))
+        if card:
+            ModelCardDialog(self.svc, parent=self, card=card).exec()
 
     def reopen_period(self) -> None:
         key = self.periods.selected_key()

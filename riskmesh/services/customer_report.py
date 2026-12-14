@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from ..domain import audit
 from ..domain.compound import AccuracyError
+from ..domain.errors import DomainError
 from ..domain.models import Incident, Objective
 from .core import ServiceCore
 from .third_party import CRITICAL_FUNCTION_NOT_RATED
@@ -31,8 +32,9 @@ if TYPE_CHECKING:  # the assembled service: the areas this module calls
     from ..domain.models import BusinessUnit, ControlEvent, ReportingPeriod
 
 
-REPORT_VERSION = "4"  # 2: without the root causes of incidents; 3: says how the figures were calculated;
-# 4: only the customer's own figures (no risk losses, levels or totals that include other customers)
+REPORT_VERSION = "5"  # 2: without the root causes of incidents; 3: says how the figures were calculated;
+# 4: only the customer's own figures (no risk losses, levels or totals that include other customers);
+# 5: the conditions for using the figures (from the model card)
 REPORT_TRIALS = 50_000  # simulated years when the report simulates (see engine_for)
 
 
@@ -56,6 +58,8 @@ class CustomerReport(ServiceCore):
         def simulation_report(self, n_trials: int = 10_000, seed: Optional[int] = None,
                               residual: bool = True, unit_id: Optional[str] = None,
                               engine: str = "analytic", vary_drivers: bool = False) -> Dict[str, Any]: ...
+        def model_card(self, unit_id: Optional[str] = None, run_id: Optional[str] = None,
+                       checks: bool = False) -> Dict[str, Any]: ...
         def engine_for(self, purpose: str, unit_id: Optional[str] = None,
                        full: Optional[bool] = None) -> Tuple[str, Optional[str], bool]: ...
 
@@ -120,6 +124,13 @@ class CustomerReport(ServiceCore):
             else:
                 gaps.append(f["name"] + ": " + f["finding"])
 
+        conditions = None
+        if analysis.get("customer"):  # the conditions for using the figures above (domain/modelcard.py)
+            try:
+                card = self.model_card(f"customer-own:{c['id']}")
+                conditions = {"fit_for": card["conditions"]["fit_for"], "cautions": card["conditions"]["cautions"]}
+            except (DomainError, ValueError):
+                conditions = None
         closed = [p for p in self.list_periods() if p.status == "closed"]
         last_period = max(closed, key=lambda p: p.end) if closed else None
         seq, head = self._chain_head()
@@ -145,6 +156,7 @@ class CustomerReport(ServiceCore):
                          for x in profile["controls"] if set(x["risk_ids"]) & risk_ids],
             "penalty_exposure": exposure,
             "analysis": analysis,
+            "conditions": conditions,
             "method": {"engine": engine, "n_trials": REPORT_TRIALS if engine == "monte_carlo" else None,
                        "note": note},
             "objectives": objectives,
@@ -231,6 +243,12 @@ class CustomerReport(ServiceCore):
                             f"<p>Expected {money(x['mean'])} a year; in a bad year (1 in 10) {money(x['p90'])}; "
                             f"1 in 100 {money(x['p99'])}.</p>"
                             + ("" if how_shown else f"<p class='muted'>{html.escape(how)}</p>"))
+        if r.get("conditions"):
+            cond = r["conditions"]
+            sections.append("<h2>How far these figures can be relied on</h2><p>Fit for:</p><ul>"
+                            + "".join(f"<li>{e(x)}</li>" for x in cond["fit_for"]) + "</ul>"
+                            + ("<p>Conditions and cautions:</p><ul>" + "".join(f"<li>{e(x)}</li>" for x in cond["cautions"])
+                               + "</ul>" if cond["cautions"] else ""))
         if r["objectives"]:
             sections.append("<h2>Our objectives for these services</h2>" + table(
                 ["Objective", "Criticality", "KPI"],

@@ -754,6 +754,9 @@ class ReportingPeriod(Entity):
     facts_hash: Optional[str] = None     # SHA-256 of the period's facts: verify_audit detects edits
     note: Optional[str] = None
     currency: Optional[str] = None       # the currency its figures are in; it stays when the data is converted
+    # the model card of its figures as they were at closing (domain/modelcard.py; without the Markdown,
+    # which is made from it); empty for periods closed before cards were kept
+    model_card: Dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
