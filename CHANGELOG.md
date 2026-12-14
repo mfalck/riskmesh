@@ -4,6 +4,18 @@
 
 ### Added
 
+- **Threats, threat actors and weaknesses** ([docs/THREATS.md](docs/THREATS.md)):
+  who could attack (with the MITRE ATT&CK group it matches), what could happen
+  (with the ATT&CK techniques it uses) and why it could succeed here (on which
+  assets, with which CVEs). Risks name their threats and weaknesses, and
+  controls the ATT&CK mitigations and techniques they cover. They change no
+  figure. In the API, the Excel workbook and `riskmesh threats`.
+- **The MITRE ATT&CK catalogue as reference data**
+  (`riskmesh reference attack enterprise-attack.json --import`): an extract of
+  MITRE's STIX file is checked, versioned and archived. Technique names are
+  shown, and IDs in use that are unknown, revoked or deprecated are listed with
+  what replaces them.
+
 - **Backtesting** (`riskmesh period backtest KEY`, `GET /api/reports/backtest`):
   a closed period's forecast after controls tested against the incidents of
   the year after it. The tests compare the risks with an incident with the

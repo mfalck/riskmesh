@@ -506,6 +506,8 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
             "regulations": m.REGULATIONS,
             "incident_statuses": m.INCIDENT_STATUSES,
             "objective_criticalities": m.OBJECTIVE_CRITICALITIES,
+            "threat_actor_types": m.THREAT_ACTOR_TYPES,
+            "weakness_types": m.WEAKNESS_TYPES,
             "control_types": m.CONTROL_TYPES,
             "implementation_statuses": m.IMPLEMENTATION_STATUSES,
             "risk_event_types": m.RISK_EVENT_TYPES,
@@ -736,6 +738,76 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     @api.delete("/suppliers/{supplier_id}", status_code=204, tags=["third parties"])
     async def delete_supplier(supplier_id: str):
         svc.delete_supplier(supplier_id)
+
+    # -- threats, threat actors and weaknesses (docs/THREATS.md) --------------------------------------
+
+    @api.get("/threats/register", tags=["threats"])
+    async def threat_register():
+        """Actors, threats and weaknesses with their risks, and open scan findings with a weakness's CVEs."""
+        return svc.threat_register()
+
+    @api.get("/threat-actors", response_model=List[s.ThreatActorOut], tags=["threats"])
+    async def list_threat_actors():
+        return [x.to_dict() for x in svc.list_threat_actors()]
+
+    @api.get("/threat-actors/{item_id}", response_model=s.ThreatActorOut, tags=["threats"])
+    async def get_threat_actor(item_id: str):
+        return svc.get_threat_actor(item_id).to_dict()
+
+    @api.post("/threat-actors", response_model=s.ThreatActorOut, status_code=201, tags=["threats"])
+    async def create_threat_actor(body: s.ThreatActorCreate):
+        d = body.model_dump()
+        return svc.create_threat_actor(d.pop("name"), **d).to_dict()
+
+    @api.patch("/threat-actors/{item_id}", response_model=s.ThreatActorOut, tags=["threats"])
+    async def update_threat_actor(item_id: str, body: s.ThreatActorUpdate):
+        return svc.update_threat_actor(item_id, **_changes(body)).to_dict()
+
+    @api.delete("/threat-actors/{item_id}", status_code=204, tags=["threats"])
+    async def delete_threat_actor(item_id: str):
+        svc.delete_threat_actor(item_id)
+
+    @api.get("/threats", response_model=List[s.ThreatOut], tags=["threats"])
+    async def list_threats():
+        return [x.to_dict() for x in svc.list_threats()]
+
+    @api.get("/threats/{item_id}", response_model=s.ThreatOut, tags=["threats"])
+    async def get_threat(item_id: str):
+        return svc.get_threat(item_id).to_dict()
+
+    @api.post("/threats", response_model=s.ThreatOut, status_code=201, tags=["threats"])
+    async def create_threat(body: s.ThreatCreate):
+        d = body.model_dump()
+        return svc.create_threat(d.pop("name"), **d).to_dict()
+
+    @api.patch("/threats/{item_id}", response_model=s.ThreatOut, tags=["threats"])
+    async def update_threat(item_id: str, body: s.ThreatUpdate):
+        return svc.update_threat(item_id, **_changes(body)).to_dict()
+
+    @api.delete("/threats/{item_id}", status_code=204, tags=["threats"])
+    async def delete_threat(item_id: str):
+        svc.delete_threat(item_id)
+
+    @api.get("/weaknesses", response_model=List[s.WeaknessOut], tags=["threats"])
+    async def list_weaknesses():
+        return [x.to_dict() for x in svc.list_weaknesses()]
+
+    @api.get("/weaknesses/{item_id}", response_model=s.WeaknessOut, tags=["threats"])
+    async def get_weakness(item_id: str):
+        return svc.get_weakness(item_id).to_dict()
+
+    @api.post("/weaknesses", response_model=s.WeaknessOut, status_code=201, tags=["threats"])
+    async def create_weakness(body: s.WeaknessCreate):
+        d = body.model_dump()
+        return svc.create_weakness(d.pop("name"), **d).to_dict()
+
+    @api.patch("/weaknesses/{item_id}", response_model=s.WeaknessOut, tags=["threats"])
+    async def update_weakness(item_id: str, body: s.WeaknessUpdate):
+        return svc.update_weakness(item_id, **_changes(body)).to_dict()
+
+    @api.delete("/weaknesses/{item_id}", status_code=204, tags=["threats"])
+    async def delete_weakness(item_id: str):
+        svc.delete_weakness(item_id)
 
     @api.get("/objectives/overview", tags=["objectives"])
     @figures

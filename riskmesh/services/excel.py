@@ -46,6 +46,8 @@ from ..domain.models import (
     SERVICE_CRITICALITIES,
     SEVERITIES,
     SUPPLIER_TIERS,
+    THREAT_ACTOR_TYPES,
+    WEAKNESS_TYPES,
     Appetite,
     Asset,
     Benchmark,
@@ -72,6 +74,9 @@ from ..domain.models import (
     Scenario,
     Service,
     Supplier,
+    Threat,
+    ThreatActor,
+    Weakness,
     new_id,
 )
 from ..domain.risk_model import negbin_from_range, rate_p90_of
@@ -202,6 +207,25 @@ SHEETS: List[Tuple[str, Type[Entity], List[Col]]] = [
         Col("Tolerance: loss above", "tolerance_loss", "number", width=14),
         Col("Tolerance: max chance per year %", "tolerance_probability", "percent", width=12),
         Col("Description", "description", width=40)]),
+    ("Threat actors", ThreatActor, [
+        Col("Name", "name", required=True, width=28),
+        Col("Type", "actor_type", "enum", values=THREAT_ACTOR_TYPES, width=13),
+        Col("Motivation", "motivation", width=20), Col("Capability 1-5", "capability", "int", width=10),
+        Col("ATT&CK group", "attack_group_id", width=12, note="e.g. G0034"),
+        Col("Description", "description", width=40)]),
+    ("Threats", Threat, [
+        Col("Name", "name", required=True, width=30),
+        Col("Threat actors", "actor_ids", "refs", ref=ThreatActor, width=28),
+        Col("ATT&CK techniques", "technique_ids", "list", width=28, note="e.g. T1566.001; T1486"),
+        Col("Description", "description", width=40)]),
+    ("Weaknesses", Weakness, [
+        Col("Name", "name", required=True, width=30),
+        Col("Type", "weakness_type", "enum", values=WEAKNESS_TYPES, width=12),
+        Col("Assets", "asset_ids", "refs", ref=Asset, width=24),
+        Col("CVEs", "cves", "list", width=24, note="e.g. CVE-2024-3400"),
+        Col("Organisation", "business_unit_id", "ref", ref=BusinessUnit, width=22),
+        Col("Owner", "owner_id", "ref", ref=Person, width=20),
+        Col("Description", "description", width=40)]),
     ("Risks", Risk, [
         Col("Name", "name", required=True, width=28),
         Col("Organisation", "business_unit_id", "ref", required=True, ref=BusinessUnit, width=22),
@@ -222,6 +246,8 @@ SHEETS: List[Tuple[str, Type[Entity], List[Col]]] = [
         Col("Evidence categories", "evidence_categories", "list", width=24),
         Col("Scenarios", "scenario_ids", "list", width=18, note="ids in the reference data"),
         Col("Threatens objectives", "objective_ids", "refs", ref=Objective, width=28),
+        Col("Threats", "threat_ids", "refs", ref=Threat, width=28),
+        Col("Weaknesses", "weakness_ids", "refs", ref=Weakness, width=28),
         Col("Place in the matrix", "dimension_node_ids", "refs", ref=OrgNode, width=28),
         Col("Owners in structures (dimension: person; ...)", "structure_owner_ids", "owners", ref=OrgDimension,
             width=34),
@@ -283,6 +309,8 @@ SHEETS: List[Tuple[str, Type[Entity], List[Col]]] = [
         Col("Fails %", "failure_rate", "percent", width=9),
         Col("In place %", "in_place", "percent", width=9),
         Col("Events (IDs)", "event_ids", "list", width=24),
+        Col("ATT&CK mitigations", "attack_mitigation_ids", "list", width=18, note="e.g. M1032"),
+        Col("ATT&CK techniques it stops", "technique_ids", "list", width=22, note="e.g. T1110"),
         Col("Description", "description", width=40)]),
     ("Risk events", RiskEvent, [
         Col("Name", "name", required=True, width=28),
@@ -400,6 +428,9 @@ README = [
     "- Controls: costs and effect (Fewer events %, Lower loss per event %) value the control (Decisions).",
     "- Objectives: what we must achieve. Risks threaten one when they name it (Threatens objectives) or can",
     "    disrupt a service it is delivered through. Tolerance: at most this chance per year of losing more.",
+    "- Threat actors, Threats and Weaknesses: who could attack, what could happen (with its MITRE ATT&CK",
+    "    techniques, e.g. 'T1566.001; T1486') and why it could succeed here. Risks name them (Threats,",
+    "    Weaknesses); Controls name the ATT&CK mitigations they implement. They change no figure.",
     "- Observations: events that happened, one row per event or a count (Count) with their total Loss.",
     "    Fill Organisation or Supplier for that level; leave both empty for the whole group.",
     "    They count for risks whose Evidence categories (or category) include the observation's Category.",
@@ -898,7 +929,7 @@ class ExcelExchange(ServiceCore):
                     if c.required and c.field not in failed and d.get(c.field) in (None, "", []):
                         errors.append(f"{title} row {r}: {c.header} is required.")
                 items.append(d)
-            out[cls.kind + "s"] = items
+            out[cls.collection] = items
             if len(errors) > MAX_ERRORS:
                 break
         if errors:
@@ -907,7 +938,7 @@ class ExcelExchange(ServiceCore):
         if replace:  # sheets that are not in the workbook are left as they are
             for cls in DATA_TYPES:
                 if cls not in rows_by_cls:
-                    out[cls.kind + "s"] = [e.to_dict() for e in stored[cls].values()]
+                    out[cls.collection] = [e.to_dict() for e in stored[cls].values()]
         return out, present
 
     @staticmethod
@@ -1078,7 +1109,7 @@ class ExcelExchange(ServiceCore):
     def _changes(self, data: Dict[str, Any], replace: bool) -> Dict[str, Dict[str, int]]:
         out = {}
         for cls in DATA_TYPES:
-            key = cls.kind + "s"
+            key = cls.collection
             if key not in data:
                 continue
             stored = {e.id: e for e in self.repo.list(cls)}

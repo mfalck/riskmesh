@@ -126,6 +126,8 @@ class ReferenceData(ServiceCore):
             raise ValidationError(str(e)) from e
         if identity.type == ref.KEV:
             name = ref.KEV_NAME   # there is only one such catalogue
+        elif identity.type == ref.ATTACK:
+            name = ref.attack_name(data) or name   # one per domain; a file without one gets an error from check()
         stem = (filename or "").rsplit(".", 1)[0]
         name = " ".join((name if name and name.strip() else stem).split())
         if not name or len(name) > 100 or not name.isprintable():
@@ -190,7 +192,8 @@ class ReferenceData(ServiceCore):
         if versions:
             name = str(versions[-1].options["name"])   # the same data keeps its name as it was first written
         number = 1 + max((f.options.get("number") or 0 for f in versions), default=0)
-        file = self._archive(FILE_KIND, content, filename, source or ("CISA" if identity.type == ref.KEV else None), day,
+        default_source = {ref.KEV: "CISA", ref.ATTACK: "MITRE"}.get(identity.type)
+        file = self._archive(FILE_KIND, content, filename, source or default_source, day,
                              {"type": identity.type, "name": name, "version": identity.version, "number": number})
         self._record_rows(file, identity.rows)
         return self.get_reference_data(file.id)
@@ -269,7 +272,8 @@ class ReferenceData(ServiceCore):
                 or not ref.is_date(f.received_at) or (identity.date and f.received_at != identity.date):
             return "its type, version, date or number of rows does not fit the file"
         if not isinstance(name, str) or not name.strip() or len(name) > 100 or type(number) is not int or number < 1 \
-                or (identity.type == ref.KEV and name != ref.KEV_NAME):
+                or (identity.type == ref.KEV and name != ref.KEV_NAME) \
+                or (identity.type == ref.ATTACK and name != ref.attack_name(ref.read(base64.b64decode(f.content_b64)))):
             return "its name or number is not valid"
         return None
 

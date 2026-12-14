@@ -59,8 +59,15 @@ SCALE = {
     "levels": [{"name": "High", "scores": [4], "color": "#C00000", "text": "#FFFFFF"}, {"name": "Low", "scores": [1, 2]}],
     "risk_appetite_max_score": 2,
 }
+ATTACK = {"attack": {"format": 1, "domain": "enterprise-attack", "name": "MITRE ATT&CK Enterprise", "version": "16.1",
+                     "modified": "2026-10-31", "source": "Enterprise ATT&CK", "source_sha256": "0" * 64},
+          "tactics": [{"id": "TA0001", "name": "Initial Access", "shortname": "initial-access"}],
+          "techniques": [{"id": "T1566", "name": "Phishing", "tactics": ["initial-access"], "platforms": [],
+                          "revoked": False, "deprecated": False, "replaced_by": None}],
+          "mitigations": [{"id": "M1017", "name": "User Training", "techniques": ["T1566"]}],
+          "groups": []}
 SAMPLES = {ref.EXTERNAL: EXTERNAL, ref.KEV: KEV, ref.SCENARIOS: SCENARIOS, ref.AREAS: AREAS, ref.OVERLAP: OVERLAP,
-           ref.SCALE: SCALE}
+           ref.SCALE: SCALE, ref.ATTACK: ATTACK}
 
 
 def raw(data, **kw):

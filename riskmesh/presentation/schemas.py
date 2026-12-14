@@ -242,6 +242,8 @@ class RiskCreate(_In):
     evidence_categories: List[str] = []
     scenario_ids: List[str] = []
     objective_ids: List[str] = []
+    threat_ids: List[str] = []
+    weakness_ids: List[str] = []
     dimension_node_ids: List[str] = Field(
         [], description="its own place in the matrix, at most one value per dimension (else from its unit)")
     method: str = "quantitative"
@@ -275,6 +277,8 @@ class RiskUpdate(_In):
     evidence_categories: Optional[List[str]] = None
     scenario_ids: Optional[List[str]] = None
     objective_ids: Optional[List[str]] = None
+    threat_ids: Optional[List[str]] = None
+    weakness_ids: Optional[List[str]] = None
     dimension_node_ids: Optional[List[str]] = None
     method: Optional[str] = None
     method_inputs: Optional[Dict[str, Any]] = None
@@ -327,6 +331,8 @@ class RiskOut(_Out):
     evidence_categories: List[str] = []
     scenario_ids: List[str] = []
     objective_ids: List[str] = []
+    threat_ids: List[str] = []
+    weakness_ids: List[str] = []
     dimension_node_ids: List[str] = []
     method: str = "quantitative"
     method_inputs: Dict[str, Any] = {}
@@ -361,6 +367,8 @@ class ControlCreate(_In):
     failure_rate: Optional[float] = Field(None, ge=0, le=1)
     event_ids: List[str] = Field([], description="the events of its risks it acts on (ids or names); none: all")
     in_place: Optional[float] = Field(None, ge=0, le=1, description="share already in place: today's estimates include it")
+    attack_mitigation_ids: List[str] = Field([], description="MITRE ATT&CK mitigations it implements, e.g. M1032")
+    technique_ids: List[str] = Field([], description="ATT&CK techniques it stops directly, e.g. T1110")
 
 
 class ControlUpdate(_In):
@@ -383,6 +391,8 @@ class ControlUpdate(_In):
     failure_rate: Optional[float] = Field(None, ge=0, le=1)
     event_ids: Optional[List[str]] = None
     in_place: Optional[float] = Field(None, ge=0, le=1)
+    attack_mitigation_ids: Optional[List[str]] = None
+    technique_ids: Optional[List[str]] = None
 
 
 class ControlOut(_Out):
@@ -405,6 +415,92 @@ class ControlOut(_Out):
     failure_rate: Optional[float] = None
     event_ids: List[str] = []
     in_place: Optional[float] = None
+    attack_mitigation_ids: List[str] = []
+    technique_ids: List[str] = []
+
+
+# -- Threats, threat actors and weaknesses (docs/THREATS.md) --------------------
+
+ThreatActorType = Literal["CRIMINAL", "STATE", "INSIDER", "HACKTIVIST", "COMPETITOR", "ACCIDENTAL", "OTHER"]
+WeaknessType = Literal["TECHNICAL", "PROCESS", "PEOPLE", "SUPPLIER", "PHYSICAL"]
+
+
+class ThreatActorCreate(_In):
+    name: str
+    actor_type: ThreatActorType = "CRIMINAL"
+    motivation: Optional[str] = None
+    capability: Optional[int] = Field(None, ge=1, le=5, description="1 = opportunist .. 5 = most capable")
+    attack_group_id: Optional[str] = Field(None, description="the MITRE ATT&CK group it matches, e.g. G0034")
+    description: Optional[str] = None
+
+
+class ThreatActorUpdate(_In):
+    name: Optional[str] = None
+    actor_type: Optional[ThreatActorType] = None
+    motivation: Optional[str] = None
+    capability: Optional[int] = Field(None, ge=1, le=5)
+    attack_group_id: Optional[str] = None
+    description: Optional[str] = None
+
+
+class ThreatActorOut(_Out):
+    name: str
+    actor_type: str
+    motivation: Optional[str] = None
+    capability: Optional[int] = None
+    attack_group_id: Optional[str] = None
+    description: Optional[str] = None
+
+
+class ThreatCreate(_In):
+    name: str
+    actor_ids: List[str] = []
+    technique_ids: List[str] = Field([], description="MITRE ATT&CK techniques it uses, e.g. T1566.001")
+    description: Optional[str] = None
+
+
+class ThreatUpdate(_In):
+    name: Optional[str] = None
+    actor_ids: Optional[List[str]] = None
+    technique_ids: Optional[List[str]] = None
+    description: Optional[str] = None
+
+
+class ThreatOut(_Out):
+    name: str
+    actor_ids: List[str] = []
+    technique_ids: List[str] = []
+    description: Optional[str] = None
+
+
+class WeaknessCreate(_In):
+    name: str
+    weakness_type: WeaknessType = "TECHNICAL"
+    asset_ids: List[str] = []
+    cves: List[str] = Field([], description="the CVEs it covers, e.g. CVE-2024-3400")
+    business_unit_id: Optional[str] = None
+    owner_id: Optional[str] = None
+    description: Optional[str] = None
+
+
+class WeaknessUpdate(_In):
+    name: Optional[str] = None
+    weakness_type: Optional[WeaknessType] = None
+    asset_ids: Optional[List[str]] = None
+    cves: Optional[List[str]] = None
+    business_unit_id: Optional[str] = None
+    owner_id: Optional[str] = None
+    description: Optional[str] = None
+
+
+class WeaknessOut(_Out):
+    name: str
+    weakness_type: str
+    asset_ids: List[str] = []
+    cves: List[str] = []
+    business_unit_id: Optional[str] = None
+    owner_id: Optional[str] = None
+    description: Optional[str] = None
 
 
 # -- Third parties: suppliers, services, customers --------------------------------

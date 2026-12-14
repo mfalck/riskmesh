@@ -87,7 +87,7 @@ def _column(name: str, hint: Any) -> Column:
 
 def _table(cls: Type[Entity]) -> Table:
     hints = typing.get_type_hints(cls)
-    return Table(cls.kind + "s", metadata, *[_column(n, hints[n]) for n in cls.field_names()])
+    return Table(cls.collection, metadata, *[_column(n, hints[n]) for n in cls.field_names()])
 
 
 TABLES: Dict[Type[Entity], Table] = {cls: _table(cls) for cls in ENTITY_TYPES}

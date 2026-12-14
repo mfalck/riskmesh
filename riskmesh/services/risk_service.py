@@ -73,6 +73,7 @@ from .sandboxes import SANDBOX_WRITE_METHODS, Promotion, Sandboxes
 from .scenarios import SCENARIO_WRITE_METHODS, Scenarios
 from .significance import Significance
 from .third_party import THIRD_PARTY_WRITE_METHODS, ThirdParty
+from .threats import THREAT_WRITE_METHODS, Threats
 from .tour import Tour
 from .users import USER_WRITE_METHODS, UserAdmin
 
@@ -97,7 +98,7 @@ def _finite(e: Entity) -> None:
 
 
 class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfolio, Incidents, DoraExtract, Evidence,
-                  Objectives, Decisions, Drivers,
+                  Objectives, Threats, Decisions, Drivers,
                   Scenarios, CustomerReport, Significance, ExcelExchange, KrisFindings,
                   ReferenceData, Organisation, Accountability, Tour, Sandboxes, Promotion, Branding):
 
@@ -400,6 +401,7 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
             e.service_ids = list(dict.fromkeys(e.service_ids or []))
             e.supplier_ids = list(dict.fromkeys(e.supplier_ids or []))
             e.objective_ids = list(dict.fromkeys(e.objective_ids or []))
+            self._validate_threat_links(e)
             e.dimension_node_ids = sorted(set(e.dimension_node_ids or []))
             self._check_placement(e, {n.id: n for n in self.repo.list(OrgNode)})  # an import checks it again
             self._check_risk_accountability(e)  # an import checks it again
@@ -474,6 +476,7 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
             e.event_ids = list(dict.fromkeys(str(i) for i in e.event_ids or []))
             from ..domain.kri import iso_control
             e.iso_refs = list(dict.fromkeys(r for r in (iso_control(x) for x in e.iso_refs or []) if r))
+            self._validate_threat_links(e)
         elif isinstance(e, RiskEvent):
             self._name(e, "Risk event")
             self._enum(e.event_type, RISK_EVENT_TYPES, "event_type")
@@ -485,7 +488,7 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
             self._enum(e.status, CONTROL_EVENT_STATUSES, "status")
             self._date(e.date, "date")
         elif not (self._validate_portfolio(e) or self._validate_incident(e) or self._validate_evidence(e)
-                     or self._validate_objective(e) or self._validate_driver(e)
+                     or self._validate_objective(e) or self._validate_threat(e) or self._validate_driver(e)
                      or self._validate_scenario(e) or self._validate_kri(e)
                      or self._validate_organisation(e) or self._validate_accountability(e)):
             self._validate_third_party(e)
@@ -1789,7 +1792,7 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
 
     def export_data(self) -> Dict[str, Any]:
         return {"version": EXPORT_VERSION, "currency": self.currency_code,
-                **{cls.kind + "s": [e.to_dict() for e in self.repo.list(cls)] for cls in DATA_TYPES}}
+                **{cls.collection: [e.to_dict() for e in self.repo.list(cls)] for cls in DATA_TYPES}}
 
     def import_data(self, data: Dict[str, Any], replace: bool = True) -> Dict[str, int]:
         """
@@ -1799,11 +1802,11 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         With replace=True existing data is cleared first.
         """
         try:
-            batch = {cls: [cls.from_dict(d) for d in data.get(cls.kind + "s", [])] for cls in DATA_TYPES}
+            batch = {cls: [cls.from_dict(d) for d in data.get(cls.collection, [])] for cls in DATA_TYPES}
         except (TypeError, KeyError, AttributeError) as e:
             raise ValidationError(f"Invalid import file: {e}") from e
         # files from before units could be closed or belong to dimensions do not reopen or remove them
-        given = {d.get("id"): d for d in data.get(BusinessUnit.kind + "s", [])}
+        given = {d.get("id"): d for d in data.get(BusinessUnit.collection, [])}
         valid_nodes = {n.id for n in batch[OrgNode]} | (set() if replace else {n.id for n in self.repo.list(OrgNode)})
         for unit in batch[BusinessUnit]:
             current = self.repo.get(BusinessUnit, unit.id)
@@ -1811,16 +1814,16 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
                 unit.closed_on = current.closed_on
             if current is not None and "dimension_node_ids" not in given[unit.id]:
                 unit.dimension_node_ids = [n for n in current.dimension_node_ids if n in valid_nodes]
-        given_risks = {d.get("id"): d for d in data.get(Risk.kind + "s", [])}
+        given_risks = {d.get("id"): d for d in data.get(Risk.collection, [])}
         for risk in batch[Risk]:
             current_risk = self.repo.get(Risk, risk.id)
             if current_risk is not None and "dimension_node_ids" not in given_risks[risk.id]:
                 risk.dimension_node_ids = [n for n in current_risk.dimension_node_ids if n in valid_nodes]
             if current_risk is not None and "events" not in given_risks[risk.id]:
                 risk.events = current_risk.events  # a file from before risks had events keeps them
-        if OrgEvent.kind + "s" not in data:
+        if OrgEvent.collection not in data:
             batch[OrgEvent] = self.repo.list(OrgEvent)  # a file without history does not erase it
-        if SandboxRecord.kind + "s" not in data:
+        if SandboxRecord.collection not in data:
             batch[SandboxRecord] = self.repo.list(SandboxRecord)  # nor one without the register of sandboxes
         self._sandbox_import(batch, replace)
         self._currency_import(data, batch, replace)
@@ -1954,7 +1957,7 @@ WRITE_METHODS = (
 ) + (USER_WRITE_METHODS + ANCHOR_WRITE_METHODS + REPORTING_WRITE_METHODS + CLOSING_WRITE_METHODS
      + THIRD_PARTY_WRITE_METHODS
      + PORTFOLIO_WRITE_METHODS + INCIDENT_WRITE_METHODS
-     + EVIDENCE_WRITE_METHODS + OBJECTIVE_WRITE_METHODS
+     + EVIDENCE_WRITE_METHODS + OBJECTIVE_WRITE_METHODS + THREAT_WRITE_METHODS
      + DECISION_WRITE_METHODS + DRIVER_WRITE_METHODS
      + SCENARIO_WRITE_METHODS + KRI_WRITE_METHODS + REFERENCE_WRITE_METHODS
      + ORGANISATION_WRITE_METHODS + ACCOUNTABILITY_WRITE_METHODS + SANDBOX_WRITE_METHODS)

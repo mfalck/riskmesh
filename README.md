@@ -1480,6 +1480,51 @@ is). API: `/api/observations`, `/api/benchmarks`, `/api/calibration`,
 `/api/risks/{id}/calibration`. The desktop application has a *Data* page and
 the web app a *Data & Calibration* page.
 
+## Threats, threat actors and weaknesses
+
+A cyber risk can say who could cause it, how, and through which weakness. The
+design, and what comes next, is in [docs/THREATS.md](docs/THREATS.md).
+
+- A **threat actor** is who could attack or cause harm: a type (`CRIMINAL`,
+  `STATE`, `INSIDER`, `HACKTIVIST`, `COMPETITOR`, `ACCIDENTAL`, `OTHER`), a
+  motivation, a capability from 1 to 5, and optionally the MITRE ATT&CK group it
+  matches (e.g. `G0034`).
+- A **threat** is what could happen, e.g. "Ransomware through phishing": the
+  actors behind it and the ATT&CK techniques it uses (e.g. `T1566.001`,
+  `T1486`).
+- A **weakness** is why it could succeed here, e.g. "No MFA on the VPN": a type
+  (`TECHNICAL`, `PROCESS`, `PEOPLE`, `SUPPLIER`, `PHYSICAL`), the assets it is
+  on and the CVEs it covers. Open scan findings with those CVEs are shown with
+  it. It is not a scan finding itself: those are the vulnerabilities.
+- A risk names its threats (`threat_ids`) and weaknesses (`weakness_ids`). A
+  control names the ATT&CK mitigations it implements (`attack_mitigation_ids`,
+  e.g. `M1032`) and the techniques it stops directly (`technique_ids`).
+
+ATT&CK IDs and CVE numbers are checked by their form and written in capitals.
+**No figure changes**: frequencies, losses and closed periods stay as they are.
+Everything is in the audit log, backups, exports, sandboxes and the Excel
+workbook (sheets *Threat actors*, *Threats* and *Weaknesses*, and columns on
+*Risks* and *Controls*).
+
+`riskmesh threats` lists them with their risks, and the cyber risks without a
+threat. API: `/api/threat-actors`, `/api/threats`, `/api/weaknesses` (list,
+create, read, change, delete) and `GET /api/threats/register`.
+
+**The ATT&CK catalogue.** Download MITRE's own file (e.g.
+`enterprise-attack.json` from MITRE's ATT&CK STIX data) and run
+`riskmesh reference attack enterprise-attack.json --import`. RiskMesh keeps an
+extract of it as reference data (tactics, techniques, mitigations and groups,
+with the SHA-256 of MITRE's file), shown and checked first like other reference
+data. Each upload is a new version of *MITRE ATT&CK Enterprise*. With a
+catalogue, technique names are shown, and IDs in use that it does not have, or
+that MITRE has revoked or deprecated (with what replaces them), are listed by
+`riskmesh threats` and in `GET /api/threats/register`. Nothing is renamed
+automatically. `--out FILE` writes the extract, which can be uploaded through
+the API like other reference data.
+
+ATT&CK is a trademark of The MITRE Corporation. No part of its catalogue is
+shipped with RiskMesh.
+
 ## KRIs and findings: what is measured
 
 Estimates say what could happen; key risk indicators (KRIs), vulnerability

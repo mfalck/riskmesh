@@ -10,6 +10,8 @@ The type of a file follows from its content, not its name:
   control_areas       scenarios grouped by control objective, with their ISO 27001 Annex A references
   scenario_overlap    the type of each scenario, and groups that may describe the same loss
   scoring_scale       a likelihood x consequence scale and its levels
+  attack              RiskMesh's extract of a MITRE ATT&CK catalogue (domain/attack.py makes it from
+                      MITRE's STIX file): tactics, techniques, mitigations and groups
 
 read() is strict about the JSON itself (a repeated name, NaN or text that
 cannot be stored is refused). identify() only reads the few facts that are
@@ -36,6 +38,7 @@ SHOWN = 50
 
 EXTERNAL, KEV, SCENARIOS = "external_reference", "exploited_vulns", "scenarios"
 AREAS, OVERLAP, SCALE = "control_areas", "scenario_overlap", "scoring_scale"
+ATTACK = "attack"
 # type -> (label, the names a file of this type has, its main list)
 TYPES: Dict[str, Tuple[str, Tuple[str, ...], str]] = {
     EXTERNAL: ("External figures", ("sources", "reference_classes"), "reference_classes"),
@@ -44,6 +47,7 @@ TYPES: Dict[str, Tuple[str, Tuple[str, ...], str]] = {
     AREAS: ("Control areas", ("areas",), "areas"),
     OVERLAP: ("Scenario overlap", ("types", "groups"), "groups"),
     SCALE: ("Scoring scale", ("likelihood", "consequence", "levels"), "levels"),
+    ATTACK: ("MITRE ATT&CK", ("attack", "techniques"), "techniques"),
 }
 KEV_NAME = "CISA KEV"
 WITH_SCENARIOS = (EXTERNAL, SCENARIOS, AREAS, OVERLAP)
@@ -136,6 +140,8 @@ def identify(data: Dict[str, Any]) -> Identity:
         version, day = data.get("catalogVersion"), data.get("dateReleased")
     elif kind == EXTERNAL and isinstance(data.get("meta"), dict):
         day = data["meta"].get("retrieved")
+    elif kind == ATTACK and isinstance(data.get("attack"), dict):
+        version, day = data["attack"].get("version"), data["attack"].get("modified")
     return Identity(kind, version[:100] if isinstance(version, str) and version else None,
                     day[:10] if isinstance(day, str) and is_date(day[:10]) else None, len(main))
 
@@ -342,7 +348,8 @@ def check(data: Dict[str, Any], today: Optional[date] = None) -> Report:
         _kev(data, r, today or date.today())
     else:
         checks: Dict[str, Callable[[Dict[str, Any], Report], None]] = {
-            EXTERNAL: _external, SCENARIOS: _scenarios, AREAS: _areas, OVERLAP: _overlap, SCALE: _scale}
+            EXTERNAL: _external, SCENARIOS: _scenarios, AREAS: _areas, OVERLAP: _overlap, SCALE: _scale,
+            ATTACK: _attack}
         checks[kind](data, r)
     return r
 
@@ -615,3 +622,75 @@ def _scale(data: Dict[str, Any], r: Report) -> None:
         r.error(f"More than one level has the score {several([str(s) for s in twice])}.")
     r.summary.append(("Levels", str(len(rows))))
     r.notes.append("This does not change RiskMesh's own scale, its risk appetite or any assessment.")
+
+
+def attack_name(data: Dict[str, Any]) -> Optional[str]:
+    """The fixed name of an ATT&CK extract (one per domain), or None when it does not say its domain."""
+    from .attack import DOMAINS, catalogue_name
+    meta = data.get("attack")
+    domain = meta.get("domain") if isinstance(meta, dict) else None
+    return catalogue_name(domain) if isinstance(domain, str) and domain in DOMAINS else None
+
+
+def _attack(data: Dict[str, Any], r: Report) -> None:
+    from .attack import DOMAINS, EXTRACT_FORMAT, GROUP, MITIGATION, TACTIC, TECHNIQUE
+    meta = data.get("attack")
+    if not isinstance(meta, dict):
+        r.error("'attack' must be an object with the catalogue's domain, version and date.")
+        return
+    if meta.get("format") != EXTRACT_FORMAT:
+        r.error(f"This extract is format {short(meta.get('format'))[1:-1]}; RiskMesh reads format {EXTRACT_FORMAT}. "
+                "Make it again from MITRE's file.")
+    if not isinstance(meta.get("domain"), str) or meta["domain"] not in DOMAINS:
+        r.error(f"'domain' must be one of {', '.join(DOMAINS)}.")
+    if not isinstance(meta.get("version"), str) or not meta["version"].strip():
+        r.warn("The catalogue does not say its version.")
+    if not is_date(meta.get("modified")):
+        r.warn("The catalogue does not say when it was last changed.")
+    sha = meta.get("source_sha256")
+    if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha):
+        r.error("'source_sha256' must be the SHA-256 of MITRE's file.")
+    shortnames = set()
+    for tid, t in r.rows(data, "tactics", "The file"):
+        if not TACTIC.fullmatch(tid):
+            r.error(f"{short(tid)} is not an ATT&CK tactic ID (e.g. TA0001).")
+        r.text(t, "name", short(tid))
+        name = r.text(t, "shortname", short(tid))
+        if name:
+            shortnames.add(name)
+    techniques = r.rows(data, "techniques", "The file")
+    known = {tid for tid, _ in techniques}
+    revoked = deprecated = 0
+    for tid, t in techniques:
+        if not TECHNIQUE.fullmatch(tid):
+            r.error(f"{short(tid)} is not an ATT&CK technique ID (e.g. T1566 or T1566.001).")
+        name = r.text(t, "name", short(tid))
+        tactics = r.texts(t, "tactics", short(tid), required=False)
+        unknown = [x for x in tactics if shortnames and x not in shortnames]
+        if unknown:
+            r.warn(f"{short(tid)}: the tactics {several(unknown)} are not in the file.")
+        if "." in tid and tid.split(".")[0] not in known:
+            r.warn(f"{short(tid)} is a sub-technique of {tid.split('.')[0]}, which is not in the file.")
+        revoked += bool(t.get("revoked"))
+        deprecated += bool(t.get("deprecated"))
+        new = t.get("replaced_by")
+        if new is not None and (not isinstance(new, str) or new not in known):
+            r.warn(f"{short(tid)} is replaced by {short(new)}, which is not in the file.")
+        if not (t.get("revoked") or t.get("deprecated")):
+            r.show(tid, name, ", ".join(tactics))
+    for key, pattern, example in (("mitigations", MITIGATION, "M1032"), ("groups", GROUP, "G0034")):
+        for xid, x in r.rows(data, key, "The file", required=False):
+            if not pattern.fullmatch(xid):
+                r.error(f"{short(xid)} is not an ATT&CK {key[:-1]} ID (e.g. {example}).")
+            r.text(x, "name", short(xid))
+            missing = [t for t in r.texts(x, "techniques", short(xid), required=False) if t not in known]
+            if missing:
+                r.warn(f"{short(xid)} names techniques that are not in the file: {several(missing)}.")
+    active = len(known) - revoked - deprecated
+    r.summary = [("Version", str(meta.get("version") or "-")), ("Tactics", str(len(shortnames))),
+                 ("Techniques in use", str(active)), ("Revoked or deprecated", str(revoked + deprecated)),
+                 ("Mitigations", str(len(_list(data.get("mitigations"))))),
+                 ("Groups", str(len(_list(data.get("groups")))))]
+    r.notes.append("The catalogue names and checks the ATT&CK IDs of threats, controls and actors, and shows the "
+                   "techniques by tactic. It changes no figure. MITRE ATT&CK is a trademark of The MITRE "
+                   "Corporation; the catalogue is MITRE's work, used under its terms of use.")

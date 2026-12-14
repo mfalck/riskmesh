@@ -28,6 +28,8 @@ SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")  # most severe first
 FINDING_SOURCES = ("AUDIT", "ISAE3402", "PENTEST", "INTERNAL", "SUPPLIER", "OTHER")
 FINDING_STATUSES = ("OPEN", "IN_PROGRESS", "CLOSED", "ACCEPTED")
 IMPORT_KINDS = ("vulnerability_scan", "findings", "reference_data")
+THREAT_ACTOR_TYPES = ("CRIMINAL", "STATE", "INSIDER", "HACKTIVIST", "COMPETITOR", "ACCIDENTAL", "OTHER")
+WEAKNESS_TYPES = ("TECHNICAL", "PROCESS", "PEOPLE", "SUPPLIER", "PHYSICAL")
 KRI_METRICS = ("patched_within_days", "open_vulnerability_age", "open_vulnerabilities", "open_findings",
                "overdue_findings", "finding_recurrence", "manual")
 
@@ -39,6 +41,14 @@ def new_id() -> str:
 @dataclass
 class Entity:
     kind: ClassVar[str] = "entity"
+    # the name of a list of them: the key in exports and backups, and the SQL table. kind + "s" unless a
+    # subclass sets it, e.g. "weaknesses". It must never change for an existing type, or old files are unreadable.
+    collection: ClassVar[str] = "entities"
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        if "collection" not in cls.__dict__:
+            cls.collection = cls.kind + "s"
     id: str = field(default_factory=new_id, kw_only=True)
     created_at: Optional[str] = field(default=None, kw_only=True)  # ISO timestamps, set by the service
     updated_at: Optional[str] = field(default=None, kw_only=True)
@@ -187,6 +197,8 @@ class Risk(Entity):
     # shows risks that may describe the same loss and so count twice in the totals (for review only)
     scenario_ids: List[str] = field(default_factory=list)
     objective_ids: List[str] = field(default_factory=list)   # objectives this risk threatens directly
+    threat_ids: List[str] = field(default_factory=list)      # what could happen (docs/THREATS.md)
+    weakness_ids: List[str] = field(default_factory=list)    # why it could succeed here
     # its own place in the matrix, at most one value per dimension: e.g. the project where line and project
     # meet. It takes the place of the values the risk would otherwise have through its unit in that dimension.
     dimension_node_ids: List[str] = field(default_factory=list)
@@ -323,6 +335,48 @@ class Incident(Entity):
     root_cause: Optional[str] = None
     financial_impact: Optional[float] = None
     notifications: Dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
+class ThreatActor(Entity):
+    """Who could attack or cause harm, e.g. a ransomware group or a careless insider (docs/THREATS.md)."""
+    kind: ClassVar[str] = "threat_actor"
+    name: str
+    actor_type: str = "CRIMINAL"                 # THREAT_ACTOR_TYPES
+    motivation: Optional[str] = None             # e.g. "money", "espionage"
+    capability: Optional[int] = None             # 1 (opportunist) .. 5 (most capable)
+    attack_group_id: Optional[str] = None        # the MITRE ATT&CK group it matches, e.g. "G0034"
+    description: Optional[str] = None
+
+
+@dataclass
+class Threat(Entity):
+    """
+    What could happen, e.g. "Ransomware through phishing": who is behind it and the MITRE ATT&CK
+    techniques it uses. Risks name the threats they come from (Risk.threat_ids).
+    """
+    kind: ClassVar[str] = "threat"
+    name: str
+    actor_ids: List[str] = field(default_factory=list)
+    technique_ids: List[str] = field(default_factory=list)   # e.g. ["T1566.001", "T1486"]
+    description: Optional[str] = None
+
+
+@dataclass
+class Weakness(Entity):
+    """
+    Why a threat could succeed here, e.g. "No MFA on the VPN". Not a scan finding: those are
+    Vulnerability. A weakness may name the CVEs it covers, so the scan findings with them show with it.
+    """
+    kind: ClassVar[str] = "weakness"
+    collection: ClassVar[str] = "weaknesses"
+    name: str
+    weakness_type: str = "TECHNICAL"             # WEAKNESS_TYPES
+    asset_ids: List[str] = field(default_factory=list)
+    cves: List[str] = field(default_factory=list)            # e.g. ["CVE-2024-3400"]
+    business_unit_id: Optional[str] = None
+    owner_id: Optional[str] = None
+    description: Optional[str] = None
 
 
 @dataclass
@@ -499,6 +553,10 @@ class Control(Entity):
     # how much of a planned or in-progress control is already in place (0-1). The estimates of today already
     # include that part, so its value and implementing it count only the rest.
     in_place: Optional[float] = None
+    # MITRE ATT&CK: the mitigations it implements (M1032) and techniques it stops directly (T1110). They
+    # only describe what it covers (docs/THREATS.md); its effect on the figures is set above.
+    attack_mitigation_ids: List[str] = field(default_factory=list)
+    technique_ids: List[str] = field(default_factory=list)
 
 
 @dataclass
@@ -899,7 +957,8 @@ class SandboxInfo(Entity):
 
 
 # Data entities in dependency order (referenced types first)
-DATA_TYPES = (Person, ConsequenceScale, OrgDimension, OrgNode, BusinessUnit, Asset, Supplier, Service, Customer, Objective, Risk, Driver, DriverEffect,
+DATA_TYPES = (Person, ConsequenceScale, OrgDimension, OrgNode, BusinessUnit, Asset, Supplier, Service, Customer, Objective,
+              ThreatActor, Threat, Weakness, Risk, Driver, DriverEffect,
               Scenario, Correlation, Appetite, Control,
               RiskEvent, ControlEvent, Incident, Observation, Benchmark, ImportFile, Finding, Kri, KriReading,
               OrgEvent, DatasetInfo, SandboxRecord, SandboxInfo, CurrencySetting)
@@ -971,6 +1030,12 @@ REFERENCES = [
     (Kri, "business_unit_id", BusinessUnit, False, "MEASURED_AT"),
     (Kri, "owner_id", Person, False, "OWNED_BY"),
     (KriReading, "kri_id", Kri, False, "READING_OF"),
+    (Threat, "actor_ids", ThreatActor, True, "CARRIED_OUT_BY"),
+    (Weakness, "asset_ids", Asset, True, "WEAKNESS_OF"),
+    (Weakness, "business_unit_id", BusinessUnit, False, "BELONGS_TO"),
+    (Weakness, "owner_id", Person, False, "OWNED_BY"),
+    (Risk, "threat_ids", Threat, True, "FROM_THREAT"),
+    (Risk, "weakness_ids", Weakness, True, "EXPLOITS"),
 ]
 
 # References inside dict and list fields: (from type, field, where, to type). `where` is "key" or "value"

@@ -253,9 +253,9 @@ class Sandboxes:
         anything not copied are left out, and an entity that cannot do without one is not copied.
         """
         # a sandbox's amounts are in its workspace's currency, whatever it starts with
-        currency = {CurrencySetting.kind + "s": [c.to_dict() for c in self.repo.list(CurrencySetting)]}
+        currency = {CurrencySetting.collection: [c.to_dict() for c in self.repo.list(CurrencySetting)]}
         if source == "empty":
-            return (currency if currency[CurrencySetting.kind + "s"] else {}), {}
+            return (currency if currency[CurrencySetting.collection] else {}), {}
         types = [cls for cls in DATA_TYPES if cls not in NOT_COPIED and cls is not CurrencySetting]
         stored: Dict[Type[Entity], Dict[str, Entity]] = {cls: {e.id: e for e in self.repo.list(cls)} for cls in types}
         if source == "copy":
@@ -266,8 +266,8 @@ class Sandboxes:
         self._prune(copies)
         origins = {f"{cls.kind}:{i}": audit.state_hash(stored[cls][i]) or ""
                    for cls, items in copies.items() for i in items}
-        data = {cls.kind + "s": [e.to_dict() for e in items.values()] for cls, items in copies.items()}
-        data[OrgEvent.kind + "s"] = []  # the history starts with the sandbox
+        data = {cls.collection: [e.to_dict() for e in items.values()] for cls, items in copies.items()}
+        data[OrgEvent.collection] = []  # the history starts with the sandbox
         return {**data, **currency}, origins
 
     @staticmethod
@@ -492,7 +492,7 @@ class Promotion:
         preview["preview_hash"] = audit.sha256({"states": states, "mapping": mapping, "as_new": sorted(as_new),
                                                 "ids": chosen,
                                                 "refs": sorted(missing)})
-        data = {cls.kind + "s": [e.to_dict() for e in entities] for cls, entities in out.items() if entities}
+        data = {cls.collection: [e.to_dict() for e in entities] for cls, entities in out.items() if entities}
         return preview, data, moved
 
     def _promote_refs(self, entity: Entity, mine: Entity, chosen: List[str], renamed: Dict[str, str],

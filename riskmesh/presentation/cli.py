@@ -1152,6 +1152,8 @@ def build_parser() -> argparse.ArgumentParser:
     metp.add_argument("--update", metavar="RISK", help="recalculate this risk with the current version of its method")
     sub.add_parser("incidents", help="open incidents and the reporting / notification deadlines they start")
     sub.add_parser("objectives", help="objectives, the risks that threaten them and the risk to each")
+    sub.add_parser("threats", help="threat actors, threats (with their MITRE ATT&CK techniques) and weaknesses, "
+                   "and the risks they are linked to")
     scp = sub.add_parser("scenarios", help="named what-if cases compared with today")
     scp.add_argument("name", nargs="?", help="show one scenario in detail")
     krip = sub.add_parser("kris", help="key risk indicators: values, status, trend and the driver levels they suggest")
@@ -1180,6 +1182,11 @@ def build_parser() -> argparse.ArgumentParser:
         rd.add_argument("--date", help="date of the data, when the file does not say (default today)")
         if rd_name == "import":
             rd.add_argument("--source", help="where the file comes from")
+    rda = rdp_sub.add_parser("attack", help="a MITRE ATT&CK catalogue: reads MITRE's STIX file (e.g. "
+                             "enterprise-attack.json), shows what RiskMesh keeps of it and stores that with --import")
+    rda.add_argument("file", help="MITRE's STIX file, or an extract written with --out")
+    rda.add_argument("--import", dest="store", action="store_true", help="store it (otherwise it is only checked)")
+    rda.add_argument("--out", metavar="FILE", help="also write the extract to FILE (it can be uploaded through the API)")
     rdp_sub.add_parser("list", help="the reference data and its versions")
     rds = rdp_sub.add_parser("show", help="one version")
     rds.add_argument("id")
@@ -1844,6 +1851,29 @@ def run(args, svc: RiskService) -> int:
                           f"{_plain(rv['version'] or '-'):<14}{rv['id']}  {_plain(rv['filename'])}")
             print("* = current version" if sets else "No reference data yet.")
             return 0
+        if args.reference_command == "attack":
+            from ..domain import attack as att
+            raw = files.read_at_most(args.file, att.MAX_STIX_BYTES)
+            stem = os.path.basename(args.file).rsplit(".", 1)[0]
+            try:
+                content = att.extract_bytes(raw) if att.is_stix(raw) else raw
+            except ValueError as bad:
+                print(f"Error: {bad}", file=sys.stderr)
+                return 1
+            if args.out:
+                with open(args.out, "wb") as out_file:
+                    out_file.write(content)
+            filename = stem if stem.endswith("-extract") else f"{stem}-extract"
+            shown = svc.preview_reference_data(content, filename + ".json")
+            _print_reference(shown)
+            if not args.store:
+                return 1 if shown["errors"] else 0
+            if not shown["can_be_stored"]:
+                print("Not stored.", file=sys.stderr)
+                return 1
+            stored_ref = svc.import_reference_data(content, filename + ".json", None, "MITRE", None, shown["sha256"])
+            print(f"\nStored as {stored_ref['name']} no. {stored_ref['number']}. No risk or calculation was changed.")
+            return 0
         if args.reference_command == "show":
             shown = svc.get_reference_data(args.id)
         else:
@@ -1959,6 +1989,45 @@ def run(args, svc: RiskService) -> int:
             print("\nRisks that threaten no objective: " + ", ".join(r["name"] for r in o["unmapped_risks"]))
         for f in o["findings"]:
             print(f"{f['severity'].upper():<7}{f['objective']}: {f['finding']}")
+    elif args.command == "threats":
+        reg = svc.threat_register()
+        if not (reg["actors"] or reg["threats"] or reg["weaknesses"]):
+            print("No threats, threat actors or weaknesses yet. Add them in the desktop application, the API or "
+                  "the Excel workbook (sheets Threat actors, Threats and Weaknesses).")
+        if reg["actors"]:
+            print("Threat actors")
+            for a in reg["actors"]:
+                extra = ", ".join(x for x in (a["actor_type"].lower(), a["attack_group_id"],
+                                              f"capability {a['capability']}" if a["capability"] else None) if x)
+                print(f"  {a['name']}  ({extra})" + (f": {', '.join(a['threats'])}" if a["threats"] else ""))
+        if reg["threats"]:
+            print("\nThreats")
+            for t in reg["threats"]:
+                print(f"  {t['name']}" + (f"  by {', '.join(t['actors'])}" if t["actors"] else ""))
+                if t["technique_ids"]:
+                    named = [f"{i} {reg['technique_names'][i]}" if i in reg["technique_names"] else i
+                             for i in t["technique_ids"]]
+                    print(f"    ATT&CK: {', '.join(named)}")
+                print(f"    risks: {', '.join(r['name'] for r in t['risks']) or '-'}")
+        if reg["weaknesses"]:
+            print("\nWeaknesses")
+            for w in reg["weaknesses"]:
+                print(f"  {w['name']}  ({w['weakness_type'].lower()})" + (f"  {', '.join(w['cves'])}" if w["cves"] else ""))
+                print(f"    risks: {', '.join(r['name'] for r in w['risks']) or '-'}")
+                for v in w["open_vulnerabilities"]:
+                    print(f"    open in the scans: {v['cve']} on {', '.join(v['hosts'])}")
+        if reg["unlinked_risks"]:
+            print("\nCyber risks without a threat: " + ", ".join(r["name"] for r in reg["unlinked_risks"]))
+        for p in reg["id_problems"]:
+            print(f"\nATT&CK {p['kind']} {p['id']}: {p['problem']}"
+                  + (f", replaced by {p['replaced_by']}" if p["replaced_by"] else "")
+                  + f" (used by {', '.join(p['used_by'])})")
+        if reg["catalogues"]:
+            print("\nCatalogue: " + ", ".join(f"{c['name']} {c['version'] or ''}".strip() for c in reg["catalogues"]))
+        elif reg["threats"]:
+            print("\nNo ATT&CK catalogue is uploaded, so IDs are only checked by their form "
+                  "(riskmesh reference attack enterprise-attack.json --import).")
+        print("\nATT&CK is a trademark of The MITRE Corporation.")
     elif args.command == "calibrate":
         if not args.risk:
             print(f"{'Risk':<26}{'Events':>7}{'Years':>7}{'Estimate':>10}{'Data':>9}{'Suggested':>11}  Loss")
