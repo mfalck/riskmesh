@@ -377,7 +377,9 @@ class RisksPage(Page):
         self.search.textChanged.connect(self.refresh)
         bar.addWidget(self.unit)
         bar.addWidget(self.search, 1)
-        for text, slot in (("New risk", self.add), ("Edit", self.edit), ("Delete", self.delete)):
+        for text, slot in (("New risk", self.add), ("Edit", self.edit), ("Delete", self.delete),
+                           ("Import sheet…", self.import_sheet), ("Sheet to send out…", self.send_out),
+                           ("Drafts", self.show_drafts)):
             b = QPushButton(text)
             b.setProperty("primary", slot == self.add)  # the main action, in the accent colour
             b.clicked.connect(slot)
@@ -395,6 +397,29 @@ class RisksPage(Page):
         split.addWidget(self.profile)
         split.setSizes([300, 460])
         self.layout_.addWidget(split, 1)
+
+    def import_sheet(self) -> None:
+        """An organisation's own assessment sheet: columns, preview, scale, import."""
+        from .sheet_import import SheetImportDialog
+        dialog = SheetImportDialog(self.svc, self)
+        if dialog.exec() and dialog.result:
+            r = dialog.result
+            self.changed()
+            QMessageBox.information(self, "Import an assessment sheet",
+                                    f"{len(r['created'])} new and {len(r['updated'])} updated risks, "
+                                    f"{r['unchanged']} unchanged. {len(r['drafts'])} drafts to assess, "
+                                    f"{len(r['errors'])} rows not imported. The file is archived.")
+
+    def send_out(self) -> None:
+        from .sheet_import import save_template
+        path = save_template(self, self.svc, self.unit.currentData() or None)
+        if path:
+            QMessageBox.information(self, "Sheet to send out", f"Written to {path}. Import it again with "
+                                    "Import sheet… when it has been filled in.")
+
+    def show_drafts(self) -> None:
+        from .sheet_import import drafts_text
+        QMessageBox.information(self, "Drafts from imported sheets", drafts_text(self.svc))
 
     def show_profile(self) -> None:
         rid = self.table.selected_key()
@@ -3904,7 +3929,7 @@ def _editor_only(method):
 
 for _cls, _names in ((OrganisationPage, ("add", "add_child", "edit", "delete", "add_asset", "edit_asset",
                                          "delete_asset")),
-                     (RisksPage, ("add", "edit", "delete")),
+                     (RisksPage, ("add", "edit", "delete", "import_sheet")),
                      (ControlsPage, ("add", "edit", "delete", "add_test", "edit_test", "delete_test",
                                      "use_failure_rate")),
                      (AnalysisPage, ("name_run",)), (ThirdPartyPage, ("add", "edit", "delete")),

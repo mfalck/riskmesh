@@ -593,6 +593,40 @@ then, and closed periods and stored runs keep what was reported. Lost
 calibrations and edits made in a form are not listed. Nor is data that was
 imported without its audit log: check those risks by hand.
 
+### Your own assessment sheet into the register
+
+Most organisations already have their risks in a workbook of their own. RiskMesh
+reads it as it is ([docs/SHEET_IMPORT.md](docs/SHEET_IMPORT.md)): it finds the
+header row and the columns (English and Danish headers, or columns chosen by
+hand and saved under a name), and shows what each row would do before anything
+is stored - new, updated, unchanged, a draft to assess first, or not imported
+and why, with unknown departments and owners and possible duplicates.
+
+- **Likelihood and consequence 1-5** become ISO 27005 assessments on the
+  scoring scale, only once you have seen the scale and confirmed it. Each such
+  risk is marked as converted from a score until it is assessed in RiskMesh.
+- **Min, likely and max** for the events per year and the loss of one event
+  become FAIR assessments.
+- **A combined score or a colour** ("12", "red") is never converted, because it
+  does not say what the likelihood and the consequence were. Such rows are kept
+  as drafts to assess (`riskmesh sheet drafts`).
+- Departments are matched by number first, then name; a new version of the
+  sheet updates the same risks (by its ID, or the same name in the same
+  department) and keeps what the sheet does not contain. The file goes into the
+  raw archive with its SHA-256, and each risk says which file, sheet and row it
+  came from (`sheet_source`).
+
+```bash
+riskmesh sheet preview register.xlsx                  # nothing is stored
+riskmesh sheet import register.xlsx --confirm-scale --mapping "Our register" --source "Annual review 2026"
+riskmesh sheet template hr.xlsx --unit HR             # a sheet to send out and import again
+```
+
+The sheet to send out has a guide with the scale in words, the department's
+risks with their IDs, drop-down lists for department and owner, and levels
+limited to 1-5. The desktop application has *Import sheet…*, *Sheet to send
+out…* and *Drafts* on the *Risks* page; the API has `/api/sheet-import`.
+
 ### A local FAIR analysis from a sheet
 
 Many assessments start as a spreadsheet: for each scenario, experts give the

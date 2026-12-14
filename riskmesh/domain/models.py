@@ -27,7 +27,7 @@ ORG_EVENT_TYPES = ("REGISTERED", "CREATED", "RENAMED", "MOVED", "CHANGED", "SPLI
 SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")  # most severe first
 FINDING_SOURCES = ("AUDIT", "ISAE3402", "PENTEST", "INTERNAL", "SUPPLIER", "OTHER")
 FINDING_STATUSES = ("OPEN", "IN_PROGRESS", "CLOSED", "ACCEPTED")
-IMPORT_KINDS = ("vulnerability_scan", "findings", "reference_data")
+IMPORT_KINDS = ("vulnerability_scan", "findings", "reference_data", "assessment_sheet")
 THREAT_ACTOR_TYPES = ("CRIMINAL", "STATE", "INSIDER", "HACKTIVIST", "COMPETITOR", "ACCIDENTAL", "OTHER")
 WEAKNESS_TYPES = ("TECHNICAL", "PROCESS", "PEOPLE", "SUPPLIER", "PHYSICAL")
 KRI_METRICS = ("patched_within_days", "open_vulnerability_age", "open_vulnerabilities", "open_findings",
@@ -209,6 +209,8 @@ class Risk(Entity):
     # frequency, events from the arrival of one of its threats, or exposure lost then. Only the
     # multi-year projection uses it; the one-year figures do not.
     horizon: Optional[Dict[str, Any]] = None
+    # where it was read from: an organisation's own assessment sheet (services/sheet_import.py)
+    sheet_source: Optional[Dict[str, Any]] = None
     # its own place in the matrix, at most one value per dimension: e.g. the project where line and project
     # meet. It takes the place of the values the risk would otherwise have through its unit in that dimension.
     dimension_node_ids: List[str] = field(default_factory=list)

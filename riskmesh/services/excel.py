@@ -122,7 +122,7 @@ def _spec_cols(prefix: str, field: str) -> List[Col]:
 
 
 # json fields whose empty value is None, not {} (so a round trip changes nothing)
-NONE_WHEN_EMPTY = ("horizon", "arrival")
+NONE_WHEN_EMPTY = ("horizon", "arrival", "sheet_source")
 
 SHEETS: List[Tuple[str, Type[Entity], List[Col]]] = [
     ("Dimensions", OrgDimension, [
@@ -259,6 +259,8 @@ SHEETS: List[Tuple[str, Type[Entity], List[Col]]] = [
         Col("Weaknesses", "weakness_ids", "refs", ref=Weakness, width=28),
         Col("Horizon (JSON)", "horizon", "json", width=30,
             note='multi-year horizon, e.g. {"growth": 0.1} or {"exposure": {...}} (docs/HORIZON.md)'),
+        Col("Read from sheet (JSON)", "sheet_source", "json", width=24,
+            note="the assessment sheet, row and file it was imported from"),
         Col("Place in the matrix", "dimension_node_ids", "refs", ref=OrgNode, width=28),
         Col("Owners in structures (dimension: person; ...)", "structure_owner_ids", "owners", ref=OrgDimension,
             width=34),
