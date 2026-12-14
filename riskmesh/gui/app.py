@@ -434,6 +434,8 @@ class MainWindow(QMainWindow):
             page.is_admin = self.role == "admin"
             if hasattr(page, "role"):
                 page.role = self.role if self.user is not None else None
+            if hasattr(page, "user"):
+                page.user = self.user
             for b in page.edit_buttons:
                 b.setEnabled(can_edit)
         for action in self.admin_actions:

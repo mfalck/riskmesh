@@ -130,16 +130,43 @@ def unit_filter_combo(svc: RiskService, combo: QComboBox) -> None:
 # ---------------------------------------------------------------------------
 
 class DashboardPage(Page):
+    """The overview, or what one role looks at first (services/role_dashboard.py): management, the risk
+    manager, or one risk owner (by default the person the login is)."""
+
+    VIEWS = (("overview", "Overview"), ("management", "Management"), ("risk_manager", "Risk manager"),
+             ("owner", "Risk owner"))
+    LEVEL_STYLE = {"bad": "color: #c0392b;", "warn": "color: #b9770e;", "good": "color: #1e8449;", "": ""}
+
     def __init__(self, svc, on_change):
         super().__init__(svc, on_change)
+        self.user = None            # the login, set by the main window
+        self._chosen = False        # whether the view was chosen here or remembered
         self.layout_.addWidget(heading("Overview"))
+        bar = QHBoxLayout()
+        self.view = QComboBox()
+        for key, label in self.VIEWS:
+            self.view.addItem(label, key)
+        self.person = QComboBox()
+        self.person.setMinimumWidth(220)
+        bar.addWidget(QLabel("Show as"))
+        bar.addWidget(self.view)
+        bar.addWidget(self.person)
+        bar.addStretch()
+        self.layout_.addLayout(bar)
+        from PySide6.QtWidgets import QStackedWidget
+        self.stack = QStackedWidget()
+        self.layout_.addWidget(self.stack, 1)
+
+        overview = QWidget()
+        o = QVBoxLayout(overview)
+        o.setContentsMargins(0, 0, 0, 0)
         grid = QGridLayout()
         self.cards = {key: Card(caption) for key, caption in (
             ("risks", "Risks"), ("high", "High priority risks"), ("score", "Average risk score"),
             ("eal", "Expected annual loss"), ("eff", "Control effectiveness"), ("events", "Open risk events"))}
         for i, card in enumerate(self.cards.values()):
             grid.addWidget(card, i // 3, i % 3)
-        self.layout_.addLayout(grid)
+        o.addLayout(grid)
         row = QHBoxLayout()
         left, right = QVBoxLayout(), QVBoxLayout()
         left.addWidget(QLabel("<b>Top risks by expected loss (after controls)</b>"))
@@ -150,9 +177,107 @@ class DashboardPage(Page):
         right.addWidget(self.severity)
         row.addLayout(left, 3)
         row.addLayout(right, 2)
-        self.layout_.addLayout(row)
+        o.addLayout(row, 1)
+        self.stack.addWidget(overview)
+
+        self.role_page = QWidget()
+        self.role_layout = QVBoxLayout(self.role_page)
+        self.role_layout.setContentsMargins(0, 0, 0, 0)
+        self.stack.addWidget(self.role_page)
+        self.view.currentIndexChanged.connect(self.choose_view)
+        self.person.currentIndexChanged.connect(self.choose_view)
+
+    # the choice is kept on this computer, per login
+    def _settings_key(self) -> str:
+        return f"dashboard/{self.user.username if self.user is not None else '-'}"
+
+    def _stored(self):
+        from PySide6.QtCore import QSettings
+        return QSettings("RiskMesh", "RiskMesh").value(self._settings_key())
+
+    def _store(self, value: str) -> None:
+        from PySide6.QtCore import QSettings
+        QSettings("RiskMesh", "RiskMesh").setValue(self._settings_key(), value)
+
+    def _remembered(self) -> tuple:
+        stored = self._stored()
+        if isinstance(stored, str) and "|" in stored:
+            view, person = stored.split("|", 1)
+            return view, person or None
+        me = self.svc.person_for_user(self.user)
+        return ("owner", me.id) if me is not None else ("overview", None)
+
+    def choose_view(self, *_):
+        self._chosen = True
+        self._store(f"{self.view.currentData()}|{self.person.currentData() or ''}")
+        self.refresh()
 
     def refresh(self) -> None:
+        people = sorted(self.svc.list_persons(), key=lambda p: p.name.lower())
+        view, person = (self.view.currentData(), self.person.currentData()) if self._chosen else self._remembered()
+        with QSignalBlocker(self.view), QSignalBlocker(self.person):
+            self.person.clear()
+            for p in people:
+                self.person.addItem(p.name, p.id)
+            index = self.view.findData(view)
+            self.view.setCurrentIndex(max(0, index))
+            if person is not None and self.person.findData(person) >= 0:
+                self.person.setCurrentIndex(self.person.findData(person))
+        view = self.view.currentData()
+        self.person.setVisible(view == "owner")
+        if view == "overview":
+            self.stack.setCurrentIndex(0)
+            self.refresh_overview()
+        else:
+            self.stack.setCurrentIndex(1)
+            self.refresh_role(view)
+
+    def refresh_role(self, view: str) -> None:
+        while self.role_layout.count():
+            item = self.role_layout.takeAt(0)
+            if item.widget() is not None:
+                item.widget().deleteLater()
+            elif item.layout() is not None:
+                self._clear(item.layout())
+        if view == "owner" and self.person.currentData() is None:
+            self.role_layout.addWidget(QLabel("Add the people who own risks first (Organisation)."))
+            self.role_layout.addStretch()
+            return
+        d = guarded(self, lambda: self.svc.role_dashboard(view, self.person.currentData()))
+        if d is None:
+            return
+        grid = QGridLayout()
+        for i, c in enumerate(d["cards"]):
+            card = Card(c["label"])
+            value = c["value"]
+            text = money(value) if c["unit"] == "money" else ("–" if value is None else str(value))
+            card.set(text, c["hint"])
+            card.value.setStyleSheet(self.LEVEL_STYLE.get(c["level"], ""))
+            grid.addWidget(card, i // 3, i % 3)
+        self.role_layout.addLayout(grid)
+        for t in d["tables"]:
+            caption = QLabel(t["title"])
+            caption.setTextFormat(Qt.PlainText)
+            caption.setStyleSheet("font-weight: bold;")
+            self.role_layout.addWidget(caption)
+            if not t["rows"]:
+                self.role_layout.addWidget(QLabel(t["empty"]))
+                continue
+            tbl = Table(t["columns"], numeric=t["money"])
+            tbl.fill([[money(v) if j in t["money"] else ("" if v is None else
+                       f"{v:.2f}" if isinstance(v, float) else str(v)) for j, v in enumerate(row)]
+                      for row in t["rows"]])
+            self.role_layout.addWidget(tbl, 1)
+        self.role_layout.addStretch()
+
+    @staticmethod
+    def _clear(layout) -> None:
+        while layout.count():
+            item = layout.takeAt(0)
+            if item.widget() is not None:
+                item.widget().deleteLater()
+
+    def refresh_overview(self) -> None:
         d = self.svc.dashboard_summary()
         c = d["counts"]
         self.cards["risks"].set(str(c["risks"]), f"{c['risks_without_controls']} without controls")

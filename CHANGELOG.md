@@ -4,6 +4,14 @@
 
 ### Added
 
+- **The overview per role** ([docs/ROLE_DASHBOARD.md](docs/ROLE_DASHBOARD.md)):
+  *Show as* on the desktop application's *Overview* page gives management
+  (the expected loss, the bad year, appetite, the change since the last
+  closing), the risk manager (a to-do list: risks without an owner or a
+  control, imported scores to assess, assessments and control tests more than
+  a year old, overdue findings) or one risk owner (their risks, controls and
+  findings). A login that is a person in the register starts with their own
+  view; the choice is kept per login. `GET /api/dashboard/role`.
 - **The desktop application in Danish**: `[ui] language = "da"`, or *Help >
   Language…* per person. The texts are in `riskmesh/gui/locale/da.json` (a new
   language is a file, not code); data, the API, the audit log and exports are

@@ -1657,6 +1657,13 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         them, as they were at closing; `markdown` is the card as a document."""
         return svc.period_model_card(key)
 
+    @api.get("/dashboard/role", tags=["reports"])
+    @figures
+    def role_dashboard(view: str = "management", person_id: Optional[str] = None, as_of: Optional[str] = None):
+        """What one role looks at first: view management, risk_manager or owner (with person_id); cards and
+        tables (docs/ROLE_DASHBOARD.md)."""
+        return svc.role_dashboard(view, person_id, as_of)
+
     @api.get("/periods/{key}/facts", tags=["reports"])
     async def period_facts(key: str, level: Optional[str] = None):
         """Each with `uncertain`: for each simulated figure true, false or null (not known)."""

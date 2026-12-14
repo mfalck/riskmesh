@@ -78,7 +78,7 @@ def visible_texts(root):
     return out
 
 
-def test_every_text_the_application_shows_is_translated(danish):
+def test_every_text_the_application_shows_is_translated(danish, monkeypatch):
     from riskmesh.domain.models import ENTITY_TYPES
     from riskmesh.gui import dialogs
     from riskmesh.gui.app import MainWindow
@@ -93,6 +93,15 @@ def test_every_text_the_application_shows_is_translated(danish):
     for i in range(len(w.PAGES)):
         w.nav.setCurrentRow(i)
         w.pages[i].refresh()
+        i18n.translate(w)
+        shown |= visible_texts(w)
+    # the overview of each role (its choice is not stored on this computer in a test)
+    from riskmesh.gui.pages import DashboardPage
+    monkeypatch.setattr(DashboardPage, "_store", lambda self, value: None)
+    board = next(p for p in w.pages if isinstance(p, DashboardPage))
+    w.nav.setCurrentRow(w.pages.index(board))
+    for view in ("management", "risk_manager", "owner"):
+        board.view.setCurrentIndex(board.view.findData(view))
         i18n.translate(w)
         shown |= visible_texts(w)
     for _, cls in inspect.getmembers(dialogs, inspect.isclass):

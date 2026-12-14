@@ -308,6 +308,10 @@ riskmesh sandbox delete q3-acquisition --yes              # data gone, fingerpri
 
 ## Desktop application
 
+**What each role looks at first.** *Show as* on the *Overview* page gives the
+view for management, the risk manager (a to-do list for the register) or one
+risk owner; see [docs/ROLE_DASHBOARD.md](docs/ROLE_DASHBOARD.md).
+
 **In Danish.** The desktop application speaks English or Danish: `[ui] language
 = "da"` in the configuration for everyone, or *Help > Language…* for one person
 on one computer (from the next start). The texts come from
