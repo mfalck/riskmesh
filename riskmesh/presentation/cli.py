@@ -1331,6 +1331,7 @@ def build_parser() -> argparse.ArgumentParser:
     card = sub.add_parser("model-card", help="what the figures rest on, how far they are checked, and the "
                                              "conditions for using them (Markdown)")
     card.add_argument("--run", metavar="ID", help="the card of an analysis run (its id)")
+    card.add_argument("--period", metavar="KEY", help="the card kept with a closed period, as it was at closing")
     card.add_argument("--checks", action="store_true", help="also the dependence bounds and the ranges (slower)")
     card.add_argument("--out", metavar="FILE", help="write the Markdown to FILE instead of printing it")
     card.add_argument("--json", metavar="FILE", help="also write the full card to FILE")
@@ -1798,7 +1799,8 @@ def run(args, svc: RiskService) -> int:
             print(f"Result written to {args.json}")
 
     elif args.command == "model-card":
-        result = svc.model_card(run_id=args.run, checks=args.checks)
+        result = (svc.period_model_card(args.period) if args.period
+                  else svc.model_card(run_id=args.run, checks=args.checks))
         if args.out:
             with open(args.out, "w", encoding="utf-8") as f:
                 f.write(result["markdown"])

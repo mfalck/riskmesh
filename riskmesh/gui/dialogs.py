@@ -2177,7 +2177,7 @@ class ModelCardDialog(QDialog):
     """
 
     def __init__(self, svc: RiskService, unit_id: Optional[str] = None, run_id: Optional[str] = None,
-                 parent: Optional[QWidget] = None):
+                 parent: Optional[QWidget] = None, card: Optional[Dict[str, Any]] = None):
         super().__init__(parent)
         from PySide6.QtWidgets import QTextBrowser
 
@@ -2205,6 +2205,10 @@ class ModelCardDialog(QDialog):
         layout.addLayout(bar)
         self.background = Background(self)
         self.card: Optional[Dict[str, Any]] = None
+        if card is not None:  # a card that was kept (a closed period's): as it was, without new checks
+            self.show_card(card)
+            self.check.hide()
+            return
         try:
             self.show_card(svc.model_card(unit_id, run_id))
         except (DomainError, ValueError) as e:

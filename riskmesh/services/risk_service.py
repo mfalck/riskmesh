@@ -1302,6 +1302,8 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
             engine = self._scoped_engine(risks, unit_id)
             factors = {}
             for r in risks:
+                if r.id not in engine:  # a customer's own loss leaves some out
+                    continue
                 calibrated = None
                 try:
                     c = self.calibrate_risk(r.id)
@@ -1364,6 +1366,7 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
                        "closing": "A closing: the analytic engine, checked against a separate simulation."}[engine]
 
         engine_risks = self._scoped_engine(risks, unit_id)
+        risks = [r for r in risks if r.id in engine_risks]  # a customer's own loss leaves some out
         means = {}
         for r in risks:
             try:

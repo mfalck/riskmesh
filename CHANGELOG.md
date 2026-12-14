@@ -9,7 +9,10 @@
   (of a scope, or of an analysis run) rests on, how far it has been checked,
   and the conditions for using it, as a Markdown document. With the checks it
   adds the dependence bounds and the ranges from the estimates. The demo's
-  risks now say where their estimates come from.
+  risks now say where their estimates come from. A closed period keeps its
+  card as it was (`riskmesh model-card --period`, `GET
+  /api/periods/{key}/model-card`, *Model card…* on the *Reports* page), and the
+  customer report (version 5) says how far its figures can be relied on.
 - **The figures as ranges from the uncertainty of the estimates**
   (`riskmesh uncertainty`, `POST /api/simulations/uncertainty`, *Calculate
   ranges* on the desktop application's *Sensitivity* page). A risk says where
@@ -124,6 +127,8 @@
 
 ### Fixed
 
+- The ranges from the estimates (`riskmesh uncertainty`) failed for a
+  customer's own loss, where risks without an outage are left out.
 - Desktop application: selecting a control on the *Controls* page showed an
   error ("Risk ... not found"), because the page tried to show a risk profile
   for the control. The page now shows the control's tests instead.

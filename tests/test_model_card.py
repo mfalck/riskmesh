@@ -123,3 +123,67 @@ def test_the_dialog_shows_the_card_and_adds_the_checks():
     empty = ModelCardDialog(RiskService(MemoryRepository()))
     assert "no risks" in empty.text.toPlainText() and not empty.check.isEnabled()
     app.processEvents()
+
+
+# -- kept with each closing -------------------------------------------------------------------------
+
+def test_a_closing_keeps_its_card_as_it_was():
+    svc, unit, risks = make("data", "judgement")
+    svc.close_period("2026-11")
+    kept = svc.period_model_card("2026-11")
+    assert kept["period"] == "2026-11" and kept["run"]["number"] >= 1
+    assert "| Data | 1 |" in kept["markdown"] and "markdown" not in svc.get_period("2026-11").model_card
+    # a later change of the data does not change what was kept
+    svc.update_risk(risks[1].id, estimate_source="data")
+    assert svc.period_model_card("2026-11")["inputs"]["by_source"] == {"data": 1, "judgement": 1}
+    svc.reopen_period("2026-11")
+    assert svc.get_period("2026-11").model_card == {}
+    with pytest.raises(Exception, match="not closed"):
+        svc.period_model_card("2026-11")
+
+
+def test_a_period_closed_before_cards_were_kept_says_so():
+    svc, _, _ = make("data")
+    svc.close_period("2026-11")
+    period = svc.get_period("2026-11")
+    period.model_card = {}
+    svc.repo.save(period)
+    with pytest.raises(Exception, match="before model cards were kept"):
+        svc.period_model_card("2026-11")
+
+
+def test_the_api_and_the_reports_page_show_the_kept_card():
+    from fastapi.testclient import TestClient
+
+    from riskmesh.config import Settings
+    from riskmesh.presentation.api import create_app
+    svc, _, _ = make("data")
+    svc.close_period("2026-11")
+    client = TestClient(create_app(svc, Settings(backend="memory", auth_mode="none")))
+    got = client.get("/api/periods/2026-11/model-card")
+    assert got.status_code == 200 and got.json()["markdown"].startswith("# Model card")
+    assert client.get("/api/periods/2026-12/model-card").status_code in (404, 409)
+
+
+def test_the_reports_page_opens_the_kept_card(monkeypatch):
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    QtWidgets = pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
+    from riskmesh.config import Settings
+    from riskmesh.gui import pages
+    from riskmesh.gui.app import MainWindow
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    w = MainWindow(Settings(backend="memory", user_name="tester"))
+    unit = w.svc.create_business_unit("IT")
+    w.svc.create_risk(unit.id, "Ransomware", frequency={"type": "poisson", "rate": 0.5},
+                      impact={"dist": "lognorm_p10_p90", "p10": 10_000, "p90": 500_000}, estimate_source="data")
+    w.svc.close_period("2026-11")
+    shown = []
+    monkeypatch.setattr(pages.ModelCardDialog, "exec", lambda self: shown.append(self.text.toPlainText()))
+    page = w.pages[w.PAGES.index("Reports")]
+    page.refresh()
+    page.periods.selectRow(0)
+    page.model_card()
+    assert shown and shown[0].startswith("Model card") and page.periods.selected_key() == "2026-11"
+    w.close()
+    app.processEvents()

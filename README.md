@@ -1063,11 +1063,21 @@ decide. The limits that always hold (docs/MODEL.md §10-11) close the card.
 py -m riskmesh model-card                         # Markdown on the screen
 py -m riskmesh model-card --checks --out card.md  # with the bounds and the ranges, to a file
 py -m riskmesh model-card --run <run id>          # the card of an analysis run
+py -m riskmesh model-card --period 2026-Q4        # the card kept with a closed period
 ```
 
-API: `POST /api/model-card` (`unit_id`, `run_id`, `checks`). In the desktop
-application: *Model card…* on the *Analysis* page, for the selected run or the
-scope, with the checks in the background and *Save as Markdown…*.
+API: `POST /api/model-card` (`unit_id`, `run_id`, `checks`) and
+`GET /api/periods/{key}/model-card`. In the desktop application: *Model card…*
+on the *Analysis* page, for the selected run or the scope, with the checks in
+the background and *Save as Markdown…*, and on the *Reports* page for the
+selected closed period.
+
+Closing a period keeps its model card with it (without the checks), so what the
+figures rested on and the conditions for using them stay as they were when they
+were reported; a later change of the data does not change it, and reopening the
+period removes it with the frozen figures. The customer report has a section
+*How far these figures can be relied on* with the conditions for the customer's
+own figures (report version 5).
 
 ### A quick approximation of the total
 

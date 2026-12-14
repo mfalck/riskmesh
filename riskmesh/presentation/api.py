@@ -1647,6 +1647,12 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     async def reopen_period(key: str):
         return svc.reopen_period(key).to_dict()
 
+    @api.get("/periods/{key}/model-card", tags=["reports"])
+    async def period_model_card(key: str):
+        """The model card kept with a closed period: what its figures rested on and the conditions for using
+        them, as they were at closing; `markdown` is the card as a document."""
+        return svc.period_model_card(key)
+
     @api.get("/periods/{key}/facts", tags=["reports"])
     async def period_facts(key: str, level: Optional[str] = None):
         """Each with `uncertain`: for each simulated figure true, false or null (not known)."""
