@@ -291,13 +291,16 @@ riskmesh sandbox delete q3-acquisition --yes              # data gone, fingerpri
   sandbox:<workspace>~<slug>` and the fingerprint of the sandbox's export, and
   it is refused if either side changed since the preview. The sandbox records
   what it moved, also when it has expired.
-- **Web app and desktop app.** In the web app, Administration > Sandboxes
+- **Desktop app and web app.** In the desktop app the *Sandboxes* page makes
+  them (empty, a copy, or chosen organisations), opens one in a window of its
+  own, extends, archives and deletes them, and *Move results here* ticks what to
+  move, checks it and moves it. In the (parked) web app, Administration > Sandboxes
   makes, opens, extends, archives and deletes them, and the picker under the
   workspace switches between the main analysis and its sandboxes. In a sandbox a
   blue bar on every page says what it is, with "Move results back" (the
-  preview, then the move) and "Back to the main analysis". The desktop app
-  opens a sandbox with `riskmesh -w <workspace>~<slug> gui` and shows the same bar and
-  " - SANDBOX" in its title; making and moving are done in the web app or CLI.
+  preview, then the move) and "Back to the main analysis". A sandbox opened in
+  the desktop app (or with `riskmesh -w <workspace>~<slug> gui`) shows the same
+  bar and " - SANDBOX" in its title.
 - **API.** `GET/POST /api/sandboxes`, `GET/PATCH/DELETE /api/sandboxes/{slug}`,
   `POST /api/sandboxes/{slug}/archive`, `POST /api/sandboxes/{slug}/promote/preview`,
   `POST /api/sandboxes/{slug}/promote` (with the preview's `preview_hash`),
@@ -307,18 +310,21 @@ riskmesh sandbox delete q3-acquisition --yes              # data gone, fingerpri
 
 `riskmesh gui` (or `riskmesh-gui`, or `py -m riskmesh.gui --config FILE`) opens
 a desktop window that works directly on the configured backend - no server
-needed. Pages: overview, organisation tree, objectives, risks (with a live
+needed. Pages: overview, organisation tree (with each unit's assets), objectives, risks (with a live
 preview of the derived scores while you edit), the quantitative views below,
-controls, incidents with their reporting deadlines, the register of risk events
+controls (with their tests and the failure rate they give), incidents with their
+reporting deadlines, the register of risk events
 (incidents with their loss, near misses and audit findings), findings (from audits,
 ISAE 3402 reports, penetration tests and supplier reviews, with overdue ones marked
 and a findings list imported from CSV or Excel), data and calibration
-(observed events and benchmarks, and the fitted loss tail), third parties,
+(observed events and benchmarks, and the fitted loss tail), reference data
+(checked before it is stored, with its versions and what changed), third parties,
 drivers, KRIs (value against the thresholds, a 12-month trend, readings of the
 ones measured by hand, and the driver level a KRI suggests, applied after a
 question), scenarios, appetite, analysis with run history and loss exceedance chart,
 decisions, reports, forecast checks (the backtest and the transitions between
-heat-map levels), and the audit log with integrity check. Changes are recorded
+heat-map levels), sandboxes, the audit log with integrity check, and users (for
+administrators: roles, passwords, sessions and API tokens). Changes are recorded
 with source `gui`, your configured name and an optional reason. File menu:
 import/export JSON, load example data (the demo or one of the example
 organisations), open another configuration file.
@@ -364,10 +370,9 @@ profile), the aggregation and the owners page too. The API behind them:
 `GET /api/heatmap?tail_level=99`, `GET /api/risks/{id}/curves`, `GET /api/curves`,
 `GET /api/accountability` and `GET /api/scenario-overlap`.
 
-Requires `pip install "riskmesh[gui]"` (PySide6). Not yet in the desktop app:
-control tests, asset editing, reference data, users, and making and moving
-sandboxes. Use the CLI or the API (the parked web app has them too). These
-are the desktop application's gaps on the roadmap.
+Requires `pip install "riskmesh[gui]"` (PySide6). The desktop app now covers
+what the web app does, apart from single sign-on (desktop users sign in with a
+RiskMesh password) and splitting or merging units (use the CLI).
 
 ## Describing a risk
 
@@ -1592,7 +1597,9 @@ riskmesh reference show <id>
 
 API: `/api/reference-data` (`/preview`, `/import` and `/{id}`). `/import` needs
 the `sha256` that `/preview` returned and stores only that file, so nothing is
-stored that was not checked first. The web app has a *Reference data* page. The desktop application does not have one yet.
+stored that was not checked first. The desktop application has a *Reference data* page that checks a file, shows
+its errors, warnings and changes, and stores exactly the file it checked; the
+parked web app has one too.
 
 ## Incidents: the reporting clock
 

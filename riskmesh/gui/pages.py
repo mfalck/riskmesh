@@ -5,12 +5,14 @@ import html
 import json
 import os
 from concurrent.futures import Future
+from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional
 
 from PySide6.QtCharts import QChart, QChartView, QLineSeries, QLogValueAxis, QValueAxis
 from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtGui import QColor, QFontDatabase, QPainter, QPen
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDoubleSpinBox,
     QFileDialog,
@@ -40,8 +42,10 @@ from ..services.closing import PreparationStopped, UncertainFigures, describe_un
 from . import theme
 from .dialogs import (
     AppetiteDialog,
+    AssetDialog,
     BenchmarkDialog,
     ControlDialog,
+    ControlTestDialog,
     CorrelationDialog,
     CustomerDialog,
     DriverDialog,
@@ -52,12 +56,18 @@ from .dialogs import (
     KriReadingDialog,
     ObjectiveDialog,
     ObservationDialog,
+    PasswordDialog,
+    PromoteDialog,
+    ReferencePreviewDialog,
     RiskDialog,
     RiskEventDialog,
+    SandboxDialog,
     ScenarioDialog,
     ServiceDialog,
     SupplierDialog,
     UnitDialog,
+    UserDialog,
+    reference_lines,
 )
 from .profile import RiskProfile
 from .theme import role
@@ -177,7 +187,28 @@ class OrganisationPage(Page):
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(["Unit", "Number", "Code", "Type", "Risks", "Avg score", "Expected loss / year"])
         self.tree.itemDoubleClicked.connect(lambda *_: self.edit())
-        self.layout_.addWidget(self.tree)
+        self.tree.currentItemChanged.connect(lambda *_: self.show_assets())
+        split = QSplitter(Qt.Vertical)
+        split.addWidget(self.tree)
+        bottom = QWidget()
+        bl = QVBoxLayout(bottom)
+        abar = QHBoxLayout()
+        self.assets_label = QLabel("Assets: select a unit")
+        abar.addWidget(self.assets_label)
+        abar.addStretch()
+        for text, slot in (("New asset", self.add_asset), ("Edit asset", self.edit_asset),
+                           ("Delete asset", self.delete_asset)):
+            b = QPushButton(text)
+            b.clicked.connect(slot)
+            self.edit_buttons.append(b)
+            abar.addWidget(b)
+        bl.addLayout(abar)
+        self.assets = Table(["Asset", "Type", "Criticality", "Value", "Risks", "Description"], numeric=[3, 4])
+        self.assets.doubleClicked.connect(lambda *_: self.edit_asset())
+        bl.addWidget(self.assets)
+        split.addWidget(bottom)
+        split.setSizes([480, 260])
+        self.layout_.addWidget(split, 1)
 
     def refresh(self) -> None:
         summary = {u["id"]: u for u in self.svc.unit_risk_summary()}
@@ -200,6 +231,56 @@ class OrganisationPage(Page):
         self.tree.expandAll()
         for col in range(7):
             self.tree.resizeColumnToContents(col)
+        self.show_assets()
+
+    def show_assets(self) -> None:
+        uid = self._selected()
+        if not uid:
+            self.assets_label.setText("Assets: select a unit")
+            self.assets.fill([])
+            return
+        unit = self.svc.get_business_unit(uid)
+        assets = self.svc.list_assets(uid)
+        used: Dict[str, int] = {}
+        for r in self.svc.list_risks():
+            for a in r.asset_ids:
+                used[a] = used.get(a, 0) + 1
+        self.assets_label.setText(f"Assets of {unit.name}: {len(assets)}")
+        self.assets.fill([[a.name, a.asset_type, (a.criticality or "").capitalize(),
+                           money(a.value) if a.value is not None else "", used.get(a.id, 0), a.description or ""]
+                          for a in assets], keys=[a.id for a in assets])
+
+    def add_asset(self):
+        uid = self._selected()
+        if not uid:
+            QMessageBox.information(self, "Assets", "Select the unit the asset belongs to first.")
+            return
+        dialog = AssetDialog(self.svc, unit_id=uid, parent=self)
+        if dialog.exec():
+            v = dialog.values()
+            if guarded(self, lambda: self.svc.create_asset(v.pop("business_unit_id"), v.pop("name"),
+                                                           v.pop("asset_type"), **v)):
+                self.changed()
+
+    def edit_asset(self):
+        aid = self.assets.selected_key()
+        if not aid:
+            return
+        dialog = AssetDialog(self.svc, self.svc.get_asset(aid), parent=self)
+        if dialog.exec():
+            with self.svc.context(reason=dialog.change_reason()):
+                if guarded(self, lambda: self.svc.update_asset(aid, **dialog.values())):
+                    self.changed()
+
+    def delete_asset(self):
+        aid = self.assets.selected_key()
+        if not aid:
+            return
+        asset = self.svc.get_asset(aid)
+        if QMessageBox.question(self, "Delete asset", f"Delete the asset '{asset.name}'? Risks that name it no "
+                                "longer will.") == QMessageBox.Yes:
+            if guarded(self, lambda: self.svc.delete_asset(aid)) is not None:
+                self.changed()
 
     def _selected(self) -> Optional[str]:
         item = self.tree.currentItem()
@@ -242,7 +323,7 @@ class OrganisationPage(Page):
         unit = self.svc.get_business_unit(uid)
         day, ok = QInputDialog.getText(
             self, "Close unit", f"Close '{unit.name}' ({unit.number})? It must be empty. Its number and history "
-            "are kept.\nTo split or merge units, use the web app or the command line.\n\n"
+            "are kept.\nTo split or merge units, use the command line.\n\n"
             "Closed from (YYYY-MM-DD, empty = today):")
         if ok and guarded(self, lambda: self.svc.close_business_unit(uid, day.strip() or None)):
             self.changed()
@@ -390,20 +471,28 @@ class ControlsPage(Page):
         self.table = Table(["Control", "Organisation", "Type", "Implementation", "Effectiveness", "Latest test",
                             "Risks"], numeric=[6])
         self.table.doubleClicked.connect(lambda *_: self.edit())
-        self.table.itemSelectionChanged.connect(self.show_profile)
-        self.profile = RiskProfile(svc)
-        self.profile.saved.connect(self.changed)
+        self.table.itemSelectionChanged.connect(self.show_tests)
+        tests = QWidget()
+        tl = QVBoxLayout(tests)
+        tbar = QHBoxLayout()
+        self.failure = QLabel("Select a control to see its tests")
+        self.failure.setWordWrap(True)
+        tbar.addWidget(self.failure, 1)
+        for text, slot in (("New test", self.add_test), ("Edit test", self.edit_test), ("Delete test", self.delete_test),
+                           ("Use failure rate", self.use_failure_rate)):
+            b = QPushButton(text)
+            b.clicked.connect(slot)
+            self.edit_buttons.append(b)
+            tbar.addWidget(b)
+        tl.addLayout(tbar)
+        self.tests = Table(["Date", "Kind", "Result", "Description"])
+        self.tests.doubleClicked.connect(lambda *_: self.edit_test())
+        tl.addWidget(self.tests)
         split = QSplitter(Qt.Vertical)
         split.addWidget(self.table)
-        split.addWidget(self.profile)
+        split.addWidget(tests)
         split.setSizes([300, 460])
         self.layout_.addWidget(split, 1)
-
-    def show_profile(self) -> None:
-        rid = self.table.selected_key()
-        if rid != self.profile.risk_id:
-            self.profile.can_edit = self.can_edit
-            guarded(self, lambda: self.profile.show_risk(rid))
 
     def refresh(self) -> None:
         unit_filter_combo(self.svc, self.unit)
@@ -422,6 +511,71 @@ class ControlsPage(Page):
             if t:
                 colors[(i, 5)] = {"PASSED": "#bbf7d0", "PARTIAL": "#fef08a", "FAILED": "#fecaca"}.get(t.status, "")
         self.table.fill(rows, keys=[c.id for c in controls], colors={k: v for k, v in colors.items() if v})
+        self.show_tests()
+
+    def show_tests(self) -> None:
+        cid = self.table.selected_key()
+        if not cid:
+            self.failure.setText("Select a control to see its tests")
+            self.tests.fill([])
+            return
+        events = self.svc.list_control_events(cid)
+        colors = {(i, 2): {"PASSED": "#bbf7d0", "PARTIAL": "#fef08a", "FAILED": "#fecaca"}.get(e.status, "")
+                  for i, e in enumerate(events)}
+        self.tests.fill([[e.date, title(e.event_type), title(e.status), e.description or ""] for e in events],
+                        keys=[e.id for e in events], colors={k: v for k, v in colors.items() if v})
+        header = self.tests.horizontalHeader()
+        for col in range(3):
+            header.setSectionResizeMode(col, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(3, QHeaderView.Stretch)  # the description gets the spare width
+        row = next((r for r in self.svc.control_failure_rates() if r["id"] == cid), None)
+        if row:
+            current = (f"{row['current_failure_rate']:.0%}" if row["current_failure_rate"] is not None
+                       else "none yet")
+            tests = f"{row['tests']} test" + ("" if row["tests"] == 1 else "s")
+            findings = f"{row['findings']} finding" + ("" if row["findings"] == 1 else "s")
+            self.failure.setText(f"Last 3 years: {tests} ({row['failed_tests']:g} failed) and {findings}. "
+                                 f"Estimated failure rate {row['failure_rate']:.0%} (the share of the time it does "
+                                 f"not work); the control's own failure rate: {current}.")
+
+    def add_test(self):
+        cid = self.table.selected_key()
+        if not cid:
+            QMessageBox.information(self, "Control tests", "Select the control that was tested first.")
+            return
+        dialog = ControlTestDialog(self.svc, control_id=cid, parent=self)
+        if dialog.exec():
+            v = dialog.values()
+            if guarded(self, lambda: self.svc.create_control_event(v.pop("control_id"), v.pop("date"), **v)):
+                self.changed()
+
+    def edit_test(self):
+        eid = self.tests.selected_key()
+        if not eid:
+            return
+        dialog = ControlTestDialog(self.svc, self.svc.get_control_event(eid), parent=self)
+        if dialog.exec():
+            with self.svc.context(reason=dialog.change_reason()):
+                if guarded(self, lambda: self.svc.update_control_event(eid, **dialog.values())):
+                    self.changed()
+
+    def delete_test(self):
+        eid = self.tests.selected_key()
+        if eid and QMessageBox.question(self, "Delete test", "Delete this test of the control?") == QMessageBox.Yes:
+            if guarded(self, lambda: self.svc.delete_control_event(eid)) is not None:
+                self.changed()
+
+    def use_failure_rate(self):
+        cid = self.table.selected_key()
+        if not cid:
+            return
+        row = next((r for r in self.svc.control_failure_rates() if r["id"] == cid), None)
+        if row and QMessageBox.question(
+                self, "Use failure rate", f"Set the failure rate of '{row['name']}' to {row['failure_rate']:.0%}, "
+                "from its tests and findings? Its effect on the risks is then reduced by that share.") \
+                == QMessageBox.Yes:
+            if guarded(self, lambda: self.svc.apply_failure_rate(cid)):
+                self.changed()
 
     def add(self):
         dialog = ControlDialog(self.svc, unit_id=self.unit.currentData(), parent=self)
@@ -2856,6 +3010,410 @@ class FindingsPage(Page):
             self.changed()
 
 
+class ReferenceDataPage(Page):
+    """External figures, catalogues and structures, kept as versions: what each has and what changed."""
+
+    def __init__(self, svc, on_change):
+        super().__init__(svc, on_change)
+        self.layout_.addWidget(heading("Reference data"))
+        intro = QLabel("External figures, the KEV catalogue, scenarios, control areas, overlap and scoring scales. "
+                       "A file is checked before it is stored, and each new one is kept as a version. Reference data "
+                       "is shown with the risks (their scenarios and overlaps); it changes no calculation.")
+        intro.setWordWrap(True)
+        self.layout_.addWidget(intro)
+        bar = QHBoxLayout()
+        bar.addStretch()
+        upload = QPushButton("Check and store a file...")
+        upload.setProperty("primary", True)
+        upload.clicked.connect(self.upload)
+        self.edit_buttons.append(upload)
+        bar.addWidget(upload)
+        self.layout_.addLayout(bar)
+        split = QSplitter(Qt.Vertical)
+        self.table = Table(["Type", "Name", "Current version", "Date of the data", "Rows", "Source", "Versions"],
+                           numeric=[2, 4, 6])
+        self.table.itemSelectionChanged.connect(self.show_versions)
+        split.addWidget(self.table)
+        bottom = QWidget()
+        bl = QHBoxLayout(bottom)
+        self.versions = Table(["Version", "Date of the data", "Stored", "Rows", "File"], numeric=[0, 3])
+        self.versions.itemSelectionChanged.connect(self.show_detail)
+        bl.addWidget(self.versions, 2)
+        self.detail = QPlainTextEdit()
+        self.detail.setReadOnly(True)
+        self.detail.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
+        self.detail.setPlaceholderText("Select a version to see what it has and what changed")
+        bl.addWidget(self.detail, 3)
+        split.addWidget(bottom)
+        self.layout_.addWidget(split, 1)
+        self._sets: List[Dict[str, Any]] = []
+
+    def refresh(self) -> None:
+        self._sets = guarded(self, self.svc.list_reference_data) or []
+        self.table.blockSignals(True)
+        self.table.clearSelection()
+        self.table.fill([[s["type_label"], s["name"], s["number"], s["date"], s["rows"], s["source"] or "",
+                          len(s["versions"])] for s in self._sets], keys=[s["id"] for s in self._sets])
+        self.table.blockSignals(False)
+        self.versions.fill([])
+        self.detail.clear()
+
+    def show_versions(self) -> None:
+        key = self.table.selected_key()
+        s = next((s for s in self._sets if s["id"] == key), None)
+        if s is None:
+            return
+        self.versions.fill([[v["number"], v["date"], (v["uploaded_at"] or "")[:10], v["rows"],
+                             v["filename"] + (" (current)" if v["current"] else "")] for v in s["versions"]],
+                           keys=[v["id"] for v in s["versions"]])
+        self.versions.selectRow(0)
+        self.show_detail()
+
+    def show_detail(self) -> None:
+        key = self.versions.selected_key()
+        if not key:
+            return
+        d = guarded(self, lambda: self.svc.get_reference_data(key))
+        if not d:
+            return
+        head = [f"{d['type_label']}: {d['name']}, version {d['number']} of {d['date']}"
+                + (" (current)" if d["current"] else ""),
+                f"File {d['filename']}, {d['rows'] or 0} rows, SHA-256 {d['sha256']}", ""]
+        self.detail.setPlainText("\n".join(head + reference_lines(d)))
+
+    def upload(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Check and store reference data", "", "Reference data (*.json)")
+        if not path:
+            return
+        content = guarded(self, lambda: files.read_at_most(path, files.MAX_UPLOAD_BYTES))
+        if content is None:
+            return
+        filename, name = os.path.basename(path), None
+        while True:
+            preview = guarded(self, functools.partial(self.svc.preview_reference_data, content, filename, name))
+            if not preview:
+                return
+            dialog = ReferencePreviewDialog(self.svc, preview, parent=self)
+            if not dialog.exec():
+                return
+            v = dialog.values()
+            if v["name"] and v["name"] != preview["name"]:
+                name = v["name"]  # check it again under the new name: a new version or separate data
+                continue
+            stored = guarded(self, functools.partial(self.svc.import_reference_data, content, filename,
+                                                     preview["name"], v["source"], v["data_date"],
+                                                     sha256=preview["sha256"]))
+            if stored:
+                QMessageBox.information(self, "Reference data", f"Stored as version {stored['number']} of "
+                                        f"'{stored['name']}'. The file is kept in the raw archive.")
+                self.changed()
+            return
+
+
+class UsersPage(Page):
+    """Who can sign in to this workspace, with which role, and their API tokens. For administrators."""
+
+    def __init__(self, svc, on_change):
+        super().__init__(svc, on_change)
+        self.layout_.addWidget(heading("Users"))
+        self.intro = QLabel()
+        self.intro.setWordWrap(True)
+        self.layout_.addWidget(self.intro)
+        bar = QHBoxLayout()
+        bar.addStretch()
+        self.admin_buttons: list = []
+        for text, slot in (("New user", self.add), ("Edit", self.edit), ("Set password", self.set_password),
+                           ("Delete", self.delete)):
+            b = QPushButton(text)
+            b.setProperty("primary", slot == self.add)
+            b.clicked.connect(slot)
+            self.admin_buttons.append(b)
+            bar.addWidget(b)
+        self.layout_.addLayout(bar)
+        split = QSplitter(Qt.Vertical)
+        self.table = Table(["Username", "Name", "Email", "Role", "Signs in", "With", "Working API tokens"],
+                           numeric=[6])
+        self.table.doubleClicked.connect(lambda *_: self.edit())
+        self.table.itemSelectionChanged.connect(self.show_tokens)
+        split.addWidget(self.table)
+        bottom = QWidget()
+        bl = QVBoxLayout(bottom)
+        tbar = QHBoxLayout()
+        tbar.addWidget(QLabel("Sessions and API tokens of the selected user"))
+        tbar.addStretch()
+        revoke = QPushButton("Revoke")
+        revoke.clicked.connect(self.revoke)
+        self.admin_buttons.append(revoke)
+        tbar.addWidget(revoke)
+        bl.addLayout(tbar)
+        self.tokens = Table(["Kind", "Name", "Created", "Expires", "Last used", "State"])
+        bl.addWidget(self.tokens)
+        split.addWidget(bottom)
+        self.layout_.addWidget(split, 1)
+
+    def _managed_here(self) -> bool:
+        return not getattr(self.svc, "is_sandbox", False)
+
+    def refresh(self) -> None:
+        if not self.is_admin:
+            self.intro.setText("Only administrators manage users.")
+            self.table.fill([])
+            self.tokens.fill([])
+            return
+        if not self._managed_here():
+            self.intro.setText("This is a sandbox: it has the users of its workspace, which are managed there.")
+            self.table.fill([])
+            self.tokens.fill([])
+            for b in self.admin_buttons:
+                b.setEnabled(False)
+            return
+        self.intro.setText("Each workspace has its own users. Viewers can look, editors can also change the data, "
+                           "and administrators can also manage users, close periods and replace data. With login "
+                           "enabled in the configuration the desktop application asks for a user with a password; "
+                           "it decides who is recorded in the audit log and what the window allows, but does not "
+                           "protect a database file that can be opened directly.")
+        users = self.svc.list_users()
+        now = datetime.now(timezone.utc).isoformat()
+        rows = []
+        for u in users:
+            working = sum(1 for t in self.svc.list_tokens(u.id) if t.token_type == "api" and not t.revoked
+                          and not (t.expires_at and t.expires_at < now))
+            rows.append([u.username, u.display_name or "", u.email or "", u.role, "yes" if u.active else "no",
+                         "single sign-on" if u.auth_source != "local" else "password", working])
+        self.table.fill(rows, keys=[u.id for u in users],
+                        colors={(i, 4): "#fecaca" for i, u in enumerate(users) if not u.active})
+        self.tokens.fill([])
+
+    def show_tokens(self) -> None:
+        key = self.table.selected_key()
+        if not key:
+            return
+        now = datetime.now(timezone.utc).isoformat()
+        tokens = self.svc.list_tokens(key)
+        self.tokens.fill([["API token" if t.token_type == "api" else "Session", t.name or "",
+                           (t.created_at or "")[:16].replace("T", " "), (t.expires_at or "never")[:16].replace("T", " "),
+                           (t.last_used_at or "")[:16].replace("T", " "),
+                           "revoked" if t.revoked else "expired" if t.expires_at and t.expires_at < now else "working"]
+                          for t in tokens], keys=[t.id for t in tokens])
+
+    def add(self):
+        dialog = UserDialog(self.svc, parent=self)
+        if dialog.exec():
+            v = dialog.values()
+            if v.pop("password") != v.pop("repeat"):
+                QMessageBox.warning(self, "New user", "The two passwords are not the same; nothing was created.")
+                return
+            password = dialog.password.text()
+            if guarded(self, lambda: self.svc.create_user(v.pop("username"), password=password, **v)):
+                self.changed()
+
+    def edit(self):
+        key = self.table.selected_key()
+        if not key:
+            return
+        dialog = UserDialog(self.svc, self.svc.get_user(key), parent=self)
+        if dialog.exec():
+            with self.svc.context(reason=dialog.change_reason()):
+                if guarded(self, lambda: self.svc.update_user(key, **dialog.values())):
+                    self.changed()
+
+    def set_password(self):
+        key = self.table.selected_key()
+        if not key:
+            QMessageBox.information(self, "Users", "Select a user first.")
+            return
+        user = self.svc.get_user(key)
+        if user.auth_source != "local":
+            QMessageBox.information(self, "Users", "This user signs in with single sign-on and has no RiskMesh "
+                                    "password.")
+            return
+        dialog = PasswordDialog(self.svc, user, parent=self)
+        if dialog.exec():
+            v = dialog.values()
+            if v["password"] != v["repeat"]:
+                QMessageBox.warning(self, "Set password", "The two passwords are not the same; nothing was changed.")
+                return
+            left = guarded(self, lambda: self.svc.set_password(key, v["password"], v["revoke_api_tokens"]))
+            if left is not None:
+                QMessageBox.information(self, "Set password", f"Password changed and the sessions ended. "
+                                        f"{left} API tokens still work.")
+                self.changed()
+
+    def delete(self):
+        key = self.table.selected_key()
+        if key and QMessageBox.question(self, "Delete", f"Delete the user '{self.svc.get_user(key).username}' and "
+                                        "their sessions and API tokens? To keep the history of who did what, "
+                                        "make the user unable to sign in instead (Edit).") == QMessageBox.Yes:
+            if guarded(self, lambda: self.svc.delete_user(key)) is not None:
+                self.changed()
+
+    def revoke(self):
+        key = self.tokens.selected_key()
+        if not key:
+            QMessageBox.information(self, "Users", "Select a session or API token first.")
+            return
+        if QMessageBox.question(self, "Revoke", "Revoke this session or API token? It stops working at once.") \
+                == QMessageBox.Yes:
+            if guarded(self, lambda: self.svc.revoke_token(key)) is not None:
+                self.show_tokens()
+
+
+class SandboxesPage(Page):
+    """The workspace's sandboxes: temporary analyses in storage of their own, and moving results back."""
+
+    def __init__(self, svc, on_change, settings=None, open_sandbox: Optional[Callable[[str], None]] = None):
+        super().__init__(svc, on_change)
+        self.settings = settings
+        self.open_sandbox = open_sandbox
+        self.role: Optional[str] = None  # the signed-in user's role; None without login
+        self.layout_.addWidget(heading("Sandboxes"))
+        self.intro = QLabel()
+        self.intro.setWordWrap(True)
+        self.layout_.addWidget(self.intro)
+        bar = QHBoxLayout()
+        self.show_deleted = QCheckBox("Show deleted")
+        self.show_deleted.toggled.connect(self.refresh)
+        bar.addWidget(self.show_deleted)
+        bar.addStretch()
+        open_btn = QPushButton("Open")
+        open_btn.setToolTip("Open the sandbox in a window of its own")
+        open_btn.clicked.connect(self.open_selected)
+        bar.addWidget(open_btn)
+        for text, slot in (("New sandbox", self.add), ("Move results here...", self.promote),
+                           ("Extend", self.extend), ("Archive", self.archive), ("Delete", self.delete)):
+            b = QPushButton(text)
+            b.setProperty("primary", slot == self.add)
+            b.clicked.connect(slot)
+            self.edit_buttons.append(b)
+            bar.addWidget(b)
+        self.layout_.addLayout(bar)
+        self.table = Table(["Sandbox", "Title", "State", "Expires", "Owner", "Starts as", "Purpose"])
+        self.table.doubleClicked.connect(lambda *_: self.open_selected())
+        self.layout_.addWidget(self.table, 1)
+
+    def _here(self) -> bool:
+        return not getattr(self.svc, "is_sandbox", False) and self.settings is not None
+
+    def refresh(self) -> None:
+        if not self._here():
+            self.intro.setText("This is a sandbox. Its workspace makes, extends, archives and deletes sandboxes and "
+                               "moves results back from them." if getattr(self.svc, "is_sandbox", False) else
+                               "Sandboxes are not available here.")
+            self.table.fill([])
+            return
+        self.intro.setText(f"A sandbox is a temporary analysis of workspace '{self.settings.workspace}' in storage "
+                           "of its own: nothing done in it affects the workspace's figures, and every report and "
+                           "file from it is marked. Chosen results can be moved back after a preview. Its owner or "
+                           "an administrator can extend, archive or delete it.")
+        records = self.svc.list_sandboxes(include_deleted=self.show_deleted.isChecked())
+        rows, colors = [], {}
+        for i, r in enumerate(records):
+            view = self.svc.sandbox_view(r)
+            rows.append([f"{self.settings.workspace}~{r.slug}", r.title, view["state"], r.expires_on, r.owner,
+                         {"empty": "empty", "copy": "a copy", "units": "chosen units"}.get(r.source, r.source),
+                         r.purpose or ""])
+            if view["state"] == "expired":
+                colors[(i, 2)] = "#fef08a"
+            elif view["state"] == "deleted":
+                colors[(i, 2)] = "#e5e7eb"
+        self.table.fill(rows, keys=[r.slug for r in records], colors=colors)
+
+    def _selected(self) -> Optional[str]:
+        slug = self.table.selected_key()
+        if not slug:
+            QMessageBox.information(self, "Sandboxes", "Select a sandbox first.")
+        return slug
+
+    def open_selected(self) -> None:
+        slug = self.table.selected_key()
+        if slug and self.open_sandbox is not None:
+            self.open_sandbox(slug)
+
+    def add(self):
+        from .. import bootstrap
+        if not self._here():
+            return
+        dialog = SandboxDialog(self.svc, parent=self)
+        if dialog.exec():
+            v = dialog.values()
+            record = guarded(self, lambda: bootstrap.create_sandbox(self.svc, self.settings, v["title"],
+                                                                    v["expires_on"], v["purpose"], v["source"],
+                                                                    v["unit_ids"]))
+            if record:
+                QMessageBox.information(self, "New sandbox", f"Sandbox '{record.title}' made; it expires "
+                                        f"{record.expires_on}. Open it to work in it.")
+                self.changed()
+
+    def extend(self):
+        from .. import bootstrap
+        slug = self._selected()
+        if not slug:
+            return
+        record = self.svc.get_sandbox(slug)
+        day, ok = QInputDialog.getText(self, "Extend", f"New expiry date for '{record.title}' (YYYY-MM-DD):",
+                                       text=record.expires_on)
+        if ok and guarded(self, lambda: bootstrap.extend_sandbox(self.svc, self.settings, slug, day.strip(),
+                                                                 self.role)):
+            self.changed()
+
+    def archive(self):
+        from .. import bootstrap
+        slug = self._selected()
+        if slug and QMessageBox.question(self, "Archive", f"Archive sandbox '{slug}'? It becomes read-only for "
+                                         "good; its data is kept.") == QMessageBox.Yes:
+            if guarded(self, lambda: bootstrap.archive_sandbox(self.svc, self.settings, slug, self.role)):
+                self.changed()
+
+    def delete(self):
+        from .. import bootstrap
+        slug = self._selected()
+        if not slug or QMessageBox.question(
+                self, "Delete", f"Delete sandbox '{slug}'? Its data is removed for good and cannot be brought "
+                "back; the register keeps who deleted it, when, and the fingerprint of its last export.") \
+                != QMessageBox.Yes:
+            return
+        result = guarded(self, lambda: bootstrap.delete_sandbox(self.svc, self.settings, slug, self.role))
+        if result:
+            record, error = result
+            if error:
+                QMessageBox.warning(self, "Delete", f"Sandbox '{slug}' is deleted, but its file could not be "
+                                    f"removed: {error}")
+            self.changed()
+
+    def promote(self):
+        from .. import bootstrap
+        slug = self._selected()
+        if not slug:
+            return
+        actor = self.svc.actor
+        sandbox = guarded(self, lambda: bootstrap.open_sandbox(self.svc, self.settings, slug, actor, "gui"))
+        if sandbox is None:
+            return
+        try:
+            dialog = guarded(self, lambda: PromoteDialog(self.svc, sandbox, parent=self))
+            if dialog is not None and dialog.exec() and dialog.moved:
+                QMessageBox.information(self, "Move results", f"Moved {dialog.moved['moved']} to the workspace "
+                                        f"(sandbox export {dialog.moved['fingerprint'][:16]}).")
+                self.changed()
+        finally:
+            sandbox.repo.close()
+
+
+def _admin_only(method):
+    """Only administrators manage users."""
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        if not self.is_admin:
+            QMessageBox.information(self, "RiskMesh", "Only administrators can do this.")
+            return None
+        return method(self, *args, **kwargs)
+    return wrapper
+
+
+for _name in ("add", "edit", "set_password", "delete", "revoke"):
+    setattr(UsersPage, _name, _admin_only(getattr(UsersPage, _name)))
+
+
 def _editor_only(method):
     """Viewers can open pages but not change anything (double-clicks included)."""
     @functools.wraps(method)
@@ -2867,8 +3425,11 @@ def _editor_only(method):
     return wrapper
 
 
-for _cls, _names in ((OrganisationPage, ("add", "add_child", "edit", "delete")),
-                     (RisksPage, ("add", "edit", "delete")), (ControlsPage, ("add", "edit", "delete")),
+for _cls, _names in ((OrganisationPage, ("add", "add_child", "edit", "delete", "add_asset", "edit_asset",
+                                         "delete_asset")),
+                     (RisksPage, ("add", "edit", "delete")),
+                     (ControlsPage, ("add", "edit", "delete", "add_test", "edit_test", "delete_test",
+                                     "use_failure_rate")),
                      (AnalysisPage, ("name_run",)), (ThirdPartyPage, ("add", "edit", "delete")),
                      (IncidentsPage, ("add", "edit", "delete", "mark")),
                      (EvidencePage, ("add", "edit", "delete", "apply")),
@@ -2877,6 +3438,8 @@ for _cls, _names in ((OrganisationPage, ("add", "add_child", "edit", "delete")),
                      (DriversPage, ("add", "edit", "delete", "add_effect", "edit_effect")),
                      (ScenariosPage, ("add", "edit", "copy", "delete")),
                      (RiskEventsPage, ("add", "edit", "delete")),
+                     (ReferenceDataPage, ("upload",)),
+                     (SandboxesPage, ("add", "extend", "archive", "delete", "promote")),
                      (KrisPage, ("add", "edit", "delete", "apply_driver", "add_reading", "edit_reading",
                                  "delete_reading")),
                      (FindingsPage, ("add", "edit", "delete", "import_list")),

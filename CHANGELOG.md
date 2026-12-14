@@ -54,12 +54,26 @@
   findings list (CSV or Excel) is imported into the raw archive. KRIs,
   readings and findings are made, edited and deleted there.
 
+- **Desktop application**: the last gaps to the web app are closed. A
+  *Reference data* page checks a file and stores exactly the file it checked,
+  with its versions and what changed. A *Sandboxes* page makes, opens, extends,
+  archives and deletes sandboxes and moves chosen results back after a check.
+  A *Users* page (administrators) manages roles, passwords, sessions and API
+  tokens. The *Organisation* page edits each unit's assets, and the *Controls*
+  page records control tests and applies the failure rate they give.
+
 ### Changed
 
 - The backtest also counts the incident register's incidents that name the risk
   that materialised. An incident that is also a risk event on the same risk and
   day counts once, with the register's amount; a *From* column shows the source,
   and a note counts register incidents that name no risk.
+
+### Fixed
+
+- Desktop application: selecting a control on the *Controls* page showed an
+  error ("Risk ... not found"), because the page tried to show a risk profile
+  for the control. The page now shows the control's tests instead.
 
 ## 1.0.0 - 2026-12-13
 

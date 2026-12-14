@@ -48,11 +48,14 @@ from .pages import (
     ObjectivesPage,
     OrganisationPage,
     PortfolioPage,
+    ReferenceDataPage,
     ReportsPage,
     RiskEventsPage,
     RisksPage,
+    SandboxesPage,
     ScenariosPage,
     ThirdPartyPage,
+    UsersPage,
 )
 from .theme import NAV_ROW, brand_pixmap
 from .views import AggregationPage, ConsequencesPage, HeatMapPage, OwnersPage
@@ -61,8 +64,9 @@ from .widgets import DependenceBox, guarded
 
 class MainWindow(QMainWindow):
     PAGES = ["Overview", "Organisation", "Objectives", "Risks", "Heat map", "Aggregation", "Non-monetary", "Owners",
-             "Controls", "Incidents", "Risk events", "Findings", "Data", "Third parties", "Drivers", "KRIs", "Scenarios", "Appetite", "Analysis", "Decisions",
-             "Reports", "Forecast checks", "Audit log"]
+             "Controls", "Incidents", "Risk events", "Findings", "Data", "Reference data", "Third parties", "Drivers",
+             "KRIs", "Scenarios", "Appetite", "Analysis", "Decisions", "Reports", "Forecast checks", "Sandboxes", "Audit log",
+             "Users"]
 
     def __init__(self, settings: Settings, svc=None, user=None):
         super().__init__()
@@ -95,13 +99,14 @@ class MainWindow(QMainWindow):
                       ControlsPage(self.svc, self.refresh_all),
                       IncidentsPage(self.svc, self.refresh_all),
                       RiskEventsPage(self.svc, self.refresh_all), FindingsPage(self.svc, self.refresh_all),
-                      EvidencePage(self.svc, self.refresh_all),
+                      EvidencePage(self.svc, self.refresh_all), ReferenceDataPage(self.svc, self.refresh_all),
                       ThirdPartyPage(self.svc, self.refresh_all), DriversPage(self.svc, self.refresh_all),
                       KrisPage(self.svc, self.refresh_all),
                       ScenariosPage(self.svc, self.refresh_all), PortfolioPage(self.svc, self.refresh_all),
                       AnalysisPage(self.svc, self.refresh_all, defaults), DecisionsPage(self.svc, self.refresh_all),
                       ReportsPage(self.svc, self.refresh_all), ForecastChecksPage(self.svc, self.refresh_all),
-                      AuditPage(self.svc, self.refresh_all)]
+                      SandboxesPage(self.svc, self.refresh_all, settings, self.open_sandbox),
+                      AuditPage(self.svc, self.refresh_all), UsersPage(self.svc, self.refresh_all)]
         for p in self.pages:
             self.stack.addWidget(p)
         body = QWidget()
@@ -407,6 +412,8 @@ class MainWindow(QMainWindow):
         for page in self.pages:
             page.can_edit = can_edit
             page.is_admin = self.role == "admin"
+            if hasattr(page, "role"):
+                page.role = self.role if self.user is not None else None
             for b in page.edit_buttons:
                 b.setEnabled(can_edit)
         for action in self.admin_actions:
@@ -442,6 +449,16 @@ class MainWindow(QMainWindow):
             new.show()
             self._replacement = new  # keep a reference
             self.close()
+
+    def open_sandbox(self, slug: str) -> None:
+        """A sandbox of this workspace in a window of its own, marked as a sandbox on every page."""
+        settings = guarded(self, lambda: self.settings.for_workspace(f"{self.settings.workspace}~{slug}"))
+        if settings is None:
+            return
+        window = guarded(self, lambda: open_window(settings, self))
+        if window:
+            window.show()
+            self._sandbox_windows = [*getattr(self, "_sandbox_windows", []), window]  # keep a reference
 
     def show_config(self) -> None:
         lines = [f"<tr><td>{html.escape(str(k))}</td><td><b>{html.escape(str(v))}</b></td></tr>"
