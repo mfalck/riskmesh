@@ -121,6 +121,9 @@ def _spec_cols(prefix: str, field: str) -> List[Col]:
             + [Col(f"{prefix}: {label}", field, "spec_value", width=12, note=key) for label, key in SPEC_COLUMNS])
 
 
+# json fields whose empty value is None, not {} (so a round trip changes nothing)
+NONE_WHEN_EMPTY = ("horizon", "arrival")
+
 SHEETS: List[Tuple[str, Type[Entity], List[Col]]] = [
     ("Dimensions", OrgDimension, [
         Col("Name", "name", required=True, width=24), Col("Description", "description", width=40),
@@ -217,7 +220,9 @@ SHEETS: List[Tuple[str, Type[Entity], List[Col]]] = [
         Col("Name", "name", required=True, width=30),
         Col("Threat actors", "actor_ids", "refs", ref=ThreatActor, width=28),
         Col("ATT&CK techniques", "technique_ids", "list", width=28, note="e.g. T1566.001; T1486"),
-        Col("Description", "description", width=40)]),
+        Col("Description", "description", width=40),
+        Col("Arrival (JSON)", "arrival", "json", width=30,
+            note='multi-year horizon, e.g. {"p10": 2032, "p90": 2045, "source": "..."}')]),
     ("Weaknesses", Weakness, [
         Col("Name", "name", required=True, width=30),
         Col("Type", "weakness_type", "enum", values=WEAKNESS_TYPES, width=12),
@@ -252,6 +257,8 @@ SHEETS: List[Tuple[str, Type[Entity], List[Col]]] = [
         Col("Threatens objectives", "objective_ids", "refs", ref=Objective, width=28),
         Col("Threats", "threat_ids", "refs", ref=Threat, width=28),
         Col("Weaknesses", "weakness_ids", "refs", ref=Weakness, width=28),
+        Col("Horizon (JSON)", "horizon", "json", width=30,
+            note='multi-year horizon, e.g. {"growth": 0.1} or {"exposure": {...}} (docs/HORIZON.md)'),
         Col("Place in the matrix", "dimension_node_ids", "refs", ref=OrgNode, width=28),
         Col("Owners in structures (dimension: person; ...)", "structure_owner_ids", "owners", ref=OrgDimension,
             width=34),
@@ -315,6 +322,9 @@ SHEETS: List[Tuple[str, Type[Entity], List[Col]]] = [
         Col("Events (IDs)", "event_ids", "list", width=24),
         Col("ATT&CK mitigations", "attack_mitigation_ids", "list", width=18, note="e.g. M1032"),
         Col("ATT&CK techniques it stops", "technique_ids", "list", width=22, note="e.g. T1110"),
+        Col("Works from year (horizon)", "horizon_from_year", "int", width=10),
+        Col("Stops exposure", "stops_exposure", "bool", width=10),
+        Col("Confidential years with it", "exposure_confidentiality_years", "number", width=10),
         Col("Description", "description", width=40)]),
     ("Risk events", RiskEvent, [
         Col("Name", "name", required=True, width=28),
@@ -1061,8 +1071,8 @@ class ExcelExchange(ServiceCore):
             d[c.field] = None if t is None else _bool(t)
         elif c.kind == "json":
             t = _text(raw)
-            try:
-                d[c.field] = json.loads(t) if t else {}
+            try:  # an empty cell: nothing (None) for fields that are None by default, else {}
+                d[c.field] = json.loads(t) if t else (None if c.field in NONE_WHEN_EMPTY else {})
             except json.JSONDecodeError:
                 raise ValueError("not valid JSON; leave it empty or as downloaded") from None
         elif c.kind == "json_list":

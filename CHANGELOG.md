@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **The multi-year horizon's inputs** ([docs/HORIZON.md](docs/HORIZON.md),
+  step 1 of 5): a threat's uncertain arrival (`arrival`: the years by which it
+  has arrived with a 10% and a 90% chance), a risk's growth over the years
+  (`horizon`: a path or growth rate, events from the arrival, or exposure lost
+  at the arrival while still confidential) and a control's first year in the
+  projection and what it does to exposure. In the API, the Excel workbook,
+  backups and the audit log. They change no figure; the projection follows.
+
 ## 1.1.0 - 2026-12-14
 
 ### Added

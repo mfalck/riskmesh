@@ -6,9 +6,10 @@ use) and the weaknesses that would let them succeed here. A control names the AT
 implements and the techniques it stops directly. All of it describes and links: no figure changes.
 """
 
+from datetime import date
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
-from ..domain import attack
+from ..domain import attack, horizon, risk_model
 from ..domain import reference as ref
 from ..domain.errors import ValidationError
 from ..domain.models import (
@@ -45,6 +46,7 @@ class Threats(ServiceCore):
         def get_business_unit(self, unit_id: str) -> BusinessUnit: ...
 
     _attack_cache: Optional[Tuple[Tuple[str, ...], Dict[str, Any]]] = None
+    _import_threats: Optional[Dict[str, Threat]] = None
 
     def attack_catalogue(self) -> Optional[Dict[str, Any]]:
         """
@@ -122,6 +124,10 @@ class Threats(ServiceCore):
             self._name(e, "Threat")
             e.actor_ids = list(dict.fromkeys(e.actor_ids or []))
             e.technique_ids = _ids(e.technique_ids, "technique", "technique_ids")
+            try:
+                e.arrival = horizon.check_arrival(e.arrival, date.today().year)
+            except ValueError as err:
+                raise ValidationError(f"Threat '{e.name}': {err}") from err
             return True
         if isinstance(e, Weakness):
             self._name(e, "Weakness")
@@ -136,9 +142,31 @@ class Threats(ServiceCore):
         if isinstance(e, Risk):
             e.threat_ids = list(dict.fromkeys(e.threat_ids or []))
             e.weakness_ids = list(dict.fromkeys(e.weakness_ids or []))
+            try:
+                e.horizon = horizon.check_risk_horizon(e.horizon, risk_model.normalise_frequency)
+            except ValueError as err:
+                raise ValidationError(f"Risk '{e.name}': {err}") from err
+            if horizon.needs_arrival(e.horizon) and self.arrival_threat(e) is None:
+                raise ValidationError(f"Risk '{e.name}': its horizon depends on when a threat arrives, so it must "
+                                      "name a threat that has an arrival.")
         elif isinstance(e, Control):
             e.attack_mitigation_ids = _ids(e.attack_mitigation_ids, "mitigation", "attack_mitigation_ids")
             e.technique_ids = _ids(e.technique_ids, "technique", "technique_ids")
+            try:
+                for k, v in horizon.check_control(e.horizon_from_year, e.stops_exposure,
+                                                  e.exposure_confidentiality_years).items():
+                    setattr(e, k, v)
+            except ValueError as err:
+                raise ValidationError(f"Control '{e.name}': {err}") from err
+
+    def arrival_threat(self, risk: Risk) -> Optional[Threat]:
+        """The first of a risk's threats that has an arrival: the one its horizon follows."""
+        batch = self._import_threats  # during an import: the threats in the file
+        for tid in risk.threat_ids:
+            t = batch.get(tid) if batch is not None else self.repo.get(Threat, tid)
+            if t is not None and t.arrival:
+                return t
+        return None
 
     # -- threat actors ------------------------------------------------------------------------------
 

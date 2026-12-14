@@ -205,6 +205,10 @@ class Risk(Entity):
     objective_ids: List[str] = field(default_factory=list)   # objectives this risk threatens directly
     threat_ids: List[str] = field(default_factory=list)      # what could happen (docs/THREATS.md)
     weakness_ids: List[str] = field(default_factory=list)    # why it could succeed here
+    # how it grows over several years (docs/HORIZON.md, domain/horizon.py): a path or growth rate on the
+    # frequency, events from the arrival of one of its threats, or exposure lost then. Only the
+    # multi-year projection uses it; the one-year figures do not.
+    horizon: Optional[Dict[str, Any]] = None
     # its own place in the matrix, at most one value per dimension: e.g. the project where line and project
     # meet. It takes the place of the values the risk would otherwise have through its unit in that dimension.
     dimension_node_ids: List[str] = field(default_factory=list)
@@ -366,6 +370,9 @@ class Threat(Entity):
     actor_ids: List[str] = field(default_factory=list)
     technique_ids: List[str] = field(default_factory=list)   # e.g. ["T1566.001", "T1486"]
     description: Optional[str] = None
+    # when it becomes real, for the multi-year horizon: {"p10": 2032, "p90": 2045, "as_of": 2026, "source": ...}
+    # (docs/HORIZON.md). Every risk that names the threat shares the same arrival year.
+    arrival: Optional[Dict[str, Any]] = None
 
 
 @dataclass
@@ -563,6 +570,12 @@ class Control(Entity):
     # only describe what it covers (docs/THREATS.md); its effect on the figures is set above.
     attack_mitigation_ids: List[str] = field(default_factory=list)
     technique_ids: List[str] = field(default_factory=list)
+    # the multi-year horizon (docs/HORIZON.md): the first year it works in the projection (None: from the
+    # start if implemented, not at all if not), whether it stops new exposure, and the shorter time the
+    # exposed data stays confidential once it is in place (e.g. shorter retention).
+    horizon_from_year: Optional[int] = None
+    stops_exposure: bool = False
+    exposure_confidentiality_years: Optional[float] = None
 
 
 @dataclass

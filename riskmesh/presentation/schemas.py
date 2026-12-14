@@ -247,6 +247,7 @@ class RiskCreate(_In):
     objective_ids: List[str] = []
     threat_ids: List[str] = []
     weakness_ids: List[str] = []
+    horizon: Optional[Dict[str, Any]] = Field(None, description="The multi-year horizon (docs/HORIZON.md): path or growth, starts_at_arrival, frequency_after_arrival, exposure")
     dimension_node_ids: List[str] = Field(
         [], description="its own place in the matrix, at most one value per dimension (else from its unit)")
     method: str = "quantitative"
@@ -284,6 +285,7 @@ class RiskUpdate(_In):
     objective_ids: Optional[List[str]] = None
     threat_ids: Optional[List[str]] = None
     weakness_ids: Optional[List[str]] = None
+    horizon: Optional[Dict[str, Any]] = None
     dimension_node_ids: Optional[List[str]] = None
     method: Optional[str] = None
     method_inputs: Optional[Dict[str, Any]] = None
@@ -340,6 +342,7 @@ class RiskOut(_Out):
     objective_ids: List[str] = []
     threat_ids: List[str] = []
     weakness_ids: List[str] = []
+    horizon: Optional[Dict[str, Any]] = None
     dimension_node_ids: List[str] = []
     method: str = "quantitative"
     method_inputs: Dict[str, Any] = {}
@@ -376,6 +379,9 @@ class ControlCreate(_In):
     in_place: Optional[float] = Field(None, ge=0, le=1, description="share already in place: today's estimates include it")
     attack_mitigation_ids: List[str] = Field([], description="MITRE ATT&CK mitigations it implements, e.g. M1032")
     technique_ids: List[str] = Field([], description="ATT&CK techniques it stops directly, e.g. T1110")
+    horizon_from_year: Optional[int] = Field(None, description="First year it works in the multi-year horizon")
+    stops_exposure: bool = Field(False, description="It stops new exposure from that year (docs/HORIZON.md)")
+    exposure_confidentiality_years: Optional[float] = None
 
 
 class ControlUpdate(_In):
@@ -400,6 +406,9 @@ class ControlUpdate(_In):
     in_place: Optional[float] = Field(None, ge=0, le=1)
     attack_mitigation_ids: Optional[List[str]] = None
     technique_ids: Optional[List[str]] = None
+    horizon_from_year: Optional[int] = None
+    stops_exposure: Optional[bool] = None
+    exposure_confidentiality_years: Optional[float] = None
 
 
 class ControlOut(_Out):
@@ -424,6 +433,9 @@ class ControlOut(_Out):
     in_place: Optional[float] = None
     attack_mitigation_ids: List[str] = []
     technique_ids: List[str] = []
+    horizon_from_year: Optional[int] = None
+    stops_exposure: bool = False
+    exposure_confidentiality_years: Optional[float] = None
 
 
 # -- Threats, threat actors and weaknesses (docs/THREATS.md) --------------------
@@ -463,6 +475,7 @@ class ThreatCreate(_In):
     name: str
     actor_ids: List[str] = []
     technique_ids: List[str] = Field([], description="MITRE ATT&CK techniques it uses, e.g. T1566.001")
+    arrival: Optional[Dict[str, Any]] = Field(None, description="When it becomes real, for the multi-year horizon: {p10, p90, as_of, source} (years)")
     description: Optional[str] = None
 
 
@@ -470,6 +483,7 @@ class ThreatUpdate(_In):
     name: Optional[str] = None
     actor_ids: Optional[List[str]] = None
     technique_ids: Optional[List[str]] = None
+    arrival: Optional[Dict[str, Any]] = None
     description: Optional[str] = None
 
 
@@ -477,6 +491,7 @@ class ThreatOut(_Out):
     name: str
     actor_ids: List[str] = []
     technique_ids: List[str] = []
+    arrival: Optional[Dict[str, Any]] = None
     description: Optional[str] = None
 
 

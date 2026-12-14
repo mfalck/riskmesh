@@ -48,6 +48,7 @@ from ..domain.models import (
     Risk,
     RiskEvent,
     SandboxRecord,
+    Threat,
     User,
 )
 from .accountability import ACCOUNTABILITY_WRITE_METHODS, Accountability
@@ -2096,10 +2097,14 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         self._sandbox_import(batch, replace)
         self._currency_import(data, batch, replace)
 
-        with self._accountability_batch(batch, replace):  # owners and levels as they are in the file
-            for items in batch.values():
-                for entity in items:
-                    self._validate(entity)
+        self._import_threats = {t.id: t for t in batch.get(Threat, [])}  # a risk's arrival is the file's threat's
+        try:
+            with self._accountability_batch(batch, replace):  # owners and levels as they are in the file
+                for items in batch.values():
+                    for entity in items:
+                        self._validate(entity)
+        finally:
+            self._import_threats = None
         self._check_archive_import(batch[ImportFile])
 
         known: Dict[type, Set[str]] = {cls: ({e.id for e in items} if replace else {e.id for e in items} | {e.id for e in self.repo.list(cls)})
