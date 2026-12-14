@@ -4,6 +4,13 @@
 
 ### Added
 
+- **How much the dependence matters, and how steady the simulation is**
+  (`riskmesh bounds`, `POST /api/simulations/bounds`, *Check dependence* on the
+  desktop application's *Aggregation* page): the total's P99 and TVaR 99 with
+  independent risks, as modelled and with full correlation, the TVaR / P99
+  ratio as a sign of a heavy tail, and the figures of several seeds, with
+  their spread and, where it exists, the difference from the exact figure.
+
 - **Threats, threat actors and weaknesses** ([docs/THREATS.md](docs/THREATS.md)):
   who could attack (with the MITRE ATT&CK group it matches), what could happen
   (with the ATT&CK techniques it uses) and why it could succeed here (on which

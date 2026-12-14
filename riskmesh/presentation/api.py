@@ -1437,6 +1437,20 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
             raise ValidationError("n_trials must be between 100 and 1,000,000.")
         return svc.tail_contributions(n_trials, seed, residual, unit_id, level, engine)
 
+    @api.post("/simulations/bounds", tags=["analysis"])
+    @needs("viewer")
+    @analysis
+    def dependence_bounds(n_trials: int = 50_000, seeds: int = 5, residual: bool = True,
+                          unit_id: Optional[str] = None):
+        """
+        The total's P99 and TVaR with independent risks, as modelled and with full correlation
+        (every risk's bad year in the same year), the TVaR/P99 ratio as a sign of a heavy tail, and
+        how steady the simulation is across `seeds` seeds (1, 2, ...). Not stored as a run.
+        """
+        if not 1 <= seeds <= 20:
+            raise ValidationError("seeds must be between 1 and 20.")
+        return svc.dependence_bounds(residual, unit_id, n_trials, range(1, seeds + 1))
+
     @api.get("/heatmap", tags=["analysis"])
     @figures
     def heatmap(residual: bool = True, unit_id: Optional[str] = None, tail_level: Optional[float] = None,

@@ -968,6 +968,29 @@ simulate more years. A unit's figure with the
 units below it is the sum of their risks, so those overlap; a category or a
 unit's own figure does not.
 
+**How much the dependence matters, and whether the simulation is steady.** The
+total's P99 and TVaR 99 three times: with independent risks (exact), as
+modelled (with the correlations and the drivers' variation: exact where the
+analytic engine can include them, otherwise the average of the simulations),
+and with full correlation, where every risk has its bad year in the same year
+(the sums of the risks' own P99 and TVaR, exactly). The TVaR of full
+correlation is the highest any dependence can give; the P99 has no such bound,
+and negative correlations can bring the total below the independent one, which
+a note says when it happens. The ratio TVaR / P99 is shown too: above 2, the
+years beyond the P99 are much worse than the P99 itself. The simulation is run
+with several seeds (1, 2, ...): the same seed always gives the same figures,
+while different seeds show whether the number of simulated years is enough,
+and where the exact figure exists the simulation is compared with it.
+
+```powershell
+py -m riskmesh bounds                # 5 seeds of 50,000 simulated years
+py -m riskmesh bounds --seeds 10 --trials 100000 --inherent --json bounds.json
+```
+
+API: `POST /api/simulations/bounds` (`n_trials`, `seeds`, `residual`,
+`unit_id`). In the desktop application: *Check dependence* on the
+*Aggregation* page. Not stored as a run.
+
 ### A quick approximation of the total
 
 `riskmesh approx` gives the total annual loss, and each category's, as a

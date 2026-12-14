@@ -12,7 +12,7 @@ import logging
 import math
 from collections import Counter, defaultdict
 from datetime import date, datetime, timezone
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple, cast
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, cast
 
 from ..domain import analytic, audit, decisions, methods, risk_model
 from ..domain import events as risk_events
@@ -1242,6 +1242,53 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
             else:
                 done.append(name)
         return done
+
+    def dependence_bounds(self, residual: bool = True, unit_id: Optional[str] = None, n_trials: int = 50_000,
+                          seeds: Sequence[int] = (1, 2, 3, 4, 5)) -> Dict[str, Any]:
+        """
+        The total's P99 and TVaR with independent risks, as modelled and with full correlation, and
+        how steady the simulation is across `seeds` (see domain/bounds.py). Remembered while the data
+        is unchanged (see _remembered); nothing is stored.
+        """
+        if not 1_000 <= n_trials <= 1_000_000:
+            raise ValidationError("n_trials must be between 1,000 and 1,000,000.")
+        seeds = tuple(int(s) for s in seeds)
+        if not 1 <= len(seeds) <= 20 or len(set(seeds)) != len(seeds):
+            raise ValidationError("Give between 1 and 20 different seeds.")
+        if n_trials * len(seeds) > 2_000_000:
+            raise ValidationError("At most 2,000,000 simulated years in all: use fewer trials or seeds.")
+        return self._remembered("bounds", {"residual": residual, "n_trials": n_trials, "seeds": list(seeds)},
+                                unit_id, lambda: self._dependence_bounds(residual, unit_id, n_trials, seeds))
+
+    def _dependence_bounds(self, residual: bool, unit_id: Optional[str], n_trials: int,
+                           seeds: Sequence[int]) -> Dict[str, Any]:
+        from ..domain import bounds
+        risks = self._scoped_risks(unit_id)
+        if not risks:
+            raise ValidationError("There are no risks to analyse.")
+        units = {u.id: u.to_dict() for u in self._open_units()}
+        engine = self._scoped_engine(risks, unit_id)
+        pairs = self.correlation_pairs([r.id for r in risks])
+        dependent = self.dependence(unit_id) is not None
+        try:
+            independent = analytic.analyse(engine, units, residual=residual)
+        except analytic.AccuracyError as e:
+            raise ValidationError(str(e)) from e
+        exact, why = None, ""
+        if dependent:
+            try:
+                exact = analytic.analyse(engine, units, residual=residual, vary_drivers=True,
+                                         correlations=pairs)["total"]
+            except (analytic.AccuracyError, ValueError) as e:  # the simulation stands in for it
+                why = str(e).replace(" Use Monte Carlo instead.", "")
+        simulated = [(seed, self.simulate(n_trials, seed, residual, unit_id).report()["total"]) for seed in seeds]
+        report = bounds.summarise(independent["total"], independent["risks"], exact, simulated, n_trials,
+                                  dependent, any(rho < 0 for _, _, rho in pairs))
+        report["residual"] = residual
+        if exact is None and dependent:
+            report["notes"].append("The modelled figures are the average of the seeds, because the dependence "
+                                   f"cannot be calculated exactly here ({why[:1].lower() + why[1:].rstrip('.')}).")
+        return report
 
     def dependence(self, unit_id: Optional[str] = None) -> Optional[str]:
         """What makes the risks (of a unit, with the units below it) depend on each other, or None."""

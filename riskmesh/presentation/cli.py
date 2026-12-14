@@ -115,6 +115,31 @@ def _assess(args) -> int:
     return 0
 
 
+def print_bounds(r: dict) -> None:
+    """The total with independent risks, as modelled and with full correlation, and the seeds' spread."""
+    level = r["level"]
+    print(f"The total at P{level} by dependence ({'after' if r.get('residual', True) else 'before'} controls)")
+    print(f"{'':28}{'Mean':>16}{f'P{level}':>16}{f'TVaR {level}':>16}{'TVaR/P' + str(level):>12}")
+    names = {"independent": "Independent risks", "modelled": "As modelled", "full_correlation": "Full correlation"}
+    for key in ("independent", "modelled", "full_correlation"):
+        row = r["rows"][key]
+        ratio = f"{row['tail_ratio']:.2f}" if row["tail_ratio"] is not None else "-"
+        label = names[key] + (" (simulated)" if row.get("source") == "simulation" else "")
+        print(f"{label:28}{money(row['mean']):>16}{money(row['var']):>16}{money(row['tvar']):>16}{ratio:>12}")
+    st = r["stability"]
+    print(f"\nSimulation: {st['n_trials']:,} years per seed")
+    for s in st["seeds"]:
+        print(f"  seed {s['seed']:<6}P{level} {money(s['var']):>16}   TVaR {money(s['tvar']):>16}")
+    if "var_spread" in st:
+        print(f"  Spread between the seeds: P{level} {st['var_spread']:.1%}, TVaR {st['tvar_spread']:.1%}")
+    if "against_exact" in st:
+        a = st["against_exact"]
+        print("  Against the exact figure: " + ", ".join(
+            f"{k} {v:+.1%}" for k, v in ((f"P{level}", a["var"]), ("TVaR", a["tvar"])) if v is not None))
+    for note in r["notes"]:
+        print(f"Note: {note}")
+
+
 def print_tail(result: Dict[str, Any]) -> None:
     level = f"{result['level']:g}"
     print(f"\n=== Who causes the bad years: TVaR {level} split over the risks "
@@ -1256,6 +1281,13 @@ def build_parser() -> argparse.ArgumentParser:
                            "exact, leaving correlations and the drivers' variation out")
     tail.add_argument("--json", metavar="FILE", help="also write the full result to FILE")
 
+    bnd = sub.add_parser("bounds", help="the total with independent risks, as modelled and with full correlation, "
+                                        "and how steady the simulation is across seeds")
+    bnd.add_argument("--trials", type=int, default=50_000, help="simulated years per seed (default 50,000)")
+    bnd.add_argument("--seeds", type=int, default=5, help="how many seeds, 1, 2, ... (default 5)")
+    bnd.add_argument("--inherent", action="store_true", help="before controls")
+    bnd.add_argument("--json", metavar="FILE", help="also write the full result to FILE")
+
     apx = sub.add_parser("approx", help="the total as a lognormal and a gamma with its exact mean and variance, "
                                         "per category too, beside Monte Carlo")
     apx.add_argument("--trials", type=int, default=100_000, help="simulated years for the comparison (default 100,000)")
@@ -1691,6 +1723,14 @@ def run(args, svc: RiskService) -> int:
         result = svc.tail_contributions(args.trials, args.seed, not args.inherent, level=args.level,
                                         engine=args.engine)
         print_tail(result)
+        if args.json:
+            with open(args.json, "w", encoding="utf-8") as f:
+                json.dump(result, f, indent=2)
+            print(f"Result written to {args.json}")
+
+    elif args.command == "bounds":
+        result = svc.dependence_bounds(not args.inherent, n_trials=args.trials, seeds=range(1, args.seeds + 1))
+        print_bounds(result)
         if args.json:
             with open(args.json, "w", encoding="utf-8") as f:
                 json.dump(result, f, indent=2)

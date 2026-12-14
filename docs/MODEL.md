@@ -201,6 +201,15 @@ Everything else is independent: risks without a shared driver, outage or
 correlation; events under a risk; the losses of the events in a year (given
 the year's driver shocks).
 
+**How much it matters** (`riskmesh/domain/bounds.py`, `riskmesh bounds`). The
+total's P99 and TVaR are shown with independent risks, as modelled, and with
+full correlation (comonotonic: every risk's bad year in the same year, whose
+P99 and TVaR are the sums of the risks' own). Full correlation's TVaR is an
+upper bound for any dependence, because TVaR is subadditive; the P99 is not
+bounded by it with heavy tails, and the independent total is not a lower
+bound when a correlation is negative. Where the modelled total lies in this
+band shows how much the dependence assumptions carry the result.
+
 ## 7. The figures
 
 All figures are read from the distribution of the annual loss of a risk, a
@@ -395,6 +404,11 @@ in a known direction.
   independent calculation of the same copula.
 - **At every closing**, the analytic engine and a separate simulation must
   agree before the period can be closed.
+- **Seeds and the exact figure, on request** (`riskmesh bounds`). The same seed
+  always gives the same figures, which checks the program; different seeds
+  show whether the number of simulated years is enough for the P99 and the
+  TVaR, which checks convergence (a spread above 5% is reported). Where the
+  exact figure exists, the simulation's median is compared with it.
 
 ## 13. Versions
 

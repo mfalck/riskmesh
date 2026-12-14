@@ -12,7 +12,7 @@ from .charts import BarChart, HeatMapChart, LossCurveChart, TreemapChart
 from .dialogs import ScaleDialog
 from .pages import Page, _editor_only, unit_filter_combo, unit_names
 from .profile import RiskProfile
-from .widgets import DependenceBox, Table, guarded, heading, money, money_spin
+from .widgets import DependenceBox, Table, busy, guarded, heading, money, money_spin
 
 # ---------------------------------------------------------------------------
 
@@ -176,6 +176,49 @@ class AggregationPage(Page):
                            "left out here (the Analysis page includes them).")
         self.note.setWordWrap(True)
         self.layout_.addWidget(self.note)
+        dep = QHBoxLayout()
+        self.bounds_label = QLabel("How much does the dependence between the risks matter, and is the simulation "
+                                   "steady? The total with independent risks, as modelled and with full "
+                                   "correlation (every risk's bad year in the same year).")
+        self.bounds_label.setWordWrap(True)
+        dep.addWidget(self.bounds_label, 1)
+        self.check = QPushButton("Check dependence")
+        self.check.clicked.connect(self.check_bounds)
+        dep.addWidget(self.check)
+        self.layout_.addLayout(dep)
+        self.bounds = Table(["", "Mean", "P99", "TVaR 99", "TVaR / P99"], numeric=[1, 2, 3, 4])
+        self.bounds.setMaximumHeight(130)
+        self.layout_.addWidget(self.bounds)
+        self.bounds_notes = QLabel()
+        self.bounds_notes.setWordWrap(True)
+        self.layout_.addWidget(self.bounds_notes)
+
+    def check_bounds(self) -> None:
+        with busy():
+            r = guarded(self, lambda: self.svc.dependence_bounds(self.after.isChecked(), self.unit.currentData()))
+        if r:
+            self.show_bounds(r)
+
+    def show_bounds(self, r: Dict[str, Any]) -> None:
+        names = {"independent": "Independent risks", "modelled": "As modelled", "full_correlation": "Full correlation"}
+        rows = []
+        for key in ("independent", "modelled", "full_correlation"):
+            row = r["rows"][key]
+            label = names[key] + (" (simulated)" if row.get("source") == "simulation" else "")
+            rows.append([label, money(row["mean"]), money(row["var"]), money(row["tvar"]),
+                         f"{row['tail_ratio']:.2f}" if row["tail_ratio"] is not None else ""])
+        colors = {(i, 4): "#fecaca" for i, key in enumerate(("independent", "modelled", "full_correlation"))
+                  if (r["rows"][key]["tail_ratio"] or 0) > 2}
+        self.bounds.fill(rows, colors=colors)
+        st = r["stability"]
+        seeds = f"Simulation: {len(st['seeds'])} seeds of {st['n_trials']:,} years"
+        if "var_spread" in st:
+            seeds += f", {st['var_spread']:.1%} apart on the P99 and {st['tvar_spread']:.1%} on the TVaR"
+        if st.get("against_exact"):
+            a = st["against_exact"]
+            seeds += "; against the exact figure " + ", ".join(
+                f"{k} {v:+.1%}" for k, v in (("P99", a["var"]), ("TVaR", a["tvar"])) if v is not None)
+        self.bounds_notes.setText(seeds + ".\n" + "\n".join(r["notes"]))
 
     def items(self, points: List[Dict[str, Any]]) -> List[Tuple[str, str, float]]:
         key = self.group.currentData()
@@ -216,6 +259,8 @@ class AggregationPage(Page):
         unit_filter_combo(self.svc, self.unit)
         residual, unit_id = self.after.isChecked(), self.unit.currentData()
         self.up.setEnabled(unit_id is not None)
+        self.bounds.fill([])  # the figures were for other data or another selection: check again
+        self.bounds_notes.setText("")
         points = self.svc.heatmap(residual=residual, unit_id=unit_id)["points"]
         self.treemap.set_items(self.items(points))
         if not points:
