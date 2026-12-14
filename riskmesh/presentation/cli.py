@@ -1425,6 +1425,12 @@ def build_parser() -> argparse.ArgumentParser:
     card.add_argument("--out", metavar="FILE", help="write the Markdown to FILE instead of printing it")
     card.add_argument("--json", metavar="FILE", help="also write the full card to FILE")
 
+    mrep = sub.add_parser("report", help="the report for management and the board, as Word or PowerPoint "
+                                         "(docs/MANAGEMENT_REPORT.md)")
+    mrep.add_argument("out", help="the file to write: .docx (Word) or .pptx (PowerPoint)")
+    mrep.add_argument("--unit", metavar="ID", help="only this business unit (with the units below it)")
+    mrep.add_argument("--language", choices=["en", "da"], default="en", help="the report's language (default en)")
+
     unc = sub.add_parser("uncertainty", help="the figures as ranges from the uncertainty of the estimates (by "
                                              "their source, calibration or the risk's own factors)")
     unc.add_argument("--draws", type=int, default=100, help="draws of the estimates (default 100)")
@@ -1900,6 +1906,16 @@ def run(args, svc: RiskService) -> int:
             with open(args.json, "w", encoding="utf-8") as f:
                 json.dump(result, f, indent=2)
             print(f"Result written to {args.json}")
+
+    elif args.command == "report":
+        suffix = os.path.splitext(args.out)[1].lower()
+        if suffix not in (".docx", ".pptx"):
+            raise ValidationError("The file must end in .docx (Word) or .pptx (PowerPoint).")
+        make = svc.management_report_docx if suffix == ".docx" else svc.management_report_pptx
+        content = make(args.unit, args.language)
+        with open(args.out, "wb") as report_file:
+            report_file.write(content)
+        print(f"Report written to {args.out}")
 
     elif args.command == "uncertainty":
         result = svc.input_uncertainty(args.draws, args.seed)

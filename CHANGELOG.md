@@ -12,6 +12,14 @@
   a year old, overdue findings) or one risk owner (their risks, controls and
   findings). A login that is a person in the register starts with their own
   view; the choice is kept per login. `GET /api/dashboard/role`.
+- **A management report in Word and PowerPoint**
+  ([docs/MANAGEMENT_REPORT.md](docs/MANAGEMENT_REPORT.md)), in English or
+  Danish, for the whole organisation or one unit: a summary in sentences, the
+  key figures, appetite, the largest risks, the units, who causes the bad
+  years, the controls worth doing next, the change since the last closed
+  period and the model card's conditions. `riskmesh report FILE.docx|.pptx`,
+  *Reports > Management report…* and `GET /api/reports/management`. The files
+  are written without a new dependency.
 - **The desktop application in Danish**: `[ui] language = "da"`, or *Help >
   Language…* per person. The texts are in `riskmesh/gui/locale/da.json` (a new
   language is a file, not code); data, the API, the audit log and exports are

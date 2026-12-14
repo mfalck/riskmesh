@@ -992,5 +992,17 @@
 "medium": "middel",
 "low": "lav",
 "info": "info",
-"Add the people who own risks first (Organisation).": "Tilføj først de personer, der ejer risici (Organisation)."
+"Add the people who own risks first (Organisation).": "Tilføj først de personer, der ejer risici (Organisation).",
+"Dansk": "Dansk",
+"English": "English",
+"Management report…": "Ledelsesrapport…",
+"Management report": "Ledelsesrapport",
+"PowerPoint…": "PowerPoint…",
+"Word…": "Word…",
+"What the figures say, for management and the board, as Word or PowerPoint": "Hvad tallene siger, til ledelse og bestyrelse, som Word eller PowerPoint",
+"What the figures say, for management and the board: the expected loss and the bad years, appetite, the largest risks, who causes the bad years, the controls worth doing next, the change since the last closed period and how far the figures can be relied on.": "Hvad tallene siger, til ledelse og bestyrelse: det forventede tab og de dårlige år, appetit, de største risici, hvem der står for de dårlige år, de kontroller, der er værd at gennemføre, ændringen siden sidste lukkede periode, og hvor langt tallene kan bruges.",
+"Save the management report": "Gem ledelsesrapporten",
+"Word document (*.docx)": "Word-dokument (*.docx)",
+"PowerPoint presentation (*.pptx)": "PowerPoint-præsentation (*.pptx)",
+"Saved to {}": "Gemt i {}"
 }
