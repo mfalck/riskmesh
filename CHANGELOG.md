@@ -4,6 +4,14 @@
 
 ### Added
 
+- **Your own assessment sheet into the register** ([docs/SHEET_IMPORT.md](docs/SHEET_IMPORT.md)):
+  `riskmesh sheet preview/import/template/drafts`, `/api/sheet-import`, and
+  *Import sheet…* on the desktop application's *Risks* page. English and Danish
+  headers are recognised or chosen by hand, every row is previewed, levels 1-5
+  are converted on the scoring scale only when it is confirmed, a combined
+  score or colour is kept as a draft to assess, the file is archived with its
+  SHA-256, and each risk says where it came from (`sheet_source`). A sheet to
+  send out has the department's risks, drop-down lists and the scale.
 - **The multi-year horizon's inputs** ([docs/HORIZON.md](docs/HORIZON.md),
   step 1 of 5): a threat's uncertain arrival (`arrival`: the years by which it
   has arrived with a 10% and a 90% chance), a risk's growth over the years

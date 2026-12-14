@@ -1911,6 +1911,48 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         """Upload a findings list (CSV or .xlsx as the request body). It is archived as received."""
         return svc.import_findings(await _upload(request), filename, source, source_type, report_date)
 
+    # -- an organisation's own assessment sheet (docs/SHEET_IMPORT.md) -------------------------
+
+    def _sheet_columns(columns: Optional[str]) -> Optional[Dict[str, str]]:
+        if not columns:
+            return None
+        value = jsonfile.loads_object(columns.encode(), "columns")
+        return {str(k): str(v) for k, v in value.items()}
+
+    @api.post("/sheet-import/preview", tags=["data"])
+    async def preview_sheet(request: Request, filename: str = "sheet.xlsx", sheet: Optional[str] = None,
+                            columns: Optional[str] = Query(None, description='JSON, e.g. {"likelihood": "S"}'),
+                            mapping: Optional[str] = None, business_unit_id: Optional[str] = None):
+        """What an assessment sheet (.xlsx as the request body) would do; nothing is stored."""
+        return svc.public_preview(svc.preview_sheet(await _upload(request), filename, sheet, _sheet_columns(columns),
+                                                    mapping, business_unit_id))
+
+    @api.post("/sheet-import", tags=["data"])
+    async def import_sheet(request: Request, filename: str = "sheet.xlsx", sheet: Optional[str] = None,
+                           columns: Optional[str] = Query(None, description='JSON, e.g. {"likelihood": "S"}'),
+                           mapping: Optional[str] = None, business_unit_id: Optional[str] = None,
+                           confirm_scale: bool = False, source: Optional[str] = None,
+                           received_at: Optional[str] = None):
+        """Imports an assessment sheet as the preview shows it. Levels 1-5 need confirm_scale=true."""
+        return svc.import_sheet(await _upload(request), filename, sheet, _sheet_columns(columns), mapping,
+                                business_unit_id, confirm_scale, source, received_at)
+
+    @api.get("/sheet-import/mappings", tags=["data"])
+    async def sheet_mappings():
+        return svc.sheet_mappings()
+
+    @api.get("/sheet-import/drafts", tags=["data"])
+    async def sheet_drafts():
+        """Rows with only a combined score or a colour: to be assessed."""
+        return svc.sheet_drafts()
+
+    @api.get("/sheet-import/template.xlsx", tags=["data"])
+    def assessment_template(business_unit_id: Optional[str] = None):
+        """A workbook to send out and import again: the department's risks with drop-down lists and the scale."""
+        return Response(svc.assessment_template(business_unit_id),
+                        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        headers={"Content-Disposition": 'attachment; filename="risk-assessment.xlsx"'})
+
     @api.get("/vulnerabilities", tags=["kris"])
     async def list_vulnerabilities(status: Optional[str] = None, severity: Optional[str] = None,
                                    host: Optional[str] = None, limit: int = 500):

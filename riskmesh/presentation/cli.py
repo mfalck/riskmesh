@@ -44,6 +44,71 @@ def money(value: float) -> str:
     return f"{value:>14,.0f}" + (f" {CURRENCY}" if CURRENCY else "")
 
 
+def _sheet(args, svc: RiskService) -> int:
+    """An organisation's own assessment sheet (docs/SHEET_IMPORT.md)."""
+    cmd = args.sheet_command
+    unit_id = None
+    if getattr(args, "unit", None):
+        bu = _find(svc.list_business_units(), args.unit)
+        if bu is None:
+            print(f"Error: no business unit called {args.unit!r}", file=sys.stderr)
+            return 1
+        unit_id = bu.id
+    if cmd == "template":
+        if not args.out.lower().endswith(".xlsx"):
+            print("Error: the file must end in .xlsx", file=sys.stderr)
+            return 1
+        Path(args.out).write_bytes(svc.assessment_template(unit_id))
+        print(f"Written to {args.out}. Send it out, and import it again with: riskmesh sheet import {args.out}")
+        return 0
+    if cmd == "drafts":
+        rows = svc.sheet_drafts()
+        for d in rows:
+            print(f"{_plain(d['name'] or '?'):<40} {_plain(d['unit'] or '?'):<20} {d['score'] or d['colour'] or '':<8} "
+                  f"{_plain(d['filename'])} row {d['row']}")
+        print(f"{len(rows)} rows to assess." if rows else "No drafts.")
+        return 0
+    if cmd == "mappings":
+        for m in svc.sheet_mappings():
+            print(f"{_plain(m['name'])}: " + ", ".join(f"{f}={_plain(h)}" for f, h in m["columns"].items())
+                  + f" (last used {m['last_used']})")
+        return 0
+    columns = {}
+    for c in args.column:
+        field, sep, header = c.partition("=")
+        if not sep or not field.strip():
+            print(f"Error: --column needs FIELD=HEADER (got {c!r})", file=sys.stderr)
+            return 1
+        columns[field.strip()] = header.strip()
+    content = files.read_at_most(args.file, files.MAX_UPLOAD_BYTES)
+    name = Path(args.file).name
+    p = svc.preview_sheet(content, name, args.sheet, columns or None, args.mapping, unit_id)
+    print(f"Sheet '{_plain(p['sheet'])}', header in row {p['header_row']}: "
+          + ", ".join(f"{f}={_plain(h)}" for f, h in p["columns"].items()))
+    for r in p["rows"]:
+        print(f"  row {r['row']:<5}{r['action']:<10}{_plain(r['name'] or '?')[:40]:<41}{_plain(r['unit'] or '')[:20]}")
+        for text in r["problems"] + r["warnings"]:
+            print(f"             {_plain(text)}")
+    print(", ".join(f"{n} {a}" for a, n in p["counts"].items()))
+    if p["needs_scale_confirmation"]:
+        print("\nLevels 1-5 are converted on the scoring scale:")
+        for kind in ("likelihood", "consequence"):
+            for x in p["scale"][kind]:
+                print(f"  {kind.capitalize()} {x['level']}: {x['text']}")
+    if cmd == "preview":
+        return 0
+    if p["needs_scale_confirmation"] and not args.confirm_scale:
+        print("Error: confirm the scale with --confirm-scale to import levels 1-5.", file=sys.stderr)
+        return 1
+    out = svc.import_sheet(content, name, args.sheet, columns or None, args.mapping, unit_id, args.confirm_scale,
+                           args.source)
+    print(f"\nImported: {len(out['created'])} new, {len(out['updated'])} updated, {out['unchanged']} unchanged. "
+          f"The file is archived (sha256 {out['sha256'][:12]}...).")
+    if out["drafts"]:
+        print(f"{len(out['drafts'])} rows are drafts to assess: riskmesh sheet drafts")
+    return 0
+
+
 def _assess(args) -> int:
     """A local FAIR analysis of a sheet: its own workspace, a result workbook and a config to open it."""
     from ..domain.errors import ValidationError
@@ -1217,6 +1282,26 @@ def build_parser() -> argparse.ArgumentParser:
     metp.add_argument("--update", metavar="RISK", help="recalculate this risk with the current version of its method")
     sub.add_parser("incidents", help="open incidents and the reporting / notification deadlines they start")
     sub.add_parser("objectives", help="objectives, the risks that threaten them and the risk to each")
+    shp = sub.add_parser("sheet", help="an organisation's own risk assessment sheet: preview, import, template")
+    sh_sub = shp.add_subparsers(dest="sheet_command", required=True)
+    for name, text in (("preview", "what the sheet would do; nothing is stored"),
+                       ("import", "import it as the preview shows (levels 1-5 need --confirm-scale)")):
+        x = sh_sub.add_parser(name, help=text)
+        x.add_argument("file", help="the workbook (.xlsx)")
+        x.add_argument("--sheet", help="the sheet (default: the one with the most risks)")
+        x.add_argument("--column", action="append", default=[], metavar="FIELD=HEADER",
+                       help="the header of a field if it is not recognised, e.g. likelihood='S (1-5)'")
+        x.add_argument("--mapping", help="a name for these column choices (saved with the import, used again)")
+        x.add_argument("--unit", help="the department of rows without one")
+        if name == "import":
+            x.add_argument("--confirm-scale", action="store_true",
+                           help="convert levels 1-5 on the scoring scale shown by preview")
+            x.add_argument("--source", help="where the sheet came from, e.g. 'HR, annual review 2026'")
+    x = sh_sub.add_parser("template", help="a workbook to send out: risks, drop-down lists and the scale")
+    x.add_argument("out", help="the file to write (.xlsx)")
+    x.add_argument("--unit", help="only this department and those below it")
+    sh_sub.add_parser("drafts", help="rows with only a combined score or a colour, still to be assessed")
+    sh_sub.add_parser("mappings", help="the saved column choices")
     thp = sub.add_parser("threats", help="threat actors, threats (with their MITRE ATT&CK techniques) and weaknesses, "
                          "and the risks they are linked to")
     thp_sub = thp.add_subparsers(dest="threats_command")
@@ -2163,6 +2248,8 @@ def run(args, svc: RiskService) -> int:
                 json.dump(svc.threat_coverage_navigator(unit_id, args.category), fh, indent=1)
             print(f"\nATT&CK Navigator layer written to {args.navigator}.")
         print("\nMITRE ATT&CK is a trademark of The MITRE Corporation.")
+    elif args.command == "sheet":
+        return _sheet(args, svc)
     elif args.command == "threats":
         reg = svc.threat_register()
         if not (reg["actors"] or reg["threats"] or reg["weaknesses"]):

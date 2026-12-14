@@ -343,6 +343,7 @@ class RiskOut(_Out):
     threat_ids: List[str] = []
     weakness_ids: List[str] = []
     horizon: Optional[Dict[str, Any]] = None
+    sheet_source: Optional[Dict[str, Any]] = None
     dimension_node_ids: List[str] = []
     method: str = "quantitative"
     method_inputs: Dict[str, Any] = {}
