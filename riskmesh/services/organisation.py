@@ -19,7 +19,9 @@ An organisation that changes: department numbers, history, splits and mergers, a
 from datetime import date
 from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, Type, cast
 
-from ..domain import analytic, audit
+import numpy as np
+
+from ..domain import analytic, audit, risk_model
 from ..domain import organisation as org
 from ..domain.errors import ConflictError, NotFoundError, ValidationError
 from ..domain.models import (
@@ -41,6 +43,7 @@ from .core import ServiceCore
 
 SERIES_ID = "business_unit"
 MAX_NOTE = 250
+MATRIX_TRIALS = 50_000   # simulated years for a dimension with dependence
 # (type, field) of everything that belongs to a unit; units below it are handled separately
 BELONGS: List[Tuple[Type[Entity], str]] = [(cast(Type[Entity], src), f) for src, f, dst, is_list, _ in REFERENCES
            if dst is BusinessUnit and src is not BusinessUnit and not is_list]
@@ -58,6 +61,7 @@ class Organisation(ServiceCore):
         def _check_unit_rules(self, bu: BusinessUnit) -> None: ...
         def get_business_unit(self, unit_id: str) -> BusinessUnit: ...
         def engine_risks(self, risks: List[Risk]) -> Dict[str, Dict[str, Any]]: ...
+        def correlation_pairs(self, risk_ids: Any = None) -> List[Any]: ...
         def _check_accountable_change(self, dimension_id: str, changes: Dict[str, Any]) -> None: ...
 
     # -- validation (called from RiskService._validate) --------------------------------------
@@ -602,7 +606,8 @@ class Organisation(ServiceCore):
             seen.add(current)
             current = others[current].parent_id
 
-    def dimension_overview(self, dimension_id: str, residual: bool = True) -> Dict[str, Any]:
+    def dimension_overview(self, dimension_id: str, residual: bool = True, dependence: str = "auto",
+                           n_trials: int = MATRIX_TRIALS, seed: Optional[int] = 42) -> Dict[str, Any]:
         """
         The risk seen across the line organisation: for each value of the dimension, the
         risks of its units (own), and with everything below it (rolled up). A risk that
@@ -610,7 +615,17 @@ class Organisation(ServiceCore):
         the total, so the values can add up to more than the total. A risk with its own place
         in the dimension counts there instead (e.g. where line and project meet); each value
         lists those risks.
+
+        dependence: "independent" (the analytic engine, exact, risks independent), "simulated"
+        (Monte Carlo once for all risks, with the correlations and the drivers' variation from
+        year to year; every value's figures are read from the same simulated years, so a value
+        whose risks have their bad years together shows it) or "auto" (simulated when there is
+        dependence to include, else independent).
         """
+        if dependence not in ("auto", "independent", "simulated"):
+            raise ValidationError("dependence must be 'auto', 'independent' or 'simulated'.")
+        if not 1_000 <= n_trials <= 1_000_000:
+            raise ValidationError("n_trials must be between 1,000 and 1,000,000.")
         d = self._require(OrgDimension, dimension_id, "Dimension")
         nodes = {n.id: n for n in self.list_org_nodes(dimension_id)}
         units = {u.id: u for u in self.repo.list(BusinessUnit) if not u.closed_on}
@@ -622,14 +637,27 @@ class Organisation(ServiceCore):
         of_risk = {rid: placed[rid] or member.get(str(r.get("business_unit_id")), set()) for rid, r in risks.items()}
         names = {r.id: r.name for r in stored}
         cache: Dict[frozenset, Dict[str, Any]] = {}
+        pairs = self.correlation_pairs(list(risks))
+        driven = sum(1 for r in risks.values() if any(link.get("sigma") for link in r.get("drivers") or []))
+        simulated = dependence == "simulated" or (dependence == "auto" and bool(pairs or driven))
+        sim = None
+        if simulated and risks:
+            units_d = {u.id: u.to_dict() for u in units.values()}
+            sim = risk_model.run_simulation(risks, units_d, n_trials=n_trials, seed=seed, residual=residual,
+                                            correlations=pairs)
 
         def figures(ids: Iterable[str]) -> Dict[str, Any]:
             key = frozenset(ids)
             if key not in cache:
-                try:
-                    stats = analytic.aggregate([specs[i] for i in sorted(key)]).statistics()
-                except ValueError as e:
-                    raise ValidationError(str(e)) from e
+                if sim is not None:
+                    years = sum((sim.risk_losses[i] for i in key if i in sim.risk_losses), np.zeros(sim.n_trials))
+                    stats = {"mean": float(years.mean()),
+                             **{f"p{q}": risk_model.sample_percentile(years, q) for q in (50, 80, 90, 99)}}
+                else:
+                    try:
+                        stats = analytic.aggregate([specs[i] for i in sorted(key)]).statistics()
+                    except ValueError as e:
+                        raise ValidationError(str(e)) from e
                 cache[key] = {"risk_count": len(key), **{f: stats[f] for f in ("mean", "p50", "p80", "p90", "p99")}}
             return dict(cache[key])
 
@@ -654,7 +682,16 @@ class Organisation(ServiceCore):
             "placed_risks": sum(1 for mine in placed.values() if mine),
             "unassigned_units": [{"id": u.id, "number": u.number, "name": u.name}
                                  for u in sorted(units.values(), key=lambda u: u.name) if not member[u.id]],
-            "note": "From the analytic engine: the risks are treated as independent.",
+            "dependence": {"simulated": sim is not None, "correlations": len(pairs), "driven_risks": driven,
+                           "n_trials": sim.n_trials if sim is not None else None,
+                           "seed": seed if sim is not None else None},
+            "note": (f"Simulated {sim.n_trials:,} years with the correlations ({len(pairs)}) and the drivers' "
+                     f"variation ({driven} risks): every value's figures come from the same years, so risks that "
+                     "have their bad years together count so. The percentiles have sampling error; the expected "
+                     "loss is exact in the independent view." if sim is not None else
+                     "From the analytic engine: the risks are treated as independent"
+                     + (" (there are no correlations or varying drivers)." if not (pairs or driven) else
+                        "; with dependence='simulated' the correlations and drivers count.")),
         }
 
 

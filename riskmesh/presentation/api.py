@@ -29,7 +29,7 @@ import re
 import threading
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
-from typing import Any, Callable, Dict, List, Optional, TypeVar, cast
+from typing import Any, Callable, Dict, List, Literal, Optional, TypeVar, cast
 from urllib.parse import parse_qs, quote, unquote, urlencode
 
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query, Request, status
@@ -614,9 +614,13 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
 
     @api.get("/org-dimensions/{dimension_id}/overview", tags=["organisation"])
     @figures
-    def dimension_overview(dimension_id: str, residual: bool = True):
-        """The risk per value of a dimension. A risk counts once in every roll-up and in the total."""
-        return svc.dimension_overview(dimension_id, residual)
+    def dimension_overview(dimension_id: str, residual: bool = True,
+                           dependence: Literal["auto", "independent", "simulated"] = "auto",
+                           seed: Optional[int] = Query(42, ge=0)):
+        """The risk per value of a dimension. A risk counts once in every roll-up and in the total. With
+        dependence (auto: when there is any), every value's figures come from the same simulated years with
+        the correlations and the drivers' variation."""
+        return svc.dimension_overview(dimension_id, residual, dependence, seed=seed)
 
     @api.get("/org-nodes", tags=["organisation"])
     async def list_org_nodes(dimension_id: Optional[str] = None):
