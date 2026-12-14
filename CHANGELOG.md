@@ -17,6 +17,19 @@
   *Reports* page); reopening removes it with the frozen figures. The customer
   report (version 5) says how far its figures can be relied on.
 
+### Changed
+
+- **The matrix includes the dependence.** A dimension's figures
+  (`riskmesh org matrix`, `GET /api/org-dimensions/{id}/overview`) come from
+  the same simulated years for every value, with the correlations and the
+  drivers' variation, when there are any; before, the risks were always treated
+  as independent there. `dependence=independent` gives the exact independent
+  figures. The command line also shows P99.
+- **A *Matrix* page in the desktop application**: a dimension's values as a
+  tree with the risks, expected loss, P80 and P99 with everything below, and
+  the units and placed risks of each value. Dimensions and their values are
+  added, edited and deleted there.
+
 ### Fixed
 
 - The ranges from the estimates (`riskmesh uncertainty`) failed for a

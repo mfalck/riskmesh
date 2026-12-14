@@ -1221,8 +1221,15 @@ became what, so risks and figures can be followed through a reorganisation.
   belongs to. A unit without a value in a dimension follows the nearest unit
   above that has one. Each dimension rolls up by itself. A risk that several
   values share counts in each of them, but only once in every row above and
-  in the total. The figures come from the analytic engine, so risks are
-  treated as independent. Membership is part of each unit's history; the names
+  in the total. When risks are correlated or share a varying driver, every
+  value's figures come from the same 50,000 simulated years (seed 42), so risks
+  that have their bad years together count so in each roll-up, as they do in
+  the line; otherwise they are exact with independent risks.
+  `riskmesh org matrix --dependence independent` (or `dependence=independent`
+  in the API) gives the exact independent figures to compare. The desktop
+  application's *Matrix* page shows the values as a tree with these figures,
+  lets you choose the dimension and the dependence, and adds, edits and deletes
+  dimensions and their values. Membership is part of each unit's history; the names
   and hierarchy of the values themselves are not (changes to them are in the
   audit log).
 - **Where line and project meet.** In a matrix, many risks arise between a

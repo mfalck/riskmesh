@@ -629,15 +629,16 @@ def _organisation(args, svc: RiskService) -> int:
                 return 1
             dims = [hit]
         for dim in dims:
-            o = svc.dimension_overview(dim.id)
-            print(f"\n{o['name']:<32}{'Risks':>6}{'Expected':>15}{'P80':>15}  (with everything below)")
+            o = svc.dimension_overview(dim.id, dependence=getattr(args, "dependence", "auto"))
+            print(f"\n{o['name']:<32}{'Risks':>6}{'Expected':>15}{'P80':>15}{'P99':>15}  (with everything below)")
             for n in o["nodes"]:
                 f = n["rolled_up"]
-                print(f"{n['name'][:31]:<32}{f['risk_count']:>6} {money(f['mean'])} {money(f['p80'])}")
+                print(f"{n['name'][:31]:<32}{f['risk_count']:>6} {money(f['mean'])} {money(f['p80'])} {money(f['p99'])}")
                 if n["placed_risks"]:
                     print("    placed here: " + ", ".join(_plain(r["name"]) for r in n["placed_risks"]))
             for label, f in (("Not assigned", o["unassigned"]), ("Total", o["total"])):
-                print(f"{label:<32}{f['risk_count']:>6} {money(f['mean'])} {money(f['p80'])}")
+                print(f"{label:<32}{f['risk_count']:>6} {money(f['mean'])} {money(f['p80'])} {money(f['p99'])}")
+            print(o["note"])
             if o["shared_risks"]:
                 print(f"{o['shared_risks']} risks are shared by several values; each counts once in the total.")
         if not dims:
@@ -1194,6 +1195,9 @@ def build_parser() -> argparse.ArgumentParser:
     orgr.add_argument("file")
     orgm = org_sub.add_parser("matrix", help="the risk per value of a dimension; a risk counts once in each total")
     orgm.add_argument("dimension", nargs="?")
+    orgm.add_argument("--dependence", choices=("auto", "independent", "simulated"), default="auto",
+                      help="auto (default): simulate with the correlations and drivers when there are any; "
+                           "independent: exact, risks independent")
     orgpl = org_sub.add_parser("place", help="give a risk its own place in a dimension, e.g. where line and "
                                              "project meet (otherwise it follows its unit)")
     orgpl.add_argument("risk", help="risk name")
