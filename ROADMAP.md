@@ -172,7 +172,7 @@ Smaller items to fit in along the way:
   - **Threats, vulnerabilities and threat actors as objects, with MITRE ATT&CK on threats - done** ([docs/THREATS.md](docs/THREATS.md)): actors, threats and weaknesses linked to risks and controls in the API, CLI, Excel workbook and desktop application, the ATT&CK catalogue as reference data, and the coverage view with gaps first and an ATT&CK Navigator layer. No figure changes. The web app does not have them yet.
   - A bow-tie view.
 - **Control objectives**: from a provision (NIS2 art. 21, DORA) to a measurable target, its evidence and who is responsible, linked to controls and to the customer contracts that demand it.
-- **Reports**: Word and PowerPoint, and a read-only token for one customer's report.
+- **Reports**: Word and PowerPoint - done for the management report ([docs/MANAGEMENT_REPORT.md](docs/MANAGEMENT_REPORT.md)); left: the customer report in Word, and a read-only token for one customer's report.
 - **Desktop application**
   - The gaps in item 9 are done.
   - Driver fields in the control dialog.

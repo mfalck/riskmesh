@@ -54,6 +54,7 @@ from .dialogs import (
     IncidentDialog,
     KriDialog,
     KriReadingDialog,
+    ManagementReportDialog,
     ModelCardDialog,
     ObjectiveDialog,
     ObservationDialog,
@@ -953,7 +954,10 @@ class ReportsPage(Page):
         card.setToolTip("What the selected period's figures rested on and the conditions for using them, as they "
                         "were when it was closed")
         card.clicked.connect(self.model_card)
-        for w in (QLabel("Period"), self.key, self.note, close, reopen, card):
+        report = QPushButton("Management report…")
+        report.setToolTip("What the figures say, for management and the board, as Word or PowerPoint")
+        report.clicked.connect(lambda: ManagementReportDialog(self.svc, self).exec())
+        for w in (QLabel("Period"), self.key, self.note, close, reopen, card, report):
             bar.addWidget(w)
         bar.addStretch()
         self.layout_.addLayout(bar)

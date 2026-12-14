@@ -1,0 +1,406 @@
+"""
+The report for management and the board (docs/MANAGEMENT_REPORT.md): what the figures say, in Word
+and PowerPoint, in English or Danish.
+
+management_report gathers the figures once - the total with and without controls, appetite, the
+largest risks, the units, who causes the bad years, the controls worth doing next, the change since
+the last closed period, and the conditions from the model card - and the two writers lay them out.
+Every figure comes from the same calculations as the rest of RiskMesh (the analytic engine, or the
+full calculation where the configuration says so for reports); nothing is estimated here. The
+fingerprint and the audit position on the last page say exactly which data the report was made from.
+"""
+
+from datetime import date
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+
+from ..domain import ooxml
+from ..domain.errors import ValidationError
+from ..domain.models import BusinessUnit, Person, Risk
+
+LANGUAGES = ("en", "da")
+TOP_RISKS = 10
+REPORT_TRIALS = 50_000      # when the reports mode simulates (as the customer report)
+
+TEXT: Dict[str, Dict[str, str]] = {
+    "title": {"en": "Risk report", "da": "Risikorapport"},
+    "for": {"en": "for {}", "da": "for {}"},
+    "whole": {"en": "the whole organisation", "da": "hele organisationen"},
+    "made": {"en": "Made {} by RiskMesh {} · amounts in {} · figures per year after controls unless stated",
+             "da": "Lavet {} af RiskMesh {} · beløb i {} · tal pr. år efter kontroller, medmindre andet er angivet"},
+    "summary": {"en": "Summary", "da": "Sammenfatning"},
+    "s_expected": {"en": "We expect to lose {} a year from {} risks; the controls in place remove {} ({} of the risk "
+                           "before controls).",
+                   "da": "Vi forventer at tabe {} om året fra {} risici; kontrollerne på plads fjerner {} ({} af "
+                         "risikoen før kontroller)."},
+    "s_bad": {"en": "In a bad year (1 in 100) the loss is {} or more; the average of those years is {}.",
+              "da": "I et dårligt år (1 ud af 100) er tabet {} eller mere; gennemsnittet af de år er {}."},
+    "s_appetite_ok": {"en": "The losses are within every risk appetite.",
+                      "da": "Tabene er inden for alle risikoappetitter."},
+    "s_appetite_out": {"en": "Outside appetite: {}.", "da": "Uden for appetitten: {}."},
+    "s_tail": {"en": "{} risks cause half of the bad years; the largest is {} ({}).",
+               "da": "{} risici står for halvdelen af de dårlige år; den største er {} ({})."},
+    "s_change": {"en": "Since {} the expected loss has gone {} by {} ({}).",
+                 "da": "Siden {} er det forventede tab gået {} med {} ({})."},
+    "up": {"en": "up", "da": "op"}, "down": {"en": "down", "da": "ned"},
+    "s_control": {"en": "The control most worth doing next is {}: it would remove {} a year for {} a year.",
+                  "da": "Den kontrol, der er mest værd at gennemføre nu, er {}: den vil fjerne {} om året for {} "
+                        "om året."},
+    "key": {"en": "Key figures", "da": "Nøgletal"},
+    "k_expected": {"en": "Expected loss a year", "da": "Forventet tab om året"},
+    "k_inherent": {"en": "Expected loss without controls", "da": "Forventet tab uden kontroller"},
+    "k_p80": {"en": "A normal bad year (P80)", "da": "Et almindeligt dårligt år (P80)"},
+    "k_p99": {"en": "A year in a hundred (P99)", "da": "Et år ud af hundrede (P99)"},
+    "k_tvar": {"en": "Average of those years (TVaR 99)", "da": "Gennemsnit af de år (TVaR 99)"},
+    "k_any": {"en": "Chance of any loss in a year", "da": "Chance for et tab i løbet af et år"},
+    "k_risks": {"en": "Risks", "da": "Risici"},
+    "appetite": {"en": "Risk appetite", "da": "Risikoappetit"},
+    "a_none": {"en": "No risk appetite is set for this scope.", "da": "Der er ikke sat en risikoappetit for dette "
+                                                                       "omfang."},
+    "a_head": {"en": "Appetite|Loss above|Accepted chance|Actual chance|", "da": "Appetit|Tab over|Accepteret "
+                                                                                "chance|Faktisk chance|"},
+    "within": {"en": "within", "da": "inden for"}, "outside": {"en": "OUTSIDE", "da": "UDENFOR"},
+    "top": {"en": "The largest risks", "da": "De største risici"},
+    "t_head": {"en": "Risk|Unit|Owner|Expected a year|P90", "da": "Risiko|Enhed|Ejer|Forventet om året|P90"},
+    "units": {"en": "By unit", "da": "Efter enhed"},
+    "u_head": {"en": "Unit|Risks|Expected a year|P99 with the units below",
+               "da": "Enhed|Risici|Forventet om året|P99 med enhederne under"},
+    "u_note": {"en": "Each unit includes the units below it, so the P99s cannot be added up.",
+               "da": "Hver enhed indeholder enhederne under den, så P99 kan ikke lægges sammen."},
+    "tail": {"en": "Who causes the bad years", "da": "Hvem står for de dårlige år"},
+    "tl_head": {"en": "Risk|Share of the worst 1%|Expected a year",
+                "da": "Risiko|Andel af de værste 1%|Forventet om året"},
+    "controls": {"en": "Controls worth doing next", "da": "Kontroller, der er værd at gennemføre"},
+    "c_head": {"en": "Control|Status|Removes a year|Costs a year|Net a year",
+               "da": "Kontrol|Status|Fjerner om året|Koster om året|Netto om året"},
+    "c_none": {"en": "No planned control has a cost and an effect yet.",
+               "da": "Ingen planlagt kontrol har endnu en omkostning og en effekt."},
+    "change": {"en": "Since the last closed period", "da": "Siden sidste lukkede periode"},
+    "ch_head": {"en": "|{}|Now|Change", "da": "|{}|Nu|Ændring"},
+    "conditions": {"en": "How far the figures can be relied on", "da": "Hvor langt tallene kan bruges"},
+    "fit": {"en": "Fit for", "da": "Egnet til"}, "cautions": {"en": "Be careful with", "da": "Vær varsom med"},
+    "method": {"en": "About the figures", "da": "Om tallene"},
+    "m_lines": {"en": "The figures are calculated from each risk's estimates of how often it happens and what it "
+                      "costs, with the controls in place. Percentiles (P80, P99) cannot be added up across risks or "
+                      "units; the expected loss can.|{}|Data fingerprint {} · audit log entry {}.",
+                "da": "Tallene er beregnet ud fra hver risikos estimater af, hvor ofte den sker, og hvad den koster, "
+                      "med de kontroller, der er på plads. Percentiler (P80, P99) kan ikke lægges sammen på tværs af "
+                      "risici eller enheder; det forventede tab kan.|{}|Datafingeraftryk {} · revisionslog "
+                      "post {}."},
+    "dep_on": {"en": "Correlations and drivers that vary from year to year are included.",
+               "da": "Korrelationer og drivere, der varierer fra år til år, er medregnet."},
+    "dep_off": {"en": "The risks are treated as independent; correlations and the drivers' variation are not "
+                      "included.",
+                "da": "Risiciene behandles som uafhængige; korrelationer og drivernes variation er ikke "
+                      "medregnet."},
+    "dep_none": {"en": "The risks are independent of each other.", "da": "Risiciene er uafhængige af hinanden."},
+    "status_IMPLEMENTED": {"en": "implemented", "da": "implementeret"},
+    "status_IN_PROGRESS": {"en": "in progress", "da": "i gang"},
+    "status_PLANNED": {"en": "planned", "da": "planlagt"},
+    "status_NOT_IMPLEMENTED": {"en": "not implemented", "da": "ikke implementeret"},
+    "none": {"en": "–", "da": "–"},
+}
+
+
+class Formatter:
+    def __init__(self, language: str, currency: str):
+        self.language, self.currency = language, currency
+
+    def t(self, key: str, *args: Any) -> str:
+        text = TEXT[key][self.language]
+        return text.format(*args) if args else text
+
+    def money(self, value: Optional[float]) -> str:
+        if value is None:
+            return "–"
+        text = f"{value:,.0f}"
+        if self.language == "da":
+            text = text.replace(",", ".")
+        return f"{text} {self.currency}"
+
+    def short(self, value: Optional[float]) -> str:
+        """Large amounts for slides: 1.2m / 1,2 mio."""
+        if value is None:
+            return "–"
+        a = abs(value)
+        if a >= 1e6:
+            text = f"{value / 1e6:.1f}"
+            unit = " mio." if self.language == "da" else "m"
+        elif a >= 1e3:
+            text = f"{value / 1e3:.0f}"
+            unit = " t." if self.language == "da" else "k"
+        else:
+            text, unit = f"{value:.0f}", ""
+        if self.language == "da":
+            text = text.replace(".", ",")
+        return f"{text}{unit} {self.currency}"
+
+    def pct(self, value: Optional[float], digits: int = 0) -> str:
+        if value is None:
+            return "–"
+        text = f"{value * 100:.{digits}f}%"
+        return text.replace(".", ",") if self.language == "da" else text
+
+
+class ManagementReport:
+    if TYPE_CHECKING:  # members of other service areas this one uses
+        from ..storage.base import Repository
+        repo: Repository
+
+        @property
+        def currency_code(self) -> str: ...
+        def engine_for(self, purpose: str, unit_id: Optional[str] = None,
+                       full: Optional[bool] = None) -> Tuple[str, Optional[str], bool]: ...
+        def simulation_report(self, n_trials: int = 10_000, seed: Optional[int] = None, residual: bool = True,
+                              unit_id: Optional[str] = None, engine: str = "analytic",
+                              vary_drivers: bool = False) -> Dict[str, Any]: ...
+        def tail_contributions(self, n_trials: int = 100_000, seed: Optional[int] = 42, residual: bool = True,
+                               unit_id: Optional[str] = None, level: float = 99,
+                               engine: str = "auto") -> Dict[str, Any]: ...
+        def model_card(self, unit_id: Optional[str] = None, run_id: Optional[str] = None,
+                       checks: bool = False) -> Dict[str, Any]: ...
+        def control_values(self, tail: bool = True) -> Dict[str, Any]: ...
+        def list_periods(self) -> List[Any]: ...
+        def period_facts(self, key: Optional[str] = None, level: Optional[str] = None) -> List[Any]: ...
+        def get_business_unit(self, unit_id: str) -> BusinessUnit: ...
+
+    def management_report(self, unit_id: Optional[str] = None, language: str = "en") -> Dict[str, Any]:
+        """The figures of the report, with the sentences of its summary in the chosen language."""
+        if language not in LANGUAGES:
+            raise ValidationError(f"language must be one of {', '.join(LANGUAGES)}.")
+        f = Formatter(language, self.currency_code)
+        unit = self.get_business_unit(unit_id) if unit_id else None
+        # how much to calculate: the reports mode, as every other report (simulated when it must be)
+        engine, note, vary = self.engine_for("reports", unit_id)
+        kwargs: Dict[str, Any] = {"n_trials": REPORT_TRIALS, "seed": 42, "unit_id": unit_id, "engine": engine,
+                                  "vary_drivers": vary}
+        residual = self.simulation_report(residual=True, **kwargs)
+        inherent = self.simulation_report(residual=False, **kwargs)
+        total, before = residual["total"], inherent["total"]
+        units = {u.id: u for u in self.repo.list(BusinessUnit)}
+        people = {p.id: p for p in self.repo.list(Person)}
+        stored = {r.id: r for r in self.repo.list(Risk)}
+
+        def owner_of(risk_id: str) -> str:
+            r = stored.get(risk_id)
+            p = people.get(r.owner_id or "") if r else None
+            return p.name if p else ""
+        top = [{"id": r["id"], "name": r["name"], "unit": units[r["business_unit_id"]].name
+                if r.get("business_unit_id") in units else "", "owner": owner_of(r["id"]), "mean": r["mean"],
+                "p90": r["p90"]} for r in sorted(residual["risks"], key=lambda r: -r["mean"])[:TOP_RISKS]]
+        root = unit_id
+        rows = residual.get("business_units") or []
+        children = [u for u in rows if u.get("parent_id") == root] if root else \
+            [u for u in rows if u.get("parent_id") in [x["id"] for x in rows if not x.get("parent_id")]]
+        if not children:
+            children = [u for u in rows if not u.get("parent_id")]
+        counts: Dict[str, int] = {}
+        parent = {u.id: u.parent_id for u in units.values()}
+        for r in residual["risks"]:
+            uid = r.get("business_unit_id")
+            while uid:
+                counts[uid] = counts.get(uid, 0) + 1
+                uid = parent.get(uid)
+        by_unit = sorted(({"id": u["id"], "name": u["name"], "risks": counts.get(u["id"], 0),
+                           "mean": u["rolled_up"]["mean"], "p99": u["rolled_up"]["p99"]} for u in children),
+                         key=lambda u: -u["mean"])
+        try:
+            tail = self.tail_contributions(n_trials=20_000, seed=42, unit_id=unit_id, level=99)
+            tail_rows = [{"name": t["name"], "share": t["share"], "mean": t.get("mean")} for t in tail["risks"][:5]]
+            half = (((tail.get("concentration") or {}).get("tail") or {}).get("risks") or {}).get("half_count")
+        except ValidationError:
+            tail_rows, half = [], None
+        values = self.control_values(tail=False)
+        in_scope = {r["id"] for r in residual["risks"]}
+        next_controls = sorted((c for c in values.get("controls", []) if c.get("status") != "IMPLEMENTED"
+                                and c.get("net_benefit") is not None and any(x["id"] in in_scope for x in c["risks"])),
+                               key=lambda c: -(c.get("net_benefit") or 0))[:5]
+        appetite = [{"name": a["name"], "statement": a.get("statement"), "breached": a["breached"],
+                     "points": [{k: p[k] for k in ("loss", "tolerance", "actual", "breached")} for p in a["points"]]}
+                    for a in residual.get("appetite") or []]
+        previous = None
+        closed = sorted((p for p in self.list_periods() if p.status == "closed"), key=lambda p: p.end)
+        if closed:
+            last = closed[-1]
+            facts = self.period_facts(last.key, "unit" if unit_id else "total")
+            fact = next((x for x in facts if not unit_id or x.entity_id == unit_id), None)
+            if fact is not None and fact.eal_residual is not None:
+                previous = {"period": last.key, "mean": fact.eal_residual, "p99": fact.p99,
+                            "currency": last.currency or self.currency_code}
+        card = self.model_card(unit_id=unit_id)
+        reduction = before["mean"] - total["mean"]
+        summary = [f.t("s_expected", f.money(total["mean"]), len(residual["risks"]), f.money(reduction),
+                       f.pct(reduction / before["mean"] if before["mean"] else None)),
+                   f.t("s_bad", f.money(total["p99"]), f.money(total.get("tvar99")))]
+        outside = [a["name"] for a in appetite if a["breached"]]
+        if appetite:
+            summary.append(f.t("s_appetite_out", ", ".join(outside)) if outside else f.t("s_appetite_ok"))
+        if tail_rows:
+            summary.append(f.t("s_tail", half or len(tail_rows), tail_rows[0]["name"], f.pct(tail_rows[0]["share"])))
+        if previous and previous["currency"] == self.currency_code and previous["mean"]:
+            delta = total["mean"] - previous["mean"]
+            summary.append(f.t("s_change", previous["period"], f.t("up" if delta >= 0 else "down"),
+                               f.money(abs(delta)), f.pct(delta / previous["mean"], 1)))
+        if next_controls:
+            c = next_controls[0]
+            summary.append(f.t("s_control", c["name"], f.money(c.get("benefit")), f.money(c.get("annualised_cost"))))
+        return {
+            "language": language, "currency": self.currency_code,
+            "scope": {"unit_id": unit_id, "name": unit.name if unit else f.t("whole")},
+            "made": date.today().isoformat(), "engine": residual.get("engine"), "dependence_note": note,
+            "total": {k: total.get(k) for k in ("mean", "p50", "p80", "p90", "p99", "tvar99", "prob_any_loss")},
+            "inherent": {k: before.get(k) for k in ("mean", "p80", "p99", "tvar99")},
+            "reduction": reduction, "risk_count": len(residual["risks"]), "summary": summary,
+            "appetite": appetite, "top_risks": top, "units": by_unit, "tail": tail_rows, "tail_half": half,
+            "controls": [{"name": c["name"], "status": c.get("status"), "benefit": c.get("benefit"),
+                          "cost": c.get("annualised_cost"), "net": c.get("net_benefit")} for c in next_controls],
+            "previous": previous, "conditions": card["conditions"],
+            "fingerprint": card["scope"].get("fingerprint"), "audit_seq": card["scope"].get("audit_seq"),
+            "version": card["scope"].get("version"),
+        }
+
+    # -- Word -------------------------------------------------------------------------------------
+
+    def management_report_docx(self, unit_id: Optional[str] = None, language: str = "en") -> bytes:
+        d = self.management_report(unit_id, language)
+        f = Formatter(language, d["currency"])
+        doc = ooxml.Document(f"{f.t('title')} {d['scope']['name']}")
+        doc.heading(f"{f.t('title')} {f.t('for', d['scope']['name'])}", 0)
+        doc.paragraph(f.t("made", d["made"], d["version"], d["currency"]), italic=True, size=9, color="595959")
+        doc.heading(f.t("summary"), 1)
+        doc.bullets(d["summary"])
+        doc.heading(f.t("key"), 1)
+        t = d["total"]
+        doc.label_value([(f.t("k_expected"), f.money(t["mean"])), (f.t("k_inherent"), f.money(d["inherent"]["mean"])),
+                         (f.t("k_p80"), f.money(t["p80"])), (f.t("k_p99"), f.money(t["p99"])),
+                         (f.t("k_tvar"), f.money(t["tvar99"])), (f.t("k_any"), f.pct(t["prob_any_loss"])),
+                         (f.t("k_risks"), str(d["risk_count"]))])
+        doc.heading(f.t("appetite"), 1)
+        if d["appetite"]:
+            head = f.t("a_head").split("|")
+            rows: List[List[Any]] = [head]
+            colors: List[Optional[str]] = [None]
+            for a in d["appetite"]:
+                for p in a["points"]:
+                    rows.append([a["name"], f.money(p["loss"]), f.pct(p["tolerance"], 1), f.pct(p["actual"], 1),
+                                 f.t("outside") if p["breached"] else f.t("within")])
+                    colors.append(ooxml.RED if p["breached"] else ooxml.GREEN)
+            doc.table(rows, right=[1, 2, 3], colors=colors)
+        else:
+            doc.paragraph(f.t("a_none"))
+        doc.heading(f.t("top"), 1)
+        doc.table([f.t("t_head").split("|")] + [[r["name"], r["unit"], r["owner"] or f.t("none"), f.money(r["mean"]),
+                                                  f.money(r["p90"])] for r in d["top_risks"]], right=[3, 4])
+        if d["units"]:
+            doc.heading(f.t("units"), 1)
+            doc.table([f.t("u_head").split("|")] + [[u["name"], str(u["risks"]), f.money(u["mean"]), f.money(u["p99"])]
+                                                     for u in d["units"]], right=[1, 2, 3])
+            doc.paragraph(f.t("u_note"), italic=True, size=9, color="595959")
+        if d["tail"]:
+            doc.heading(f.t("tail"), 1)
+            doc.table([f.t("tl_head").split("|")] + [[x["name"], f.pct(x["share"]), f.money(x["mean"])]
+                                                      for x in d["tail"]], right=[1, 2])
+        doc.heading(f.t("controls"), 1)
+        if d["controls"]:
+            doc.table([f.t("c_head").split("|")] + [[c["name"], self._status(f, c["status"]), f.money(c["benefit"]),
+                                                     f.money(c["cost"]), f.money(c["net"])] for c in d["controls"]],
+                      right=[2, 3, 4])
+        else:
+            doc.paragraph(f.t("c_none"))
+        if d["previous"]:
+            p = d["previous"]
+            doc.heading(f.t("change"), 1)
+            doc.table([f.t("ch_head", p["period"]).split("|"),
+                       [f.t("k_expected"), f.money(p["mean"]), f.money(t["mean"]), f.money(t["mean"] - p["mean"])],
+                       [f.t("k_p99"), f.money(p["p99"]), f.money(t["p99"]),
+                        f.money(t["p99"] - p["p99"]) if p["p99"] is not None else "–"]], right=[1, 2, 3])
+        doc.heading(f.t("conditions"), 1)
+        if d["conditions"].get("fit_for"):
+            doc.paragraph(f.t("fit"), bold=True)
+            doc.bullets(d["conditions"]["fit_for"])
+        if d["conditions"].get("cautions"):
+            doc.paragraph(f.t("cautions"), bold=True)
+            doc.bullets(d["conditions"]["cautions"])
+        doc.heading(f.t("method"), 1)
+        for line in self._method_lines(f, d):
+            doc.paragraph(line, size=9, color="595959")
+        return doc.save()
+
+    @staticmethod
+    def _status(f: Formatter, status: Optional[str]) -> str:
+        key = f"status_{status}"
+        return f.t(key) if key in TEXT else str(status or "")
+
+    @staticmethod
+    def _method_lines(f: Formatter, d: Dict[str, Any]) -> List[str]:
+        dep = f.t("dep_off") if d["dependence_note"] and d["dependence_note"].startswith("Exact") else (
+            f.t("dep_on") if d["dependence_note"] else f.t("dep_none"))
+        return f.t("m_lines", dep, (d["fingerprint"] or "")[:16], d["audit_seq"]).split("|")
+
+    # -- PowerPoint -------------------------------------------------------------------------------
+
+    def management_report_pptx(self, unit_id: Optional[str] = None, language: str = "en") -> bytes:
+        d = self.management_report(unit_id, language)
+        f = Formatter(language, d["currency"])
+        deck = ooxml.Presentation(f"{f.t('title')} {d['scope']['name']}",
+                                  footer=f"{f.t('title')} · {d['scope']['name']} · {d['made']}")
+        s = deck.slide(f"{f.t('title')} {f.t('for', d['scope']['name'])}")
+        s.text(0.5, 1.4, 12.3, 0.5, [f.t("made", d["made"], d["version"], d["currency"])], size=12, color="595959")
+        s.text(0.5, 2.1, 12.3, 4.6, ["• " + line for line in d["summary"]], size=18)
+        s = deck.slide(f.t("key"))
+        t = d["total"]
+        tiles = [(f.t("k_expected"), f.short(t["mean"]), ooxml.ACCENT), (f.t("k_p80"), f.short(t["p80"]), "2E75B6"),
+                 (f.t("k_p99"), f.short(t["p99"]), ooxml.AMBER), (f.t("k_tvar"), f.short(t["tvar99"]), ooxml.RED)]
+        for i, (label, value, color) in enumerate(tiles):
+            x = 0.5 + i * 3.1
+            s.box(x, 1.6, 2.9, 1.5, color, value, size=26)
+            s.text(x, 3.2, 2.9, 0.8, [label], size=13, align="ctr")
+        s.text(0.5, 4.3, 12.3, 2.4, [
+            f"{f.t('k_inherent')}: {f.money(d['inherent']['mean'])}",
+            f"{f.t('k_any')}: {f.pct(t['prob_any_loss'])}   ·   {f.t('k_risks')}: {d['risk_count']}"], size=16)
+        s = deck.slide(f.t("appetite"))
+        if d["appetite"]:
+            rows: List[List[Any]] = [f.t("a_head").split("|")]
+            for a in d["appetite"]:
+                for p in a["points"]:
+                    rows.append([a["name"], f.money(p["loss"]), f.pct(p["tolerance"], 1), f.pct(p["actual"], 1),
+                                 f.t("outside") if p["breached"] else f.t("within")])
+            s.table(0.5, 1.5, [4.3, 2.2, 2.0, 2.0, 1.8], rows[:14], right=[1, 2, 3])
+        else:
+            s.text(0.5, 1.6, 12.3, 1, [f.t("a_none")], size=16)
+        s = deck.slide(f.t("top"))
+        top = d["top_risks"][:8]
+        largest = max((r["mean"] for r in top), default=0) or 1
+        for i, r in enumerate(top):
+            y = 1.45 + i * 0.66
+            s.text(0.5, y, 4.4, 0.6, [r["name"], r["unit"]], size=12)
+            s.box(5.0, y + 0.08, 5.6 * r["mean"] / largest, 0.42, ooxml.ACCENT)
+            s.text(10.75, y + 0.08, 2.1, 0.42, [f.short(r["mean"])], size=12, align="r")
+        if d["units"]:
+            s = deck.slide(f.t("units"))
+            s.table(0.5, 1.5, [5.3, 1.4, 2.8, 2.8], [f.t("u_head").split("|")] + [
+                [u["name"], str(u["risks"]), f.money(u["mean"]), f.money(u["p99"])] for u in d["units"][:12]],
+                right=[1, 2, 3])
+            s.text(0.5, 6.4, 12.3, 0.4, [f.t("u_note")], size=11, color="595959")
+        if d["tail"]:
+            s = deck.slide(f.t("tail"))
+            for i, x in enumerate(d["tail"]):
+                y = 1.5 + i * 0.9
+                s.text(0.5, y, 4.4, 0.7, [x["name"]], size=14)
+                s.box(5.0, y + 0.1, 6.0 * x["share"], 0.5, ooxml.RED)
+                s.text(11.2, y + 0.1, 1.6, 0.5, [f.pct(x["share"])], size=14, align="r")
+        s = deck.slide(f.t("controls"))
+        if d["controls"]:
+            s.table(0.5, 1.5, [4.6, 1.9, 2.0, 1.9, 1.9], [f.t("c_head").split("|")] + [
+                [c["name"], self._status(f, c["status"]), f.money(c["benefit"]), f.money(c["cost"]), f.money(c["net"])]
+                for c in d["controls"]], right=[2, 3, 4])
+        else:
+            s.text(0.5, 1.6, 12.3, 1, [f.t("c_none")], size=16)
+        s = deck.slide(f.t("conditions"))
+        lines = []
+        if d["conditions"].get("fit_for"):
+            lines += [f.t("fit")] + ["• " + x for x in d["conditions"]["fit_for"]]
+        if d["conditions"].get("cautions"):
+            lines += [f.t("cautions")] + ["• " + x for x in d["conditions"]["cautions"]]
+        s.text(0.5, 1.4, 12.3, 3.9, lines, size=14)
+        s.text(0.5, 5.4, 12.3, 1.5, self._method_lines(f, d), size=10, color="595959")
+        return deck.save()

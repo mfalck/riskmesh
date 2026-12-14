@@ -1653,6 +1653,23 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         them, as they were at closing; `markdown` is the card as a document."""
         return svc.period_model_card(key)
 
+    @api.get("/reports/management", tags=["reports"])
+    @figures
+    def management_report(unit_id: Optional[str] = None, language: str = "en", format: str = "json"):
+        """The report for management and the board (docs/MANAGEMENT_REPORT.md): `format` json (the figures and
+        the summary), docx (Word) or pptx (PowerPoint); `language` en or da; `unit_id` for one unit."""
+        if format == "json":
+            return svc.management_report(unit_id, language)
+        kinds = {"docx": ("application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                          svc.management_report_docx),
+                 "pptx": ("application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                          svc.management_report_pptx)}
+        if format not in kinds:
+            raise ValidationError("format must be json, docx or pptx.")
+        media, make = kinds[format]
+        return Response(make(unit_id, language), media_type=media, headers={
+            "Content-Disposition": f'attachment; filename="{_demo_prefix()}riskmesh-report.{format}"'})
+
     @api.get("/periods/{key}/facts", tags=["reports"])
     async def period_facts(key: str, level: Optional[str] = None):
         """Each with `uncertain`: for each simulated figure true, false or null (not known)."""

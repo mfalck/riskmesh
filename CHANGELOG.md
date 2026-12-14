@@ -4,6 +4,14 @@
 
 ### Added
 
+- **A management report in Word and PowerPoint**
+  ([docs/MANAGEMENT_REPORT.md](docs/MANAGEMENT_REPORT.md)), in English or
+  Danish, for the whole organisation or one unit: a summary in sentences, the
+  key figures, appetite, the largest risks, the units, who causes the bad
+  years, the controls worth doing next, the change since the last closed
+  period and the model card's conditions. `riskmesh report FILE.docx|.pptx`,
+  *Reports > Management report…* and `GET /api/reports/management`. The files
+  are written without a new dependency.
 - **The multi-year horizon's inputs** ([docs/HORIZON.md](docs/HORIZON.md),
   step 1 of 5): a threat's uncertain arrival (`arrival`: the years by which it
   has arrived with a 10% and a 90% chance), a risk's growth over the years

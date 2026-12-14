@@ -2170,6 +2170,71 @@ class LoginDialog(QDialog):
         self.accept()
 
 
+class ManagementReportDialog(QDialog):
+    """The report for management and the board as Word or PowerPoint (services/management_report.py)."""
+
+    def __init__(self, svc: RiskService, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.svc = svc
+        self.setWindowTitle("Management report")
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel("What the figures say, for management and the board: the expected loss and the bad "
+                                "years, appetite, the largest risks, who causes the bad years, the controls worth "
+                                "doing next, the change since the last closed period and how far the figures can "
+                                "be relied on."))
+        form = QFormLayout()
+        self.unit = QComboBox()
+        self.unit.addItem("The whole organisation", None)
+        for u in sorted(svc.list_business_units(), key=lambda u: u.name.lower()):
+            self.unit.addItem(u.name, u.id)
+        self.language = QComboBox()
+        self.language.addItem("English", "en")
+        self.language.addItem("Dansk", "da")
+        form.addRow("Scope", self.unit)
+        form.addRow("Language", self.language)
+        layout.addLayout(form)
+        bar = QHBoxLayout()
+        word = QPushButton("Word…")
+        word.setProperty("primary", True)
+        word.clicked.connect(self.save_word)
+        slides = QPushButton("PowerPoint…")
+        slides.clicked.connect(self.save_slides)
+        close = QPushButton("Close")
+        close.clicked.connect(self.accept)
+        for b in (word, slides):
+            bar.addWidget(b)
+        bar.addStretch()
+        bar.addWidget(close)
+        layout.addLayout(bar)
+
+    def save_word(self) -> None:
+        self.save("docx")
+
+    def save_slides(self) -> None:
+        self.save("pptx")
+
+    def save(self, kind: str) -> Optional[str]:
+        from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
+        names = {"docx": "Word document (*.docx)", "pptx": "PowerPoint presentation (*.pptx)"}
+        path, _ = QFileDialog.getSaveFileName(self, "Save the management report", f"riskmesh-report.{kind}",
+                                              names[kind])
+        if not path:
+            return None
+        make = self.svc.management_report_docx if kind == "docx" else self.svc.management_report_pptx
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            content = make(self.unit.currentData(), self.language.currentData())
+            with open(path, "wb") as f:
+                f.write(content)
+        except (DomainError, OSError) as exc:
+            QMessageBox.warning(self, "Management report", str(exc))
+            return None
+        finally:
+            QApplication.restoreOverrideCursor()
+        QMessageBox.information(self, "Management report", f"Saved to {path}")
+        return path
+
+
 class ModelCardDialog(QDialog):
     """
     The model card of an analysis run, or of the figures as the reports calculate them: what they rest

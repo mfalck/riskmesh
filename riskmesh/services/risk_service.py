@@ -65,6 +65,7 @@ from .evidence import EVIDENCE_WRITE_METHODS, Evidence
 from .excel import ExcelExchange
 from .incidents import INCIDENT_WRITE_METHODS, Incidents
 from .kris import KRI_WRITE_METHODS, KrisFindings
+from .management_report import ManagementReport
 from .objectives import OBJECTIVE_WRITE_METHODS, Objectives
 from .organisation import ORGANISATION_WRITE_METHODS, Organisation
 from .portfolio import PORTFOLIO_WRITE_METHODS, Portfolio
@@ -100,7 +101,7 @@ def _finite(e: Entity) -> None:
 
 class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfolio, Incidents, DoraExtract, Evidence,
                   Objectives, Threats, Decisions, Drivers,
-                  Scenarios, CustomerReport, Significance, ExcelExchange, KrisFindings,
+                  Scenarios, CustomerReport, ManagementReport, Significance, ExcelExchange, KrisFindings,
                   ReferenceData, Organisation, Accountability, Tour, Sandboxes, Promotion, Branding):
 
     # How much to calculate (analysis.interactive / analysis.reports in the config): "exact" adds the
