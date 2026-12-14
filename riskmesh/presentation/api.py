@@ -1437,6 +1437,28 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
             raise ValidationError("n_trials must be between 100 and 1,000,000.")
         return svc.tail_contributions(n_trials, seed, residual, unit_id, level, engine)
 
+    @api.post("/simulations/sensitivity", tags=["analysis"])
+    @needs("viewer")
+    @analysis
+    def input_sensitivity(swing: float = 0.2, unit_id: Optional[str] = None):
+        """
+        Which estimates the total depends on most: every risk's frequency and loss per event moved
+        `swing` down and up (0.2: ±20%), one at a time, after controls, with the total's mean, P80,
+        P99 and the appetites worked out again exactly (the risks as independent). Not stored.
+        """
+        return svc.input_sensitivity(swing, unit_id)
+
+    @api.post("/simulations/uncertainty", tags=["analysis"])
+    @needs("viewer")
+    @analysis
+    def input_uncertainty(draws: int = 100, seed: int = 42, unit_id: Optional[str] = None):
+        """
+        The figures as ranges from the uncertainty of the estimates: each risk's frequency and loss
+        factors (its own `estimate_uncertainty`, an interval from calibration with incidents, or its
+        `estimate_source`) drawn `draws` times, each draw exact. Not stored.
+        """
+        return svc.input_uncertainty(draws, seed, unit_id)
+
     @api.post("/simulations/bounds", tags=["analysis"])
     @needs("viewer")
     @analysis

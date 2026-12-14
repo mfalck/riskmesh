@@ -203,9 +203,26 @@ class RiskDialog(BaseDialog):
         self.evidence.setPlaceholderText("observed event categories that count for this risk, e.g. data breach")
         self.scenarios = QLineEdit(_csv(risk.scenario_ids) if risk else "")
         self.scenarios.setPlaceholderText("ids of the scenarios it describes, in the reference data, e.g. AA-1")
+        self.source = QComboBox()
+        self.source.addItem("(not given: counted as judgement)", None)
+        for value, text in (("data", "Data (own incidents, loss data)"),
+                            ("elicitation", "Structured expert judgement (calibrated experts)"),
+                            ("judgement", "Judgement")):
+            self.source.addItem(text, value)
+        self.source.setCurrentIndex(max(0, self.source.findData(risk.estimate_source if risk else None)))
+        self.source.setToolTip("Where the estimates come from. It sets how uncertain they are when the figures "
+                               "are shown as ranges (data ×1.5, structured judgement ×2, judgement ×3).")
+        own = (risk.estimate_uncertainty or {}) if risk else {}
+        self.freq_unc, self.loss_unc = (_uncertainty_spin(own.get("frequency")), _uncertainty_spin(own.get("loss")))
+        unc = QHBoxLayout()
+        for text, w in (("Frequency ×", self.freq_unc), ("Loss ×", self.loss_unc)):
+            unc.addWidget(QLabel(text))
+            unc.addWidget(w)
+        unc.addStretch(1)
         for label, w in (("Name", self.name), ("Organisation", self.unit), ("Risk type", self.category),
                          ("Risk owner", self.owner), ("Evidence categories", self.evidence),
-                         ("Scenarios", self.scenarios), ("Description", self.description)):
+                         ("Scenarios", self.scenarios), ("Source of the estimates", self.source),
+                         ("Own uncertainty", unc), ("Description", self.description)):
             self.form.addRow(label, w)
 
         events_box = QGroupBox("Events under this risk (optional)")
@@ -523,6 +540,9 @@ class RiskDialog(BaseDialog):
             "service_ids": _checked(self.services),
             "supplier_ids": _checked(self.suppliers), "evidence_categories": _split(self.evidence.text()),
             "scenario_ids": _split(self.scenarios.text()),
+            "estimate_source": self.source.currentData(),
+            "estimate_uncertainty": {k: w.value() for k, w in (("frequency", self.freq_unc), ("loss", self.loss_unc))
+                                     if w.value() > 1.0},
             "objective_ids": _checked(self.objectives),
             "threat_ids": _checked(self.threats), "weakness_ids": _checked(self.weaknesses),
             **self._accountability_values(),
@@ -1850,6 +1870,19 @@ class ObjectiveDialog(BaseDialog):
                 "target_date": self.target.text().strip() or None, "tolerance_loss": _float(self.tol_loss),
                 "tolerance_probability": None if prob is None else prob / 100,
                 "description": self.description.toPlainText().strip() or None}
+
+
+def _uncertainty_spin(value: Optional[float]) -> QDoubleSpinBox:
+    """A factor of uncertainty: the true value between the estimate ÷k and ×k (90%); at 1, from the source."""
+    w = QDoubleSpinBox()
+    w.setRange(1.0, 20.0)
+    w.setSingleStep(0.5)
+    w.setDecimals(1)
+    w.setSpecialValueText("from the source")
+    w.setValue(value or 1.0)
+    w.setToolTip("Between the estimate divided by this and times this, with 90% probability. Leave it at "
+                 "'from the source' to use the source of the estimates (or calibration with incidents).")
+    return w
 
 
 def _spin(lo: float, hi: float, step: float, value: float, decimals: int = 2) -> QDoubleSpinBox:

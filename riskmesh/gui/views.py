@@ -3,16 +3,29 @@ The quantitative views of the desktop application: the profile of one risk (inpu
 curve side by side, as in a spreadsheet), the quantitative heat map, where the expected loss comes
 from (treemap and the curve of the sum) and the consequences that are not money.
 """
+import functools
+from concurrent.futures import Future
 from typing import Any, Dict, List, Optional, Tuple
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QLabel, QMessageBox, QPushButton, QSplitter
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QHBoxLayout,
+    QLabel,
+    QMessageBox,
+    QPushButton,
+    QSpinBox,
+    QSplitter,
+)
 
-from .charts import BarChart, HeatMapChart, LossCurveChart, TreemapChart
+from ..domain.errors import DomainError
+from ..services.closing import PreparationStopped
+from .charts import BarChart, HeatMapChart, LossCurveChart, TornadoChart, TreemapChart
 from .dialogs import ScaleDialog
 from .pages import Page, _editor_only, unit_filter_combo, unit_names
 from .profile import RiskProfile
-from .widgets import DependenceBox, Table, busy, guarded, heading, money, money_spin
+from .widgets import DependenceBox, Table, busy, guarded, heading, money, money_spin, show_error
 
 # ---------------------------------------------------------------------------
 
@@ -296,6 +309,152 @@ class AggregationPage(Page):
             return
         parent = self.svc.get_business_unit(uid).parent_id
         self.unit.setCurrentIndex(max(0, self.unit.findData(parent)))
+
+
+# ---------------------------------------------------------------------------
+
+MEASURE_NAMES = {"p99": "P99", "p80": "P80", "mean": "Expected annual loss"}
+
+
+class SensitivityPage(Page):
+    """
+    Which estimates the total depends on most: every risk's frequency and loss per event moved down and
+    up, one at a time, exactly; a tornado of the largest swings and whether an appetite then flips.
+    """
+
+    def __init__(self, svc, on_change):
+        super().__init__(svc, on_change)
+        self.layout_.addWidget(heading("Sensitivity and uncertainty of the inputs"))
+        bar = QHBoxLayout()
+        self.unit = QComboBox()
+        self.unit.currentIndexChanged.connect(self.clear)
+        self.swing = QSpinBox()
+        self.swing.setRange(5, 50)
+        self.swing.setSingleStep(5)
+        self.swing.setValue(20)
+        self.swing.setPrefix("± ")
+        self.swing.setSuffix(" %")
+        self.swing.valueChanged.connect(self.clear)
+        self.measure = QComboBox()
+        for key, name in MEASURE_NAMES.items():
+            self.measure.addItem(name, key)
+        self.measure.currentIndexChanged.connect(self.show_result)
+        self.go = QPushButton("Calculate")
+        self.go.setProperty("primary", True)
+        self.go.clicked.connect(self.calculate)
+        for w in (self.unit, QLabel("Move each estimate"), self.swing, QLabel("and show"), self.measure, self.go):
+            bar.addWidget(w)
+        bar.addStretch(1)
+        self.layout_.addLayout(bar)
+        intro = QLabel("Each risk's frequency and its loss per event are moved down and up, one at a time, after "
+                       "controls; the total is worked out again exactly, with the risks as independent. The "
+                       "estimates at the top carry the result: check them first.")
+        intro.setWordWrap(True)
+        self.layout_.addWidget(intro)
+        split = QSplitter(Qt.Vertical)
+        self.chart = TornadoChart("The largest swings (green: the estimate lower, red: higher)")
+        split.addWidget(self.chart)
+        self.table = Table(["Risk", "Input", "Lower", "Higher", "Swing", "Appetite"], numeric=[2, 3, 4])
+        split.addWidget(self.table)
+        split.setSizes([360, 300])
+        self.layout_.addWidget(split, 1)
+        self.notes = QLabel()
+        self.notes.setWordWrap(True)
+        self.layout_.addWidget(self.notes)
+        self.result: Optional[Dict[str, Any]] = None
+
+        ubar = QHBoxLayout()
+        ulabel = QLabel("<b>The figures as ranges.</b> Each estimate is uncertain: by its source (data ×1.5, "
+                        "structured judgement ×2, judgement ×3, set on each risk), by calibration with incidents, "
+                        "or by the risk's own factor. Drawn many times, each draw exact.")
+        ulabel.setWordWrap(True)
+        ubar.addWidget(ulabel, 1)
+        self.draws = QSpinBox()
+        self.draws.setRange(20, 2000)
+        self.draws.setSingleStep(50)
+        self.draws.setValue(100)
+        self.draws.setSuffix(" draws")
+        self.draws.valueChanged.connect(self.clear_ranges)
+        ubar.addWidget(self.draws)
+        self.go_ranges = QPushButton("Calculate ranges")
+        self.go_ranges.clicked.connect(self.calculate_ranges)
+        ubar.addWidget(self.go_ranges)
+        self.layout_.addLayout(ubar)
+        self.ranges = Table(["", "Today", "Low (5%)", "Middle", "High (95%)"], numeric=[1, 2, 3, 4])
+        self.ranges.setMaximumHeight(190)
+        self.layout_.addWidget(self.ranges)
+        self.range_notes = QLabel()
+        self.range_notes.setWordWrap(True)
+        self.layout_.addWidget(self.range_notes)
+
+    def refresh(self) -> None:
+        unit_filter_combo(self.svc, self.unit)
+        self.clear()
+        self.clear_ranges()
+
+    def clear_ranges(self) -> None:
+        self.ranges.fill([])
+        self.range_notes.setText("")
+
+    def calculate_ranges(self) -> None:
+        self.clear_ranges()
+        self.background.start("Ranges from the inputs", functools.partial(
+            self.svc.input_uncertainty, self.draws.value(), 42, self.unit.currentData()), self._ranged)
+
+    def _ranged(self, work: Future) -> None:
+        try:
+            r = work.result()
+        except PreparationStopped:
+            return
+        except (DomainError, ValueError, OSError) as e:
+            show_error(self, e)
+            return
+        names = {"mean": "Expected annual loss", "p50": "Median (P50)", "p80": "P80", "p99": "P99",
+                 "tvar99": "TVaR 99"}
+        rows = [[names[k], money(v["today"]), money(v["p5"]), money(v["p50"]), money(v["p95"])]
+                for k, v in r["figures"].items()]
+        rows += [[f"Appetite '{a['name']}' breached", "yes" if a["breached_today"] else "no", "", "",
+                  f"in {a['share_breached']:.0%} of the draws"] for a in r["appetite"]]
+        self.ranges.fill(rows)
+        self.range_notes.setText("\n".join(r["notes"]))
+
+    def clear(self) -> None:
+        """The figures were for other data, another unit or another swing: calculate again."""
+        self.result = None
+        self.chart.message = "Press Calculate"
+        self.chart.set_rows([], 0)
+        self.table.fill([])
+        self.notes.setText("")
+
+    def calculate(self) -> None:
+        with busy():
+            r = guarded(self, lambda: self.svc.input_sensitivity(self.swing.value() / 100, self.unit.currentData()))
+        if r:
+            self.result = r
+            self.show_result()
+
+    def show_result(self) -> None:
+        r = self.result
+        if not r:
+            return
+        key = self.measure.currentData()
+        name = MEASURE_NAMES[key]
+        rows = [x for x in r["inputs"] if x.get("scalable")]
+        rows.sort(key=lambda x: abs(x[f"swing_{key}"]), reverse=True)
+        self.chart.set_rows([(f"{x['risk']} ({x['input']})", x["low"][key], x["high"][key]) for x in rows[:12]],
+                            r["base"][key], f"{name} of the total, base {money(r['base'][key])}")
+
+        def appetite(x: Dict[str, Any]) -> str:
+            flips = [lo["name"] for lo, hi in zip(x["low"]["appetite"], x["high"]["appetite"])
+                     if lo["breached"] != hi["breached"]]
+            return ("decides " + ", ".join(flips)) if flips else ""
+        table = [[x["risk"], x["input"], money(x["low"][key]), money(x["high"][key]), money(x[f"swing_{key}"]),
+                  appetite(x)] for x in rows]
+        table += [[x["risk"], x["input"], "", "", "", "cannot be scaled"] for x in r["inputs"] if not x.get("scalable")]
+        colors = {(i, 5): "#fecaca" for i, row in enumerate(table) if row[5].startswith("decides")}
+        self.table.fill(table, colors=colors)
+        said = any("left out here" in n for n in r["notes"])  # the dependence is named in a note already
+        self.notes.setText("\n".join(r["notes"] + ([] if said else [r["note"]])))
 
 
 # ---------------------------------------------------------------------------

@@ -404,6 +404,18 @@ in a known direction.
   independent calculation of the same copula.
 - **At every closing**, the analytic engine and a separate simulation must
   agree before the period can be closed.
+- **How uncertain the figures are from the estimates** (`riskmesh uncertainty`,
+  `riskmesh/domain/uncertainty.py`). Each risk's frequency and loss get a
+  lognormal factor with median 1 and a 90% interval from the source of the
+  estimate, calibration or the risk's own value; each draw is exact. A loss
+  factor stretches the annual loss exactly; a frequency factor is taken from 20
+  equally likely levels. A loss factor of 2 must give the expected loss between
+  half and twice today's (the 5% and 95%), which the tests check.
+- **Which estimates matter** (`riskmesh sensitivity`, `riskmesh/domain/sensitivity.py`).
+  Each risk's frequency and loss are moved down and up, one at a time, and the
+  total is worked out again exactly. A Poisson frequency or a loss moved 20%
+  moves the total's expected loss by 40% of the risk's own, which the tests
+  check.
 - **Seeds and the exact figure, on request** (`riskmesh bounds`). The same seed
   always gives the same figures, which checks the program; different seeds
   show whether the number of simulated years is enough for the P99 and the

@@ -240,6 +240,9 @@ class RiskCreate(_In):
                                          description="duration of one event's outage, in hours")
     residual_outage_hours: Optional[Spec] = None
     evidence_categories: List[str] = []
+    estimate_source: Optional[str] = Field(None, description="data, elicitation or judgement")
+    estimate_uncertainty: Dict[str, float] = Field(
+        {}, description="factors of uncertainty, e.g. {\"frequency\": 2}: between half and twice the estimate")
     scenario_ids: List[str] = []
     objective_ids: List[str] = []
     threat_ids: List[str] = []
@@ -275,6 +278,8 @@ class RiskUpdate(_In):
     outage_hours: Optional[Spec] = None
     residual_outage_hours: Optional[Spec] = None
     evidence_categories: Optional[List[str]] = None
+    estimate_source: Optional[str] = None
+    estimate_uncertainty: Optional[Dict[str, float]] = None
     scenario_ids: Optional[List[str]] = None
     objective_ids: Optional[List[str]] = None
     threat_ids: Optional[List[str]] = None
@@ -329,6 +334,8 @@ class RiskOut(_Out):
     scores: RiskScoresOut
     control_ids: List[str] = []
     evidence_categories: List[str] = []
+    estimate_source: Optional[str] = None
+    estimate_uncertainty: Dict[str, float] = {}
     scenario_ids: List[str] = []
     objective_ids: List[str] = []
     threat_ids: List[str] = []

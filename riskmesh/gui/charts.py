@@ -326,6 +326,53 @@ class BarChart(ChartBase):
         p.end()
 
 
+class TornadoChart(ChartBase):
+    """
+    One bar per input, from the figure with the input moved down to the figure with it moved up, around
+    the base figure (a vertical line). The widest bar first.
+    """
+    MARGINS = (220, 34, 24, 48)
+
+    def __init__(self, title: str = "", parent: Optional[QWidget] = None):
+        super().__init__(title, parent, height=260)
+        self.rows: List[Tuple[str, float, float]] = []
+        self.base = 0.0
+        self.x_label = ""
+
+    def set_rows(self, rows: Sequence[Tuple[str, float, float]], base: float, x_label: str = "") -> None:
+        """rows: (label, figure with the input down, figure with it up)."""
+        self.rows, self.base, self.x_label = list(rows), float(base), x_label
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        p = self.begin()
+        if not self.rows:
+            self.empty(p)
+            p.end()
+            return
+        r = self.plot_rect()
+        lo = min([self.base] + [min(a, b) for _, a, b in self.rows])
+        hi = max([self.base] + [max(a, b) for _, a, b in self.rows])
+        pad = (hi - lo) * 0.05 or abs(self.base) * 0.05 or 1.0
+        x = Axis(lo - pad, hi + pad, r.left(), r.right())
+        self.draw_x_axis(p, x, self.x_label)
+        slot = r.height() / len(self.rows)
+        for i, (label, down, up) in enumerate(self.rows):
+            top = r.top() + i * slot + slot * 0.18
+            height = slot * 0.64
+            for value, colour in ((down, GREEN), (up, RED)):
+                a, b = sorted((x(self.base), x(value)))
+                p.setPen(Qt.NoPen)
+                p.setBrush(colour)
+                p.drawRect(QRectF(a, top, max(b - a, 1.0), height))
+            p.setPen(TEXT)
+            p.drawText(QRectF(4, top - 4, r.left() - 10, height + 8), Qt.AlignRight | Qt.AlignVCenter,
+                       QFontMetrics(self.font()).elidedText(label, Qt.ElideRight, int(r.left() - 14)))
+        p.setPen(QPen(DARK, 1.5))
+        p.drawLine(QPointF(x(self.base), r.top()), QPointF(x(self.base), r.bottom()))
+        p.end()
+
+
 class HeatMapChart(ChartBase):
     """
     The quantitative heat map: each risk by its mean loss per event (x) and expected events a year (y),

@@ -317,7 +317,9 @@ reporting deadlines, the register of risk events
 (incidents with their loss, near misses and audit findings), findings (from audits,
 ISAE 3402 reports, penetration tests and supplier reviews, with overdue ones marked
 and a findings list imported from CSV or Excel), data and calibration
-(observed events and benchmarks, and the fitted loss tail), reference data
+(observed events and benchmarks, and the fitted loss tail), the sensitivity and
+uncertainty of the inputs (a tornado of the estimates the total depends on most,
+and the figures as ranges), reference data
 (checked before it is stored, with its versions and what changed), third parties,
 threats (actors, threats with their ATT&CK techniques, weaknesses, and the
 ATT&CK coverage with gaps first and the Navigator export), drivers, KRIs (value against the thresholds, a 12-month trend, readings of the
@@ -990,6 +992,57 @@ py -m riskmesh bounds --seeds 10 --trials 100000 --inherent --json bounds.json
 API: `POST /api/simulations/bounds` (`n_trials`, `seeds`, `residual`,
 `unit_id`). In the desktop application: *Check dependence* on the
 *Aggregation* page. Not stored as a run.
+
+**The sensitivity of each input.** Which estimates the total depends on most:
+every risk's frequency and its loss per event after controls are moved down
+and up (by default 20%), one at a time, and the total's expected loss, P80 and
+P99 and the appetites are worked out again, exactly with the analytic engine.
+The estimates at the top of the list carry the result and are the ones to
+check first; an estimate whose move decides whether an appetite is kept is
+named. The risks are added up as independent here, and a note says so when
+the model has correlations or drivers that vary. It is local, one input at a
+time around today's estimates; how the inputs act together (Sobol) is for
+version 2. A loss given as a distribution that cannot be scaled keeps it, and
+a note says which.
+
+```powershell
+py -m riskmesh sensitivity                       # ±20%, the P99
+py -m riskmesh sensitivity --swing 0.5 --measure mean --top 30
+```
+
+API: `POST /api/simulations/sensitivity` (`swing`, `unit_id`). In the desktop
+application: the *Sensitivity* page, with a tornado of the largest swings.
+
+**The figures as ranges from the uncertainty of the estimates.** An estimate
+is not known exactly. Each risk says where its estimates come from
+(`estimate_source`: `data`, `elicitation` for structured expert judgement with
+calibrated experts, or `judgement`), and that sets how uncertain they are: the
+true frequency and loss per event are, with 90% probability, between the
+estimate divided by 1.5 and times 1.5 for data, 2 for structured judgement and
+3 for judgement (a risk without a source counts as judgement, and a note says
+how many there are). Where calibration with the risk's incidents narrows the
+frequency, its 90% interval is used instead; a risk can also give its own
+factors (`estimate_uncertainty`, e.g. `{"frequency": 2, "loss": 4}`). The
+factors are drawn many times (Latin hypercube, with a seed), each draw is
+worked out exactly with the analytic engine, and the total's expected loss,
+P50, P80, P99 and TVaR 99 are shown as ranges (5%, middle, 95%) beside today's
+figure, with the share of the draws in which each appetite is breached. An
+appetite breached in between 5% and 95% of the draws cannot be decided by the
+figures: a note says so, and the sensitivity above shows which estimates to
+narrow first. The whole range is from the inputs; there is no simulation in a
+draw. The risks are added up as independent, and the uncertainty of one risk's
+estimates is taken as independent of another's.
+
+```powershell
+py -m riskmesh uncertainty                       # 100 draws, seed 42
+py -m riskmesh uncertainty --draws 500 --factors # each risk's factors and where they come from
+```
+
+API: `POST /api/simulations/uncertainty` (`draws`, `seed`, `unit_id`). In the
+desktop application: *Calculate ranges* on the *Sensitivity* page (it runs in
+the background, with Stop), and the source and the factors in the risk dialog.
+An Excel workbook has the columns *Source of the estimates* and *Uncertainty
+(JSON)*.
 
 ### A quick approximation of the total
 

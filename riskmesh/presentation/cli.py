@@ -140,6 +140,46 @@ def print_bounds(r: dict) -> None:
         print(f"Note: {note}")
 
 
+def print_sensitivity(r: dict, measure: str = "p99", top: int = 15) -> None:
+    """The inputs the total depends on most: the figure with each estimate lower and higher."""
+    name = {"p99": "P99", "p80": "P80", "mean": "Expected annual loss"}[measure]
+    print(f"Sensitivity of each input: each estimate moved ±{r['swing']:.0%}, {name} of the total "
+          f"(base {money(r['base'][measure])})")
+    rows = sorted((x for x in r["inputs"] if x.get("scalable")), key=lambda x: abs(x[f"swing_{measure}"]),
+                  reverse=True)
+    print(f"{'Risk':34}{'Input':11}{'Lower':>16}{'Higher':>16}{'Swing':>16}  Appetite")
+    for x in rows[:top]:
+        flips = [lo["name"] for lo, hi in zip(x["low"]["appetite"], x["high"]["appetite"])
+                 if lo["breached"] != hi["breached"]]
+        print(f"{x['risk'][:33]:34}{x['input']:11}{money(x['low'][measure]):>16}{money(x['high'][measure]):>16}"
+              f"{money(x[f'swing_{measure}']):>16}  {('decides ' + ', '.join(flips)) if flips else ''}")
+    if len(rows) > top:
+        print(f"... and {len(rows) - top} more (--top)")
+    for note in r["notes"]:
+        print(f"Note: {note}")
+    print(r["note"])
+
+
+def print_uncertainty(r: dict, factors: bool = False) -> None:
+    """The figures as ranges from the uncertainty of the estimates."""
+    print(f"The figures as ranges from the uncertainty of the estimates ({r['draws']} draws, seed {r['seed']})")
+    names = {"mean": "Expected annual loss", "p50": "Median (P50)", "p80": "P80", "p99": "P99", "tvar99": "TVaR 99"}
+    print(f"{'':24}{'Today':>16}{'Low (5%)':>16}{'Middle':>16}{'High (95%)':>16}")
+    for key, v in r["figures"].items():
+        print(f"{names[key]:24}{money(v['today']):>16}{money(v['p5']):>16}{money(v['p50']):>16}{money(v['p95']):>16}")
+    for a in r["appetite"]:
+        print(f"Appetite '{a['name']}': {'breached' if a['breached_today'] else 'kept'} today, breached in "
+              f"{a['share_breached']:.0%} of the draws")
+    if factors:
+        print(f"\n{'Risk':34}{'Frequency ×':>12}  {'from':34}{'Loss ×':>8}  from")
+        for x in r["risks"]:
+            print(f"{x['name'][:33]:34}{x['frequency']:>12.2f}  {x['frequency_from'][:33]:34}{x['loss']:>8.2f}  "
+                  f"{x['loss_from']}")
+    for note in r["notes"]:
+        print(f"Note: {note}")
+    print(r["note"])
+
+
 def print_tail(result: Dict[str, Any]) -> None:
     level = f"{result['level']:g}"
     print(f"\n=== Who causes the bad years: TVaR {level} split over the risks "
@@ -1281,6 +1321,20 @@ def build_parser() -> argparse.ArgumentParser:
                            "exact, leaving correlations and the drivers' variation out")
     tail.add_argument("--json", metavar="FILE", help="also write the full result to FILE")
 
+    sens = sub.add_parser("sensitivity", help="which estimates the total depends on most: each risk's frequency "
+                                              "and loss moved down and up, exactly")
+    sens.add_argument("--swing", type=float, default=0.2, help="how far each estimate is moved (default 0.2: ±20%%)")
+    sens.add_argument("--measure", choices=("p99", "p80", "mean"), default="p99", help="the figure (default p99)")
+    sens.add_argument("--top", type=int, default=15, help="how many inputs to list (default 15)")
+    sens.add_argument("--json", metavar="FILE", help="also write the full result to FILE")
+
+    unc = sub.add_parser("uncertainty", help="the figures as ranges from the uncertainty of the estimates (by "
+                                             "their source, calibration or the risk's own factors)")
+    unc.add_argument("--draws", type=int, default=100, help="draws of the estimates (default 100)")
+    unc.add_argument("--seed", type=int, default=42, help="seed (default 42)")
+    unc.add_argument("--factors", action="store_true", help="also list each risk's factors and where they come from")
+    unc.add_argument("--json", metavar="FILE", help="also write the full result to FILE")
+
     bnd = sub.add_parser("bounds", help="the total with independent risks, as modelled and with full correlation, "
                                         "and how steady the simulation is across seeds")
     bnd.add_argument("--trials", type=int, default=50_000, help="simulated years per seed (default 50,000)")
@@ -1723,6 +1777,22 @@ def run(args, svc: RiskService) -> int:
         result = svc.tail_contributions(args.trials, args.seed, not args.inherent, level=args.level,
                                         engine=args.engine)
         print_tail(result)
+        if args.json:
+            with open(args.json, "w", encoding="utf-8") as f:
+                json.dump(result, f, indent=2)
+            print(f"Result written to {args.json}")
+
+    elif args.command == "sensitivity":
+        result = svc.input_sensitivity(args.swing)
+        print_sensitivity(result, args.measure, args.top)
+        if args.json:
+            with open(args.json, "w", encoding="utf-8") as f:
+                json.dump(result, f, indent=2)
+            print(f"Result written to {args.json}")
+
+    elif args.command == "uncertainty":
+        result = svc.input_uncertainty(args.draws, args.seed)
+        print_uncertainty(result, args.factors)
         if args.json:
             with open(args.json, "w", encoding="utf-8") as f:
                 json.dump(result, f, indent=2)

@@ -4,6 +4,22 @@
 
 ### Added
 
+- **The figures as ranges from the uncertainty of the estimates**
+  (`riskmesh uncertainty`, `POST /api/simulations/uncertainty`, *Calculate
+  ranges* on the desktop application's *Sensitivity* page). A risk says where
+  its estimates come from (`estimate_source`: data, structured expert
+  judgement or judgement), which sets how uncertain they are, unless
+  calibration with incidents narrows the frequency or the risk gives factors of
+  its own (`estimate_uncertainty`). The expected loss, P50, P80, P99 and
+  TVaR 99 are shown as ranges, with the share of the draws that breach each
+  appetite.
+- **The sensitivity of each input** (`riskmesh sensitivity`,
+  `POST /api/simulations/sensitivity`, and a *Sensitivity* page with a tornado
+  in the desktop application): every risk's frequency and loss per event moved
+  down and up, one at a time, with the total's expected loss, P80, P99 and the
+  appetites worked out again exactly. Estimates that decide whether an
+  appetite is kept are named.
+
 - **How much the dependence matters, and how steady the simulation is**
   (`riskmesh bounds`, `POST /api/simulations/bounds`, *Check dependence* on the
   desktop application's *Aggregation* page): the total's P99 and TVaR 99 with

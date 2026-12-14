@@ -445,6 +445,18 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
             e.evidence_categories = list(dict.fromkeys(str(c).strip() for c in e.evidence_categories or []
                                                        if str(c).strip()))
             e.scenario_ids = list(dict.fromkeys(str(c).strip() for c in e.scenario_ids or [] if str(c).strip()))
+            from ..domain.uncertainty import SOURCES
+            if e.estimate_source is not None and e.estimate_source not in SOURCES:
+                raise ValidationError(f"Risk '{e.name}': the source of the estimates must be one of "
+                                      f"{', '.join(SOURCES)}.")
+            if not isinstance(e.estimate_uncertainty or {}, dict) or not set(e.estimate_uncertainty or {}) <= {
+                    "frequency", "loss"}:
+                raise ValidationError(f"Risk '{e.name}': the uncertainty is given as frequency and loss factors.")
+            for what, k in list((e.estimate_uncertainty or {}).items()):
+                if isinstance(k, bool) or not isinstance(k, (int, float)) or not 1 < k <= 20:
+                    raise ValidationError(f"Risk '{e.name}': the {what} factor of uncertainty must be above 1 and "
+                                          "at most 20 (2: between half and twice the estimate).")
+            e.estimate_uncertainty = {k: float(v) for k, v in (e.estimate_uncertainty or {}).items()}
             try:
                 e.frequency = risk_model.normalise_frequency(e.frequency) or e.frequency
                 e.residual_frequency = risk_model.normalise_frequency(e.residual_frequency)
@@ -1242,6 +1254,80 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
             else:
                 done.append(name)
         return done
+
+    def input_sensitivity(self, swing: float = 0.2, unit_id: Optional[str] = None) -> Dict[str, Any]:
+        """
+        Which estimates the total depends on most: every risk's frequency and loss per event moved
+        `swing` down and up, one at a time, exactly (see domain/sensitivity.py). Remembered while the
+        data is unchanged (see _remembered); nothing is stored.
+        """
+        from ..domain import sensitivity
+        if isinstance(swing, bool) or not isinstance(swing, (int, float)) or not 0.01 <= swing <= 0.9:
+            raise ValidationError("swing must be between 0.01 and 0.9 (0.2 is 20% down and up).")
+        risks = self._scoped_risks(unit_id)
+        if not risks:
+            raise ValidationError("There are no risks to analyse.")
+
+        def calculate() -> Dict[str, Any]:
+            try:
+                out = sensitivity.tornado(self._scoped_engine(risks, unit_id), self.appetites_for(unit_id),
+                                          float(swing))
+            except analytic.AccuracyError as e:
+                raise ValidationError(str(e)) from e
+            dependence = self.dependence(unit_id)
+            if dependence:
+                out["notes"].append(f"In the model {dependence[0].lower() + dependence[1:]}; that is left out "
+                                    "here, so the figures are those of independent risks.")
+            return out
+        return self._remembered("sensitivity", {"swing": float(swing)}, unit_id, calculate)
+
+    def input_uncertainty(self, draws: int = 100, seed: int = 42, unit_id: Optional[str] = None,
+                          stop: Optional[Callable[[], bool]] = None,
+                          progress: Optional[Callable[[int, str], None]] = None) -> Dict[str, Any]:
+        """
+        The figures as ranges from the uncertainty of the estimates: each risk's frequency and loss
+        factors (its own, from calibration with incidents, or from the source of its estimates) drawn
+        `draws` times, each draw exact (see domain/uncertainty.py). Remembered while the data is
+        unchanged (see _remembered); nothing is stored. `stop` (true: stop, PreparationStopped) and
+        `progress` (percent, what) are for a calculation in a thread.
+        """
+        from ..domain import uncertainty
+        if isinstance(draws, bool) or not isinstance(draws, int) or not 20 <= draws <= 5_000:
+            raise ValidationError("draws must be a whole number from 20 to 5,000.")
+        risks = self._scoped_risks(unit_id)
+        if not risks:
+            raise ValidationError("There are no risks to analyse.")
+
+        def calculate() -> Dict[str, Any]:
+            engine = self._scoped_engine(risks, unit_id)
+            factors = {}
+            for r in risks:
+                calibrated = None
+                try:
+                    c = self.calibrate_risk(r.id)
+                    if c.get("has_evidence") and (c.get("frequency") or {}).get("interval"):
+                        calibrated = tuple(c["frequency"]["interval"])
+                except (ValidationError, ValueError):
+                    pass  # no calibration for this risk: its source decides
+                factors[r.id] = uncertainty.factors(engine[r.id], calibrated)
+            def tick(done: int) -> None:
+                if stop is not None and stop():
+                    from .closing import PreparationStopped
+                    raise PreparationStopped("The calculation was stopped.")
+                if progress is not None:
+                    progress(int(100 * done / draws), f"draw {done} of {draws}")
+            try:
+                out = uncertainty.propagate(engine, factors, self.appetites_for(unit_id), draws, seed, tick)
+            except analytic.AccuracyError as e:
+                raise ValidationError(str(e)) from e
+            except ValueError as e:
+                raise ValidationError(str(e)) from e
+            dependence = self.dependence(unit_id)
+            if dependence:
+                out["notes"].append(f"In the model {dependence[0].lower() + dependence[1:]}; that is left out "
+                                    "here, so the ranges are those of independent risks.")
+            return out
+        return self._remembered("uncertainty", {"draws": draws, "seed": seed}, unit_id, calculate)
 
     def dependence_bounds(self, residual: bool = True, unit_id: Optional[str] = None, n_trials: int = 50_000,
                           seeds: Sequence[int] = (1, 2, 3, 4, 5)) -> Dict[str, Any]:

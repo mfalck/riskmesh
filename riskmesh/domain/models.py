@@ -193,6 +193,12 @@ class Risk(Entity):
     # which categories of observed events and public benchmarks are evidence for this risk
     # (e.g. ["data breach", "phishing"]); the risk's own category always counts too
     evidence_categories: List[str] = field(default_factory=list)
+    # where the estimates come from: "data", "elicitation" (structured expert judgement) or "judgement";
+    # it sets how uncertain they are (domain/uncertainty.py) unless estimate_uncertainty says it
+    estimate_source: Optional[str] = None
+    # the risk's own factors of uncertainty: {"frequency": k, "loss": k}, the true value between the
+    # estimate divided by k and times k with 90% probability
+    estimate_uncertainty: Dict[str, float] = field(default_factory=dict)
     # the scenarios (ids in the reference data) this risk describes; the scenario overlap reference data then
     # shows risks that may describe the same loss and so count twice in the totals (for review only)
     scenario_ids: List[str] = field(default_factory=list)
