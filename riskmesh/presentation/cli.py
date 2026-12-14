@@ -1328,6 +1328,13 @@ def build_parser() -> argparse.ArgumentParser:
     sens.add_argument("--top", type=int, default=15, help="how many inputs to list (default 15)")
     sens.add_argument("--json", metavar="FILE", help="also write the full result to FILE")
 
+    card = sub.add_parser("model-card", help="what the figures rest on, how far they are checked, and the "
+                                             "conditions for using them (Markdown)")
+    card.add_argument("--run", metavar="ID", help="the card of an analysis run (its id)")
+    card.add_argument("--checks", action="store_true", help="also the dependence bounds and the ranges (slower)")
+    card.add_argument("--out", metavar="FILE", help="write the Markdown to FILE instead of printing it")
+    card.add_argument("--json", metavar="FILE", help="also write the full card to FILE")
+
     unc = sub.add_parser("uncertainty", help="the figures as ranges from the uncertainty of the estimates (by "
                                              "their source, calibration or the risk's own factors)")
     unc.add_argument("--draws", type=int, default=100, help="draws of the estimates (default 100)")
@@ -1785,6 +1792,19 @@ def run(args, svc: RiskService) -> int:
     elif args.command == "sensitivity":
         result = svc.input_sensitivity(args.swing)
         print_sensitivity(result, args.measure, args.top)
+        if args.json:
+            with open(args.json, "w", encoding="utf-8") as f:
+                json.dump(result, f, indent=2)
+            print(f"Result written to {args.json}")
+
+    elif args.command == "model-card":
+        result = svc.model_card(run_id=args.run, checks=args.checks)
+        if args.out:
+            with open(args.out, "w", encoding="utf-8") as f:
+                f.write(result["markdown"])
+            print(f"Model card written to {args.out}")
+        else:
+            print(result["markdown"])
         if args.json:
             with open(args.json, "w", encoding="utf-8") as f:
                 json.dump(result, f, indent=2)

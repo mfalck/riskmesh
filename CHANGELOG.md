@@ -4,6 +4,12 @@
 
 ### Added
 
+- **The model card** (`riskmesh model-card`, `POST /api/model-card`, *Model
+  card…* on the desktop application's *Analysis* page): what a set of figures
+  (of a scope, or of an analysis run) rests on, how far it has been checked,
+  and the conditions for using it, as a Markdown document. With the checks it
+  adds the dependence bounds and the ranges from the estimates. The demo's
+  risks now say where their estimates come from.
 - **The figures as ranges from the uncertainty of the estimates**
   (`riskmesh uncertainty`, `POST /api/simulations/uncertainty`, *Calculate
   ranges* on the desktop application's *Sensitivity* page). A risk says where

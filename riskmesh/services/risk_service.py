@@ -11,7 +11,7 @@ import functools
 import logging
 import math
 from collections import Counter, defaultdict
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, cast
 
 from ..domain import analytic, audit, decisions, methods, risk_model
@@ -1328,6 +1328,141 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
                                     "here, so the ranges are those of independent risks.")
             return out
         return self._remembered("uncertainty", {"draws": draws, "seed": seed}, unit_id, calculate)
+
+    def model_card(self, unit_id: Optional[str] = None, run_id: Optional[str] = None, checks: bool = False,
+                   stop: Optional[Callable[[], bool]] = None,
+                   progress: Optional[Callable[[int, str], None]] = None) -> Dict[str, Any]:
+        """
+        What a set of figures is, what it rests on, how far it is checked, and the conditions for using
+        it (domain/modelcard.py). For an analysis run (run_id) its unit and engine; otherwise the
+        figures as the reports calculate them. checks: also the dependence bounds and the ranges from the
+        uncertainty of the estimates (slow; both remembered while the data is unchanged). Only reads.
+        """
+        from ..domain import modelcard, uncertainty
+        run_info = None
+        if run_id:
+            run = self._require(AnalysisRun, run_id, "Analysis run")
+            meta = self.run_meta(run)
+            unit_id = run.params.get("unit_id")
+            run_info = {k: meta.get(k) for k in ("id", "number", "label", "created_at", "stale", "engine")}
+        risks = self._scoped_risks(unit_id)
+        if not risks:
+            raise ValidationError("There are no risks to describe.")
+        why = self.dependence(unit_id)
+        if run_info is not None and run_info["engine"] != "closing":
+            p = run.params
+            engine, vary = p["engine"], bool(p.get("vary_drivers"))
+            included = bool(why) and (engine == "monte_carlo" or vary)
+        elif run_info is not None:
+            engine, included = "closing", bool(why)
+        else:
+            engine, _, vary = self.engine_for("reports", unit_id)
+            included = bool(why) and (engine == "monte_carlo" or vary)
+        engine_name = {"analytic": "analytic", "monte_carlo": "Monte Carlo", "closing": "closing"}[engine]
+        description = {"analytic": "Exact: the distributions are added up numerically, without simulation.",
+                       "monte_carlo": "Simulated years; the tail figures have a sampling error.",
+                       "closing": "A closing: the analytic engine, checked against a separate simulation."}[engine]
+
+        engine_risks = self._scoped_engine(risks, unit_id)
+        means = {}
+        for r in risks:
+            try:
+                means[r.id] = analytic.annual_loss(analytic._specs(engine_risks[r.id], True)).mean
+            except (analytic.AccuracyError, ValueError):
+                means[r.id] = 0.0
+        total_mean = sum(means.values()) or 1.0
+        by_source: Dict[str, int] = {}
+        share: Dict[str, float] = {}
+        calibrated = with_evidence = 0
+        for r in risks:
+            source = r.estimate_source or "none"
+            by_source[source] = by_source.get(source, 0) + 1
+            interval = None
+            try:
+                c = self.calibrate_risk(r.id)
+                with_evidence += bool(c.get("has_evidence"))
+                if c.get("has_evidence") and (c.get("frequency") or {}).get("interval"):
+                    interval = tuple(c["frequency"]["interval"])
+            except (ValidationError, ValueError):
+                pass
+            f = uncertainty.factors(engine_risks[r.id], interval)
+            calibrated += f["frequency_from"] == "calibration with incidents"
+            share[source] = share.get(source, 0.0) + means[r.id] / total_mean
+        share["judgement"] = share.get("judgement", 0.0) + share.get("none", 0.0)
+        methods: Dict[str, int] = {}
+        for r in risks:
+            methods[r.method or "quantitative"] = methods.get(r.method or "quantitative", 0) + 1
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=modelcard.OLD_ESTIMATE_DAYS)).isoformat()
+        old = sum(1 for r in risks if (r.updated_at or r.created_at or cutoff) < cutoff)
+
+        closed = [p for p in self.list_periods() if p.status == "closed" and p.run_id]
+        last_check = None
+        for period in closed:  # newest first
+            try:
+                b = self.backtest(period.key)
+            except (ConflictError, ValidationError):
+                continue
+            if not b["complete"]:
+                continue
+            freq = b.get("frequency") or {}
+            exc = b.get("exceedance") or {}
+            summary = (f"{freq.get('observed', 0)} risks had incidents against {freq.get('expected', 0):.1f} "
+                       "expected" if freq else "no risks to test")
+            last_check = {"period": b["period"], "summary": summary, "frequency": freq.get("verdict"),
+                          "p90": (exc.get("p90") or {}).get("verdict"), "p99": (exc.get("p99") or {}).get("verdict"),
+                          "weak": bool(freq.get("power_note"))}
+            break
+
+        found: Dict[str, Any] = {}
+        lines: List[str] = []
+        if checks:
+            if progress:
+                progress(5, "the dependence bounds")
+            if stop and stop():
+                from .closing import PreparationStopped
+                raise PreparationStopped("The calculation was stopped.")
+            b = self.dependence_bounds(unit_id=unit_id)
+            found["bounds"] = {"position": b.get("position"), "steady": (b.get("stability") or {}).get("steady")}
+            rows = b["rows"]
+            lines.append(f"Dependence bounds: P99 independent {rows['independent']['var']:,.0f}, modelled "
+                         f"{rows['modelled']['var']:,.0f}, all bad together {rows['full_correlation']['var']:,.0f}.")
+            if progress:
+                progress(50, "the ranges from the estimates")
+            u = self.input_uncertainty(unit_id=unit_id, stop=stop, progress=None)
+            found["uncertainty"] = {"figures": u["figures"], "appetite": u["appetite"]}
+            p99 = u["figures"]["p99"]
+            lines.append(f"Ranges from the estimates ({u['draws']} draws): P99 {p99['p5']:,.0f} to "
+                         f"{p99['p95']:,.0f}, today {p99['today']:,.0f}.")
+
+        units = {r.business_unit_id for r in risks}
+        unit_name = "the whole organisation"
+        if unit_id:
+            unit = self.repo.get(BusinessUnit, unit_id)
+            unit_name = unit.name if unit else unit_id
+        seq, head = self._chain_head()
+        facts: Dict[str, Any] = {
+            "scope": {"unit": unit_name, "unit_id": unit_id, "risks": len(risks), "units": len(units),
+                      "currency": self.currency_code, "version": _package_version(),
+                      "made": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+                      "fingerprint": self.analysis_fingerprint(self._run_params("single", "analytic", 10_000, 42,
+                                                                                True, unit_id)),
+                      "audit_seq": seq, "audit_hash": head},
+            "run": run_info,
+            "method": {"engine": engine, "engine_name": engine_name, "description": description, "dependence": why,
+                       "dependence_included": included},
+            "inputs": {"risks": len(risks), "by_source": by_source,
+                       "share_of_expected_loss": share,
+                       "share_by_source": dict(share),
+                       "with_evidence": with_evidence, "calibrated": calibrated, "methods": methods, "old": old},
+            "outcomes": {"closed_periods": len(closed), "last_check": last_check},
+            "checks": found, "check_lines": lines,
+            "non_monetary": sum(1 for r in risks if r.non_monetary),
+        }
+        # the table shows "none" on its own row; its share is in judgement for the conditions only
+        facts["inputs"]["share_by_source"]["judgement"] = share["judgement"] - share.get("none", 0.0)
+        facts["conditions"] = modelcard.conditions(facts)
+        facts["markdown"] = modelcard.markdown(facts)
+        return facts
 
     def dependence_bounds(self, residual: bool = True, unit_id: Optional[str] = None, n_trials: int = 50_000,
                           seeds: Sequence[int] = (1, 2, 3, 4, 5)) -> Dict[str, Any]:

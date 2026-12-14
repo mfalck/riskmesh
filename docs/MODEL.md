@@ -404,6 +404,10 @@ in a known direction.
   independent calculation of the same copula.
 - **At every closing**, the analytic engine and a separate simulation must
   agree before the period can be closed.
+- **What the figures may be used for** (`riskmesh model-card`,
+  `riskmesh/domain/modelcard.py`). The model card states the facts a set of
+  figures rests on and derives the conditions for using it by fixed rules, so
+  the same data always gives the same card; the tests check each rule.
 - **How uncertain the figures are from the estimates** (`riskmesh uncertainty`,
   `riskmesh/domain/uncertainty.py`). Each risk's frequency and loss get a
   lognormal factor with median 1 and a 90% interval from the source of the

@@ -1044,6 +1044,31 @@ the background, with Stop), and the source and the factors in the risk dialog.
 An Excel workbook has the columns *Source of the estimates* and *Uncertainty
 (JSON)*.
 
+**The model card.** One page that says what a set of figures is, what it
+rests on, how far it has been checked, and what it may be used for: the scope
+and the engine, whether the dependence between risks is in the figures, how
+many risks rest on data, structured expert judgement or judgement and their
+share of the expected loss, the evidence and the calibration, the last forecast
+check with a complete test year, and the data fingerprint and the audit log
+entry to reproduce it. From these facts fixed rules give what the figures are
+fit for and the conditions for using them: for instance, when more than half
+of the expected loss rests on judgement the amounts are orders of magnitude,
+not figures to price insurance or set capital with; when no forecast has been
+checked against outcomes the tail is unchecked; when the dependence is left out
+the tail is too light. With the checks, the card adds the dependence bounds and
+the ranges from the estimates, and names an appetite that the estimates cannot
+decide. The limits that always hold (docs/MODEL.md §10-11) close the card.
+
+```powershell
+py -m riskmesh model-card                         # Markdown on the screen
+py -m riskmesh model-card --checks --out card.md  # with the bounds and the ranges, to a file
+py -m riskmesh model-card --run <run id>          # the card of an analysis run
+```
+
+API: `POST /api/model-card` (`unit_id`, `run_id`, `checks`). In the desktop
+application: *Model card…* on the *Analysis* page, for the selected run or the
+scope, with the checks in the background and *Save as Markdown…*.
+
 ### A quick approximation of the total
 
 `riskmesh approx` gives the total annual loss, and each category's, as a

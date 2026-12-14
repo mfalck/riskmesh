@@ -54,6 +54,7 @@ from .dialogs import (
     IncidentDialog,
     KriDialog,
     KriReadingDialog,
+    ModelCardDialog,
     ObjectiveDialog,
     ObservationDialog,
     PasswordDialog,
@@ -714,8 +715,13 @@ class AnalysisPage(Page):
         show.clicked.connect(self.show_selected)
         check = QPushButton("Recalculate && compare")
         check.clicked.connect(self.reproduce_selected)
+        card = QPushButton("Model card…")
+        card.setToolTip("What the figures rest on, how far they are checked, and what they may be used for: of "
+                        "the selected run, or with none selected, of the figures for the scope")
+        card.clicked.connect(self.model_card)
         hist_bar.addWidget(show)
         hist_bar.addWidget(check)
+        hist_bar.addWidget(card)
         hist_l.addLayout(hist_bar)
         self.history = Table(["#", "When", "By", "Method", "Scope", "Name", "Status"], numeric=[0])
         self.history.doubleClicked.connect(lambda *_: self.show_selected())
@@ -824,6 +830,10 @@ class AnalysisPage(Page):
         rid = self.history.selected_key()
         if rid:
             self.show_report(self.svc.get_run(rid), historic=True)
+
+    def model_card(self) -> None:
+        rid = self.history.selected_key()
+        ModelCardDialog(self.svc, None if rid else self.unit.currentData(), rid, parent=self).exec()
 
     def reproduce_selected(self) -> None:
         rid = self.history.selected_key()

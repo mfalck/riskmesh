@@ -165,6 +165,7 @@ def seed_demo(svc: RiskService, today: Optional[date] = None) -> None:
         category="cyber", asset_ids=[db.id], owner_id=jane.id,
         residual_frequency={"type": "poisson", "rate": 0.05}, service_ids=[portal.id, metering.id],
         evidence_categories=["ransomware"], threat_ids=[ransom_threat.id], weakness_ids=[vpn_gap.id],
+        estimate_source="elicitation",
     )
     outage = svc.create_risk(
         it.id, "Database outage",
@@ -174,7 +175,7 @@ def seed_demo(svc: RiskService, today: Optional[date] = None) -> None:
         supplier_ids=[hosting.id],
         outage_hours={"dist": "lognorm_p10_p90", "p10": 1, "p90": 24},
         residual_outage_hours={"dist": "lognorm_p10_p90", "p10": 0.5, "p90": 8},
-        evidence_categories=["hosting outage"],
+        evidence_categories=["hosting outage"], estimate_source="data",
     )
     breach = svc.create_risk(
         dev.id, "Web app data breach",
@@ -183,25 +184,26 @@ def seed_demo(svc: RiskService, today: Optional[date] = None) -> None:
         category="cyber", asset_ids=[webapp.id], owner_id=david.id, service_ids=[portal.id],
         residual_impact={"dist": "lognorm_p10_p90", "p10": 50_000, "p90": 1_500_000},
         evidence_categories=["data breach"], threat_ids=[web_threat.id], weakness_ids=[no_mfa.id],
+        estimate_source="elicitation",
     )
     fraud = svc.create_risk(
         finance.id, "Payment fraud",
         frequency={"type": "poisson", "rate": 0.5},
         impact={"dist": "lognorm_p10_p90", "p10": 20_000, "p90": 400_000},
         category="financial", asset_ids=[records.id], owner_id=john.id, evidence_categories=["payment fraud"],
-        threat_ids=[bec_threat.id], weakness_ids=[payee_gap.id],
+        threat_ids=[bec_threat.id], weakness_ids=[payee_gap.id], estimate_source="data",
     )
     svc.create_risk(  # assessed the ISO 27005 way: levels 1-5, translated with the scoring scale
         hr.id, "Loss of key personnel", method="iso27005",
         method_inputs={"likelihood": 4, "consequence": 2,
                        "rationale": "Two of five architects left in the last three years; hiring takes 4-6 months"},
-        category="operational", owner_id=mike.id,
+        category="operational", owner_id=mike.id, estimate_source="judgement",
     )
     churn = svc.create_risk(
         sales.id, "Major customer churn",
         frequency={"type": "bernoulli", "p": 0.2},
         impact={"dist": "pert", "min": 200_000, "mode": 600_000, "max": 2_000_000},
-        category="strategic", owner_id=robert.id,
+        category="strategic", owner_id=robert.id, estimate_source="judgement",
     )
     svc.create_risk(
         hq.id, "Fire at headquarters",

@@ -1448,6 +1448,17 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         """
         return svc.input_sensitivity(swing, unit_id)
 
+    @api.post("/model-card", tags=["analysis"])
+    @needs("viewer")
+    @analysis
+    def model_card(unit_id: Optional[str] = None, run_id: Optional[str] = None, checks: bool = False):
+        """
+        What the figures (of a unit, or of an analysis run) rest on, how far they are checked, and the
+        conditions for using them; `markdown` is the card as a document. checks: also the dependence
+        bounds and the ranges from the uncertainty of the estimates (slower). Not stored.
+        """
+        return svc.model_card(unit_id, run_id, checks)
+
     @api.post("/simulations/uncertainty", tags=["analysis"])
     @needs("viewer")
     @analysis

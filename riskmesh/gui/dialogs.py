@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..domain import risk_model
+from ..domain.errors import DomainError
 from ..domain.kri import METRIC_INFO
 from ..domain.methods import QUANTITATIVE
 from ..domain.models import (
@@ -2167,3 +2168,76 @@ class LoginDialog(QDialog):
             self.password.clear()
             return
         self.accept()
+
+
+class ModelCardDialog(QDialog):
+    """
+    The model card of an analysis run, or of the figures as the reports calculate them: what they rest
+    on and the conditions for using them (domain/modelcard.py). The checks run in the background.
+    """
+
+    def __init__(self, svc: RiskService, unit_id: Optional[str] = None, run_id: Optional[str] = None,
+                 parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        from PySide6.QtWidgets import QTextBrowser
+
+        from .widgets import Background
+        self.svc, self.unit_id, self.run_id = svc, unit_id, run_id
+        self.setWindowTitle("Model card")
+        self.resize(820, 760)
+        layout = QVBoxLayout(self)
+        self.text = QTextBrowser()
+        self.text.setOpenExternalLinks(False)
+        layout.addWidget(self.text, 1)
+        bar = QHBoxLayout()
+        self.check = QPushButton("Add the checks (dependence and ranges)")
+        self.check.setToolTip("Also calculates the dependence bounds and the ranges from the uncertainty of the "
+                              "estimates; slower, and it runs in the background")
+        self.check.clicked.connect(self.add_checks)
+        save = QPushButton("Save as Markdown…")
+        save.clicked.connect(self.save)
+        close = QPushButton("Close")
+        close.clicked.connect(self.accept)
+        for w in (self.check, save):
+            bar.addWidget(w)
+        bar.addStretch(1)
+        bar.addWidget(close)
+        layout.addLayout(bar)
+        self.background = Background(self)
+        self.card: Optional[Dict[str, Any]] = None
+        try:
+            self.show_card(svc.model_card(unit_id, run_id))
+        except (DomainError, ValueError) as e:
+            self.text.setPlainText(str(e))
+            self.check.setEnabled(False)
+
+    def show_card(self, card: Dict[str, Any]) -> None:
+        self.card = card
+        self.text.setMarkdown(card["markdown"])
+
+    def add_checks(self) -> None:
+        import functools
+        self.background.start("Model card", functools.partial(self.svc.model_card, self.unit_id, self.run_id, True),
+                              self._checked)
+
+    def _checked(self, work: Any) -> None:
+        from ..services.closing import PreparationStopped
+        from .widgets import show_error
+        try:
+            card = work.result()
+        except PreparationStopped:
+            return
+        except (DomainError, ValueError, OSError) as e:
+            show_error(self, e)
+            return
+        self.show_card(card)
+        self.check.setEnabled(False)
+
+    def save(self) -> None:
+        if not self.card:
+            return
+        from PySide6.QtWidgets import QFileDialog
+        path, _ = QFileDialog.getSaveFileName(self, "Save the model card", "model-card.md", "Markdown (*.md)")
+        if path:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(self.card["markdown"])
