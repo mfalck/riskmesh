@@ -308,6 +308,9 @@ riskmesh sandbox delete q3-acquisition --yes              # data gone, fingerpri
 
 ## Desktop application
 
+**New to RiskMesh?** [docs/QUICK_GUIDE.md](docs/QUICK_GUIDE.md) walks through the
+desktop application in ten minutes with the demo company.
+
 **What each role looks at first.** *Show as* on the *Overview* page gives the
 view for management, the risk manager (a to-do list for the register) or one
 risk owner; see [docs/ROLE_DASHBOARD.md](docs/ROLE_DASHBOARD.md).
@@ -1891,6 +1894,16 @@ workbook has everything the analysis needs (estimates, costs, people, incidents,
 drivers ...), without what belongs to other customers only, and can be imported
 into an empty workspace. It is **internal**: never send it to the customer. It
 is only available on the command line.
+
+## Management report
+
+`riskmesh report board.docx` (or `.pptx`, `--language da`, `--unit ID`) writes
+what the figures say for management and the board: a summary in sentences, the
+key figures with and without controls, appetite, the largest risks, the units,
+who causes the bad years, the controls worth doing next, the change since the
+last closed period and how far the figures can be relied on. Also *Reports >
+Management report…* in the desktop application and `GET
+/api/reports/management`. See [docs/MANAGEMENT_REPORT.md](docs/MANAGEMENT_REPORT.md).
 
 ## Customer assurance report
 
