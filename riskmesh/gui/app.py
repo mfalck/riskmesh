@@ -55,6 +55,7 @@ from .pages import (
     SandboxesPage,
     ScenariosPage,
     ThirdPartyPage,
+    ThreatsPage,
     UsersPage,
 )
 from .theme import NAV_ROW, brand_pixmap
@@ -64,7 +65,7 @@ from .widgets import DependenceBox, guarded
 
 class MainWindow(QMainWindow):
     PAGES = ["Overview", "Organisation", "Objectives", "Risks", "Heat map", "Aggregation", "Non-monetary", "Owners",
-             "Controls", "Incidents", "Risk events", "Findings", "Data", "Reference data", "Third parties", "Drivers",
+             "Controls", "Threats", "Incidents", "Risk events", "Findings", "Data", "Reference data", "Third parties", "Drivers",
              "KRIs", "Scenarios", "Appetite", "Analysis", "Decisions", "Reports", "Forecast checks", "Sandboxes", "Audit log",
              "Users"]
 
@@ -96,7 +97,7 @@ class MainWindow(QMainWindow):
                       RisksPage(self.svc, self.refresh_all), HeatMapPage(self.svc, self.refresh_all),
                       AggregationPage(self.svc, self.refresh_all), ConsequencesPage(self.svc, self.refresh_all),
                       OwnersPage(self.svc, self.refresh_all),
-                      ControlsPage(self.svc, self.refresh_all),
+                      ControlsPage(self.svc, self.refresh_all), ThreatsPage(self.svc, self.refresh_all),
                       IncidentsPage(self.svc, self.refresh_all),
                       RiskEventsPage(self.svc, self.refresh_all), FindingsPage(self.svc, self.refresh_all),
                       EvidencePage(self.svc, self.refresh_all), ReferenceDataPage(self.svc, self.refresh_all),

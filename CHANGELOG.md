@@ -20,6 +20,10 @@
   `/api/threats/coverage/navigator`): the techniques the threats on the risks
   use, which controls in place stop them, and the gaps first by the expected
   loss of their risks, by tactic. Exports an ATT&CK Navigator layer.
+- **Desktop application: a Threats page** with threats, threat actors and
+  weaknesses (new, edit, delete) and the coverage view with filters and the
+  Navigator export. The risk dialog links threats and weaknesses; the control
+  dialog takes ATT&CK mitigations and techniques.
 
 - **Backtesting** (`riskmesh period backtest KEY`, `GET /api/reports/backtest`):
   a closed period's forecast after controls tested against the incidents of

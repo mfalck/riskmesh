@@ -1,6 +1,6 @@
 # Threats, weaknesses and MITRE ATT&CK - design draft
 
-Status: **steps 1 to 3 of 5 built** (section 5). The decisions below were approved on 14 December 2026.
+Status: **steps 1 to 4 of 5 built** (section 5). The decisions below were approved on 14 December 2026.
 
 Today a cyber risk is a name, a category and its estimates. Who would attack, how, and through which
 weakness is only in its description, so nobody can ask "which of our risks use phishing?" or "which
@@ -98,7 +98,7 @@ For the risks in scope (all, a unit, or a category such as cyber):
 2. **Done.** The `attack` reference type: reading the STIX bundle, the extract, versions and
    revoked IDs.
 3. **Done.** The coverage view and the Navigator export, in the service, API and CLI.
-4. The *Threats* page and the links in the risk and control dialogs in the desktop application.
+4. **Done.** The *Threats* page and the links in the risk and control dialogs in the desktop application.
 5. Demo data, README, ROADMAP (*Methods, part 2*) and CHANGELOG.
 
 Not included: a bow-tie view, the attack chain as a calculation, threat intelligence feeds, and

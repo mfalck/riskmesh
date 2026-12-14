@@ -54,6 +54,8 @@ from ..domain.models import (
     SERVICE_CRITICALITIES,
     SEVERITIES,
     SUPPLIER_TIERS,
+    THREAT_ACTOR_TYPES,
+    WEAKNESS_TYPES,
     Appetite,
     Asset,
     Benchmark,
@@ -75,7 +77,10 @@ from ..domain.models import (
     Scenario,
     Service,
     Supplier,
+    Threat,
+    ThreatActor,
     User,
+    Weakness,
 )
 from ..services import RiskService
 from .theme import role
@@ -265,6 +270,12 @@ class RiskDialog(BaseDialog):
         tp.addRow("Comes from suppliers", self.suppliers)
         self.objectives = _check_list(svc.list_objectives(), set(risk.objective_ids) if risk else set(), height=70)
         tp.addRow("Threatens objectives", self.objectives)
+        self.threats = _check_list(svc.list_threats(), set(risk.threat_ids) if risk else set(), height=70)
+        self.weaknesses = _check_list(svc.list_weaknesses(), set(risk.weakness_ids) if risk else set(), height=70)
+        tp.addRow("Comes from threats", self.threats)
+        tp.addRow("Exploits weaknesses", self.weaknesses)
+        tp.setRowVisible(self.threats, bool(self.threats.count()))
+        tp.setRowVisible(self.weaknesses, bool(self.weaknesses.count()))
         lay3.addLayout(tp)
         self.layout_.addWidget(self.outage_box)
 
@@ -513,6 +524,7 @@ class RiskDialog(BaseDialog):
             "supplier_ids": _checked(self.suppliers), "evidence_categories": _split(self.evidence.text()),
             "scenario_ids": _split(self.scenarios.text()),
             "objective_ids": _checked(self.objectives),
+            "threat_ids": _checked(self.threats), "weakness_ids": _checked(self.weaknesses),
             **self._accountability_values(),
             "outage_hours": self.outage.spec() if self.has_outage.isChecked() else None,
             "residual_outage_hours": (self.res_outage.spec() if self.has_outage.isChecked()
@@ -744,6 +756,12 @@ class ControlDialog(BaseDialog):
         self.events.setToolTip("Acts only on the checked events of a risk; on all its events if none of them is checked")
         self.today = QLabel()
         self.today.setWordWrap(True)
+        self.mitigations = QLineEdit(_csv(c.attack_mitigation_ids) if c else "")
+        self.mitigations.setPlaceholderText("ATT&CK mitigations it implements, e.g. M1032, M1017")
+        self.techniques = QLineEdit(_csv(c.technique_ids) if c else "")
+        self.techniques.setPlaceholderText("ATT&CK techniques it stops directly, e.g. T1110")
+        self.techniques.setToolTip("Only for the coverage view (Threats); its effect on the figures is set above. "
+                                   + ATTACK_NOTE)
         for label, w in (("Name", self.name), ("Organisation", self.unit), ("Type", self.kind),
                          ("Implementation", self.status), ("Effectiveness (1-5)", self.rating),
                          ("Owner", self.owner), ("Description", self.description),
@@ -751,7 +769,8 @@ class ControlDialog(BaseDialog):
                          ("Implementation cost", self.impl_cost),
                          ("Annual cost", self.annual_cost), ("Lifetime", self.lifetime),
                          ("Prevents events", self.freq_red), ("Reduces loss per event", self.impact_red),
-                         ("In place today", self.in_place), ("Today vs fully in place", self.today)):
+                         ("In place today", self.in_place), ("Today vs fully in place", self.today),
+                         ("ATT&CK mitigations", self.mitigations), ("ATT&CK techniques", self.techniques)):
             self.form.addRow(label, w)
         for spin in (self.freq_red, self.impact_red, self.in_place):
             spin.valueChanged.connect(self._show_today)
@@ -783,7 +802,9 @@ class ControlDialog(BaseDialog):
                 "impact_reduction": self.impact_red.value() / 100 or None,
                 "in_place": (self.in_place.value() / 100 or None)
                 if self.status.currentData() != "IMPLEMENTED" else None,
-                "event_ids": _checked(self.events)}
+                "event_ids": _checked(self.events),
+                "attack_mitigation_ids": _split(self.mitigations.text()),
+                "technique_ids": _split(self.techniques.text())}
 
 
 
@@ -1978,6 +1999,104 @@ class ScenarioDialog(BaseDialog):
                 "outage_supplier_id": source_id if kind == "supplier" else None,
                 "outage_service_id": source_id if kind == "service" else None,
                 "outage_hours": _float(self.hours) if source else None}
+
+
+
+# -- threats (docs/THREATS.md) -------------------------------------------------------------------------------
+
+ATTACK_NOTE = "MITRE ATT&CK is a trademark of The MITRE Corporation."
+
+
+class ThreatActorDialog(BaseDialog):
+    """Who could attack or cause harm, optionally matched to a MITRE ATT&CK group."""
+
+    def __init__(self, svc: RiskService, actor: Optional[ThreatActor] = None, parent: Optional[QWidget] = None):
+        super().__init__("Edit threat actor" if actor else "New threat actor", actor is not None, parent)
+        a = actor
+        self.name = QLineEdit(a.name if a else "")
+        self.actor_type = _enum_combo(THREAT_ACTOR_TYPES, a.actor_type if a else "CRIMINAL")
+        self.motivation = QLineEdit((a.motivation or "") if a else "")
+        self.motivation.setPlaceholderText("e.g. money, espionage, disruption")
+        self.capability = QSpinBox()
+        self.capability.setRange(0, 5)
+        self.capability.setSpecialValueText("Not rated")
+        self.capability.setValue((a.capability or 0) if a else 0)
+        self.capability.setToolTip("1 = opportunist, 5 = the most capable")
+        self.group = QLineEdit((a.attack_group_id or "") if a else "")
+        self.group.setPlaceholderText("the MITRE ATT&CK group it matches, e.g. G0034")
+        self.description = QPlainTextEdit((a.description or "") if a else "")
+        self.description.setFixedHeight(60)
+        for label, w in (("Name", self.name), ("Type", self.actor_type), ("Motivation", self.motivation),
+                         ("Capability (1-5)", self.capability), ("ATT&CK group", self.group),
+                         ("Description", self.description)):
+            self.form.addRow(label, w)
+        self.finish()
+
+    def values(self) -> Dict[str, Any]:
+        return {"name": self.name.text(), "actor_type": self.actor_type.currentData(),
+                "motivation": self.motivation.text().strip() or None, "capability": self.capability.value() or None,
+                "attack_group_id": self.group.text().strip() or None,
+                "description": self.description.toPlainText().strip() or None}
+
+
+class ThreatDialog(BaseDialog):
+    """What could happen: the actors behind it and the MITRE ATT&CK techniques they use."""
+
+    def __init__(self, svc: RiskService, threat: Optional[Threat] = None, parent: Optional[QWidget] = None):
+        super().__init__("Edit threat" if threat else "New threat", threat is not None, parent)
+        t = threat
+        self.name = QLineEdit(t.name if t else "")
+        self.actors = _check_list(svc.list_threat_actors(), set(t.actor_ids) if t else set(), height=90)
+        self.techniques = QLineEdit(_csv(t.technique_ids) if t else "")
+        self.techniques.setPlaceholderText("ATT&CK techniques, e.g. T1566.001, T1486")
+        cat = svc.attack_catalogue()
+        hint = QLabel(("Names and tactics come from the uploaded catalogue (Reference data). " if cat else
+                       "No ATT&CK catalogue is uploaded, so IDs are only checked by their form. ") + ATTACK_NOTE)
+        hint.setWordWrap(True)
+        role(hint, "muted")
+        self.description = QPlainTextEdit((t.description or "") if t else "")
+        self.description.setFixedHeight(60)
+        for label, w in (("Name", self.name), ("Carried out by", self.actors), ("ATT&CK techniques", self.techniques),
+                         ("", hint), ("Description", self.description)):
+            self.form.addRow(label, w)
+        if not self.actors.count():
+            self.form.setRowVisible(self.actors, False)
+        self.finish()
+
+    def values(self) -> Dict[str, Any]:
+        return {"name": self.name.text(), "actor_ids": _checked(self.actors),
+                "technique_ids": _split(self.techniques.text()),
+                "description": self.description.toPlainText().strip() or None}
+
+
+class WeaknessDialog(BaseDialog):
+    """What would let a threat succeed here: a technical flaw, a process gap, people, a supplier."""
+
+    def __init__(self, svc: RiskService, weakness: Optional[Weakness] = None, parent: Optional[QWidget] = None):
+        super().__init__("Edit weakness" if weakness else "New weakness", weakness is not None, parent)
+        w = weakness
+        self.name = QLineEdit(w.name if w else "")
+        self.weakness_type = _enum_combo(WEAKNESS_TYPES, w.weakness_type if w else "TECHNICAL")
+        self.assets = _check_list(svc.list_assets(), set(w.asset_ids) if w else set(), height=90)
+        self.cves = QLineEdit(_csv(w.cves) if w else "")
+        self.cves.setPlaceholderText("CVE numbers, e.g. CVE-2024-3400 (open scan findings with them are shown)")
+        self.unit = _choice_combo(svc.list_business_units(), w.business_unit_id if w else None, "(no unit)")
+        self.owner = _person_combo(svc, w.owner_id if w else None)
+        self.description = QPlainTextEdit((w.description or "") if w else "")
+        self.description.setFixedHeight(60)
+        for label, x in (("Name", self.name), ("Type", self.weakness_type), ("Assets", self.assets),
+                         ("CVEs", self.cves), ("Organisation", self.unit), ("Owner", self.owner),
+                         ("Description", self.description)):
+            self.form.addRow(label, x)
+        if not self.assets.count():
+            self.form.setRowVisible(self.assets, False)
+        self.finish()
+
+    def values(self) -> Dict[str, Any]:
+        return {"name": self.name.text(), "weakness_type": self.weakness_type.currentData(),
+                "asset_ids": _checked(self.assets), "cves": _split(self.cves.text()),
+                "business_unit_id": self.unit.currentData(), "owner_id": self.owner.currentData(),
+                "description": self.description.toPlainText().strip() or None}
 
 
 class LoginDialog(QDialog):

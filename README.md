@@ -319,7 +319,8 @@ ISAE 3402 reports, penetration tests and supplier reviews, with overdue ones mar
 and a findings list imported from CSV or Excel), data and calibration
 (observed events and benchmarks, and the fitted loss tail), reference data
 (checked before it is stored, with its versions and what changed), third parties,
-drivers, KRIs (value against the thresholds, a 12-month trend, readings of the
+threats (actors, threats with their ATT&CK techniques, weaknesses, and the
+ATT&CK coverage with gaps first and the Navigator export), drivers, KRIs (value against the thresholds, a 12-month trend, readings of the
 ones measured by hand, and the driver level a KRI suggests, applied after a
 question), scenarios, appetite, analysis with run history and loss exceedance chart,
 decisions, reports, forecast checks (the backtest and the transitions between
@@ -1536,7 +1537,9 @@ implemented controls count as partly. It also lists controls whose techniques
 no threat uses, and, for an actor linked to an ATT&CK group, the group's other
 techniques as something to consider. `--navigator FILE` (or
 `GET /api/threats/coverage/navigator`) writes a layer for MITRE's ATT&CK
-Navigator: green covered, yellow partly, red gaps. It changes no figure.
+Navigator: green covered, yellow partly, red gaps. It changes no figure. The
+desktop application's *Threats* page has the registers and the coverage, and
+the risk and control dialogs carry the links.
 
 ATT&CK is a trademark of The MITRE Corporation. No part of its catalogue is
 shipped with RiskMesh.

@@ -65,8 +65,11 @@ from .dialogs import (
     ScenarioDialog,
     ServiceDialog,
     SupplierDialog,
+    ThreatActorDialog,
+    ThreatDialog,
     UnitDialog,
     UserDialog,
+    WeaknessDialog,
     reference_lines,
 )
 from .profile import RiskProfile
@@ -3399,6 +3402,230 @@ class SandboxesPage(Page):
             sandbox.repo.close()
 
 
+COVERAGE_COLORS = {"gap": "#fecaca", "partly": "#fef08a", "covered": "#bbf7d0"}
+COVERAGE_TEXT = {"gap": "Gap", "partly": "Partly", "covered": "Covered"}
+
+
+class ThreatsPage(Page):
+    """Threat actors, threats with MITRE ATT&CK techniques, weaknesses, and what the controls cover."""
+
+    TABS = ("Threats", "Threat actors", "Weaknesses", "Coverage")
+
+    def __init__(self, svc, on_change):
+        super().__init__(svc, on_change)
+        self.layout_.addWidget(heading("Threats"))
+        intro = QLabel("Who could attack (actors), what could happen (threats, with the MITRE ATT&CK techniques they "
+                       "use) and what would let it succeed here (weaknesses). Link them to risks in the risk dialog "
+                       "and ATT&CK mitigations to controls in the control dialog. It describes only: no figure "
+                       "changes. MITRE ATT&CK is a trademark of The MITRE Corporation.")
+        intro.setWordWrap(True)
+        self.layout_.addWidget(intro)
+        self.cards = {k: Card(k) for k in ("Threats", "Techniques in use", "Gaps", "Cyber risks without a threat")}
+        row = QHBoxLayout()
+        for c in self.cards.values():
+            row.addWidget(c)
+        self.layout_.addLayout(row)
+        bar = QHBoxLayout()
+        bar.addStretch()
+        for text, slot in (("New", self.add), ("Edit", self.edit), ("Delete", self.delete)):
+            b = QPushButton(text)
+            b.setProperty("primary", slot == self.add)
+            b.clicked.connect(slot)
+            self.edit_buttons.append(b)
+            bar.addWidget(b)
+        self.layout_.addLayout(bar)
+
+        self.tabs = QTabWidget()
+        self.tables = {
+            "Threats": Table(["Threat", "Actors", "ATT&CK techniques", "Risks"]),
+            "Threat actors": Table(["Actor", "Type", "Motivation", "Capability", "ATT&CK group", "Threats"]),
+            "Weaknesses": Table(["Weakness", "Type", "Assets", "CVEs", "Open scan hosts", "Risks"]),
+        }
+        for name, table in self.tables.items():
+            table.doubleClicked.connect(lambda *_: self.edit())
+            self.tabs.addTab(table, name)
+
+        cov = QWidget()
+        cl = QVBoxLayout(cov)
+        cl.setContentsMargins(0, 6, 0, 0)
+        filters = QHBoxLayout()
+        self.unit_filter = QComboBox()
+        self.category_filter = QComboBox()
+        for combo in (self.unit_filter, self.category_filter):
+            combo.currentIndexChanged.connect(self.fill_coverage)
+            filters.addWidget(combo)
+        filters.addStretch()
+        navigator = QPushButton("Export ATT&CK Navigator layer...")
+        navigator.setToolTip("A layer for MITRE's ATT&CK Navigator: green covered, yellow partly, red gaps")
+        navigator.clicked.connect(self.export_navigator)
+        filters.addWidget(navigator)
+        cl.addLayout(filters)
+        split = QSplitter(Qt.Vertical)
+        self.coverage = Table(["Technique", "Name", "Tactic", "Coverage", "Expected loss of its risks", "Controls"],
+                              numeric=[4])
+        self.coverage.itemSelectionChanged.connect(self.show_technique)
+        split.addWidget(self.coverage)
+        self.detail = QPlainTextEdit()
+        self.detail.setReadOnly(True)
+        self.detail.setPlaceholderText("Select a technique to see its risks, threats and controls")
+        split.addWidget(self.detail)
+        split.setSizes([420, 200])
+        cl.addWidget(split, 1)
+        self.tabs.addTab(cov, "Coverage")
+        self.layout_.addWidget(self.tabs, 1)
+        self._register: Dict[str, Any] = {}
+        self._coverage: Dict[str, Any] = {}
+
+    def _tab(self) -> str:
+        return self.TABS[self.tabs.currentIndex()]
+
+    def refresh(self) -> None:
+        reg = self.svc.threat_register()
+        self._register = reg
+        names = reg["technique_names"]
+        self.tables["Threats"].fill(
+            [[t["name"], ", ".join(t["actors"]),
+              ", ".join(f"{i} {names[i]}" if i in names else i for i in t["technique_ids"]),
+              ", ".join(r["name"] for r in t["risks"])] for t in reg["threats"]],
+            keys=[t["id"] for t in reg["threats"]])
+        self.tables["Threat actors"].fill(
+            [[a["name"], title(a["actor_type"]), a["motivation"] or "", a["capability"] or "",
+              (a["attack_group_id"] or "") + (f" {reg['group_names'][a['attack_group_id']]}"
+                                             if a["attack_group_id"] in reg["group_names"] else ""),
+              ", ".join(a["threats"])] for a in reg["actors"]],
+            keys=[a["id"] for a in reg["actors"]])
+        assets = {a.id: a.name for a in self.svc.list_assets()}
+        self.tables["Weaknesses"].fill(
+            [[w["name"], title(w["weakness_type"]), ", ".join(assets.get(i, i) for i in w["asset_ids"]),
+              ", ".join(w["cves"]), ", ".join(sorted({h for x in w["open_vulnerabilities"] for h in x["hosts"]})),
+              ", ".join(r["name"] for r in w["risks"])] for w in reg["weaknesses"]],
+            keys=[w["id"] for w in reg["weaknesses"]])
+        with QSignalBlocker(self.unit_filter), QSignalBlocker(self.category_filter):
+            unit_filter_combo(self.svc, self.unit_filter)
+            current = self.category_filter.currentData()
+            self.category_filter.clear()
+            self.category_filter.addItem("All risk types", None)
+            for c in sorted({r.category for r in self.svc.list_risks() if r.category}, key=str.lower):
+                self.category_filter.addItem(c, c)
+            self.category_filter.setCurrentIndex(max(0, self.category_filter.findData(current)))
+        self.cards["Threats"].set(str(len(reg["threats"])), f"{len(reg['actors'])} actors, "
+                                                            f"{len(reg['weaknesses'])} weaknesses")
+        self.cards["Cyber risks without a threat"].set(str(len(reg["unlinked_risks"])),
+                                                        ", ".join(r["name"] for r in reg["unlinked_risks"][:3]))
+        self.fill_coverage()
+
+    def fill_coverage(self) -> None:
+        cov = guarded(self, lambda: self.svc.threat_coverage(self.unit_filter.currentData(),
+                                                             self.category_filter.currentData()))
+        if cov is None:
+            return
+        self._coverage = cov
+        tactic_names = {t["tactic"]: t["name"] for t in cov["tactics"]}
+        rows, colors = [], {}
+        for n, r in enumerate(cov["techniques"]):
+            controls = ", ".join(c["name"] + ("" if c["in_place"] >= 1 else f" ({c['in_place']:.0%})")
+                                 for c in r["controls"])
+            rows.append([r["id"], r["name"] or "", ", ".join(tactic_names.get(t, t) for t in r["tactics"]),
+                         COVERAGE_TEXT[r["coverage"]], money(r["expected_loss"]), controls])
+            colors[(n, 3)] = COVERAGE_COLORS[r["coverage"]]
+        self.coverage.fill(rows, keys=[r["id"] for r in cov["techniques"]], colors=colors)
+        self.coverage.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        self.coverage.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
+        s = cov["summary"]
+        self.cards["Techniques in use"].set(str(s["techniques"]), f"{s['covered']} covered, {s['partly']} partly")
+        self.cards["Gaps"].set(str(s["gaps"]), f"risks behind them {money(s['gap_expected_loss'])} a year"
+                               if s["gaps"] else "")
+        lines = list(cov["notes"])
+        if cov["idle_controls"]:
+            lines.append("Controls whose ATT&CK techniques no threat here uses: "
+                         + ", ".join(c["name"] for c in cov["idle_controls"]))
+        for g in cov["group_techniques"]:
+            lines.append(f"{g['actor']} is {g['group']} {g['group_name'] or ''}: that group also uses "
+                         f"{len(g['techniques'])} techniques none of its threats here include ("
+                         + ", ".join(x["id"] for x in g["techniques"][:10])
+                         + (" ..." if len(g["techniques"]) > 10 else "") + "). To consider, not an error.")
+        self.detail.setPlainText("\n\n".join(lines))
+
+    def show_technique(self) -> None:
+        key = self.coverage.selected_key()
+        r = next((x for x in self._coverage.get("techniques", []) if x["id"] == key), None)
+        if r is None:
+            return
+        lines = [f"{r['id']} {r['name'] or ''}: {COVERAGE_TEXT[r['coverage']].lower()}",
+                 "Risks: " + ", ".join(x["name"] for x in r["risks"]),
+                 "Threats: " + ", ".join(r["threats"])]
+        if r["controls"]:
+            lines.append("Controls:")
+            lines += [f"  {c['name']} ({title(c['status']).lower()}, {c['in_place']:.0%} in place, {c['how']})"
+                      for c in r["controls"]]
+        else:
+            lines.append("No control in place stops it.")
+        self.detail.setPlainText("\n".join(lines))
+
+    def export_navigator(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(self, "Export ATT&CK Navigator layer", "riskmesh-attack-coverage.json",
+                                              "Navigator layer (*.json)")
+        if not path:
+            return
+        def write():
+            layer = self.svc.threat_coverage_navigator(self.unit_filter.currentData(),
+                                                        self.category_filter.currentData())
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(layer, f, indent=1)
+            return True
+        if guarded(self, write):
+            QMessageBox.information(self, "ATT&CK Navigator", f"Saved {os.path.basename(path)}. Open it in MITRE's "
+                                    "ATT&CK Navigator with 'Open Existing Layer'.")
+
+    # -- editing -----------------------------------------------------------------------------------------
+
+    KINDS = {"Threats": ("threat", ThreatDialog), "Threat actors": ("threat_actor", ThreatActorDialog),
+             "Weaknesses": ("weakness", WeaknessDialog)}
+
+    def _kind(self):
+        tab = self._tab()
+        if tab not in self.KINDS:
+            QMessageBox.information(self, "Threats", "The coverage follows from the threats and the controls. "
+                                    "Edit them on the other tabs and on the Controls page.")
+            return None, None, None
+        kind, cls = self.KINDS[tab]
+        return tab, kind, cls
+
+    def add(self):
+        tab, kind, cls = self._kind()
+        if cls is None:
+            return
+        dialog = cls(self.svc, parent=self)
+        if dialog.exec():
+            def create():
+                v = dialog.values()
+                return getattr(self.svc, f"create_{kind}")(v.pop("name"), **v)
+            if guarded(self, create):
+                self.changed()
+
+    def edit(self):
+        tab, kind, cls = self._kind()
+        key = self.tables[tab].selected_key() if tab else None
+        if not key:
+            return
+        dialog = cls(self.svc, getattr(self.svc, f"get_{kind}")(key), parent=self)
+        if dialog.exec():
+            with self.svc.context(reason=dialog.change_reason()):
+                if guarded(self, lambda: getattr(self.svc, f"update_{kind}")(key, **dialog.values())):
+                    self.changed()
+
+    def delete(self):
+        tab, kind, cls = self._kind()
+        key = self.tables[tab].selected_key() if tab else None
+        if not key:
+            return
+        name = getattr(self.svc, f"get_{kind}")(key).name
+        if QMessageBox.question(self, "Delete", f"Delete '{name}'? Its links from risks and threats are removed."
+                                ) == QMessageBox.Yes:
+            if guarded(self, lambda: getattr(self.svc, f"delete_{kind}")(key)) is not None:
+                self.changed()
+
+
 def _admin_only(method):
     """Only administrators manage users."""
     @functools.wraps(method)
@@ -3443,6 +3670,7 @@ for _cls, _names in ((OrganisationPage, ("add", "add_child", "edit", "delete", "
                      (KrisPage, ("add", "edit", "delete", "apply_driver", "add_reading", "edit_reading",
                                  "delete_reading")),
                      (FindingsPage, ("add", "edit", "delete", "import_list")),
+                     (ThreatsPage, ("add", "edit", "delete")),
                      (PortfolioPage, ("add_appetite", "edit_appetite", "delete_appetite", "add_correlation",
                                       "edit_correlation", "delete_correlation"))):
     for _name in _names:

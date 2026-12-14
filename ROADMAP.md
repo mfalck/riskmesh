@@ -168,7 +168,7 @@ Smaller items to fit in along the way:
 
 - **Methods, part 2**
   - A web form built from a method's fields.
-  - Threats, vulnerabilities and threat actors as objects, with MITRE ATT&CK on threats ([docs/THREATS.md](docs/THREATS.md); steps 1 to 3 of 5 done: the objects and links in the API, CLI and Excel workbook, the ATT&CK catalogue as reference data, and the coverage view with a Navigator layer).
+  - Threats, vulnerabilities and threat actors as objects, with MITRE ATT&CK on threats ([docs/THREATS.md](docs/THREATS.md); steps 1 to 4 of 5 done: the objects and links in the API, CLI, Excel workbook and desktop application, the ATT&CK catalogue as reference data, and the coverage view with a Navigator layer).
   - A bow-tie view.
 - **Control objectives**: from a provision (NIS2 art. 21, DORA) to a measurable target, its evidence and who is responsible, linked to controls and to the customer contracts that demand it.
 - **Reports**: Word and PowerPoint, and a read-only token for one customer's report.
