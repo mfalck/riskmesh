@@ -4,6 +4,11 @@
 
 ### Added
 
+- **An install script for Windows**
+  ([docs/INSTALL_WINDOWS.md](docs/INSTALL_WINDOWS.md)):
+  `tools/install-windows.ps1` installs or updates the desktop application for
+  one user, without administrator rights or git, with a data folder of its own
+  and shortcuts on the desktop and in the Start menu.
 - **Make real data anonymous before it is shared**
   ([docs/ANONYMISE.md](docs/ANONYMISE.md)): `riskmesh anonymise` and *File >
   Anonymise a file…* on a data export or an assessment sheet. Names, text,

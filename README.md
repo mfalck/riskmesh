@@ -37,6 +37,9 @@ logic.
 
 ## Getting started
 
+On Windows, the desktop application can be installed without git or the command
+line below: see [docs/INSTALL_WINDOWS.md](docs/INSTALL_WINDOWS.md).
+
 ```powershell
 py -m pip install -e ".[all]"       # or: -r requirements.txt
 py -m riskmesh config init          # writes a commented riskmesh.toml in this folder
