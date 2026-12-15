@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QSpinBox,
@@ -779,6 +780,11 @@ class ControlDialog(BaseDialog):
         self.events.setToolTip("Acts only on the checked events of a risk; on all its events if none of them is checked")
         self.today = QLabel()
         self.today.setWordWrap(True)
+        self.refs = QLineEdit(_csv(c.iso_refs) if c else "")
+        self.refs.setPlaceholderText("e.g. A.8.8, A.12.6.1, CIS 7.1, GDPR Art. 32")
+        self.refs.setToolTip("The controls of your frameworks it meets: ISO 27001 (2022 or 2013), CIS, GDPR or your "
+                             "own catalogue, separated by commas. Compared with the stored catalogues in "
+                             "Framework coverage (docs/FRAMEWORKS.md).")
         self.mitigations = QLineEdit(_csv(c.attack_mitigation_ids) if c else "")
         self.mitigations.setPlaceholderText("ATT&CK mitigations it implements, e.g. M1032, M1017")
         self.techniques = QLineEdit(_csv(c.technique_ids) if c else "")
@@ -793,6 +799,7 @@ class ControlDialog(BaseDialog):
                          ("Annual cost", self.annual_cost), ("Lifetime", self.lifetime),
                          ("Prevents events", self.freq_red), ("Reduces loss per event", self.impact_red),
                          ("In place today", self.in_place), ("Today vs fully in place", self.today),
+                         ("Framework references", self.refs),
                          ("ATT&CK mitigations", self.mitigations), ("ATT&CK techniques", self.techniques)):
             self.form.addRow(label, w)
         for spin in (self.freq_red, self.impact_red, self.in_place):
@@ -826,6 +833,7 @@ class ControlDialog(BaseDialog):
                 "in_place": (self.in_place.value() / 100 or None)
                 if self.status.currentData() != "IMPLEMENTED" else None,
                 "event_ids": _checked(self.events),
+                "iso_refs": _split(self.refs.text()),
                 "attack_mitigation_ids": _split(self.mitigations.text()),
                 "technique_ids": _split(self.techniques.text())}
 
@@ -2372,3 +2380,151 @@ class ModelCardDialog(QDialog):
         if path:
             with open(path, "w", encoding="utf-8") as f:
                 f.write(self.card["markdown"])
+
+
+class FrameworkCoverageDialog(QDialog):
+    """
+    How your controls cover a control framework: ISO/IEC 27001 Annex A, CIS, NIST CSF or your own
+    catalogue (services/frameworks.py, docs/FRAMEWORKS.md). Also where a catalogue is imported.
+    """
+
+    STATUS = {"covered": "Covered", "partly": "Partly", "planned": "Only planned", "none": "No control"}
+
+    def __init__(self, svc: RiskService, unit_id: Optional[str] = None, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        from .widgets import Table
+        self.svc, self.unit_id = svc, unit_id
+        self.setWindowTitle("Framework coverage")
+        self.resize(1000, 700)
+        layout = QVBoxLayout(self)
+        bar = QHBoxLayout()
+        bar.addWidget(QLabel("Framework"))
+        self.framework = QComboBox()
+        self.framework.currentIndexChanged.connect(self.refresh)
+        bar.addWidget(self.framework, 1)
+        self.gaps = QComboBox()
+        self.gaps.addItem("All controls of the framework", False)
+        self.gaps.addItem("Only those with a control of yours", True)
+        self.gaps.currentIndexChanged.connect(self.refresh)
+        bar.addWidget(self.gaps)
+        layout.addLayout(bar)
+        self.summary = QLabel()
+        self.summary.setWordWrap(True)
+        layout.addWidget(self.summary)
+        self.table = Table(["Id", "Title", "Theme", "Status", "Your controls", "Expected loss of their risks",
+                            "Open findings"], numeric=[5, 6])
+        layout.addWidget(self.table, 1)
+        self.unknown = QLabel()
+        self.unknown.setWordWrap(True)
+        layout.addWidget(self.unknown)
+        buttons = QHBoxLayout()
+        for text, slot in (("Import a catalogue…", self.import_catalogue), ("Template for ISO 27001:2022…",
+                                                                           self.save_template)):
+            b = QPushButton(text)
+            b.clicked.connect(slot)
+            buttons.addWidget(b)
+        buttons.addStretch(1)
+        close = QPushButton("Close")
+        close.clicked.connect(self.accept)
+        buttons.addWidget(close)
+        layout.addLayout(buttons)
+        self.load_frameworks()
+
+    def load_frameworks(self, select: Optional[str] = None) -> None:
+        self.framework.blockSignals(True)
+        self.framework.clear()
+        for f in self.svc.control_frameworks():
+            self.framework.addItem(f"{f['name']} ({f['controls']} controls)", f["name"])
+        if select:
+            self.framework.setCurrentIndex(max(0, self.framework.findData(select)))
+        self.framework.blockSignals(False)
+        self.refresh()
+
+    def refresh(self) -> None:
+        from .widgets import guarded, money
+        name = self.framework.currentData()
+        if name is None:
+            self.table.fill([])
+            self.summary.setText("No control framework is stored yet. Save the template, write your own titles in "
+                                 "it (or use your own catalogue with an Id column), and import it.")
+            self.unknown.setText("")
+            return
+        cov = guarded(self, lambda: self.svc.framework_coverage(name, self.unit_id))
+        if not cov:
+            return
+        self.summary.setText(
+            f"{cov['controls']} controls: {cov['covered']} covered, {cov['partly']} partly, "
+            f"{cov['planned']} only planned, {cov['none']} without a control of yours. " + cov["note"])
+        only_mine = self.gaps.currentData()
+        rows = [r for r in cov["rows"] if not only_mine or r["status"] != "none"]
+        self.table.fill([[r["id"], r["title"] or "", r["theme"] or "", self.STATUS[r["status"]],
+                          ", ".join(self._control(c, r["id"]) for c in r["controls"]),
+                          money(r["expected_loss"]) if r["controls"] else "", r["open_findings"] or ""]
+                         for r in rows])
+        unknown = cov["unknown_references"]
+        self.unknown.setText(
+            "References of your controls that this framework does not have: "
+            + "; ".join(f"{u['reference']} ({', '.join(u['controls'])})" for u in unknown) if unknown else "")
+
+    @staticmethod
+    def _control(c: Dict[str, Any], catalogue_id: str) -> str:
+        """A control of yours, with the older numbers it refers to the catalogue control by (e.g. 2013's)."""
+        from ..domain.frameworks import key
+        other = [r for r in c.get("references") or [] if key(r) != key(catalogue_id)]
+        return f"{c['name']} ({', '.join(other)})" if other else c["name"]
+
+    def save_template(self) -> None:
+        from PySide6.QtWidgets import QFileDialog
+
+        from .widgets import guarded
+        path, _ = QFileDialog.getSaveFileName(self, "Template for ISO 27001:2022", "iso-27001-2022.xlsx",
+                                              "Excel (*.xlsx)")
+        if not path:
+            return
+        content = guarded(self, self.svc.framework_template)
+        if content is None:
+            return
+        with open(path, "wb") as f:
+            f.write(content)
+        QMessageBox.information(self, "Template for ISO 27001:2022",
+                                "Saved with the Annex A numbers and themes. Write your own titles in it (the "
+                                "standard's are copyrighted), then import it here.")
+
+    def import_catalogue(self) -> None:
+        import functools
+        import os
+
+        from PySide6.QtWidgets import QFileDialog
+
+        from ..domain import files
+        from ..domain.frameworks import MAX_SOURCE_BYTES
+        from .widgets import guarded
+        path, _ = QFileDialog.getOpenFileName(self, "Import a catalogue", "",
+                                              "Catalogue (*.xlsx *.csv *.json)")
+        if not path:
+            return
+        content = guarded(self, functools.partial(files.read_at_most, path, MAX_SOURCE_BYTES))
+        if content is None:
+            return
+        filename, name = os.path.basename(path), None
+        while True:
+            preview = guarded(self, functools.partial(self.svc.preview_reference_data, content, filename, name))
+            if not preview:
+                return
+            if preview["type"] != "control_framework":
+                QMessageBox.warning(self, "Import a catalogue", f"This is {preview['type_label']}, not a control "
+                                    "framework. Reference data of other kinds is stored on the Reference data page.")
+                return
+            dialog = ReferencePreviewDialog(self.svc, preview, parent=self)
+            if not dialog.exec():
+                return
+            v = dialog.values()
+            if v["name"] and v["name"] != preview["name"]:
+                name = v["name"]  # checked again under the new name: a new version or a separate catalogue
+                continue
+            stored = guarded(self, functools.partial(self.svc.import_reference_data, content, filename,
+                                                     preview["name"], v["source"], v["data_date"],
+                                                     sha256=preview["sha256"]))
+            if stored:
+                self.load_frameworks(stored["name"])
+            return

@@ -1,0 +1,165 @@
+# RiskMesh til IT- og cybersikkerhed
+
+En kort guide til at bruge RiskMesh som rutinen for informations- og
+cybersikkerhedsrisici: fra trusler og svagheder til kontroller, fund,
+incidents og hvad ledelsen skal vide. Den bygger på
+[QUICK_GUIDE.da.md](QUICK_GUIDE.da.md) og bruger den opdigtede demovirksomhed
+(*Filer > Indlæs eksempeldata…*). Navnene i *kursiv* er sider i menuen til
+venstre, sådan som de hedder på dansk.
+
+[English version](CYBER_GUIDE.md)
+
+**Hold det lokalt.** Pentestrapporter, scanningsresultater og svagheder er
+følsomme. Hold dem i et arbejdsområde på din egen computer eller
+organisationens server, overvej kryptering af data i hvile
+([ENCRYPTION.md](ENCRYPTION.md)), og læg dem aldrig i sager, e-mails eller
+offentlige repositories. Skal du vise et eksempel, så lav en anonym kopi
+først: *Filer > Anonymisér en fil…* ([ANONYMISE.md](ANONYMISE.md)).
+
+## ISO 27001 eller MITRE ATT&CK?
+
+RiskMesh tager udgangspunkt i **ISO/IEC 27001:2022 Annex A**: hver kontrol kan
+have sine Annex A-referencer, fx A.8.8 eller A.5.17. Den danske udgave, DS/EN
+ISO/IEC 27001:2023, har samme Annex A. Det er nok til at arbejde med risici,
+kontroller, fund og rapporter.
+
+Har I jeres eget kontrolkatalog, eller henviser jeres kontroller også til
+2013-udgaven, CIS eller GDPR, så indlæs katalogerne og se dækningen under
+*Kontroller > Dækning af rammeværk…* ([FRAMEWORKS.da.md](FRAMEWORKS.da.md)).
+Én kontrol kan henvise til flere rammeværk på én gang.
+
+**MITRE ATT&CK er valgfrit.** Det er en offentlig liste over angrebsteknikker,
+som giver ét ekstra: dækningsvisningen (afsnit 2), der viser, hvilke
+teknikker jeres trusler bruger, som ingen kontrol stopper. Bruger I det ikke,
+springer I teknikkerne over, og resten virker som før. De to kan også bruges
+sammen: Annex A siger, hvilket krav en kontrol opfylder, ATT&CK siger, hvilke
+angreb den stopper.
+
+## 1. Sæt op én gang
+
+### Cyberrisici med tal
+
+Beskriv hver cyberrisiko som et scenarie med en hyppighed og et tab, ikke som
+en farve. *Risici > Ny risiko*, risikotype *cyber*:
+
+| Risiko | Hændelser om året (min. / sandsynligt / maks.) | Tab per hændelse (min. / sandsynligt / maks.) |
+|---|---|---|
+| Ransomware på serverne | 0,05 / 0,2 / 0,5 | 500.000 / 3 mio. / 20 mio. kr. |
+| Kompromitteret direktørmail (BEC) | 0,5 / 1 / 3 | 20.000 / 150.000 / 1 mio. kr. |
+| Udnyttelse af kundernes webapp | 0,1 / 0,3 / 1 | 100.000 / 800.000 / 5 mio. kr. |
+
+Det er opdigtede eksempler. Brug jeres egne incidents, branchedata eller
+kalibrerede eksperter, og angiv hvilke i *Estimaternes kilde*: den afgør, hvor
+usikre tallene er.
+
+### Kontroller med ISO 27001
+
+For hver kontrol i *Kontroller*:
+
+- **ISO/IEC 27001:2022 Annex A**: referencen, fx A.8.8 (styring af tekniske
+  sårbarheder) eller A.5.17 (autentifikationsinformation). RiskMesh tjekker
+  numrene mod jeres gemte kataloger. 2013-numre (fx A.12.6.1) kan stå ved
+  siden af 2022-numrene og tæller med, når 2022-kataloget har dem i kolonnen
+  *ISO 27001:2013* ([FRAMEWORKS.da.md](FRAMEWORKS.da.md));
+- **effekten**: den andel af hændelserne, den forhindrer, eller den andel af
+  tabet, den fjerner (MFA på fjernadgang kan måske forhindre 60-80 % af de
+  hændelser, der kommer ind via stjålne logins);
+- **en ejer** og hvad den koster;
+- valgfrit: de **ATT&CK-mitigations**, den implementerer, fx M1032
+  (multifaktorautentifikation).
+
+### Hvem, hvordan og hvorfor: *Trusler*
+
+- **Trusselsaktører**: hvem kunne gøre det, fx en ransomwaregruppe, en
+  fakturasvindler eller en skødesløs medarbejder. Hver har en type, et motiv
+  og en formåen fra 1 til 5.
+- **Trusler**: hvad der kunne ske. Valgfrit med de ATT&CK-teknikker, den
+  bruger. Eksempel: *Ransomware gennem phishing eller stjålne VPN-logins*
+  bruger phishing (T1566), eksterne fjerntjenester (T1133), gyldige konti
+  (T1078) og kryptering med skade for øje (T1486).
+- **Svagheder**: hvorfor det kunne lykkes her. Eksempler: *VPN-udstyr
+  patches sent*, *Ingen MFA på webappens administratorlogins*. Knyt aktiverne
+  og CVE-numrene til.
+
+Knyt hver trussel og svaghed til dens risici i risikodialogen.
+
+Bruger I ATT&CK, så indlæs MITREs katalog én gang (MITREs
+`enterprise-attack.json`), så teknik-id'erne tjekkes og får deres navne:
+
+```
+riskmesh reference attack enterprise-attack.json
+```
+
+### Leverandører
+
+*Tredjeparter*: de leverandører og services, I er afhængige af (hosting,
+cloud, betaling), hvad et nedbrud koster per time, og deres fund. Det er også,
+hvad en DORA-kundes informationsregister skal bruge (`riskmesh third-party
+dora`).
+
+## 2. Mangler der noget? Dækningsvisningen (ATT&CK)
+
+*Trusler > Dækning* viser de ATT&CK-teknikker, jeres trusler bruger, og om en
+kontrol på plads stopper dem, med hullerne først og sorteret efter det
+forventede tab bag dem. I demoen er 9 teknikker i brug: 2 er dækket, 1 delvist,
+og 6 er huller med ca. 251.000 kr. om året i forventet tab bag sig.
+
+*Eksportér ATT&CK Navigator-lag...* skriver det samme som et lag til MITREs
+ATT&CK Navigator (*Open Existing Layer*), så hullerne kan vises i et kendt
+billede.
+
+Uden ATT&CK er spørgsmålet det samme, bare stillet risiko for risiko: har hver
+væsentlig cyberrisiko en implementeret kontrol? *Overblik*, vist som
+Risikomanager, lister de risici, der ingen har.
+
+## 3. Rutinen
+
+| Hvor ofte | Hvad | Hvor |
+|---|---|---|
+| Når det sker | Registrér incidenten. Indberetningsuret starter: for NIS2 en tidlig varsling inden for 24 timer og en underretning inden for 72 timer ved en væsentlig hændelse, og besked til de kunder, hvis kontrakter kræver det. Kunder under DORA får en note, da de selv skal klassificere hændelsen og indberette den, hvis den er større. *Markér som sendt nu* registrerer hver indberetning. | *Incidents* |
+| Når det sker | Tab og nærved-hændelser på den risiko, de hører til: de bliver de data, estimaterne tjekkes mod. | *Risikohændelser* |
+| Efter hver scanning | Importér scanningseksporten (Qualys, Nessus, OpenVAS eller en hvilken som helst CSV). Filen arkiveres, som den blev modtaget. | `riskmesh vulns import` |
+| Hver måned | KRI'erne: kritiske patches inden for 14 dage, åbne kritiske sårbarheder, fund over deres frist, klikrate ved phishing. En gul eller rød KRI kan foreslå et nyt niveau for sin driver, fx *Patch and access hygiene*, som så flytter de risici, der afhænger af den. | *KRI'er*, *Drivere* |
+| Efter hver revision eller pentest | *Fund > Importér liste...* (CSV eller Excel), knyttet til jeres kontroller eller til Annex A. Fund på en kontrol tæller med i, hvor ofte den svigter, så en kontrol med gentagne fund er mindre værd i tallene. | *Fund* |
+| Hvert kvartal | Test nøglekontrollerne (en fejlet test øger risikoen), og gå risikomanagerens huskeliste igennem. | *Kontroller*, *Overblik* (vis som Risikomanager) |
+| Hvert kvartal | Dækningen: nye huller efter nye trusler eller udfasede kontroller. | *Trusler* |
+| Hvert kvartal | Hvilke sikkerhedsinvesteringer fjerner mest tab per krone. | *Beslutninger* |
+| Hvert år | Genvurdér estimaterne, luk perioden, send ledelsesrapporten. | *Risici*, *Rapporter* |
+
+## 4. Hvad ledelsen skal vide
+
+Ledelsen har ikke brug for kontrolnumre eller teknik-id'er. Den har brug for:
+
+- **Hvad cyber koster os**: det forventede tab om året og det dårlige år (ét ud
+  af hundrede), på *Overblik* (vis som Ledelse).
+- **Om vi er inden for appetitten**: fx "IT-tab over 2 mio. kr. højst én gang
+  på 50 år" på *Appetit*.
+- **Hvad vi skal gøre nu**: *Beslutninger* rangordner de planlagte kontroller
+  efter det tab, de fjerner, målt mod hvad de koster. *Planlæg inden for
+  budget* vælger det bedste sæt til et budget.
+- **Hvor meget man kan stole på tallene**: modelkortet. Det siger, hvad
+  estimaterne hviler på, og om de er tjekket mod det, der skete (*Tjek af
+  prognoser*).
+
+*Rapporter > Ledelsesrapport…* samler det hele i et Word-dokument eller en
+PowerPoint-præsentation, på dansk eller engelsk.
+
+## 5. Gode vaner
+
+- **Ét scenarie, én risiko.** "Ransomware" og "databrud" er to risici, hvis
+  de sker hver for sig. Lav ikke én risiko, der hedder "cyber".
+- **Skriv hvorfor.** Skriv grunden til et estimat i dets begrundelse og
+  grunden til en ændring i revisionsloggen. Næste år bliver du spurgt.
+- **Lad data rette dig.** Registrér de incidents og tab, der faktisk sker.
+  *Tjek af prognoser* sammenligner et lukket års prognose med det, der skete.
+- **Få, gode KRI'er.** Brug fire eller fem, som I faktisk måler hver måned,
+  ikke tyve, som ingen opdaterer.
+- **Hullerne er et spørgsmål, ikke et svar.** En teknik eller en risiko uden
+  kontrol kan være accepteret. Skriv det, og hvorfor, i risikoen.
+
+## Læs videre
+
+- [QUICK_GUIDE.da.md](QUICK_GUIDE.da.md): skrivebordsprogrammet på ti minutter
+- [THREATS.md](THREATS.md): trusler, svagheder og ATT&CK-dækningen i detaljer (engelsk)
+- [MODEL.md](MODEL.md): hvordan tallene beregnes (engelsk)
+- [ROLE_DASHBOARD.md](ROLE_DASHBOARD.md): overblikket per rolle (engelsk)

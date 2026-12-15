@@ -6,6 +6,8 @@ and what to tell management. It builds on [QUICK_GUIDE.md](QUICK_GUIDE.md) and
 uses the invented demo company (*File > Load example data…*). The names in
 *italics* are pages in the left-hand menu.
 
+[Dansk udgave](CYBER_GUIDE.da.md)
+
 **Keep it local.** Penetration test reports, scan results and weaknesses are
 sensitive. Keep them in a workspace on your own computer or your organisation's
 server, consider encryption at rest ([ENCRYPTION.md](ENCRYPTION.md)), and never
@@ -53,8 +55,11 @@ riskmesh reference attack enterprise-attack.json
 
 For each control in *Controls*:
 
-- **ISO/IEC 27001:2022 Annex A**, e.g. A.8.8 (management of technical
-  vulnerabilities) or A.5.17 (authentication information);
+- **its framework references**: ISO/IEC 27001:2022 Annex A, e.g. A.8.8
+  (management of technical vulnerabilities) or A.5.17 (authentication
+  information), and any other framework it meets (the 2013 numbers, CIS, GDPR).
+  Store your catalogues and see how your controls cover them in *Controls >
+  Framework coverage…* ([FRAMEWORKS.md](FRAMEWORKS.md));
 - **ATT&CK mitigations** it implements, e.g. M1032 (multi-factor
   authentication), or the techniques it stops directly;
 - **the effect**: the share of events it prevents or the share of the loss it

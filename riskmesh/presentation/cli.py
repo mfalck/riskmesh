@@ -1350,6 +1350,28 @@ def build_parser() -> argparse.ArgumentParser:
     rdp_sub.add_parser("list", help="the reference data and its versions")
     rds = rdp_sub.add_parser("show", help="one version")
     rds.add_argument("id")
+    fwp = sub.add_parser("frameworks", help="control frameworks: your catalogue (ISO 27001, CIS, your own) and "
+                         "how your controls cover it (docs/FRAMEWORKS.md)")
+    fw_sub = fwp.add_subparsers(dest="frameworks_command", required=True)
+    fwt = fw_sub.add_parser("template", help="write a catalogue sheet to fill in (ISO/IEC 27001:2022 numbers)")
+    fwt.add_argument("file", help="the .xlsx to write")
+    fwt.add_argument("--empty", action="store_true", help="only the headers, for another framework")
+    fwi = fw_sub.add_parser("import", help="check a catalogue (CSV, .xlsx, JSON, the full SCF or an OSCAL catalogue) "
+                            "and store it as a new version")
+    fwi.add_argument("file")
+    fwi.add_argument("--name", help='e.g. "ISO/IEC 27001:2022"; the same name again makes a new version')
+    fwi.add_argument("--check", action="store_true", help="only check it; nothing is stored")
+    fwi.add_argument("--map", action="append", metavar="FRAMEWORK=PREFIX",
+                     help='full SCF only: a framework whose requirements become equivalents, with its prefix, e.g. '
+                          '"EMEA EU GDPR 2016=GDPR ". Repeat it; given at all, it replaces the default (ISO 27002 '
+                          '2022 as A., CIS, GDPR, NIS2, DORA and NIST CSF 2.0). See: riskmesh frameworks sources')
+    fws = fw_sub.add_parser("sources", help="the frameworks a full SCF file maps to (for --map)")
+    fws.add_argument("file")
+    fw_sub.add_parser("list", help="the stored catalogues")
+    fwc = fw_sub.add_parser("coverage", help="each catalogue control: your controls, in place or not, and the gaps")
+    fwc.add_argument("name", nargs="?", help="which catalogue (default: the first)")
+    fwc.add_argument("--unit", help="only this unit and the units below it")
+    fwc.add_argument("--all", action="store_true", help="also the catalogue controls without a control of yours")
     fp = sub.add_parser("findings", help="audit, ISAE 3402 and penetration test findings")
     fp_sub = fp.add_subparsers(dest="findings_command", required=True)
     fpi = fp_sub.add_parser("import", help="import a findings list (CSV or .xlsx), archived as received")
@@ -1613,6 +1635,83 @@ def _loopback(host: str) -> bool:
         return ipaddress.ip_address(host.strip("[]")).is_loopback
     except ValueError:
         return False   # a name: it may resolve to anything
+
+
+def _frameworks(svc: Any, args: argparse.Namespace) -> int:
+    """riskmesh frameworks template|import|list|coverage"""
+    if args.frameworks_command == "template":
+        try:
+            with open(args.file, "xb") as out_file:
+                out_file.write(svc.framework_template(not args.empty))
+        except FileExistsError:
+            print(f"Error: {args.file} exists already.", file=sys.stderr)
+            return 1
+        print(f"Wrote {args.file}. Fill in your own titles (the standard's are copyrighted), then: "
+              f"riskmesh frameworks import {args.file} --name \"ISO/IEC 27001:2022\"")
+        return 0
+    if args.frameworks_command == "sources":
+        from ..domain import frameworks as fwk
+        data = json.loads(files.read_at_most(args.file, fwk.MAX_SOURCE_BYTES).decode("utf-8-sig"))
+        if not fwk.is_scf(data):
+            print("Error: this is not the full Secure Controls Framework (scf-full-*.json).", file=sys.stderr)
+            return 1
+        for framework, count in fwk.scf_frameworks(data):
+            default = fwk.SCF_DEFAULT.get(framework)
+            print(f"{count:>6}  {_plain(framework)}" + (f'   (default, prefix "{default}")' if default is not None else ""))
+        return 0
+    if args.frameworks_command == "import":
+        from ..domain import frameworks as fwk
+        maps = None
+        if args.map:
+            maps = {}
+            for m in args.map:
+                framework, sep, prefix = m.partition("=")
+                if not sep or not framework.strip():
+                    print(f"Error: --map {m!r} must be FRAMEWORK=PREFIX.", file=sys.stderr)
+                    return 1
+                maps[framework.strip()] = prefix.lstrip()
+        content = files.read_at_most(args.file, fwk.MAX_SOURCE_BYTES)
+        name = os.path.basename(args.file)
+        shown = svc.preview_reference_data(content, name, args.name, None, maps)
+        if shown["type"] != reference.FRAMEWORK:
+            print(f"Error: this is {shown['type_label']}, not a control framework.", file=sys.stderr)
+            return 1
+        _print_reference(shown)
+        if args.check:
+            return 1 if shown["errors"] else 0
+        if not shown["can_be_stored"]:
+            print("Not stored.", file=sys.stderr)
+            return 1
+        stored = svc.import_reference_data(content, name, args.name, None, None, shown["sha256"], maps)
+        print(f"\nStored as {stored['name']} no. {stored['number']}. No risk or calculation was changed.")
+        return 0
+    if args.frameworks_command == "list":
+        items = svc.control_frameworks()
+        for item in items:
+            print(f"{_plain(item['name'])}  {item['controls']} controls  {item['date']}"
+                  + (f"  version {_plain(item['version'])}" if item["version"] else ""))
+        if not items:
+            print("No control framework yet: riskmesh frameworks template FILE.xlsx")
+        return 0
+    cov = svc.framework_coverage(args.name, args.unit)
+    print(f"{_plain(cov['framework']['name'])}: {cov['controls']} controls. Covered {cov['covered']}, partly "
+          f"{cov['partly']}, only planned {cov['planned']}, no control of yours {cov['none']}.")
+    for t in cov["themes"]:
+        print(f"  {_plain(t['theme'] or '-'):<24} covered {t['covered']:>3}  partly {t['partly']:>3}  "
+              f"planned {t['planned']:>3}  none {t['none']:>3}")
+    print()
+    for row in cov["rows"]:
+        if row["status"] == "none" and not args.all:
+            continue
+        names = ", ".join(_plain(c["name"]) for c in row["controls"]) or "-"
+        print(f"{_plain(row['id']):<12}{row['status']:<9}{row['expected_loss']:>14,.0f}  "
+              f"{row['open_findings']} open findings  {names[:70]}")
+    if cov["unknown_references"]:
+        print("\nReferences of your controls that the catalogue does not have:")
+        for u in cov["unknown_references"]:
+            print(f"  {_plain(u['reference'])}: {', '.join(_plain(n) for n in u['controls'])}")
+    print("\n" + cov["note"])
+    return 0
 
 
 def _anonymise(args: argparse.Namespace) -> int:
@@ -2191,6 +2290,8 @@ def run(args, svc: RiskService) -> int:
                   + " No risk or calculation was changed.")
         elif shown["errors"]:
             return 1
+    elif args.command == "frameworks":
+        return _frameworks(svc, args)
     elif args.command == "findings":
         if args.findings_command == "import":
             content = files.read_at_most(args.file, files.MAX_UPLOAD_BYTES)

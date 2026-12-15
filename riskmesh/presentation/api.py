@@ -764,6 +764,27 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         return Response(json.dumps(layer, indent=1), media_type="application/json", headers={
             "Content-Disposition": f'attachment; filename="{_demo_prefix()}riskmesh-attack-coverage.json"'})
 
+    @api.get("/frameworks", tags=["threats"])
+    def control_frameworks():
+        """The stored control frameworks (catalogues your controls refer to, docs/FRAMEWORKS.md). A catalogue
+        is imported as reference data, also as a CSV or Excel sheet."""
+        return svc.control_frameworks()
+
+    @api.get("/frameworks/coverage", tags=["threats"])
+    @figures
+    def framework_coverage(name: Optional[str] = None, unit_id: Optional[str] = None):
+        """For each control of a framework: your controls that refer to it, whether they are in place, the
+        expected loss of the risks they act on, and open findings. Changes no figure."""
+        return svc.framework_coverage(name, unit_id)
+
+    @api.get("/frameworks/template.xlsx", tags=["threats"])
+    def framework_template(empty: bool = False):
+        """A catalogue sheet to fill in: the ISO/IEC 27001:2022 Annex A numbers and themes with an empty
+        title column, or only the headers (empty=true)."""
+        return Response(svc.framework_template(not empty),
+                        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        headers={"Content-Disposition": 'attachment; filename="control-framework.xlsx"'})
+
     @api.get("/threat-actors", response_model=List[s.ThreatActorOut], tags=["threats"])
     async def list_threat_actors():
         return [x.to_dict() for x in svc.list_threat_actors()]

@@ -618,6 +618,10 @@ class ControlsPage(Page):
         self.unit.currentIndexChanged.connect(self.refresh)
         bar.addWidget(self.unit)
         bar.addStretch()
+        coverage = QPushButton("Framework coverage…")
+        coverage.setToolTip("How your controls cover ISO 27001 Annex A or your own catalogue of controls")
+        coverage.clicked.connect(self.framework_coverage)
+        bar.addWidget(coverage)
         for text, slot in (("New control", self.add), ("Edit", self.edit), ("Delete", self.delete)):
             b = QPushButton(text)
             b.setProperty("primary", slot == self.add)  # the main action, in the accent colour
@@ -650,6 +654,10 @@ class ControlsPage(Page):
         split.addWidget(tests)
         split.setSizes([300, 460])
         self.layout_.addWidget(split, 1)
+
+    def framework_coverage(self) -> None:
+        from .dialogs import FrameworkCoverageDialog
+        FrameworkCoverageDialog(self.svc, self.unit.currentData(), parent=self).exec()
 
     def refresh(self) -> None:
         unit_filter_combo(self.svc, self.unit)
@@ -3264,7 +3272,8 @@ class ReferenceDataPage(Page):
         self.detail.setPlainText("\n".join(head + reference_lines(d)))
 
     def upload(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Check and store reference data", "", "Reference data (*.json)")
+        path, _ = QFileDialog.getOpenFileName(self, "Check and store reference data", "",
+                                              "Reference data (*.json);;Control framework sheet (*.xlsx *.csv)")
         if not path:
             return
         content = guarded(self, lambda: files.read_at_most(path, files.MAX_UPLOAD_BYTES))

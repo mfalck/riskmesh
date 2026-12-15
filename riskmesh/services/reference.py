@@ -128,6 +128,8 @@ class ReferenceData(ServiceCore):
             name = ref.KEV_NAME   # there is only one such catalogue
         elif identity.type == ref.ATTACK:
             name = ref.attack_name(data) or name   # one per domain; a file without one gets an error from check()
+        elif identity.type == ref.FRAMEWORK:
+            name = name or ref.framework_name(data)
         stem = (filename or "").rsplit(".", 1)[0]
         name = " ".join((name if name and name.strip() else stem).split())
         if not name or len(name) > 100 or not name.isprintable():
@@ -142,9 +144,29 @@ class ReferenceData(ServiceCore):
             raise ValidationError(f"The date of the data ({day}) is in the future.")
         return data, identity, name, day
 
+    @staticmethod
+    def _from_sheet(content: bytes, filename: str, name: Optional[str],
+                    mappings: Optional[Dict[str, str]] = None) -> Tuple[bytes, str, List[str]]:
+        """A control framework given as a CSV or Excel sheet, as the full Secure Controls Framework or as an
+        OSCAL catalogue becomes its JSON (domain/frameworks.py), which is what is checked and archived.
+        (content, filename, notes such as rows skipped)"""
+        from ..domain import frameworks
+        try:
+            made = frameworks.from_source(content, filename or "", name, mappings)
+        except ValueError as e:
+            raise ValidationError(str(e)) from e
+        if made is None:
+            return content, filename, []
+        stem = (filename or "framework").rsplit(".", 1)[0]
+        return made[0], (stem if stem.endswith("-catalogue") else stem + "-catalogue") + ".json" \
+            if not frameworks.is_sheet(filename or "", content) else stem + ".json", made[1]
+
     def preview_reference_data(self, content: bytes, filename: str = "reference.json", name: Optional[str] = None,
-                               data_date: Optional[str] = None) -> Dict[str, Any]:
-        """What a file is, what is wrong with it and what it would change. Nothing is stored."""
+                               data_date: Optional[str] = None,
+                               mappings: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+        """What a file is, what is wrong with it and what it would change. Nothing is stored. mappings: for
+        the full SCF, the frameworks whose requirements become equivalents, with their prefixes."""
+        content, filename, skipped = self._from_sheet(content, filename, name, mappings)
         data, identity, name, day = self._read_upload(content, filename, name, data_date)
         stored = self._reference_versions()
         key = (identity.type, name.casefold())
@@ -153,6 +175,11 @@ class ReferenceData(ServiceCore):
         out = self._describe(data, key, current)
         digest = hashlib.sha256(content).hexdigest()
         same = next((f for f in self.repo.list(ImportFile) if f.sha256 == digest), None)
+        rows_left_out = [s for s in skipped if s.startswith("row ")]
+        if rows_left_out:
+            out["warnings"].insert(0, f"{len(rows_left_out)} rows of the sheet were left out: "
+                                      f"{ref.several(rows_left_out)}.")
+        out["notes"] = [s for s in skipped if not s.startswith("row ")] + out["notes"]
         if same:
             out["errors"].insert(0, f"This file is already in the archive as '{same.filename}' "
                                     f"({(same.created_at or '')[:10]}).")
@@ -171,13 +198,15 @@ class ReferenceData(ServiceCore):
 
     def import_reference_data(self, content: bytes, filename: str = "reference.json", name: Optional[str] = None,
                               source: Optional[str] = None, data_date: Optional[str] = None,
-                              sha256: Optional[str] = None) -> Dict[str, Any]:
+                              sha256: Optional[str] = None,
+                              mappings: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
         """
         Stores a file that has no errors. sha256: the file that was shown and
         approved; any other file is refused. The API requires it, so a client
         cannot store a file nobody saw; callers that read the file themselves
         (the command line checks it first, the demo data) may leave it out.
         """
+        content, filename, _ = self._from_sheet(content, filename, name, mappings)
         if sha256 and sha256.lower() != hashlib.sha256(content).hexdigest():
             raise ConflictError("This is not the file that was checked. Check it again before it is stored.")
         data, identity, name, day = self._read_upload(content, filename, name, data_date)
