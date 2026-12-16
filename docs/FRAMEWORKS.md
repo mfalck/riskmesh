@@ -142,6 +142,15 @@ or not (*not relevant*), and why: the statement of applicability of ISO/IEC
 that applies it is optional (a risk, a law, a contract). Each decision records
 who decided and when, and like every change it is in the audit log.
 
+**Justified by a risk.** ISO/IEC 27001 6.1.3 has the controls follow from the
+risk treatment, so the best reason a control applies is an assessed risk it
+treats. A relevant decision links to those risks; the dialog ticks, to begin
+with, the risks your controls of it already act on. The coverage and the
+statement then show the risks and their expected loss a year, and count how
+many relevant controls rest on a risk and how many have no reason at all. A
+text can still say what a risk cannot (a law, a contract). If a risk is
+deleted, it leaves the decisions it justified.
+
 The coverage then tells the difference between a gap and a choice:
 
 | | No control of yours | A control of yours |
@@ -158,7 +167,9 @@ close; *Not decided yet* what is left to decide.
 **Your existing statement** (CSV or Excel) can be read as it is: a column with
 the control's number, one that says whether it applies (*yes/no*, *ja/nej*,
 *x*, *relevant/ikke relevant*, *included/excluded*) and, optionally, the
-justification. All of it is stored, or nothing; rows that say neither yes nor
+justification and the risks (their names or ids, separated by commas or
+semicolons). A risk that is not in the register is listed; the rest of the row
+is stored. All of it is stored, or nothing; rows that say neither yes nor
 no, numbers the catalogue does not have and exclusions without a reason are
 left out and listed.
 
@@ -169,6 +180,7 @@ and when.
 ```
 riskmesh frameworks soa-import our-soa.xlsx --framework "ISO/IEC 27001:2022"
 riskmesh frameworks decide A.7.1 --not-relevant --why "We rent desks in a shared office"
+riskmesh frameworks decide A.8.8 --relevant --risk "Ransomware" --risk "Web app data breach"
 riskmesh frameworks soa statement-of-applicability.xlsx
 ```
 

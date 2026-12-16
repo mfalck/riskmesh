@@ -1373,7 +1373,9 @@ def build_parser() -> argparse.ArgumentParser:
     fwd_how.add_argument("--relevant", dest="applicable", action="store_true")
     fwd_how.add_argument("--not-relevant", dest="applicable", action="store_false")
     fwd_how.add_argument("--undecided", action="store_true", help="take the decision back")
-    fwd.add_argument("--why", help="the justification (required when it does not apply)")
+    fwd.add_argument("--why", help="the justification in words (required when it does not apply)")
+    fwd.add_argument("--risk", action="append", default=[], metavar="RISK",
+                     help="an assessed risk it treats, by name or id (why it applies); repeat for several")
     fwd.add_argument("--framework", help="which catalogue (default: the first)")
     fwo = fw_sub.add_parser("soa", help="write the statement of applicability as an Excel workbook")
     fwo.add_argument("file", help="the .xlsx to write")
@@ -1705,8 +1707,20 @@ def _frameworks(svc: Any, args: argparse.Namespace) -> int:
             svc.clear_applicability(args.framework or "", args.control)
             print(f"{args.control}: not decided.")
             return 0
-        d = svc.set_applicability(args.framework or "", args.control, args.applicable, args.why)
+        risk_ids = []
+        for written in args.risk:
+            matches = [r for r in svc.list_risks() if written in (r.id, r.name)
+                       or r.name.casefold() == written.strip().casefold()]
+            if len({r.id for r in matches}) != 1:
+                print(f"Error: {'no' if not matches else 'more than one'} risk called {_plain(written)}.",
+                      file=sys.stderr)
+                return 1
+            risk_ids.append(matches[0].id)
+        d = svc.set_applicability(args.framework or "", args.control, args.applicable, args.why,
+                                  risk_ids=risk_ids)
+        risk_names = {r.id: r.name for r in svc.list_risks()}
         print(f"{d.control} in {d.framework}: {'relevant' if d.applicable else 'not relevant'}"
+              + (f", because of {', '.join(_plain(risk_names[r]) for r in d.risk_ids)}" if d.risk_ids else "")
               + (f" ({_plain(d.justification)})" if d.justification else "") + ".")
         return 0
     if args.frameworks_command == "soa":
@@ -1738,7 +1752,8 @@ def _frameworks(svc: Any, args: argparse.Namespace) -> int:
     print(f"{_plain(cov['framework']['name'])}: {cov['controls']} controls. Covered {cov['covered']}, partly "
           f"{cov['partly']}, only planned {cov['planned']}, no control of yours {cov['none']}.")
     soa = cov["applicability"]
-    print(f"Statement of applicability: {soa['relevant']} relevant, {soa['not_relevant']} not relevant, "
+    print(f"Statement of applicability: {soa['relevant']} relevant ({soa['risk_based']} justified by a risk, "
+          f"{soa['relevant_without_reason']} without any reason), {soa['not_relevant']} not relevant, "
           f"{soa['undecided']} not decided; {soa['gaps']} relevant without a control.")
     for t in cov["themes"]:
         print(f"  {_plain(t['theme'] or '-'):<24} covered {t['covered']:>3}  partly {t['partly']:>3}  "

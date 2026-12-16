@@ -8,10 +8,13 @@ the references of your controls (Control.iso_refs); it changes no figure.
 
 The statement of applicability is your decision for each catalogue control: it applies (relevant)
 or it does not, and why (ApplicabilityDecision, audited like any other change). A relevant control
-without a control of yours is a gap; one that is not relevant is not.
+without a control of yours is a gap; one that is not relevant is not. A relevant control is best
+justified by the assessed risks it treats (ISO/IEC 27001 6.1.3: the controls follow from the risk
+treatment), so a decision links to them and the statement shows their expected loss.
 """
 
 import io
+import re
 from datetime import date
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple
 
@@ -40,6 +43,7 @@ SOA_COLUMNS: Dict[str, Sequence[str]] = {
                    "anvendelig", "relevans", "omfattet", "inkluderet", "valgt", "g lder"),
     "justification": ("justification", "reason", "rationale", "comment", "comments", "why", "begrundelse",
                       "kommentar", "bemærkning", "bem rkning", " rsag", "rsag"),
+    "risks": ("risks", "risk", "risk ids", "risici", "risiko", "risikoer", "begrundende risici"),
 }
 
 
@@ -102,10 +106,11 @@ class ControlFrameworks(ServiceCore):
             self.get_business_unit(unit_id)  # NotFound when it is not there
             units = self._descendant_ids(unit_id)
         risks = {r.id: r for r in self.repo.list(Risk)}
+        justifying = {r for d in decisions.values() for r in d.risk_ids if r in risks}
         controls = [c for c in self.repo.list(Control) if c.implementation_status != "RETIRED"
                     and (units is None or c.business_unit_id in units
                          or any((risks.get(r) and risks[r].business_unit_id in units) for r in c.risk_ids))]
-        acting = [risks[r] for c in controls for r in c.risk_ids if r in risks]
+        acting = [risks[r] for c in controls for r in c.risk_ids if r in risks] + [risks[r] for r in justifying]
         engine = self.engine_risks(list({r.id: r for r in acting}.values())) if acting else {}
         eal: Dict[str, float] = {}
         for r in acting:
@@ -156,6 +161,9 @@ class ControlFrameworks(ServiceCore):
                 "applicable": d.applicable if d else None, "justification": d.justification if d else None,
                 "decided_by": people.get(d.decided_by_id or "") if d else None,
                 "decided_at": d.decided_at if d else None, "decision_id": d.id if d else None,
+                # the assessed risks the decision names as why it applies, with their expected loss a year
+                "justifying_risks": [{"id": r, "name": risks[r].name, "expected_loss": round(eal.get(r, 0.0), 2)}
+                                     for r in (d.risk_ids if d else []) if r in risks],
                 "equivalents": entry.get("equivalents") or [],
                 "controls": [{"id": c.id, "name": c.name, "status": c.implementation_status,
                               "references": via[c.id]} for c in mine],
@@ -178,6 +186,10 @@ class ControlFrameworks(ServiceCore):
                # relevant, and no control of yours: what the statement of applicability must close
                "gaps": sum(1 for r in rows if r["applicable"] is True and r["status"] == "none"),
                "not_relevant_with_controls": sum(1 for r in rows if r["applicable"] is False and r["controls"]),
+               # relevant with a risk behind it, and relevant with no reason at all (neither a risk nor a text)
+               "risk_based": sum(1 for r in rows if r["applicable"] is True and r["justifying_risks"]),
+               "relevant_without_reason": sum(1 for r in rows if r["applicable"] is True
+                                              and not r["justifying_risks"] and not r["justification"]),
                "decisions_without_control_in_catalogue": sorted(
                    d.control for k, d in decisions.items() if k not in {fw.key(r["id"]) for r in rows})}
         return {
@@ -230,15 +242,23 @@ class ControlFrameworks(ServiceCore):
             self._date(e.decided_at, "decided_at")
         if e.decided_by_id:
             self._require(Person, e.decided_by_id, "Person")
+        if not isinstance(e.risk_ids, list):
+            raise ValidationError("risk_ids must be a list.")
+        e.risk_ids = list(dict.fromkeys(e.risk_ids))
+        if e.risk_ids and not e.applicable:
+            raise ValidationError("Risks justify a control that applies. Say in words why one does not.")
+        for risk_id in e.risk_ids:
+            self._require(Risk, risk_id, "Risk")
         return True
 
     def set_applicability(self, framework: str, control: str, applicable: bool, justification: Optional[str] = None,
-                          decided_by_id: Optional[str] = None,
-                          decided_at: Optional[str] = None) -> ApplicabilityDecision:
+                          decided_by_id: Optional[str] = None, decided_at: Optional[str] = None,
+                          risk_ids: Optional[List[str]] = None) -> ApplicabilityDecision:
         """
-        Whether a catalogue control applies to you, and why (required when it does not). The control must
-        be in the current version of the catalogue. A new decision replaces the one before it; the audit
-        log keeps both.
+        Whether a catalogue control applies to you, and why: the assessed risks it treats (risk_ids) and/or
+        a text (a law, a contract). A text is required when it does not apply. The control must be in the
+        current version of the catalogue. A new decision replaces the one before it; the audit log keeps
+        both.
         """
         f = self._framework_file(framework)
         name = str(f.options.get("name"))
@@ -247,7 +267,7 @@ class ControlFrameworks(ServiceCore):
             raise NotFoundError(f"{ref.short(control)} is not a control of {name}.")
         values = {"framework": name, "control": entry["id"], "applicable": bool(applicable),
                   "justification": justification, "decided_by_id": decided_by_id or None,
-                  "decided_at": decided_at or date.today().isoformat()}
+                  "decided_at": decided_at or date.today().isoformat(), "risk_ids": list(risk_ids or [])}
         before = self._decisions(name).get(fw.key(entry["id"]))
         if before is None:
             return self._create(ApplicabilityDecision, **values)
@@ -266,8 +286,9 @@ class ControlFrameworks(ServiceCore):
         """
         Your statement of applicability as you have it (CSV or Excel): a column with the control's number,
         one that says whether it applies (yes/no, ja/nej, x, relevant/ikke relevant ...) and, optionally,
-        the justification. All of it is stored, or nothing when a row cannot be. Rows that say neither yes
-        nor no, and numbers the catalogue does not have, are left out and listed.
+        the justification and the risks behind it (their names or ids, separated by commas or semicolons).
+        All of it is stored, or nothing when a row cannot be. Rows that say neither yes nor no, numbers the
+        catalogue does not have, and risks that are not in the register are left out and listed.
         """
         f = self._framework_file(framework)
         name = str(f.options.get("name"))
@@ -283,8 +304,13 @@ class ControlFrameworks(ServiceCore):
             i = cols.get(field)
             return row[i] if i is not None and i < len(row) else None
 
+        known: Dict[str, Optional[str]] = {}
+        for r in self.repo.list(Risk):
+            known[r.id] = r.id
+            written_name = " ".join(r.name.split()).casefold()
+            known[written_name] = None if written_name in known and known[written_name] != r.id else r.id
         skipped: List[str] = []
-        wanted: Dict[str, Tuple[bool, Optional[str]]] = {}
+        wanted: Dict[str, Tuple[bool, Optional[str], List[str]]] = {}
         for n, row in enumerate(rows[header + 1:], start=header + 2):
             number = " ".join(str(cell(row, "id") or "").split())
             if not number:
@@ -301,16 +327,31 @@ class ControlFrameworks(ServiceCore):
             if not applies and not why:
                 skipped.append(f"row {n}: {number} does not apply, but says no reason")
                 continue
-            wanted[control] = (applies, why)
+            risk_ids: List[str] = []
+            for written in re.split(r"[;,\n]", str(cell(row, "risks") or "")):
+                written = " ".join(written.split())
+                if not written:
+                    continue
+                found = known.get(written) or known.get(written.casefold())
+                if found is None:
+                    skipped.append(f"row {n}: {number}: the risk {ref.short(written)} is not in the register "
+                                   f"(or its name is not unique); the rest of the row is stored")
+                else:
+                    risk_ids.append(found)
+            if risk_ids and not applies:
+                skipped.append(f"row {n}: {number} does not apply, so its risks are left out")
+                risk_ids = []
+            wanted[control] = (applies, why, list(dict.fromkeys(risk_ids)))
         changed = unchanged = 0
         decisions = self._decisions(name)
         today = date.today().isoformat()
-        for control, (applies, why) in wanted.items():
+        for control, (applies, why, risk_ids) in wanted.items():
             before = decisions.get(fw.key(control))
-            if before and before.applicable == applies and before.justification == why:
+            if (before and before.applicable == applies and before.justification == why
+                    and before.risk_ids == risk_ids):
                 unchanged += 1
                 continue
-            self.set_applicability(name, control, applies, why, decided_by_id, today)
+            self.set_applicability(name, control, applies, why, decided_by_id, today, risk_ids)
             changed += 1
         return {"framework": name, "rows": len(wanted), "changed": changed, "unchanged": unchanged,
                 "skipped": skipped}
@@ -332,24 +373,29 @@ class ControlFrameworks(ServiceCore):
                         None, None, None, None, None, None, None, None])
         ws["A1"].font = Font(bold=True, size=13)
         soa = cov["applicability"]
-        append_row(ws, [f"{cov['controls']} controls: {soa['relevant']} relevant, {soa['not_relevant']} not "
-                        f"relevant, {soa['undecided']} not decided. {soa['gaps']} relevant without a control. "
-                        f"Made {date.today().isoformat()}."])
+        append_row(ws, [f"{cov['controls']} controls: {soa['relevant']} relevant ({soa['risk_based']} justified by "
+                        f"an assessed risk), {soa['not_relevant']} not relevant, {soa['undecided']} not decided. "
+                        f"{soa['gaps']} relevant without a control. Made {date.today().isoformat()}."])
         append_row(ws, [])
-        header = ["Id", "Title", "Theme", "Applicable", "Justification", "Your controls", "Implementation",
-                  "Decided by", "Decided"]
+        header = ["Id", "Title", "Theme", "Applicable", "Justification", "Risks", "Expected loss of the risks",
+                  "Your controls", "Implementation", "Decided by", "Decided"]
         append_row(ws, header)
         for cell in ws[4]:
             cell.font = Font(bold=True)
         for r in cov["rows"]:
             applicable = "Yes" if r["applicable"] else "No" if r["applicable"] is False else "Not decided"
+            jr = r["justifying_risks"]
             append_row(ws, [r["id"], r["title"], r["theme"], applicable, r["justification"],
+                            ", ".join(x["name"] for x in jr) or None,
+                            round(sum(x["expected_loss"] for x in jr)) if jr else None,
                             ", ".join(c["name"] for c in r["controls"]), status[r["status"]],
                             r["decided_by"], r["decided_at"]])
-        for col, width in zip("ABCDEFGHI", (12, 45, 18, 12, 60, 40, 18, 20, 12)):
+        for col, width in zip("ABCDEFGHIJK", (12, 45, 18, 12, 50, 40, 16, 40, 18, 20, 12)):
             ws.column_dimensions[col].width = width
+        for cell in ws["G"][4:]:
+            cell.number_format = "#,##0"
         ws.freeze_panes = "A5"
-        ws.auto_filter.ref = f"A4:I{ws.max_row}"
+        ws.auto_filter.ref = f"A4:K{ws.max_row}"
         buf = io.BytesIO()
         wb.save(buf)
         return buf.getvalue()

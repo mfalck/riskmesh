@@ -2382,6 +2382,56 @@ class ModelCardDialog(QDialog):
                 f.write(self.card["markdown"])
 
 
+class ApplicabilityDialog(QDialog):
+    """
+    One line of the statement of applicability: whether a catalogue control applies and why. A relevant
+    one is best justified by the assessed risks it treats; those your controls of it act on are ticked
+    to begin with. A text says what risks cannot (a law, a contract), and is required when it does not
+    apply.
+    """
+
+    def __init__(self, svc: RiskService, row: Optional[Dict[str, Any]] = None, applicable: bool = True,
+                 parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        from .widgets import money
+        row = row or {"id": "", "justification": None, "justifying_risks": [], "risks": []}
+        self.applicable = applicable
+        self.setWindowTitle(f"{row['id']}: relevant" if applicable else f"{row['id']}: not relevant")
+        self.resize(560, 520)
+        layout = QVBoxLayout(self)
+        self.risks = QListWidget()
+        if applicable:
+            layout.addWidget(QLabel("The assessed risks it treats (why it applies):"))
+            chosen = {r["id"] for r in row.get("justifying_risks") or []}
+            if not chosen and row.get("justification") is None:
+                chosen = {r["id"] for r in row.get("risks") or []}   # those your controls of it act on
+            eal = {r["id"]: r.get("expected_loss") for r in row.get("justifying_risks") or []}
+            for r in sorted(svc.list_risks(), key=lambda r: (r.id not in chosen, r.name.casefold())):
+                text = r.name + (f" ({money(eal[r.id])} a year)" if eal.get(r.id) else "")
+                item = QListWidgetItem(text)
+                item.setData(Qt.UserRole, r.id)
+                item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+                item.setCheckState(Qt.Checked if r.id in chosen else Qt.Unchecked)
+                self.risks.addItem(item)
+            layout.addWidget(self.risks, 1)
+        layout.addWidget(QLabel("Why it applies, in words (a law, a contract; optional):" if applicable else
+                                "Why does it not apply? (required)"))
+        self.why = QPlainTextEdit(row.get("justification") or "")
+        self.why.setMaximumHeight(110)
+        layout.addWidget(self.why)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def risk_ids(self) -> List[str]:
+        return [self.risks.item(i).data(Qt.UserRole) for i in range(self.risks.count())
+                if self.risks.item(i).checkState() == Qt.Checked]
+
+    def justification(self) -> Optional[str]:
+        return self.why.toPlainText().strip() or None
+
+
 class FrameworkCoverageDialog(QDialog):
     """
     How your controls cover a control framework: ISO/IEC 27001 Annex A, CIS, NIST CSF or your own
@@ -2416,7 +2466,8 @@ class FrameworkCoverageDialog(QDialog):
         self.summary.setWordWrap(True)
         layout.addWidget(self.summary)
         self.table = Table(["Id", "Title", "Theme", "Applicable", "Status", "Your controls",
-                            "Expected loss of their risks", "Open findings", "Justification"], numeric=[6, 7])
+                            "Expected loss of their risks", "Open findings", "Why: risks", "Why: text"],
+                           numeric=[6, 7])
         self.table.doubleClicked.connect(self.decide)
         layout.addWidget(self.table, 1)
         decide = QHBoxLayout()
@@ -2473,7 +2524,8 @@ class FrameworkCoverageDialog(QDialog):
         self.summary.setText(
             f"{cov['controls']} controls: {cov['covered']} covered, {cov['partly']} partly, "
             f"{cov['planned']} only planned, {cov['none']} without a control of yours. "
-            f"Statement of applicability: {soa['relevant']} relevant, {soa['not_relevant']} not relevant, "
+            f"Statement of applicability: {soa['relevant']} relevant ({soa['risk_based']} justified by a risk, "
+            f"{soa['relevant_without_reason']} without any reason), {soa['not_relevant']} not relevant, "
             f"{soa['undecided']} not decided; {soa['gaps']} relevant without a control.")
         show = self.gaps.currentData()
         rows = [r for r in cov["rows"] if show == "all" or (show == "mine" and r["status"] != "none")
@@ -2483,7 +2535,8 @@ class FrameworkCoverageDialog(QDialog):
         self.table.fill([[r["id"], r["title"] or "", r["theme"] or "", self.APPLICABLE[r["applicable"]],
                           self.STATUS[r["status"]], ", ".join(self._control(c, r["id"]) for c in r["controls"]),
                           money(r["expected_loss"]) if r["controls"] else "", r["open_findings"] or "",
-                          r["justification"] or ""] for r in rows], keys=[r["id"] for r in rows], colors=colors)
+                          ", ".join(x["name"] for x in r["justifying_risks"]), r["justification"] or ""]
+                         for r in rows], keys=[r["id"] for r in rows], colors=colors)
         self.rows = {r["id"]: r for r in rows}
         unknown = cov["unknown_references"]
         self.unknown.setText(
@@ -2505,8 +2558,6 @@ class FrameworkCoverageDialog(QDialog):
     def _decide(self, applicable: Optional[bool]) -> None:
         import functools
 
-        from PySide6.QtWidgets import QInputDialog
-
         from .widgets import guarded
         row = self._selected()
         if row is None:
@@ -2517,13 +2568,11 @@ class FrameworkCoverageDialog(QDialog):
                 guarded(self, functools.partial(self.svc.clear_applicability, name, row["id"]))
             self.refresh()
             return
-        question = ("Why does it apply? (a risk, a law, a contract; optional)" if applicable else
-                    "Why does it not apply? (required)")
-        why, ok = QInputDialog.getMultiLineText(self, f"{row['id']}: {'relevant' if applicable else 'not relevant'}",
-                                                question, row["justification"] or "")
-        if not ok:
+        dialog = ApplicabilityDialog(self.svc, row, applicable, self)
+        if dialog.exec() != QDialog.Accepted:
             return
-        guarded(self, functools.partial(self.svc.set_applicability, name, row["id"], applicable, why.strip() or None))
+        guarded(self, functools.partial(self.svc.set_applicability, name, row["id"], applicable,
+                                        dialog.justification(), risk_ids=dialog.risk_ids()))
         self.refresh()
 
     def mark_relevant(self) -> None:

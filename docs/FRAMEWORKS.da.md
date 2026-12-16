@@ -142,6 +142,16 @@ kontrol er begrundelsen valgfri (en risiko, en lov, en kontrakt). Hver
 beslutning gemmer, hvem der besluttede og hvornår, og som enhver ændring står
 den i revisionsloggen.
 
+**Begrundet med en risiko.** Efter ISO/IEC 27001 6.1.3 følger kontrollerne af
+risikobehandlingen, så den bedste begrundelse for en relevant kontrol er en
+vurderet risiko, som den behandler. En relevant beslutning kobles til de
+risici. Dialogen sætter fra starten flueben ved de risici, som jeres kontroller
+af den allerede virker på. Dækningen og erklæringen viser så risiciene og deres
+forventede tab om året, og tæller, hvor mange relevante kontroller der hviler
+på en risiko, og hvor mange der slet ingen begrundelse har. En tekst kan stadig
+sige det, en risiko ikke kan (en lov, en kontrakt). Slettes en risiko,
+forsvinder den fra de beslutninger, den begrundede.
+
 Dækningen kan så skelne mellem et hul og et valg:
 
 | | Ingen af jeres kontroller | En af jeres kontroller |
@@ -158,7 +168,9 @@ lukke, og *Endnu ikke besluttet*, hvad der mangler at blive besluttet.
 **Jeres eksisterende erklæring** (CSV eller Excel) kan læses, som den er: en
 kolonne med kontrollens nummer, en der siger, om den er relevant (*ja/nej*,
 *yes/no*, *x*, *relevant/ikke relevant*, *inkluderet/fravalgt*) og eventuelt en
-begrundelse. Enten gemmes det hele, eller intet. Rækker, der hverken siger ja
+begrundelse og risiciene (deres navne eller id'er, adskilt af komma eller
+semikolon). En risiko, der ikke findes i registret, vises, og resten af rækken
+gemmes. Enten gemmes det hele, eller intet. Rækker, der hverken siger ja
 eller nej, numre katalogets ikke har, og fravalg uden begrundelse udelades og
 vises.
 
@@ -169,6 +181,7 @@ hvem der besluttede og hvornår.
 ```
 riskmesh frameworks soa-import vores-soa.xlsx --framework "ISO/IEC 27001:2022"
 riskmesh frameworks decide A.7.1 --not-relevant --why "Vi lejer pladser i et kontorfællesskab"
+riskmesh frameworks decide A.8.8 --relevant --risk "Ransomware" --risk "Datalæk fra webappen"
 riskmesh frameworks soa anvendelseserklaering.xlsx
 ```
 

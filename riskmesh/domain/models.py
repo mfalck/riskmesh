@@ -993,7 +993,8 @@ class ApplicabilityDecision(Entity):
     framework: str
     control: str
     applicable: bool = True
-    justification: Optional[str] = None     # why it applies (a risk, a law, a contract) or why it does not
+    justification: Optional[str] = None     # why it applies (a law, a contract) or why it does not
+    risk_ids: List[str] = field(default_factory=list)   # the assessed risks it treats: why it applies
     decided_by_id: Optional[str] = None     # a Person
     decided_at: Optional[str] = None        # YYYY-MM-DD
 
@@ -1028,6 +1029,7 @@ REFERENCES = [
     (Control, "business_unit_id", BusinessUnit, False, "BELONGS_TO"),
     (Control, "owner_id", Person, False, "OWNED_BY"),
     (ApplicabilityDecision, "decided_by_id", Person, False, "DECIDED_BY"),
+    (ApplicabilityDecision, "risk_ids", Risk, True, "JUSTIFIED_BY"),
     (Control, "risk_ids", Risk, True, "MITIGATES"),
     (RiskEvent, "risk_id", Risk, False, "RELATED_TO"),
     (ControlEvent, "control_id", Control, False, "TESTS"),

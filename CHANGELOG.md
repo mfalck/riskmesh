@@ -4,6 +4,12 @@
 
 ### Added
 
+- **A risk-based justification in the statement of applicability**: a
+  relevant control links to the assessed risks it treats (ISO/IEC 27001
+  6.1.3), shown with their expected loss in the coverage and the workbook,
+  with counts of the relevant controls that rest on a risk and those with no
+  reason at all. Also in the SoA import (a risks column), `riskmesh frameworks
+  decide --risk` and the API (`risk_ids`).
 - **The statement of applicability** ([docs/FRAMEWORKS.md](docs/FRAMEWORKS.md)):
   for each control of a framework, whether it applies to you and why (required
   when it does not), who decided and when, in the audit log. The coverage then

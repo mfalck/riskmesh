@@ -292,7 +292,7 @@ def test_a_gap_is_a_relevant_control_without_a_control_of_yours(iso):
     iso.set_applicability("ISO/IEC 27001:2022", "A.8.7", False, "Left out on purpose")  # but a control refers to it
     soa = iso.framework_coverage()["applicability"]
     assert soa == {"relevant": 2, "not_relevant": 2, "undecided": 89, "gaps": 1, "not_relevant_with_controls": 1,
-                   "decisions_without_control_in_catalogue": []}
+                   "risk_based": 0, "relevant_without_reason": 1, "decisions_without_control_in_catalogue": []}
     row = next(r for r in iso.framework_coverage()["rows"] if r["id"] == "A.5.1")
     assert row["applicable"] is True and row["justification"] == "Our policy says so" and row["decided_at"]
 
@@ -320,14 +320,15 @@ def test_the_statement_of_applicability_workbook(iso):
     wb = load_workbook(io.BytesIO(iso.statement_of_applicability()))
     rows = list(wb.active.iter_rows(values_only=True))
     assert rows[0][0] == "Statement of applicability: ISO/IEC 27001:2022"
-    assert rows[3] == ("Id", "Title", "Theme", "Applicable", "Justification", "Your controls", "Implementation",
-                       "Decided by", "Decided")
+    assert rows[3] == ("Id", "Title", "Theme", "Applicable", "Justification", "Risks", "Expected loss of the risks",
+                       "Your controls", "Implementation", "Decided by", "Decided")
     by_id = {r[0]: r for r in rows[4:]}
     assert len(by_id) == 93 and by_id["A.5.1"][3] == "Not decided"
     assert by_id["A.7.1"][3:5] == ("No", "=No premises")
     cell = next(c for c in wb.active["E"] if c.value == "=No premises")
     assert cell.data_type == "s" and cell.quotePrefix                                # text, never a formula
-    assert by_id["A.8.8"][3:7] == ("Yes", "Ransomware", "Annual penetration test", "Implemented")
+    assert by_id["A.8.8"][3:5] == ("Yes", "Ransomware") and by_id["A.8.8"][7:9] == ("Annual penetration test",
+                                                                                     "Implemented")
 
 
 def test_the_statement_of_applicability_on_the_command_line_and_api(tmp_path, monkeypatch, capsys):
@@ -343,7 +344,7 @@ def test_the_statement_of_applicability_on_the_command_line_and_api(tmp_path, mo
     capsys.readouterr()
     assert main(["frameworks", "coverage"]) == 0
     out = capsys.readouterr().out
-    assert "1 relevant, 2 not relevant, 90 not decided; 1 relevant without a control" in out and "GAP" in out
+    assert "1 relevant (0 justified by a risk, 0 without any reason), 2 not relevant, 90 not decided; 1 relevant without a control" in out and "GAP" in out
     assert main(["frameworks", "soa", "soa-out.xlsx"]) == 0 and (tmp_path / "soa-out.xlsx").exists()
     assert main(["frameworks", "decide", "A.5.1", "--undecided"]) == 0
 
@@ -364,3 +365,79 @@ def test_the_statement_of_applicability_api(iso, monkeypatch):
     assert client.get("/api/frameworks/soa.xlsx").content[:2] == b"PK"
     assert client.delete("/api/frameworks/applicability",
                          params={"framework": "ISO/IEC 27001:2022", "control": "A.7.1"}).status_code == 204
+
+
+def test_a_relevant_control_is_justified_by_the_risks_it_treats(iso):
+    risks = iso.list_risks()
+    a, b = risks[0], risks[1]
+    d = iso.set_applicability("ISO/IEC 27001:2022", "A.5.1", True, risk_ids=[a.id, b.id, a.id])
+    assert d.risk_ids == [a.id, b.id]
+    with pytest.raises(ValidationError, match="Say in words"):
+        iso.set_applicability("ISO/IEC 27001:2022", "A.7.1", False, "No premises", risk_ids=[a.id])
+    with pytest.raises(NotFoundError):
+        iso.set_applicability("ISO/IEC 27001:2022", "A.5.2", True, risk_ids=["no such risk"])
+    iso.set_applicability("ISO/IEC 27001:2022", "A.5.3", True)                       # no reason at all
+    iso.set_applicability("ISO/IEC 27001:2022", "A.5.4", True, "The NIS2 act")         # a reason in words
+    cov = iso.framework_coverage()
+    row = next(r for r in cov["rows"] if r["id"] == "A.5.1")
+    assert [x["name"] for x in row["justifying_risks"]] == [a.name, b.name]
+    assert all(x["expected_loss"] > 0 for x in row["justifying_risks"])
+    assert (cov["applicability"]["risk_based"], cov["applicability"]["relevant_without_reason"]) == (1, 1)
+    iso.delete_risk(a.id)                                                              # the link goes with it
+    assert iso._decisions("ISO/IEC 27001:2022")["5.1"].risk_ids == [b.id]
+    assert iso.verify_audit()["ok"]
+
+
+def test_the_risks_of_your_own_statement_are_read_by_name(iso):
+    a, b = iso.list_risks()[0], iso.list_risks()[1]
+    content = soa_sheet([("A.8.8", "ja", None, f"{a.name.upper()}; {b.id}"),
+                         ("A.5.1", "ja", "Policy", "No such risk"),
+                         ("A.7.1", "nej", "No premises", a.name)],
+                        ("Id", "Relevant", "Begrundelse", "Risici"))
+    done = iso.import_applicability("ISO/IEC 27001:2022", content, "soa.xlsx")
+    assert done["changed"] == 3
+    assert [s.split(":")[0] for s in done["skipped"]] == ["row 3", "row 4"]
+    decisions = iso._decisions("ISO/IEC 27001:2022")
+    assert decisions["8.8"].risk_ids == [a.id, b.id] and decisions["5.1"].risk_ids == []
+    assert decisions["7.1"].risk_ids == [] and not decisions["7.1"].applicable
+    again = iso.import_applicability("ISO/IEC 27001:2022", content, "soa.xlsx")
+    assert again["unchanged"] == 3
+    wb = load_workbook(io.BytesIO(iso.statement_of_applicability()))
+    rows = list(wb.active.iter_rows(values_only=True))
+    assert rows[3][5:7] == ("Risks", "Expected loss of the risks")
+    row = next(r for r in rows[4:] if r[0] == "A.8.8")
+    assert row[5] == f"{a.name}, {b.name}" and row[6] > 0
+
+
+def test_risks_on_the_command_line_and_api(iso, tmp_path, monkeypatch, capsys):
+    from fastapi.testclient import TestClient
+
+    from riskmesh.presentation import api, host_check
+    monkeypatch.setattr(host_check, "LOCAL_NAMES", host_check.LOCAL_NAMES | {"testserver"})
+    a = iso.list_risks()[0]
+    client = TestClient(api.create_app(iso))
+    saved = client.put("/api/frameworks/applicability", json={
+        "framework": "ISO/IEC 27001:2022", "control": "A.8.8", "applicable": True, "risk_ids": [a.id]})
+    assert saved.status_code == 200 and saved.json()["risk_ids"] == [a.id]
+    assert client.put("/api/frameworks/applicability", json={
+        "framework": "ISO/IEC 27001:2022", "control": "A.7.1", "applicable": False, "justification": "x",
+        "risk_ids": [a.id]}).status_code == 422
+
+
+def test_risks_from_the_command_line(tmp_path, monkeypatch, capsys):
+    from riskmesh.presentation.cli import main
+    monkeypatch.chdir(tmp_path)
+    assert main(["demo"]) == 0
+    assert main(["frameworks", "template", "iso.xlsx"]) == 0
+    assert main(["frameworks", "import", "iso.xlsx", "--name", "ISO/IEC 27001:2022"]) == 0
+    capsys.readouterr()
+    assert main(["frameworks", "decide", "A.8.8", "--relevant", "--risk", "no such risk"]) == 1
+    assert "no risk called" in capsys.readouterr().err
+    from riskmesh.services import RiskService
+    from riskmesh.services.demo import seed_demo
+    from riskmesh.storage import MemoryRepository
+    same = RiskService(MemoryRepository())
+    seed_demo(same)                                     # the same demo, so the same names
+    risk = same.list_risks()[0]
+    assert main(["frameworks", "decide", "A.8.8", "--relevant", "--risk", risk.name.upper()]) == 0
+    assert f"because of {risk.name}" in capsys.readouterr().out

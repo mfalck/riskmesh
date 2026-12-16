@@ -1263,5 +1263,6 @@ class ApplicabilityIn(_In):
     control: str = Field(min_length=1, max_length=100)
     applicable: bool
     justification: Optional[str] = Field(default=None, max_length=2000)
+    risk_ids: List[str] = Field(default_factory=list, max_length=500)   # the assessed risks it treats
     decided_by_id: Optional[str] = None
     decided_at: Optional[str] = None

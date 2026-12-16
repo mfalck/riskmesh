@@ -1072,5 +1072,11 @@
 "Import a statement of applicability": "Importér en anvendelseserklæring",
 "Statement of applicability (*.xlsx *.csv)": "Anvendelseserklæring (*.xlsx *.csv)",
 "{} decisions read: {} stored, {} unchanged.": "{} beslutninger læst: {} gemt, {} uændrede.",
-"{} decisions read: {} stored, {} unchanged.\n\n{} rows left out:\n{}": "{} beslutninger læst: {} gemt, {} uændrede.\n\n{} rækker udeladt:\n{}"
+"{} decisions read: {} stored, {} unchanged.\n\n{} rows left out:\n{}": "{} beslutninger læst: {} gemt, {} uændrede.\n\n{} rækker udeladt:\n{}",
+"Why: risks": "Hvorfor: risici",
+"Why: text": "Hvorfor: tekst",
+"The assessed risks it treats (why it applies):": "De vurderede risici, den behandler (derfor er den relevant):",
+"Why it applies, in words (a law, a contract; optional):": "Hvorfor den er relevant, med ord (en lov, en kontrakt; valgfrit):",
+"{} ({} a year)": "{} ({} om året)",
+"{} controls: {} covered, {} partly, {} only planned, {} without a control of yours. Statement of applicability: {} relevant ({} justified by a risk, {} without any reason), {} not relevant, {} not decided; {} relevant without a control.": "{} kontroller: {} dækket, {} delvist, {} kun planlagt, {} uden en af jeres kontroller. Anvendelseserklæring: {} relevante ({} begrundet med en risiko, {} uden begrundelse), {} ikke relevante, {} ikke besluttet; {} relevante uden kontrol."
 }

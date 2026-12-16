@@ -782,7 +782,7 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         """The statement of applicability: whether a catalogue control applies to you, and why (required when
         it does not). A new decision replaces the one before; the audit log keeps both."""
         d = svc.set_applicability(body.framework, body.control, body.applicable, body.justification,
-                                  body.decided_by_id, body.decided_at)
+                                  body.decided_by_id, body.decided_at, body.risk_ids)
         return d.to_dict()
 
     @api.delete("/frameworks/applicability", status_code=204, tags=["threats"])
