@@ -357,6 +357,11 @@ METRIC_INFO: Dict[str, Dict[str, Any]] = {
     "finding_recurrence": {"label": "% of findings on a control that had a finding before", "unit": "%",
                            "higher_is_better": False, "params": {"window": 365}},
     "manual": {"label": "Measured by hand (readings)", "unit": None, "higher_is_better": False, "params": {}},
+    # CISA KEV and FIRST EPSS (domain/exploit.py): whether a weakness is being exploited, not only how bad it is
+    "known_exploited_open": {"label": "Open vulnerabilities known to be exploited (CISA KEV)", "unit": "count",
+                             "higher_is_better": False, "params": {"severity": "INFO"}},
+    "expected_exploited": {"label": "Open vulnerabilities expected to be exploited in 30 days (EPSS)",
+                           "unit": "count", "higher_is_better": False, "params": {"severity": "INFO"}},
 }
 
 
@@ -384,6 +389,14 @@ def metric_value(metric: str, params: Dict[str, Any], day: str, vulnerabilities:
     if metric == "manual":
         past = [r for r in readings if r["date"] <= day]
         return float(max(past, key=lambda r: r["date"])["value"]) if past else None
+    if metric == "known_exploited_open":
+        # in the catalogue by that day: the history is not rewritten by a later listing
+        return float(sum(1 for v in vulnerabilities if at_least(v["severity"], sev) and _open_vuln_at(v, day)
+                         and v.get("kev_added") and v["kev_added"] <= day))
+    if metric == "expected_exploited":
+        # today's scores: EPSS gives no history here, so earlier months use them too
+        return float(sum(v.get("epss") or 0.0 for v in vulnerabilities
+                         if at_least(v["severity"], sev) and _open_vuln_at(v, day)))
     if metric in ("patched_within_days", "open_vulnerability_age", "open_vulnerabilities"):
         vulns = [v for v in vulnerabilities if at_least(v["severity"], sev)]
         if metric == "open_vulnerabilities":

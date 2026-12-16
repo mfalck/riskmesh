@@ -1766,12 +1766,31 @@ lets them move the analysis.
   | `open_findings` / `overdue_findings` | open findings, and those past their due date |
   | `finding_recurrence` | % of findings on a control that had a finding before |
   | `manual` | readings you add (e.g. a phishing simulation's click rate) |
+  | `known_exploited_open` | open vulnerabilities whose CVE is in CISA's KEV catalogue (counted from the day it was listed) |
+  | `expected_exploited` | open vulnerabilities expected to be exploited in the next 30 days: the sum of their EPSS scores |
 
   Green and red thresholds give a status. A KRI can tell about a driver: give
   the driver level at the green and at the red threshold, and the KRI's value
   suggests a level in between. Applying it (`riskmesh kris --apply "<driver>"`)
   changes every risk the driver drives and is recorded with the KRIs as the
   reason.
+- **Exploited vulnerabilities.** A scan says how bad a weakness is; CISA's
+  catalogue of known exploited vulnerabilities (KEV) and FIRST's daily EPSS
+  scores say whether it is being exploited. Upload both as reference data: the
+  EPSS file as FIRST publishes it (`epss_scores-YYYY-MM-DD.csv.gz`), of which
+  only the scores of the CVEs in your scans are kept, so import it again after
+  a scan with new CVEs. A vulnerability with several CVEs has the chance that
+  at least one is exploited. `riskmesh vulns exploitable` (and *KRIs >
+  Exploited vulnerabilities…*) lists the open ones in KEV first, then by EPSS,
+  with the totals; the two KRIs above can move a driver, such as exploitation
+  pressure, and with it the frequency of its risks. EPSS gives today's scores
+  only, so a KRI's earlier months use them too.
+
+  ```
+  riskmesh reference import known_exploited_vulnerabilities.json
+  riskmesh reference import epss_scores-2026-12-16.csv.gz
+  riskmesh vulns exploitable
+  ```
 - **Control failure rates.** Failed tests and findings against a control (by
   the control or its ISO 27001 references) give the share of the time it does
   not work: a Beta-Binomial estimate with a starting point from the control's
@@ -1812,6 +1831,7 @@ the file name:
 |---|---|---|
 | External figures | `sources`, `reference_classes` | figures per event with their sources, and the scenarios they fit (`mapping`: `direct`, `proxy`, or `skip` with a reason) |
 | CISA KEV | `catalogVersion`, `vulnerabilities` | known exploited vulnerabilities, as published by CISA |
+| FIRST EPSS | `epss`, `scores` | the chance of exploitation in 30 days of the CVEs in your scans, made from FIRST's CSV |
 | Scenarios | `scenarios` | an id, a title and a description of each |
 | Control areas | `areas` | scenarios grouped by area, with ISO/IEC 27001:2022 Annex A references |
 | Scenario overlap | `types`, `groups` | the type of each scenario, and groups that may be the same loss |
@@ -1832,7 +1852,7 @@ the file name:
   can state the date themselves. For the others, give it with the upload
   (otherwise it is today). A wrong date cannot be edited later.
 - **What it cannot be used for.** A figure that is only a mean needs a chosen
-  and explained spread before it can be a prior. KEV says which
+  and explained spread before it can be a prior. KEV and EPSS say which
   vulnerabilities are exploited somewhere, not how often you are hit.
   A scale does not change the one in `[scoring]`, which also turns ISO 27005
   assessments into amounts.

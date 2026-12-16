@@ -1348,6 +1348,8 @@ def build_parser() -> argparse.ArgumentParser:
     vpl = vp_sub.add_parser("list", help="open vulnerabilities")
     vpl.add_argument("--severity", default="high", help="this severity or worse (default high)")
     vp_sub.add_parser("rebuild", help="read every archived scan again")
+    vpx = vp_sub.add_parser("exploitable", help="open vulnerabilities in CISA KEV or likely to be exploited (EPSS)")
+    vpx.add_argument("--limit", type=int, default=30)
     rdp = sub.add_parser("reference", help="reference data (JSON): check, import as a new version, list, show")
     rdp_sub = rdp.add_subparsers(dest="reference_command", required=True)
     for rd_name, rd_help in (("check", "show errors, warnings and changes; nothing is stored"),
@@ -2313,6 +2315,19 @@ def run(args, svc: RiskService) -> int:
         elif args.vulns_command == "rebuild":
             rebuilt = svc.rebuild_vulnerabilities()
             print(f"Rebuilt {rebuilt['vulnerabilities']} vulnerabilities from {rebuilt['scans']} archived scans.")
+        elif args.vulns_command == "exploitable":
+            ex = svc.exploitable_vulnerabilities(args.limit)
+            print(f"{ex['open']} open vulnerabilities, {ex['with_cve']} with a CVE: {ex['in_kev']} known to be exploited "
+                  f"(CISA KEV {ex['kev_version'] or 'not uploaded'}), {ex['in_kev_ransomware']} of them in ransomware; "
+                  f"{ex['expected_exploited_30_days']:.1f} expected to be exploited in 30 days "
+                  f"(EPSS {ex['epss_date'] or 'not uploaded'}).")
+            for vu in ex["vulnerabilities"]:
+                mark = ("KEV" + ("+R" if vu["kev_ransomware"] else "")) if vu["kev_added"] else ""
+                epss_text = f"{vu['epss']:.1%}" if vu["epss"] is not None else "-"
+                print(f"  {mark:<7}{epss_text:>7}  {vu['severity']:<9}{(vu['cve'] or '')[:18]:<19}{vu['host'][:24]:<25}"
+                      f"{vu['title'][:40]}")
+            for note in ex["notes"]:
+                print(f"Note: {note}")
         else:
             vuln_rows = svc.list_vulnerabilities("OPEN", args.severity)
             for vu in vuln_rows[:200]:
@@ -2354,7 +2369,8 @@ def run(args, svc: RiskService) -> int:
         if args.reference_command == "show":
             shown = svc.get_reference_data(args.id)
         else:
-            content = files.read_at_most(args.file, reference.MAX_BYTES)
+            # a JSON file is held to reference.MAX_BYTES when read; an EPSS or framework sheet is made smaller first
+            content = files.read_at_most(args.file, files.MAX_UPLOAD_BYTES)
             shown = svc.preview_reference_data(content, os.path.basename(args.file), args.name, args.date)
         _print_reference(shown)
         if args.reference_command == "import":

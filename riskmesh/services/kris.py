@@ -58,8 +58,54 @@ class KrisFindings(ServiceCore):
         def update_driver(self, driver_id: str, **changes: Any) -> Driver: ...
         @staticmethod
         def _reference_error(f: ImportFile) -> Optional[str]: ...
+        def _reference_versions(self) -> Dict[Tuple[str, str], List[ImportFile]]: ...
         def _open_unit(self, unit_id: str) -> BusinessUnit: ...
         def current_unit_id(self, unit_id: Optional[str]) -> Optional[str]: ...
+
+    _exploit_cache: Optional[Tuple[Tuple[str, ...], Dict[str, Any]]] = None
+
+    def exploit_data(self) -> Dict[str, Any]:
+        """
+        The current CISA KEV catalogue and FIRST EPSS scores, by CVE: {"kev": {cve: {"added", "ransomware"}},
+        "epss": {cve: (score, percentile)}, "kev_version", "epss_date"}; empty parts when not uploaded.
+        """
+        from ..domain import reference as ref
+        current = {kind: v[-1] for (kind, _), v in self._reference_versions().items() if kind in (ref.KEV, ref.EPSS)}
+        key = tuple(sorted(f.id for f in current.values()))
+        if self._exploit_cache is not None and self._exploit_cache[0] == key:
+            return self._exploit_cache[1]
+        out: Dict[str, Any] = {"kev": {}, "epss": {}, "kev_version": None, "epss_date": None}
+        if ref.KEV in current:
+            f = current[ref.KEV]
+            data = ref.read(self.import_file_content(f.id)[1])
+            out["kev_version"] = f.options.get("version")
+            for v in data.get("vulnerabilities") or []:
+                if isinstance(v, dict) and isinstance(v.get("cveID"), str):
+                    out["kev"][v["cveID"].upper()] = {"added": v.get("dateAdded"),
+                                                      "ransomware": v.get("knownRansomwareCampaignUse") == "Known"}
+        if ref.EPSS in current:
+            f = current[ref.EPSS]
+            data = ref.read(self.import_file_content(f.id)[1])
+            out["epss_date"] = f.received_at
+            for s in data.get("scores") or []:
+                if isinstance(s, dict) and isinstance(s.get("cve"), str):
+                    out["epss"][s["cve"].upper()] = (float(s["epss"]), s.get("percentile"))
+        self._exploit_cache = (key, out)
+        return out
+
+    def _with_exploit(self, v: Vulnerability, data: Dict[str, Any]) -> Dict[str, Any]:
+        """The vulnerability with what KEV and EPSS say of its CVEs."""
+        from ..domain import exploit
+        d = v.to_dict()
+        ids = exploit.cves(v.cve)
+        kev = [data["kev"][c] for c in ids if c in data["kev"]]
+        added = sorted(x["added"] for x in kev if x.get("added"))
+        d["kev_added"] = added[0] if added else ("0000-00-00" if kev else None)
+        d["kev_ransomware"] = any(x["ransomware"] for x in kev)
+        scored = [data["epss"][c] for c in ids if c in data["epss"]]
+        d["epss"] = exploit.chance_of_any(s[0] for s in scored) if scored else None
+        d["epss_percentile"] = max((s[1] for s in scored if s[1] is not None), default=None)
+        return d
 
     # -- validation (called from RiskService._validate) --------------------------------
 
@@ -327,6 +373,39 @@ class KrisFindings(ServiceCore):
             out = [v for v in out if host.lower() in v.host.lower()]
         return sorted(out, key=lambda v: (k.SEVERITY_RANK.get(v.severity, 9), v.first_found, v.host))
 
+    def exploitable_vulnerabilities(self, limit: int = 50) -> Dict[str, Any]:
+        """
+        The open vulnerabilities that KEV says are exploited, or EPSS says are likely to be, most likely
+        first; and the totals: how many are in KEV, and how many of the open ones EPSS expects to be
+        exploited in the next 30 days.
+        """
+        data = self.exploit_data()
+        rows = [self._with_exploit(v, data) for v in self.repo.list(Vulnerability) if v.status == "OPEN"]
+        with_cve = [r for r in rows if r.get("cve")]
+        kev = [r for r in rows if r["kev_added"]]
+        scored = [r for r in rows if r["epss"] is not None]
+        notes = []
+        if not data["kev"]:
+            notes.append("No CISA KEV catalogue is uploaded (Reference data).")
+        if not data["epss"]:
+            notes.append("No EPSS scores are uploaded (Reference data): FIRST publishes them every day.")
+        elif scored and len(scored) < len(with_cve):
+            notes.append(f"{len(with_cve) - len(scored)} open vulnerabilities with a CVE have no EPSS score: "
+                         "import a newer EPSS file after a new scan.")
+        if len(with_cve) < len(rows):
+            notes.append(f"{len(rows) - len(with_cve)} open vulnerabilities have no CVE number, so neither "
+                         "KEV nor EPSS says anything of them.")
+        ranked = sorted((r for r in rows if r["kev_added"] or (r["epss"] or 0) > 0),
+                        key=lambda r: (not r["kev_added"], -(r["epss"] or 0), r["host"]))
+        keep = ("id", "host", "title", "severity", "cve", "first_found", "business_unit_id", "asset_id",
+                "kev_added", "kev_ransomware", "epss", "epss_percentile")
+        return {"open": len(rows), "with_cve": len(with_cve), "in_kev": len(kev),
+                "in_kev_ransomware": sum(1 for r in kev if r["kev_ransomware"]),
+                "expected_exploited_30_days": sum(r["epss"] for r in scored),
+                "kev_version": data["kev_version"], "epss_date": data["epss_date"],
+                "vulnerabilities": [{x: r.get(x) for x in keep} for r in ranked[:max(1, min(limit, 1000))]],
+                "notes": notes}
+
     def vulnerability_summary(self) -> Dict[str, Any]:
         today = date.today().isoformat()
         vulns = self.repo.list(Vulnerability)
@@ -468,7 +547,8 @@ class KrisFindings(ServiceCore):
         self._delete(KriReading, reading_id)
 
     def _kri_data(self) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-        return ([v.to_dict() for v in self.repo.list(Vulnerability)],
+        data = self.exploit_data()
+        return ([self._with_exploit(v, data) for v in self.repo.list(Vulnerability)],
                 [f.to_dict() for f in self.repo.list(Finding)])
 
     def kri_overview(self, as_of: Optional[str] = None, months: int = 12) -> Dict[str, Any]:

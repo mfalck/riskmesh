@@ -6,6 +6,8 @@ The type of a file follows from its content, not its name:
 
   external_reference  sources, figures per event (reference classes) and which scenarios they fit
   exploited_vulns     the CISA catalogue of known exploited vulnerabilities (KEV)
+  exploit_scores      FIRST's EPSS scores of the CVEs in our scans (domain/exploit.py makes it from
+                      FIRST's daily CSV)
   scenarios           a list of scenarios
   control_areas       scenarios grouped by control objective, with their ISO 27001 Annex A references
   scenario_overlap    the type of each scenario, and groups that may describe the same loss
@@ -42,6 +44,7 @@ EXTERNAL, KEV, SCENARIOS = "external_reference", "exploited_vulns", "scenarios"
 AREAS, OVERLAP, SCALE = "control_areas", "scenario_overlap", "scoring_scale"
 ATTACK = "attack"
 FRAMEWORK = "control_framework"
+EPSS = "exploit_scores"
 # type -> (label, the names a file of this type has, its main list)
 TYPES: Dict[str, Tuple[str, Tuple[str, ...], str]] = {
     EXTERNAL: ("External figures", ("sources", "reference_classes"), "reference_classes"),
@@ -52,8 +55,10 @@ TYPES: Dict[str, Tuple[str, Tuple[str, ...], str]] = {
     SCALE: ("Scoring scale", ("likelihood", "consequence", "levels"), "levels"),
     ATTACK: ("MITRE ATT&CK", ("attack", "techniques"), "techniques"),
     FRAMEWORK: ("Control framework", ("framework", "controls"), "controls"),
+    EPSS: ("Exploit prediction scores (FIRST EPSS)", ("epss", "scores"), "scores"),
 }
 KEV_NAME = "CISA KEV"
+EPSS_NAME = "FIRST EPSS"
 WITH_SCENARIOS = (EXTERNAL, SCENARIOS, AREAS, OVERLAP)
 
 ANNEX_A = {"5": 37, "6": 8, "7": 14, "8": 34}  # ISO/IEC 27001:2022: controls per theme
@@ -148,6 +153,8 @@ def identify(data: Dict[str, Any]) -> Identity:
         version, day = data["attack"].get("version"), data["attack"].get("modified")
     elif kind == FRAMEWORK and isinstance(data.get("framework"), dict):
         version = data["framework"].get("version")
+    elif kind == EPSS and isinstance(data.get("epss"), dict):
+        version, day = data["epss"].get("model_version"), data["epss"].get("score_date")
     return Identity(kind, version[:100] if isinstance(version, str) and version else None,
                     day[:10] if isinstance(day, str) and is_date(day[:10]) else None, len(main))
 
@@ -355,9 +362,31 @@ def check(data: Dict[str, Any], today: Optional[date] = None) -> Report:
     else:
         checks: Dict[str, Callable[[Dict[str, Any], Report], None]] = {
             EXTERNAL: _external, SCENARIOS: _scenarios, AREAS: _areas, OVERLAP: _overlap, SCALE: _scale,
-            ATTACK: _attack, FRAMEWORK: _framework}
+            ATTACK: _attack, FRAMEWORK: _framework, EPSS: _epss}
         checks[kind](data, r)
     return r
+
+
+def _epss(data: Dict[str, Any], r: Report) -> None:
+    if not is_date(data["epss"].get("score_date") if isinstance(data.get("epss"), dict) else None):
+        r.error("The scores have no date ('epss': 'score_date').")
+    rows = r.rows(data, "scores", "The file", key="cve")
+    likely = 0
+    for cve, v in rows:
+        if _number(v.get("epss")) and float(v["epss"] or 0) >= 0.1:
+            likely += 1
+        if not re.fullmatch(r"CVE-[0-9]{4}-[0-9]{4,19}", cve):
+            r.error(f"{short(cve)} is not a CVE number.")
+        score, pct = v.get("epss"), v.get("percentile")
+        if not _number(score) or not 0 <= float(score or 0) <= 1:
+            r.error(f"{short(cve)}: 'epss' must be a probability from 0 to 1.")
+            continue
+        if pct is not None and (not _number(pct) or not 0 <= float(pct or 0) <= 1):
+            r.error(f"{short(cve)}: 'percentile' must be from 0 to 1.")
+        r.show(cve, f"{score:.1%} in 30 days", f"percentile {pct:.1%}" if _number(pct) else "")
+    meta = data["epss"] if isinstance(data.get("epss"), dict) else {}
+    r.summary = [("CVEs with a score", str(len(rows))), ("10% or more in 30 days", str(likely)),
+                 ("CVEs in FIRST's file", str(meta.get("rows_in_file", "–")))]
 
 
 def _kev(data: Dict[str, Any], r: Report, today: date) -> None:

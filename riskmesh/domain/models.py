@@ -31,7 +31,7 @@ IMPORT_KINDS = ("vulnerability_scan", "findings", "reference_data", "assessment_
 THREAT_ACTOR_TYPES = ("CRIMINAL", "STATE", "INSIDER", "HACKTIVIST", "COMPETITOR", "ACCIDENTAL", "OTHER")
 WEAKNESS_TYPES = ("TECHNICAL", "PROCESS", "PEOPLE", "SUPPLIER", "PHYSICAL")
 KRI_METRICS = ("patched_within_days", "open_vulnerability_age", "open_vulnerabilities", "open_findings",
-               "overdue_findings", "finding_recurrence", "manual")
+               "overdue_findings", "finding_recurrence", "manual", "known_exploited_open", "expected_exploited")
 
 
 def new_id() -> str:

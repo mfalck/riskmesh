@@ -2835,6 +2835,11 @@ class KrisPage(Page):
             b.clicked.connect(slot)
             self.edit_buttons.append(b)
             bar.addWidget(b)
+        exploited = QPushButton("Exploited vulnerabilities…")
+        exploited.setToolTip("Open vulnerabilities in CISA's catalogue of known exploited ones, or likely to be "
+                             "exploited by FIRST's EPSS scores (uploaded as reference data)")
+        exploited.clicked.connect(self.show_exploitable)
+        bar.insertWidget(0, exploited)
         self.layout_.addLayout(bar)
         split = QSplitter(Qt.Vertical)
         self.table = Table(["KRI", "Measures", "Value", "Change", "Green", "Red", "Status", "Driver"],
@@ -2876,6 +2881,12 @@ class KrisPage(Page):
 
     def _row(self, key: Optional[str]) -> Optional[Dict[str, Any]]:
         return next((x for x in self._overview["kris"] if x["id"] == key), None)
+
+    def show_exploitable(self) -> None:
+        from .dialogs import ExploitableDialog
+        dialog = guarded(self, lambda: ExploitableDialog(self.svc, parent=self))
+        if dialog:
+            dialog.exec()
 
     def refresh(self) -> None:
         chosen = self.table.selected_key()
@@ -3278,7 +3289,8 @@ class ReferenceDataPage(Page):
 
     def upload(self):
         path, _ = QFileDialog.getOpenFileName(self, "Check and store reference data", "",
-                                              "Reference data (*.json);;Control framework sheet (*.xlsx *.csv)")
+                                              "Reference data (*.json);;Control framework sheet (*.xlsx *.csv);;"
+                                              "EPSS scores from FIRST (*.csv *.gz)")
         if not path:
             return
         content = guarded(self, lambda: files.read_at_most(path, files.MAX_UPLOAD_BYTES))

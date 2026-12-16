@@ -2039,6 +2039,10 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
                         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                         headers={"Content-Disposition": 'attachment; filename="risk-assessment.xlsx"'})
 
+    @api.get("/vulnerabilities/exploitable", tags=["kris"])
+    async def exploitable_vulnerabilities(limit: int = 50):
+        return svc.exploitable_vulnerabilities(limit)
+
     @api.get("/vulnerabilities", tags=["kris"])
     async def list_vulnerabilities(status: Optional[str] = None, severity: Optional[str] = None,
                                    host: Optional[str] = None, limit: int = 500):

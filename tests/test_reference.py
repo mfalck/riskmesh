@@ -69,8 +69,10 @@ ATTACK = {"attack": {"format": 1, "domain": "enterprise-attack", "name": "MITRE 
 FRAMEWORK = {"framework": {"name": "Our controls", "version": "2"},
              "controls": [{"id": "OC-1", "title": "Patching", "theme": "Operations", "equivalents": ["A.8.8"]},
                           {"id": "OC-2", "title": "Backups"}]}
+EPSS = {"epss": {"source": "FIRST EPSS", "model_version": "v2026.06.15", "score_date": "2026-12-01"},
+        "scores": [{"cve": "CVE-1999-0001", "epss": 0.5, "percentile": 0.97}]}
 SAMPLES = {ref.EXTERNAL: EXTERNAL, ref.KEV: KEV, ref.SCENARIOS: SCENARIOS, ref.AREAS: AREAS, ref.OVERLAP: OVERLAP,
-           ref.SCALE: SCALE, ref.ATTACK: ATTACK, ref.FRAMEWORK: FRAMEWORK}
+           ref.SCALE: SCALE, ref.ATTACK: ATTACK, ref.FRAMEWORK: FRAMEWORK, ref.EPSS: EPSS}
 
 
 def raw(data, **kw):

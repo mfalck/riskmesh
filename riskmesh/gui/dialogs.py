@@ -2692,3 +2692,37 @@ class FrameworkCoverageDialog(QDialog):
             if stored:
                 self.load_frameworks(stored["name"])
             return
+
+
+class ExploitableDialog(QDialog):
+    """Open vulnerabilities known to be exploited (CISA KEV) or likely to be (FIRST EPSS), most likely first."""
+
+    def __init__(self, svc: RiskService, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        from .widgets import Table
+        self.setWindowTitle("Exploited vulnerabilities")
+        self.resize(1000, 600)
+        layout = QVBoxLayout(self)
+        ex = svc.exploitable_vulnerabilities(500)
+        summary = QLabel(
+            f"{ex['open']} open vulnerabilities, {ex['with_cve']} with a CVE. {ex['in_kev']} are known to be exploited "
+            f"(CISA KEV {ex['kev_version'] or '–'}), {ex['in_kev_ransomware']} of them in ransomware. "
+            f"{ex['expected_exploited_30_days']:.1f} are expected to be exploited in the next 30 days "
+            f"(EPSS {ex['epss_date'] or '–'}).")
+        summary.setWordWrap(True)
+        layout.addWidget(summary)
+        for note in ex["notes"]:
+            label = QLabel(note)
+            label.setWordWrap(True)
+            role(label, "muted")
+            layout.addWidget(label)
+        table = Table(["Known exploited", "EPSS (30 days)", "Percentile", "Severity", "CVE", "Host", "Title"],
+                      numeric=[1, 2])
+        table.fill([[("Yes, ransomware" if v["kev_ransomware"] else "Yes") if v["kev_added"] else "",
+                     f"{v['epss']:.1%}" if v["epss"] is not None else "",
+                     f"{v['epss_percentile']:.0%}" if v["epss_percentile"] is not None else "",
+                     v["severity"], v["cve"] or "", v["host"], v["title"]] for v in ex["vulnerabilities"]])
+        layout.addWidget(table, 1)
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)

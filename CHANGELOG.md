@@ -100,6 +100,14 @@
   manager's to-do list): the risks whose estimate after controls is more than
   25% off what their implemented controls imply (with their failure rates), or
   lower than before though no control acts on them.
+- **Exploited vulnerabilities: CISA KEV and FIRST EPSS.** FIRST's daily EPSS
+  file is imported as reference data as it is published (gzipped CSV), keeping
+  only the scores of the CVEs in your scans; the KEV catalogue, which could be
+  stored before but was not used, is now joined to the scans. Two new KRIs,
+  `known_exploited_open` and `expected_exploited`, can move a driver and with it
+  the frequency of its risks. `riskmesh vulns exploitable`,
+  `GET /api/vulnerabilities/exploitable` and *KRIs > Exploited
+  vulnerabilities…* list the open ones in KEV first, then by EPSS.
 
 ### Changed
 

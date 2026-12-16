@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from ..domain import reference as ref
 from ..domain.errors import ConflictError, ValidationError
-from ..domain.models import BusinessUnit, ImportFile, Risk
+from ..domain.models import BusinessUnit, ImportFile, Risk, Vulnerability
 from .core import ServiceCore
 
 FILE_KIND = "reference_data"
@@ -126,6 +126,8 @@ class ReferenceData(ServiceCore):
             raise ValidationError(str(e)) from e
         if identity.type == ref.KEV:
             name = ref.KEV_NAME   # there is only one such catalogue
+        elif identity.type == ref.EPSS:
+            name = ref.EPSS_NAME
         elif identity.type == ref.ATTACK:
             name = ref.attack_name(data) or name   # one per domain; a file without one gets an error from check()
         elif identity.type == ref.FRAMEWORK:
@@ -144,13 +146,24 @@ class ReferenceData(ServiceCore):
             raise ValidationError(f"The date of the data ({day}) is in the future.")
         return data, identity, name, day
 
-    @staticmethod
-    def _from_sheet(content: bytes, filename: str, name: Optional[str],
+    def _from_sheet(self, content: bytes, filename: str, name: Optional[str],
                     mappings: Optional[Dict[str, str]] = None) -> Tuple[bytes, str, List[str]]:
         """A control framework given as a CSV or Excel sheet, as the full Secure Controls Framework or as an
-        OSCAL catalogue becomes its JSON (domain/frameworks.py), which is what is checked and archived.
+        OSCAL catalogue becomes its JSON (domain/frameworks.py), and FIRST's EPSS file the scores of the CVEs
+        in our scans (domain/exploit.py); that is what is checked and archived.
         (content, filename, notes such as rows skipped)"""
-        from ..domain import frameworks
+        from ..domain import exploit, frameworks
+        if exploit.is_epss(filename or "", content):
+            ours = {c for v in self.repo.list(Vulnerability) for c in exploit.cves(v.cve)}
+            if not ours:
+                raise ValidationError("Import a vulnerability scan with CVE numbers first: only the EPSS scores of "
+                                      "the CVEs in your scans are kept.")
+            try:
+                scores, notes = exploit.from_epss(content, ours)
+            except ValueError as e:
+                raise ValidationError(str(e)) from e
+            stem = (filename or "epss").split(".", 1)[0]
+            return scores, stem + "-ours.json", notes
         try:
             made = frameworks.from_source(content, filename or "", name, mappings)
         except ValueError as e:
@@ -221,7 +234,7 @@ class ReferenceData(ServiceCore):
         if versions:
             name = str(versions[-1].options["name"])   # the same data keeps its name as it was first written
         number = 1 + max((f.options.get("number") or 0 for f in versions), default=0)
-        default_source = {ref.KEV: "CISA", ref.ATTACK: "MITRE"}.get(identity.type)
+        default_source = {ref.KEV: "CISA", ref.ATTACK: "MITRE", ref.EPSS: "FIRST"}.get(identity.type)
         file = self._archive(FILE_KIND, content, filename, source or default_source, day,
                              {"type": identity.type, "name": name, "version": identity.version, "number": number})
         self._record_rows(file, identity.rows)
@@ -302,6 +315,7 @@ class ReferenceData(ServiceCore):
             return "its type, version, date or number of rows does not fit the file"
         if not isinstance(name, str) or not name.strip() or len(name) > 100 or type(number) is not int or number < 1 \
                 or (identity.type == ref.KEV and name != ref.KEV_NAME) \
+                or (identity.type == ref.EPSS and name != ref.EPSS_NAME) \
                 or (identity.type == ref.ATTACK and name != ref.attack_name(ref.read(base64.b64decode(f.content_b64)))):
             return "its name or number is not valid"
         return None
