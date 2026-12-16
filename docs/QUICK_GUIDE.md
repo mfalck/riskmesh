@@ -5,6 +5,8 @@ Each step says where to click and what to look at. The names in *italics* are
 pages in the left-hand menu or menu items; in Danish they are translated
 (*Help > Language…*).
 
+[Dansk udgave](QUICK_GUIDE.da.md)
+
 ## 1. Start with the demo
 
 ```

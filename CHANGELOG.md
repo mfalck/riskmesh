@@ -4,6 +4,24 @@
 
 ### Added
 
+- **Your own control frameworks** ([docs/FRAMEWORKS.md](docs/FRAMEWORKS.md)):
+  import a catalogue of controls (ISO/IEC 27001:2022 or 2013, CIS, GDPR,
+  NIST CSF or your own) from Excel, CSV or JSON as versioned reference data,
+  and see how your controls cover it: covered, partly, only planned or no
+  control, with the expected loss of the risks behind each and the open
+  findings. One control can refer to several frameworks. A 2022 catalogue can
+  list the 2013 numbers of each control, so controls that still refer to them
+  count. A template with the 93 Annex A numbers of 2022 (no titles: they are
+  the standard's). The full Secure Controls Framework (`scf-full-*.json`) and
+  OSCAL catalogues are read as they are: the SCF's mappings to ISO 27002:2022
+  (Annex A), CIS, GDPR, NIS2, DORA and NIST CSF become each SCF control's
+  equivalents, or the frameworks chosen with `--map`. *Controls > Framework coverage…*, `riskmesh frameworks`,
+  `GET /api/frameworks/coverage`. The control dialog gets a *Framework
+  references* field.
+
+- The quick guide and the cyber guide in Danish
+  ([docs/QUICK_GUIDE.da.md](docs/QUICK_GUIDE.da.md),
+  [docs/CYBER_GUIDE.da.md](docs/CYBER_GUIDE.da.md)).
 - **An install script for Windows**
   ([docs/INSTALL_WINDOWS.md](docs/INSTALL_WINDOWS.md)):
   `tools/install-windows.ps1` installs or updates the desktop application for
@@ -83,6 +101,8 @@
 
 ### Fixed
 
+- A reference such as `A.12.6.1` (ISO 27001:2013) or `CIS 4.1` was cut to look
+  like a 2022 Annex A number (`A.12.6`, `A.4.1`). It is now kept as written.
 - The ranges from the estimates (`riskmesh uncertainty`) failed for a
   customer's own loss, where risks without an outage are left out.
 

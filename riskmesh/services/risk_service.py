@@ -63,6 +63,7 @@ from .dora import DoraExtract
 from .drivers import DRIVER_WRITE_METHODS, Drivers
 from .evidence import EVIDENCE_WRITE_METHODS, Evidence
 from .excel import ExcelExchange
+from .frameworks import ControlFrameworks
 from .incidents import INCIDENT_WRITE_METHODS, Incidents
 from .kris import KRI_WRITE_METHODS, KrisFindings
 from .management_report import ManagementReport
@@ -104,7 +105,8 @@ def _finite(e: Entity) -> None:
 class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfolio, Incidents, DoraExtract, Evidence,
                   Objectives, Threats, Decisions, Drivers,
                   Scenarios, CustomerReport, RoleDashboard, ManagementReport, Significance, ExcelExchange, KrisFindings,
-                  ReferenceData, Organisation, Accountability, Tour, Sandboxes, Promotion, Branding, SheetImport):
+                  ReferenceData, Organisation, Accountability, Tour, Sandboxes, Promotion, Branding, SheetImport,
+                  ControlFrameworks):
 
     # How much to calculate (analysis.interactive / analysis.reports in the config): "exact" adds the
     # risks up exactly with the analytic engine and leaves their dependence out (said in a note);

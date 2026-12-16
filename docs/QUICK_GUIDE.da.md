@@ -1,0 +1,140 @@
+# RiskMesh på ti minutter
+
+En kort guide til skrivebordsprogrammet, bygget på den opdigtede
+demovirksomhed. Hvert trin siger, hvor du skal klikke, og hvad du skal se
+efter. Navnene i *kursiv* er sider i menuen til venstre eller punkter i
+menuerne, sådan som de hedder, når programmet er på dansk (*Hjælp > Sprog…*).
+
+[English version](QUICK_GUIDE.md)
+
+## 1. Start med demoen
+
+```
+riskmesh gui
+```
+
+Eller brug genvejen, hvis RiskMesh er installeret med
+[installationsscriptet](INSTALL_WINDOWS.md).
+
+*Filer > Indlæs eksempeldata…* indlæser en opdigtet virksomhed med syv
+risici, kontroller, incidents og fund. Den er markeret som demodata, og intet
+i den er virkeligt. *Hjælp > Rundvisning i demodata* viser de næste skridt; et
+dobbeltklik fører dig derhen.
+
+Brug et arbejdsområde for sig selv til demoen (*Filer > Skift
+arbejdsområde…*), så jeres egne data og demoen aldrig blandes.
+
+## 2. Overblikket: hvad ser jeg på først?
+
+*Overblik* viser hele registeret: antallet af risici, det forventede tab om
+året og de største risici. *Vis som* skifter visning:
+
+| Vis som | For | Eksempel i demoen |
+|---|---|---|
+| Ledelse | direktionen | det forventede tab er ca. 850.000 kr. om året, ét år ud af hundrede koster 6 mio. kr. eller mere, og *IT risk tolerance* er overskredet |
+| Risikomanager | den, der holder registeret | *Fire at headquarters* har ingen ejer; fire risici har ingen implementeret kontrol |
+| Risikoejer | én person | Jane Doe (CIO) ejer *Database outage* og *Ransomware attack* og fem kontroller |
+
+Passer dit logins e-mail eller navn til en person i registeret, starter
+RiskMesh med din egen visning som risikoejer.
+
+## 3. Vurdér en risiko
+
+*Risici > Ny risiko*. En risiko skal have:
+
+- **en enhed** (hvor den hører til i organisationen) og **en ejer**;
+- **hvor ofte** den sker: min., sandsynligt og maks. antal hændelser om året
+  (fx et databasenedbrud 0,5 / 2 / 4 gange om året);
+- **hvad én hændelse koster**: min., sandsynligt og maks.
+  (fx 20.000 / 80.000 / 400.000 kr.);
+- **estimaternes kilde**: vurdering, data eller kalibrerede eksperter. Den
+  siger, hvor usikre tallene er.
+
+Dialogen viser det forventede tab og niveauet, mens du skriver. *Brutto* er
+uden kontroller, *netto* er efter de kontroller, der er på plads.
+
+**Har I allerede et regneark?** *Risici > Importér ark…* læser jeres eget
+register, som det er (engelske eller danske kolonnenavne). Du ser hver række,
+før noget gemmes. En samlet score eller en farve gemmes som et udkast, der skal
+vurderes: den siger ikke, hvad sandsynligheden og konsekvensen var. *Ark til
+udsendelse…* laver en projektmappe, som en afdeling kan udfylde og sende
+tilbage.
+
+## 4. Tilføj en kontrol, og se hvad den er værd
+
+*Kontroller*: knyt kontrollen til de risici, den virker på, og sig hvad den
+gør: den andel af hændelserne, den forhindrer, eller den andel af tabet, den
+fjerner.
+
+Eksempel: *Four-eyes approval of payments* halverer hændelserne i *Payment
+fraud*. Det forventede tab falder fra ca. 177.000 til 88.500 kr. om året, for
+25.000 kr. om året.
+
+*Beslutninger* rangordner de planlagte kontroller efter, hvad de fjerner, målt
+mod hvad de koster. *Planlæg inden for budget* vælger det bedste sæt til et
+budget. I demoen er *Call-back verification of new payees* den første, der
+skal gøres.
+
+## 5. Organisationen, også på tværs
+
+*Organisation* er linjeorganisationen: enheder, underenheder og deres
+risikoejere. En enheds tal omfatter enhederne under den.
+
+*Matrix* ser på tværs af linjerne: efter produkt, projekt eller land. Tilføj
+en dimension (fx *Produkt*), dens værdier, og vælg hver enheds værdi. En
+risiko, som flere værdier deler, tæller med i hver af dem, men kun én gang i
+totalen. Med afhængighed kommer de risici med, der har deres dårlige år
+samtidig.
+
+## 6. Appetit: hvor meget må vi tabe?
+
+*Appetit* rummer udsagn som "IT-tab over 2 mio. kr. højst én gang på 50 år".
+RiskMesh sammenligner dem med den beregnede tabskurve. I demoen er *IT risk
+tolerance* overskredet: chancen for at tabe mere end 2 mio. kr. er 2,4 %, ikke
+2 %.
+
+## 7. De dårlige år
+
+*Analyse > Kør* beregner hele registeret: det forventede tab, det dårlige år
+(P90, P99) og tabskurven. *Aggregering* og *Heatmap* viser det per enhed og
+niveau. *Følsomhed* viser, hvilke estimater totalen afhænger mest af: brug
+din tid på dem.
+
+*Modelkort…* siger, hvad tallene hviler på, og hvad de må bruges til.
+
+## 8. Rapportér og luk
+
+*Rapporter > Luk periode* fryser tallene for en måned, et kvartal eller et
+år. Lukkede tal ændres aldrig, og den næste rapport viser ændringen siden.
+
+*Rapporter > Ledelsesrapport…* skriver et Word-dokument eller en
+PowerPoint-præsentation til direktionen, på dansk eller engelsk. Den
+indeholder et resumé i sætninger, nøgletallene, appetitten, de største
+risici, hvem der giver de dårlige år, de kontroller, der er værd at gøre
+næste gang, og hvor meget man kan stole på tallene.
+
+## 9. Hold det i live
+
+| Hvor ofte | Hvad | Hvor |
+|---|---|---|
+| når det sker | registrér incidents og tab | *Incidents*, *Risikohændelser* |
+| hvert kvartal | risikomanagerens huskeliste | *Overblik*, vis som Risikomanager |
+| hvert kvartal | test kontrollerne | *Kontroller* (en fejlet test øger risikoen) |
+| hvert år | genvurdér risiciene | *Risici*, eller send arket ud |
+| ved hver lukning | luk perioden, send rapporten | *Rapporter* |
+
+Alt, hvad du ændrer, står i *Revisionslog*, med hvem, hvornår og hvorfor.
+
+## Del data sikkert
+
+Skal du vise nogen et problem eller et eksempel med rigtige data, så lav en
+anonym kopi først: *Filer > Anonymisér en fil…*
+([ANONYMISE.md](ANONYMISE.md)).
+
+## Læs videre
+
+- [CYBER_GUIDE.da.md](CYBER_GUIDE.da.md): RiskMesh til IT- og cybersikkerhed
+- [MODEL.md](MODEL.md): hvordan tallene beregnes (engelsk)
+- [SHEET_IMPORT.md](SHEET_IMPORT.md): jeres eget ark ind i registeret (engelsk)
+- [ROLE_DASHBOARD.md](ROLE_DASHBOARD.md): overblikket per rolle (engelsk)
+- [MANAGEMENT_REPORT.md](MANAGEMENT_REPORT.md): rapporten til ledelsen (engelsk)

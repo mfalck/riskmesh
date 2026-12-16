@@ -66,8 +66,11 @@ ATTACK = {"attack": {"format": 1, "domain": "enterprise-attack", "name": "MITRE 
                           "revoked": False, "deprecated": False, "replaced_by": None}],
           "mitigations": [{"id": "M1017", "name": "User Training", "techniques": ["T1566"]}],
           "groups": []}
+FRAMEWORK = {"framework": {"name": "Our controls", "version": "2"},
+             "controls": [{"id": "OC-1", "title": "Patching", "theme": "Operations", "equivalents": ["A.8.8"]},
+                          {"id": "OC-2", "title": "Backups"}]}
 SAMPLES = {ref.EXTERNAL: EXTERNAL, ref.KEV: KEV, ref.SCENARIOS: SCENARIOS, ref.AREAS: AREAS, ref.OVERLAP: OVERLAP,
-           ref.SCALE: SCALE, ref.ATTACK: ATTACK}
+           ref.SCALE: SCALE, ref.ATTACK: ATTACK, ref.FRAMEWORK: FRAMEWORK}
 
 
 def raw(data, **kw):

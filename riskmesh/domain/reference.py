@@ -12,6 +12,8 @@ The type of a file follows from its content, not its name:
   scoring_scale       a likelihood x consequence scale and its levels
   attack              RiskMesh's extract of a MITRE ATT&CK catalogue (domain/attack.py makes it from
                       MITRE's STIX file): tactics, techniques, mitigations and groups
+  control_framework   a catalogue of controls or requirements your controls refer to, such as
+                      ISO/IEC 27001 Annex A or an internal one (domain/frameworks.py)
 
 read() is strict about the JSON itself (a repeated name, NaN or text that
 cannot be stored is refused). identify() only reads the few facts that are
@@ -39,6 +41,7 @@ SHOWN = 50
 EXTERNAL, KEV, SCENARIOS = "external_reference", "exploited_vulns", "scenarios"
 AREAS, OVERLAP, SCALE = "control_areas", "scenario_overlap", "scoring_scale"
 ATTACK = "attack"
+FRAMEWORK = "control_framework"
 # type -> (label, the names a file of this type has, its main list)
 TYPES: Dict[str, Tuple[str, Tuple[str, ...], str]] = {
     EXTERNAL: ("External figures", ("sources", "reference_classes"), "reference_classes"),
@@ -48,6 +51,7 @@ TYPES: Dict[str, Tuple[str, Tuple[str, ...], str]] = {
     OVERLAP: ("Scenario overlap", ("types", "groups"), "groups"),
     SCALE: ("Scoring scale", ("likelihood", "consequence", "levels"), "levels"),
     ATTACK: ("MITRE ATT&CK", ("attack", "techniques"), "techniques"),
+    FRAMEWORK: ("Control framework", ("framework", "controls"), "controls"),
 }
 KEV_NAME = "CISA KEV"
 WITH_SCENARIOS = (EXTERNAL, SCENARIOS, AREAS, OVERLAP)
@@ -142,6 +146,8 @@ def identify(data: Dict[str, Any]) -> Identity:
         day = data["meta"].get("retrieved")
     elif kind == ATTACK and isinstance(data.get("attack"), dict):
         version, day = data["attack"].get("version"), data["attack"].get("modified")
+    elif kind == FRAMEWORK and isinstance(data.get("framework"), dict):
+        version = data["framework"].get("version")
     return Identity(kind, version[:100] if isinstance(version, str) and version else None,
                     day[:10] if isinstance(day, str) and is_date(day[:10]) else None, len(main))
 
@@ -349,7 +355,7 @@ def check(data: Dict[str, Any], today: Optional[date] = None) -> Report:
     else:
         checks: Dict[str, Callable[[Dict[str, Any], Report], None]] = {
             EXTERNAL: _external, SCENARIOS: _scenarios, AREAS: _areas, OVERLAP: _overlap, SCALE: _scale,
-            ATTACK: _attack}
+            ATTACK: _attack, FRAMEWORK: _framework}
         checks[kind](data, r)
     return r
 
@@ -622,6 +628,65 @@ def _scale(data: Dict[str, Any], r: Report) -> None:
         r.error(f"More than one level has the score {several([str(s) for s in twice])}.")
     r.summary.append(("Levels", str(len(rows))))
     r.notes.append("This does not change RiskMesh's own scale, its risk appetite or any assessment.")
+
+
+def framework_name(data: Dict[str, Any]) -> Optional[str]:
+    """The name a control framework gives itself, or None."""
+    meta = data.get("framework")
+    name = meta.get("name") if isinstance(meta, dict) else None
+    return " ".join(name.split())[:100] if isinstance(name, str) and name.strip() else None
+
+
+def _framework(data: Dict[str, Any], r: Report) -> None:
+    from .frameworks import MAX_CONTROLS, MAX_ID, key
+    meta = data.get("framework")
+    if not isinstance(meta, dict):
+        r.error("'framework' must be an object with the catalogue's name and, optionally, its version.")
+    else:
+        r.text(meta, "name", "The framework")
+        r.text(meta, "version", "The framework", required=False)
+    rows = r.rows(data, "controls", "The file")
+    if len(rows) > MAX_CONTROLS:
+        r.error(f"The catalogue has more than {MAX_CONTROLS:,} controls.")
+    keys: Dict[str, str] = {}
+    equivalents: Dict[str, List[str]] = {}
+    themes: Counter = Counter()
+    for control_id, c in rows:
+        where = f"Control {short(control_id)}"
+        if len(control_id) > MAX_ID:
+            r.error(f"{where}: the number is longer than {MAX_ID} characters.")
+        k = key(control_id)
+        if k in keys and keys[k] != control_id:
+            r.error(f"{short(keys[k])} and {short(control_id)} are the same reference (case, spaces and a "
+                    "leading 'A.' do not count).")
+        keys.setdefault(k, control_id)
+        title = r.text(c, "title", where, required=False)
+        theme = r.text(c, "theme", where, required=False)
+        r.text(c, "description", where, required=False)
+        for e in r.texts(c, "equivalents", where, required=False):
+            equivalents.setdefault(key(e), []).append(control_id)
+        themes[theme or "-"] += 1
+        r.show(control_id, title or "", theme or "")
+    bare = sorted(control_id for control_id in keys.values() if re.fullmatch(r"\d{1,2}\.\d{1,2}", control_id))
+    if bare:
+        r.warn(f"{len(bare)} numbers are only digits, such as {short(bare[0])}: a control of yours that refers to "
+               f"ISO 27001 A.{bare[0]} would count here too. Give this framework's numbers a prefix, such as "
+               f"CIS {bare[0]}, unless they are ISO 27001's.")
+    clash = sorted(e for e in equivalents if e in keys)
+    if clash:
+        r.warn(f"{len(clash)} equivalents are also controls of this catalogue: {several(clash)}. A control of "
+               "yours that refers to one counts towards both.")
+    shared = sum(1 for ids in equivalents.values() if len(ids) > 1)
+    if equivalents:
+        r.notes.append(f"{len(equivalents)} equivalents (numbers in an older edition or another framework), "
+                       f"{shared} of them shared by more than one control. A control of yours that refers to one "
+                       "counts towards each control that lists it.")
+    if rows and not any(isinstance(c.get("title"), str) and c["title"].strip() for _, c in rows):
+        r.notes.append("The controls have no titles; write your own if you want them shown.")
+    r.summary = [("Controls", str(len(rows))),
+                 ("Themes", str(len([t for t in themes if t != "-"])))]
+    r.notes.append("A catalogue changes no risk or calculation. It is what your controls' references are "
+                   "compared with, in the coverage of the framework.")
 
 
 def attack_name(data: Dict[str, Any]) -> Optional[str]:

@@ -283,11 +283,16 @@ def finding_status(raw: Any) -> str:
 
 
 def iso_control(raw: Any) -> Optional[str]:
-    """'A.8.8', 'a 8.8', '8.8' and 'ISO 27001 A.8.8' all become 'A.8.8'."""
-    text = str(raw or "").strip()
+    """
+    'A.8.8', 'a 8.8', '8.8' and 'ISO 27001 A.8.8' all become 'A.8.8'. Any other reference is kept as
+    written (without extra spaces), so a reference to the 2013 edition (A.12.6.1) or to another
+    framework (CIS 7.1, PR.AA-01) stays whole (domain/frameworks.py).
+    """
+    text = " ".join(str(raw or "").split())
     if not text:
         return None
-    m = re.search(r"(?:a\s*\.?\s*)?(\d{1,2})\s*\.\s*(\d{1,2})", text, re.I)
+    m = re.fullmatch(r"(?:ISO(?:\s*/\s*IEC)?\s*27001(?::\s*20\d\d)?\s*)?(?:A\s*\.?\s*)?(\d{1,2})\s*\.\s*(\d{1,2})",
+                     text, re.I)
     return f"A.{int(m[1])}.{int(m[2])}" if m else text
 
 
