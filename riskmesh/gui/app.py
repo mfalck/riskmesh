@@ -60,16 +60,22 @@ from .pages import (
     ThreatsPage,
     UsersPage,
 )
-from .theme import NAV_ROW, brand_pixmap
+from .theme import brand_pixmap
 from .views import AggregationPage, ConsequencesPage, HeatMapPage, OwnersPage, SensitivityPage
-from .widgets import DependenceBox, guarded
+from .widgets import DependenceBox, NavTree, guarded
 
 
 class MainWindow(QMainWindow):
-    PAGES = ["Overview", "Organisation", "Matrix", "Objectives", "Risks", "Heat map", "Aggregation", "Sensitivity", "Non-monetary", "Owners",
-             "Controls", "Threats", "Incidents", "Risk events", "Findings", "Data", "Reference data", "Third parties", "Drivers",
-             "KRIs", "Scenarios", "Appetite", "Analysis", "Decisions", "Reports", "Forecast checks", "Sandboxes", "Audit log",
-             "Users"]
+    # the pages in the sidebar, in groups that fold; PAGES is the same pages in one list
+    GROUPS = [("Status", ["Overview", "Heat map", "Matrix", "Owners"]),
+              ("Risk register", ["Risks", "Objectives", "Controls", "Threats", "Third parties", "Drivers", "KRIs"]),
+              ("Events and data", ["Incidents", "Risk events", "Findings", "Data", "Reference data"]),
+              ("Calculations", ["Analysis", "Aggregation", "Sensitivity", "Non-monetary", "Scenarios", "Appetite",
+                                "Forecast checks", "Sandboxes"]),
+              ("Reporting", ["Reports", "Decisions"]),
+              ("Setup", ["Organisation", "Users", "Audit log"])]
+    OPEN_GROUPS = ("Status", "Risk register")  # open until the user chooses otherwise
+    PAGES = [page for _, pages in GROUPS for page in pages]
 
     def __init__(self, settings: Settings, svc=None, user=None):
         super().__init__()
@@ -94,24 +100,33 @@ class MainWindow(QMainWindow):
         sidebar = self._build_sidebar()
         self.stack = QStackedWidget()
         defaults = {"engine": settings.engine, "n_trials": settings.n_trials, "seed": settings.seed}
-        self.pages = [DashboardPage(self.svc, self.refresh_all), OrganisationPage(self.svc, self.refresh_all),
-                      MatrixPage(self.svc, self.refresh_all),
-                      ObjectivesPage(self.svc, self.refresh_all),
-                      RisksPage(self.svc, self.refresh_all), HeatMapPage(self.svc, self.refresh_all),
-                      AggregationPage(self.svc, self.refresh_all), SensitivityPage(self.svc, self.refresh_all),
-                      ConsequencesPage(self.svc, self.refresh_all),
-                      OwnersPage(self.svc, self.refresh_all),
-                      ControlsPage(self.svc, self.refresh_all), ThreatsPage(self.svc, self.refresh_all),
-                      IncidentsPage(self.svc, self.refresh_all),
-                      RiskEventsPage(self.svc, self.refresh_all), FindingsPage(self.svc, self.refresh_all),
-                      EvidencePage(self.svc, self.refresh_all), ReferenceDataPage(self.svc, self.refresh_all),
-                      ThirdPartyPage(self.svc, self.refresh_all), DriversPage(self.svc, self.refresh_all),
-                      KrisPage(self.svc, self.refresh_all),
-                      ScenariosPage(self.svc, self.refresh_all), PortfolioPage(self.svc, self.refresh_all),
-                      AnalysisPage(self.svc, self.refresh_all, defaults), DecisionsPage(self.svc, self.refresh_all),
-                      ReportsPage(self.svc, self.refresh_all), ForecastChecksPage(self.svc, self.refresh_all),
-                      SandboxesPage(self.svc, self.refresh_all, settings, self.open_sandbox),
-                      AuditPage(self.svc, self.refresh_all), UsersPage(self.svc, self.refresh_all)]
+        made = {"Overview": DashboardPage(self.svc, self.refresh_all),
+                "Organisation": OrganisationPage(self.svc, self.refresh_all),
+                "Matrix": MatrixPage(self.svc, self.refresh_all),
+                "Objectives": ObjectivesPage(self.svc, self.refresh_all),
+                "Risks": RisksPage(self.svc, self.refresh_all), "Heat map": HeatMapPage(self.svc, self.refresh_all),
+                "Aggregation": AggregationPage(self.svc, self.refresh_all),
+                "Sensitivity": SensitivityPage(self.svc, self.refresh_all),
+                "Non-monetary": ConsequencesPage(self.svc, self.refresh_all),
+                "Owners": OwnersPage(self.svc, self.refresh_all),
+                "Controls": ControlsPage(self.svc, self.refresh_all), "Threats": ThreatsPage(self.svc, self.refresh_all),
+                "Incidents": IncidentsPage(self.svc, self.refresh_all),
+                "Risk events": RiskEventsPage(self.svc, self.refresh_all),
+                "Findings": FindingsPage(self.svc, self.refresh_all),
+                "Data": EvidencePage(self.svc, self.refresh_all),
+                "Reference data": ReferenceDataPage(self.svc, self.refresh_all),
+                "Third parties": ThirdPartyPage(self.svc, self.refresh_all),
+                "Drivers": DriversPage(self.svc, self.refresh_all),
+                "KRIs": KrisPage(self.svc, self.refresh_all),
+                "Scenarios": ScenariosPage(self.svc, self.refresh_all),
+                "Appetite": PortfolioPage(self.svc, self.refresh_all),
+                "Analysis": AnalysisPage(self.svc, self.refresh_all, defaults),
+                "Decisions": DecisionsPage(self.svc, self.refresh_all),
+                "Reports": ReportsPage(self.svc, self.refresh_all),
+                "Forecast checks": ForecastChecksPage(self.svc, self.refresh_all),
+                "Sandboxes": SandboxesPage(self.svc, self.refresh_all, settings, self.open_sandbox),
+                "Audit log": AuditPage(self.svc, self.refresh_all), "Users": UsersPage(self.svc, self.refresh_all)}
+        self.pages = [made[name] for name in self.PAGES]
         for p in self.pages:
             self.stack.addWidget(p)
         body = QWidget()
@@ -161,13 +176,8 @@ class MainWindow(QMainWindow):
         brand.addWidget(mark)
         brand.addLayout(names, 1)
         column.addLayout(brand)
-        self.nav = QListWidget()
+        self.nav = NavTree(self.GROUPS, self._open_groups(), self._store_open_groups)
         self.nav.setObjectName("Nav")
-        self.nav.addItems(self.PAGES)
-        for i in range(self.nav.count()):
-            self.nav.item(i).setSizeHint(NAV_ROW)
-        self.nav.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.nav.setFocusPolicy(Qt.NoFocus)
         column.addWidget(self.nav, 1)
         footer = QLabel(f"Version {__version__}")
         footer.setObjectName("SidebarFooter")
@@ -176,6 +186,19 @@ class MainWindow(QMainWindow):
         return sidebar
 
     # -- navigation / refresh ------------------------------------------------
+
+    def _open_groups(self) -> list:
+        """The groups open in the sidebar: as the user left them, else the first ones."""
+        from PySide6.QtCore import QSettings
+        stored = QSettings("RiskMesh", "RiskMesh").value("sidebar/open")
+        if isinstance(stored, str):
+            names = {title for title, _ in self.GROUPS}
+            return [g for g in stored.split("|") if g in names]
+        return list(self.OPEN_GROUPS)
+
+    def _store_open_groups(self, groups: list) -> None:
+        from PySide6.QtCore import QSettings
+        QSettings("RiskMesh", "RiskMesh").setValue("sidebar/open", "|".join(groups))
 
     def _show_page(self, index: int) -> None:
         self.stack.setCurrentIndex(index)

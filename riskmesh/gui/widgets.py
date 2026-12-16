@@ -23,12 +23,14 @@ from PySide6.QtWidgets import (
     QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
+    QTreeWidget,
+    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
 from ..domain.errors import DomainError
-from .theme import tint
+from .theme import NAV_GROUP, NAV_ROW, SIDEBAR_MUTED, tint
 
 LEVEL_COLORS = {"Very High": "#fecaca", "High": "#fed7aa", "Medium": "#fef08a", "Low": "#bbf7d0", "Very Low": "#bbf7d0"}
 
@@ -534,3 +536,89 @@ class DependenceBox(QCheckBox):
         self.blockSignals(True)
         self.setChecked(full)
         self.blockSignals(False)
+
+
+def _chevron(open_: bool) -> Any:
+    """A small triangle in the sidebar's muted colour: pointing down when the group is open."""
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap, QPolygonF
+    pix = QPixmap(24, 24)
+    pix.fill(Qt.transparent)
+    painter = QPainter(pix)
+    painter.setRenderHint(QPainter.Antialiasing)
+    painter.setPen(Qt.NoPen)
+    painter.setBrush(QColor(SIDEBAR_MUTED))
+    points = [(6, 8), (18, 8), (12, 16)] if open_ else [(8, 6), (16, 12), (8, 18)]
+    painter.drawPolygon(QPolygonF([QPointF(x, y) for x, y in points]))
+    painter.end()
+    return QIcon(pix)
+
+
+class NavTree(QTreeWidget):
+    """The sidebar: the pages in groups that fold open and shut with a click on the group.
+
+    A page is still addressed by its row: its place in the flat list of pages, group after group,
+    so ``setCurrentRow`` and ``currentRowChanged`` work as they did on the plain list."""
+
+    currentRowChanged = Signal(int)
+
+    def __init__(self, groups: Sequence, open_groups: Iterable[str],
+                 on_toggle: Optional[Callable[[List[str]], None]] = None) -> None:
+        super().__init__()
+        self.setHeaderHidden(True)
+        self.setRootIsDecorated(False)
+        self.setIndentation(14)  # the pages a little in from their group
+        self.setExpandsOnDoubleClick(False)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.on_toggle = on_toggle
+        self._rows: List[QTreeWidgetItem] = []
+        self._heads: List[QTreeWidgetItem] = []
+        wanted = set(open_groups)
+        for title, pages in groups:
+            head = QTreeWidgetItem([title])
+            head.setFlags(Qt.ItemIsEnabled)          # opens and shuts; never the current page
+            head.setData(0, Qt.UserRole, title)      # its English name, whatever the language shown
+            head.setSizeHint(0, NAV_GROUP)
+            font = head.font(0)
+            font.setBold(True)
+            head.setFont(0, font)
+            self.addTopLevelItem(head)
+            self._heads.append(head)
+            for page in pages:
+                item = QTreeWidgetItem([page])
+                item.setSizeHint(0, NAV_ROW)
+                head.addChild(item)
+                self._rows.append(item)
+            head.setExpanded(title in wanted)
+            head.setIcon(0, _chevron(head.isExpanded()))
+        self.itemClicked.connect(self._clicked)
+        self.currentItemChanged.connect(self._changed)
+        self.itemExpanded.connect(lambda head: head.setIcon(0, _chevron(True)))
+        self.itemCollapsed.connect(lambda head: head.setIcon(0, _chevron(False)))
+
+    def count(self) -> int:
+        return len(self._rows)
+
+    def currentRow(self) -> int:
+        item = self.currentItem()
+        return self._rows.index(item) if item in self._rows else -1
+
+    def setCurrentRow(self, row: int) -> None:
+        item = self._rows[row]
+        item.parent().setExpanded(True)          # a page is never hidden in a shut group
+        self.setCurrentItem(item)
+
+    def open_groups(self) -> List[str]:
+        """The open groups by their English names, so the choice survives a change of language."""
+        return [head.data(0, Qt.UserRole) for head in self._heads if head.isExpanded()]
+
+    def _clicked(self, item: QTreeWidgetItem, _column: int) -> None:
+        if item in self._heads:
+            item.setExpanded(not item.isExpanded())
+            if self.on_toggle is not None:
+                self.on_toggle(self.open_groups())
+
+    def _changed(self, current: Optional[QTreeWidgetItem], _previous: Any) -> None:
+        if current in self._rows:
+            self.currentRowChanged.emit(self._rows.index(current))

@@ -65,6 +65,11 @@
 
 ### Changed
 
+- **The desktop sidebar is in groups that fold**: the 29 pages sit under
+  Status, Risk register, Events and data, Calculations, Reporting and Setup.
+  A click on a group opens or shuts it, the open groups are remembered on the
+  computer, and a page opened from elsewhere (the guided tour) opens its group.
+
 - **The matrix includes the dependence.** A dimension's figures
   (`riskmesh org matrix`, `GET /api/org-dimensions/{id}/overview`) come from
   the same simulated years for every value, with the correlations and the

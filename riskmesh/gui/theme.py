@@ -87,6 +87,8 @@ QToolTip {{ background: {INK}; color: white; border: none; padding: 5px 8px; bor
 #Nav::item {{ padding: 0 10px; margin: 0 8px; border-radius: 6px; border-left: 2px solid transparent; }}
 #Nav::item:hover {{ background: {SIDEBAR_HOVER}; color: white; }}
 #Nav::item:selected {{ background: rgba(37, 99, 235, 0.22); color: white; border-left: 2px solid {ACCENT}; }}
+#Nav {{ show-decoration-selected: 0; }}
+#Nav::branch, #Nav::branch:selected, #Nav::branch:hover {{ background: transparent; border: none; }}
 #SidebarFooter {{ color: {SIDEBAR_MUTED}; font-size: 8pt; }}
 
 /* page header */
@@ -282,4 +284,5 @@ def brand_pixmap(size: int) -> QPixmap:
     return pixmap
 
 
-NAV_ROW = QSize(0, 32)  # the height of a page in the sidebar
+NAV_ROW = QSize(0, 30)  # the height of a page in the sidebar
+NAV_GROUP = QSize(0, 30)  # the height of a group's heading in the sidebar
