@@ -12,6 +12,12 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     RISKMESH_CONFIG=/config/riskmesh.toml
 
+# Debian's security fixes the base image does not have yet: shadow (passwd, login.defs) for CVE-2026-150246.
+# Remove when python:3.15-slim is rebuilt with them.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends --only-upgrade passwd login.defs \
+    && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
 COPY pyproject.toml README.md LICENSE NOTICE requirements.lock ./
 COPY riskmesh ./riskmesh
