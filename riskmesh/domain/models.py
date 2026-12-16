@@ -572,6 +572,11 @@ class Control(Entity):
     # only describe what it covers (docs/THREATS.md); its effect on the figures is set above.
     attack_mitigation_ids: List[str] = field(default_factory=list)
     technique_ids: List[str] = field(default_factory=list)
+    # the effect implement_control built into its risks' estimates after controls: {"frequency", "impact",
+    # "share", "risk_ids", "event_ids", "date"}. While it is set, the risks follow the control: when it is no
+    # longer implemented (or deleted) the effect is taken out again, and a new failure rate or reduction
+    # moves them (services/decisions.py). Not set: the estimates were made with the control in mind.
+    built_in: Dict[str, Any] = field(default_factory=dict)
     # the multi-year horizon (docs/HORIZON.md): the first year it works in the projection (None: from the
     # start if implemented, not at all if not), whether it stops new exposure, and the shorter time the
     # exposed data stays confidential once it is in place (e.g. shorter retention).

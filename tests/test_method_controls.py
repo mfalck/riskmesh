@@ -110,8 +110,11 @@ def test_the_effect_is_on_the_record(svc):
     assert "effect of control 'EDR' built in" in entry.reason
     a = svc.risk_view(svc.get_risk(risk.id))["method_adjustments"][c.id]
     assert (a["name"], a["frequency"], a["impact"], a["date"]) == ("EDR", 0.5, 0.8, date.today().isoformat())
-    svc.delete_control(c.id)  # like a quantitative estimate, the figures stay until someone changes them
-    assert svc.get_risk(risk.id).method_adjustments[c.id]["name"] == "EDR"
+    svc.delete_control(c.id)  # the risk follows its control: the effect is taken out again
+    assert c.id not in svc.get_risk(risk.id).method_adjustments
+    entry = next(e for e in svc.list_audit() if e.entity_id == risk.id and e.action == "UPDATE"
+                 and "no longer implemented" in (e.reason or ""))
+    assert "method_adjustments" in entry.changes
 
 
 def test_outages_are_shortened_once(svc):

@@ -1603,7 +1603,10 @@ a level that follows from what the row names:
 An observation counts for a risk when its category is one of the risk's
 `evidence_categories` (or the risk's own category), or when it names the risk.
 The period the data covers starts with the first entry of each source (an
-incident log kept since January 2025 also says when nothing happened).
+incident log kept since January 2025 also says when nothing happened). When
+that first entry is one of the risk's own events, it only marks the start and
+is not counted: otherwise every window would begin with an event and the rate
+would be overstated. Better: state when recording began (`since`).
 
 **Benchmarks** are public figures for organisations like ours, e.g. from a
 national statistics office, the data protection authority or an industry
@@ -1617,7 +1620,10 @@ figures.
 
 - frequency, Poisson-Gamma: the estimate is worth `expert_years` years of
   data (default 2), each benchmark its weight, and our data n events in T
-  years; the suggestion is the posterior mean, with a 90% interval;
+  years; the suggestion is the posterior mean, with a 90% interval and how
+  much of it rests on the expert, the benchmarks and the data. A negative
+  binomial estimate already states how sure the expert is (its shape), so
+  that is the prior instead of `expert_years`;
 - loss per event (lognormal P10/P90 estimates), credibility weighting on the
   log scale: the estimate counts as 5 events, a benchmark as its weight, each
   observed loss as one. Other loss shapes are compared, not adjusted.
@@ -1773,6 +1779,15 @@ lets them move the analysis.
   as half. Stored on the control, the failure rate weakens its effect in
   Decisions: a control that cuts events by 50% but fails 20% of the time cuts
   them by 40%.
+- **The risks follow their controls.** When a control was implemented with
+  *Implement* (its effect built into its risks), its risks follow it: a new
+  failure rate or reduction moves their estimates after controls, and a
+  control that is retired, set back to planned or deleted has its effect
+  taken out again (all in the audit log). A control marked implemented by
+  hand was, presumably, in the expert's mind: `riskmesh residual-check` (and
+  the risk manager's to-do list) lists the risks whose estimate after
+  controls is more than 25% off what their implemented controls imply, or
+  lower than before though no control acts on them.
 
 ```
 riskmesh vulns import qualys-2026-11.csv --source Qualys --date 2026-11-15

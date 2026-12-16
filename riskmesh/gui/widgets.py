@@ -520,19 +520,24 @@ class DependenceBox(QCheckBox):
     "With dependence": whether a page takes it into account when the risks depend on each other
     (correlations, drivers that vary from year to year; see RiskService.engine_for), or adds them up
     exactly as if independent.
-    It starts from the interactive calculation mode, and follows it when that is changed.
+    It starts from the interactive calculation mode, and follows it when that is changed. A page that
+    tells whether the appetite or a tolerance holds starts from the reports' mode instead (purpose
+    "reports"): a verdict the board acts on should not leave out that bad years come together.
     """
-    def __init__(self, svc: Any, on_change: Callable[[], Any]):
+    def __init__(self, svc: Any, on_change: Callable[[], Any], purpose: str = "interactive"):
         super().__init__("With dependence")
         self.svc = svc
+        self.purpose = purpose
         self.setToolTip("Correlations and drivers that vary from year to year count: exactly where only "
                         "drivers make the risks depend on each other, otherwise simulated. Slower; without it "
                         "the figures treat the risks as independent.")
-        self.setChecked(svc.calculation.get("interactive") == "full")
+        self.setChecked(svc.calculation.get(purpose) == "full")
         self.toggled.connect(lambda _: on_change())
 
     def follow(self, full: bool) -> None:
         """The interactive mode was changed: take it over without recalculating twice."""
+        if self.purpose != "interactive":
+            return
         self.blockSignals(True)
         self.setChecked(full)
         self.blockSignals(False)

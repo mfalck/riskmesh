@@ -1228,6 +1228,14 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         """Risks calculated with a method version that was corrected since, with the old and new figures."""
         return svc.outdated_assessments()
 
+    @api.get("/residual-consistency", tags=["decisions"])
+    @figures
+    def residual_consistency(tolerance: float = 0.25):
+        """Risks whose estimate after controls their implemented controls do not explain (only reads)."""
+        if not 0 < tolerance <= 10:
+            raise HTTPException(422, "tolerance must be above 0.")
+        return svc.residual_consistency(tolerance)
+
     @api.get("/lost-control-effects", tags=["decisions"])
     @figures
     def lost_control_effects():

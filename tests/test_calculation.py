@@ -44,11 +44,12 @@ def test_independent_risks_are_exact_in_both_modes():
     assert svc.engine_for("reports") == ("analytic", None, False)
 
 
-def test_objectives_follow_the_mode(demo):
-    exact = demo.objective_overview()
-    assert exact["engine"] == "analytic" and "left out" in exact["note"]
-    full = demo.objective_overview(full=True)
+def test_objectives_follow_the_reports_mode(demo):
+    # whether a tolerance holds is a verdict: with the dependence by default, as in the reports
+    full = demo.objective_overview()
     assert full["engine"] == "monte_carlo" and full["note"].startswith("Simulated")
+    exact = demo.objective_overview(full=False)
+    assert exact["engine"] == "analytic" and "left out" in exact["note"]
 
 
 def test_the_customer_report_says_how_it_was_calculated(demo):
@@ -66,5 +67,5 @@ def test_the_api_says_how_much_it_calculates(demo):
     with TestClient(create_app(demo, Settings(backend="memory"))) as client:
         c = client.get("/api/analysis/calculation").json()
         assert c["interactive"] == "exact" and c["reports"] == "full" and "correlated" in c["dependence"]
-        assert client.get("/api/objectives/overview").json()["engine"] == "analytic"
-        assert client.get("/api/objectives/overview", params={"full": True}).json()["engine"] == "monte_carlo"
+        assert client.get("/api/objectives/overview").json()["engine"] == "monte_carlo"
+        assert client.get("/api/objectives/overview", params={"full": False}).json()["engine"] == "analytic"

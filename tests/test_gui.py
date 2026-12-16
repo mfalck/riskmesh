@@ -167,12 +167,15 @@ def test_portfolio_page_checks_appetite_and_lists_correlations(window):
     page = window.pages[window.PAGES.index("Appetite")]
     window.nav.setCurrentRow(window.PAGES.index("Appetite"))
     assert page.appetites.rowCount() == 2 and page.correlations.rowCount() == 3
-    # browsing is exact by default: the dependence is left out, and the page says so
-    assert not page.full.isChecked() and "exact" in page.check_info.text()
-    assert "correlated" in page.check_info.text()
+    # whether the appetite holds is a verdict: it counts the dependence by default, as the reports do
+    assert page.full.isChecked() and "Monte Carlo" in page.check_info.text()
+    assert all(page.correlations.item(r, 3).text() for r in range(3))
+    page.full.setChecked(False)  # exact, as if independent, and the page says so
+    assert "exact" in page.check_info.text() and "correlated" in page.check_info.text()
     assert not any(page.correlations.item(r, 3).text() for r in range(3))
-    page.full.setChecked(True)   # simulate, so the correlations count
-    assert "Monte Carlo" in page.check_info.text()
+    page.full.setChecked(True)
+    window.full_action.setChecked(False)  # the menu for the pages one browses leaves the verdict alone
+    assert page.full.isChecked()
     statuses = {page.appetites.item(r, 0).text(): page.appetites.item(r, 3).text() for r in range(2)}
     assert statuses == {"Group risk appetite": "within", "IT risk tolerance": "outside"}
     assert all(page.correlations.item(r, 3).text() for r in range(3))  # achieved loss correlation shown

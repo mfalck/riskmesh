@@ -65,11 +65,16 @@ For the risks in scope (all, a unit, or a category such as cyber):
 
 - **Techniques in use**: those of the threats on the risks, each with the risks and their expected
   loss, so a technique behind large risks comes first.
-- **Covered**: a technique is covered by a control that is in place (implemented, partly in place
-  counts as partly) and that stops it directly or through one of its mitigations.
+- **Covered**: a technique is covered when the controls that stop it (directly or through one of
+  their mitigations) do so at least 90% of the time: in place (implemented, or the share in place
+  of one in progress) times how often it works (1 - its failure rate from tests and findings).
+  Several controls on one technique count together: it gets through only when each fails. Below
+  90%, partly.
 - **Gaps**: techniques in use that no control in place covers, ordered by the expected loss of
   their risks, per tactic (initial access, execution, ...). Also controls whose techniques no
-  threat uses.
+  threat uses. The amount with the gaps is the whole expected loss of the risks that have at
+  least one gap, each risk once: where to look, not what the gaps cost. The coverage does not
+  say how much one technique adds to a risk.
 - **Export as an ATT&CK Navigator layer** (JSON), so the gaps can be shown in MITRE's own tool.
 - As built: a control in place is *implemented* (counts fully) or planned/in progress with a share
   *in place* (counts as partly); retired controls do not count. A control that stops a technique

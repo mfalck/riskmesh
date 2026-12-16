@@ -2,12 +2,14 @@
 Calibrating an estimate with data: our own observations and public benchmarks.
 
 Frequency (events per year), Poisson-Gamma. The expert's estimate is the
-starting point, worth `expert_years` years of data. Each benchmark adds
-pseudo-data (its rate times its weight in years), and our own observations
-add n events over T years:
+starting point. A negative binomial already says how sure the expert is: its
+rate is Gamma(shape k, rate k / rate0), so that is the prior (worth k / rate0
+years). Otherwise the estimate is worth `expert_years` years of data. Each
+benchmark adds pseudo-data (its rate times its weight in years), and our own
+observations add n events over T years:
 
-    alpha = rate0 * w0 + sum(rate_b * w_b) + n
-    beta  =         w0 + sum(w_b)          + T
+    alpha = alpha0 + sum(rate_b * w_b) + n       alpha0 = k,  or rate0 * w0
+    beta  = beta0  + sum(w_b)          + T       beta0  = k / rate0,  or w0
     calibrated rate = alpha / beta,  90% interval from Gamma(alpha, beta)
 
 So a few years of our own data move the estimate a little, many years a lot,
@@ -50,9 +52,18 @@ def spec_like(freq: Dict[str, Any], rate: float) -> Dict[str, Any]:
 
 def calibrate_frequency(freq: Dict[str, Any], events: int, years: float,
                         benchmarks: Sequence[Tuple[float, float]], expert_years: float = 2.0) -> Dict[str, Any]:
-    """benchmarks: (events per year, weight in years)."""
+    """
+    benchmarks: (events per year, weight in years). A negative binomial's own shape is the prior (the
+    expert's stated uncertainty about the rate); expert_years is the weight of any other estimate.
+    """
     rate0 = rate_of(freq)
-    alpha = rate0 * expert_years + sum(r * w for r, w in benchmarks) + events
+    own_prior = freq["type"] == "negbin" and rate0 > 0 and float(freq.get("shape") or 0) > 0
+    if own_prior:
+        alpha0 = float(freq["shape"])
+        expert_years = alpha0 / rate0
+    else:
+        alpha0 = rate0 * expert_years
+    alpha = alpha0 + sum(r * w for r, w in benchmarks) + events
     beta = expert_years + sum(w for _, w in benchmarks) + years
     rate = alpha / beta
     low, high = (stats.gamma.ppf(q, alpha, scale=1 / beta) for q in (0.05, 0.95)) if alpha > 0 else (0.0, 0.0)
@@ -62,6 +73,11 @@ def calibrate_frequency(freq: Dict[str, Any], events: int, years: float,
         "interval": [float(low), float(high)], "events": events, "years": years,
         "weights": {"expert_years": expert_years, "benchmark_years": sum(w for _, w in benchmarks),
                     "data_years": years},
+        # how much of the calibrated rate rests on the expert, the benchmarks and our own data
+        "shares": {"expert": alpha0 / alpha if alpha > 0 else None,
+                   "benchmarks": sum(r * w for r, w in benchmarks) / alpha if alpha > 0 else None,
+                   "data": events / alpha if alpha > 0 else None},
+        "prior": "the expert's own uncertainty" if own_prior else "the expert's estimate, worth expert_years",
         "suggested": spec_like(freq, rate),
         # the posterior predictive: a Poisson whose rate has the remaining uncertainty Gamma(alpha, beta)
         "suggested_uncertain": ({"type": "negbin", "rate": round(rate, 6), "shape": round(alpha, 6)}

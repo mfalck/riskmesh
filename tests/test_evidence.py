@@ -89,7 +89,11 @@ def test_calibrate_uses_residual_fields_and_apply_records_basis(svc):
     assert risk.residual_frequency["rate"] == pytest.approx(c["frequency"]["calibrated_rate"], rel=1e-4)
     assert risk.impact == c["impact"]["suggested"] and risk.frequency == {"type": "poisson", "rate": 1.0}
     entry = svc.list_audit(entity_type="risk")[0]
-    assert "quarterly review" in entry.reason and "6 observed events" in entry.reason
+    # the first event only marks when the log began, so 5 of the 6 count, over the time since it
+    assert "quarterly review" in entry.reason and "5 observed events" in entry.reason
+    assert "1 event(s) on 2025-01-10 only mark when recording began" in entry.reason
+    stated = svc.calibrate_risk(x["outage"].id, since="2025-01-01")
+    assert stated["frequency"]["events"] == 6 and not stated["not_counted_at_start"]
 
 
 def test_overview_only_lists_risks_with_evidence(svc):
@@ -163,6 +167,35 @@ def test_api():
     rows = client.get("/api/calibration").json()
     assert rows[0]["name"] == "Breach"
     c = client.get(f"/api/risks/{x['breach'].id}/calibration").json()
-    assert c["frequency"]["events"] == 1 and len(c["benchmarks"]) == 1
+    assert c["frequency"]["events"] == 0 and c["not_counted_at_start"] == 1 and len(c["benchmarks"]) == 1
     r = client.post(f"/api/risks/{x['breach'].id}/calibration/apply", json={"impact": False})
     assert r.status_code == 200 and r.json()["frequency"]["rate"] != 0.1 and r.json()["impact"] == LOGNORM
+
+
+
+def test_the_first_event_does_not_start_the_clock_and_count_too():
+    """One event 2.5 months ago against an estimate of 0.2 a year: counting it gave 0.63 (x3.2)."""
+    from datetime import date
+
+    from riskmesh.services import RiskService
+    from riskmesh.storage import MemoryRepository
+    svc = RiskService(MemoryRepository())
+    bu = svc.create_business_unit("IT")
+    r = svc.create_risk(bu.id, "R", {"type": "poisson", "rate": 0.2}, {"dist": "lognorm_p10_p90", "p10": 1e4,
+                                                                      "p90": 1e6}, category="x")
+    svc.create_observation(date="2026-10-01", category="x", count=1, source="log")
+    c = svc.calibrate_risk(r.id, today=date(2026, 12, 16))
+    assert c["frequency"]["calibrated_rate"] == pytest.approx(0.4 / (2 + c["frequency"]["years"]))     # no event counted
+    assert c["since_inferred"] and "only mark the start" in c["window_note"]
+    stated = svc.calibrate_risk(r.id, since="2022-01-01", today=date(2026, 12, 16))
+    assert stated["frequency"]["calibrated_rate"] == pytest.approx((0.4 + 1) / (2 + stated["frequency"]["years"]))
+
+
+def test_a_negative_binomial_is_its_own_prior():
+    """The expert's rate 0.2 with P90 0.25 is Gamma(27.7, 138.5): one event moves it a little, not x3."""
+    f = cal.calibrate_frequency({"type": "negbin", "rate": 0.2, "shape": 27.7}, events=1, years=0.21, benchmarks=[])
+    assert f["calibrated_rate"] == pytest.approx(28.7 / (138.5 + 0.21))
+    assert f["weights"]["expert_years"] == pytest.approx(138.5) and f["prior"] == "the expert's own uncertainty"
+    assert f["shares"]["expert"] == pytest.approx(27.7 / 28.7)
+    poisson = cal.calibrate_frequency({"type": "poisson", "rate": 0.2}, events=1, years=0.21, benchmarks=[])
+    assert poisson["weights"]["expert_years"] == 2.0 and poisson["shares"]["data"] == pytest.approx(1 / 1.4)

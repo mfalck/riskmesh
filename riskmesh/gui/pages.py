@@ -1740,7 +1740,7 @@ class PortfolioPage(Page):
         role(self.check_info, "muted")
         self.check_info.setWordWrap(True)
         bar.addWidget(self.check_info, 1)
-        self.full = DependenceBox(svc, self.refresh)
+        self.full = DependenceBox(svc, self.refresh, purpose="reports")
         bar.addWidget(self.full)
         for text, slot in (("New", self.add_appetite), ("Edit", self.edit_appetite), ("Delete", self.delete_appetite)):
             b = QPushButton(text)
@@ -2199,8 +2199,8 @@ class DecisionsPage(Page):
         if not p:
             return
         lines = [f"Budget {money(p['budget']).strip()}, used {money(p['spent']).strip()} (first-year cost)"]
-        lines += [f"  + {s['name']:<40}{money(s['first_year_cost'])}   removes {money(s['benefit']).strip()}/yr"
-                  for s in p["chosen"]] or ["  (nothing within the budget removes loss)"]
+        lines += [f"  + {s['name']:<40}{money(s['first_year_cost'])}   saves {money(s['net_benefit']).strip()}/yr net"
+                  for s in p["chosen"]] or ["  (nothing within the budget saves more than it costs)"]
         if "before" in p:
             b, a = p["before"], p["after"]
             lines += ["", f"Expected loss {money(b['mean']).strip()} -> {money(a['mean']).strip()}   "
@@ -2212,8 +2212,13 @@ class DecisionsPage(Page):
             for ab, aa in zip(b["appetite"], a["appetite"]):
                 if ab["breached"] != aa["breached"]:
                     lines.append(f"Appetite '{aa['name']}': {'kept' if not aa['breached'] else 'exceeded'}")
+        if "within_appetite_after" in p:
+            lines += ["", "Within the appetite after the plan." if p["within_appetite_after"] else
+                      "Still outside after the plan: " + ", ".join(p["still_breached"])]
+        if p.get("over_budget_but_worth_it"):
+            lines += [p["over_budget_but_worth_it"]]
         if p["left_out"]:
-            lines += ["", "Not funded: " + ", ".join(c["name"] for c in p["left_out"])]
+            lines += ["", "Not funded:"] + [f"  - {c['name']}: {c['reason']}" for c in p["left_out"]]
         lines += ["", p["note"]]
         self.plan.setPlainText("\n".join(lines))
 
@@ -2246,7 +2251,7 @@ class ObjectivesPage(Page):
         role(self.check_info, "muted")
         self.check_info.setWordWrap(True)
         bar.addWidget(self.check_info, 1)
-        self.full = DependenceBox(svc, self.refresh)
+        self.full = DependenceBox(svc, self.refresh, purpose="reports")
         bar.addWidget(self.full)
         for text, slot in (("New", self.add), ("Edit", self.edit), ("Delete", self.delete)):
             b = QPushButton(text)
@@ -3721,8 +3726,8 @@ class ThreatsPage(Page):
         self.coverage.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
         s = cov["summary"]
         self.cards["Techniques in use"].set(str(s["techniques"]), f"{s['covered']} covered, {s['partly']} partly")
-        self.cards["Gaps"].set(str(s["gaps"]), f"risks behind them {money(s['gap_expected_loss'])} a year"
-                               if s["gaps"] else "")
+        self.cards["Gaps"].set(str(s["gaps"]), f"in {s['risks_with_gaps']} risks with {money(s['gap_expected_loss'])} "
+                               "expected loss a year in all" if s["gaps"] else "")
         lines = list(cov["notes"])
         if cov["idle_controls"]:
             lines.append("Controls whose ATT&CK techniques no threat here uses: "

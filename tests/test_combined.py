@@ -201,8 +201,9 @@ def test_a_customer_never_sees_controls_that_are_not_theirs(svc, gone):
     other = RiskService(MemoryRepository())
     other.import_excel(svc.export_excel(internal_analysis_for=customer.id))
     assert figures(other)["Outage"][:4] == figures(svc)["Outage"][:4]  # the effect itself is kept
-    assert "Falcon" in json.dumps(svc.get_risk(risk.id).method_adjustments)  # our own data is untouched
-    assert "Falcon" in workbook_text(svc.export_excel())
+    # our own data is untouched; a deleted control has taken its effect out of the risk
+    assert ("Falcon" in json.dumps(svc.get_risk(risk.id).method_adjustments)) == (gone != "deleted")
+    assert ("Falcon" in workbook_text(svc.export_excel())) == (gone != "deleted")
 
 
 # -- upgrading existing data ---------------------------------------------------------------------------

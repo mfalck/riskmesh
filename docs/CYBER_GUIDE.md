@@ -77,9 +77,10 @@ DORA customer's register of information needs (`riskmesh third-party dora`).
 
 *Threats > Coverage* lists the ATT&CK techniques your threats use and whether
 a control in place stops them, with the gaps first and ordered by the expected
-loss behind them. In the demo, 9 techniques are in use: 2 are covered, 1
-partly, and 6 are gaps, with about 251,000 DKK a year of expected loss behind
-them.
+loss behind them. A control counts as fully covering only when it is in place
+and works at least 90% of the time (its failure rate from tests). The amount
+with the gaps is the whole expected loss of the risks that have a gap: where to
+look first, not what the gaps cost.
 
 *Export ATT&CK Navigator layer…* writes the same as a layer for MITRE's ATT&CK
 Navigator (*Open Existing Layer*), so you can show the gaps in a familiar
@@ -94,7 +95,7 @@ picture.
 | After each scan | Import the scan export (Qualys, Nessus, OpenVAS or any CSV). The file is archived as received. | `riskmesh vulns import` |
 | Monthly | The KRIs: critical patches within 14 days, open critical vulnerabilities, findings past their due date, phishing click rate. An amber or red KRI can suggest a new level for its driver, e.g. *Patch and access hygiene*, which then moves the risks that depend on it. | *KRIs*, *Drivers* |
 | After each audit or pentest | *Findings > Import list…* (CSV or Excel), mapped to your controls or to Annex A. Findings on a control count towards how often it fails, so a control with repeated findings is worth less in the figures. | *Findings* |
-| Quarterly | Test the key controls (a failed test raises the risk), and work through the risk manager's to-do list. | *Controls*, *Overview* (show as Risk manager) |
+| Quarterly | Test the key controls, and apply the failure rate the tests suggest: a control implemented with *Implement* then raises its risks again. Work through the risk manager's to-do list, which also lists risks whose estimate no longer matches their controls. | *Controls*, *Overview* (show as Risk manager) |
 | Quarterly | The coverage view: new gaps after new threats or retired controls. | *Threats* |
 | Quarterly | Which security investments remove the most loss per krone. | *Decisions* |
 | Yearly | Reassess the estimates, close the period, send the management report. | *Risks*, *Reports* |

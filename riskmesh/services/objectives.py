@@ -113,8 +113,9 @@ class Objectives(ServiceCore):
         """
         Every objective with its threats and the risk to it (with controls by default), plus
         what a review would ask: mission-critical objectives without mapped risks, owner,
-        KPI or tolerance, and risks that threaten no objective. The engine follows the interactive
-        calculation mode (see engine_for; `full` overrides it), and "note" says what it means here.
+        KPI or tolerance, and risks that threaten no objective. Whether a tolerance holds is a verdict, so
+        the engine follows the reports' calculation mode (with the dependence by default; see engine_for;
+        `full` overrides it), and "note" says what it means here.
         """
         g = self._graph()
         threats = self._threats(g)
@@ -123,7 +124,7 @@ class Objectives(ServiceCore):
         figures: Dict[str, Dict[str, Any]] = {}
         engine, note = None, None
         if objectives and risks:
-            engine, note, vary = self.engine_for("interactive", full=full)
+            engine, note, vary = self.engine_for("reports", full=full)
             report = self.simulation_report(CHECK_TRIALS, 42, residual=residual, engine=engine, vary_drivers=vary)
             figures = {x["id"]: x for x in report.get("objectives", [])}
         findings: List[Dict[str, Any]] = []

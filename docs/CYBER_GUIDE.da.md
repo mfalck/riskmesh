@@ -101,8 +101,10 @@ dora`).
 
 *Trusler > Dækning* viser de ATT&CK-teknikker, jeres trusler bruger, og om en
 kontrol på plads stopper dem, med hullerne først og sorteret efter det
-forventede tab bag dem. I demoen er 9 teknikker i brug: 2 er dækket, 1 delvist,
-og 6 er huller med ca. 251.000 kr. om året i forventet tab bag sig.
+forventede tab bag dem. En kontrol tæller kun som fuld dækning, når den er på
+plads og virker mindst 90 % af tiden (dens fejlrate fra testene). Beløbet ved
+hullerne er hele det forventede tab for de risici, der har et hul: hvor I skal
+kigge først, ikke hvad hullerne koster.
 
 *Eksportér ATT&CK Navigator-lag...* skriver det samme som et lag til MITREs
 ATT&CK Navigator (*Open Existing Layer*), så hullerne kan vises i et kendt
@@ -121,7 +123,7 @@ Risikomanager, lister de risici, der ingen har.
 | Efter hver scanning | Importér scanningseksporten (Qualys, Nessus, OpenVAS eller en hvilken som helst CSV). Filen arkiveres, som den blev modtaget. | `riskmesh vulns import` |
 | Hver måned | KRI'erne: kritiske patches inden for 14 dage, åbne kritiske sårbarheder, fund over deres frist, klikrate ved phishing. En gul eller rød KRI kan foreslå et nyt niveau for sin driver, fx *Patch and access hygiene*, som så flytter de risici, der afhænger af den. | *KRI'er*, *Drivere* |
 | Efter hver revision eller pentest | *Fund > Importér liste...* (CSV eller Excel), knyttet til jeres kontroller eller til Annex A. Fund på en kontrol tæller med i, hvor ofte den svigter, så en kontrol med gentagne fund er mindre værd i tallene. | *Fund* |
-| Hvert kvartal | Test nøglekontrollerne (en fejlet test øger risikoen), og gå risikomanagerens huskeliste igennem. | *Kontroller*, *Overblik* (vis som Risikomanager) |
+| Hvert kvartal | Test nøglekontrollerne, og brug den fejlrate, testene foreslår: en kontrol, der er implementeret med *Implementér*, hæver så sine risici igen. Gå risikomanagerens huskeliste igennem, som også viser risici, hvis estimat ikke længere passer med kontrollerne. | *Kontroller*, *Overblik* (vis som Risikomanager) |
 | Hvert kvartal | Dækningen: nye huller efter nye trusler eller udfasede kontroller. | *Trusler* |
 | Hvert kvartal | Hvilke sikkerhedsinvesteringer fjerner mest tab per krone. | *Beslutninger* |
 | Hvert år | Genvurdér estimaterne, luk perioden, send ledelsesrapporten. | *Risici*, *Rapporter* |

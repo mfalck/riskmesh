@@ -198,8 +198,15 @@ class Decisions(ServiceCore):
         return {"controls": valued, "not_quantified": [m for m in missing if m["missing"]],
                 "total_p99": base if base is not None else (_total_p99(risks) if risks else 0.0)}
 
-    def investment_plan(self, budget: float, include_in_progress: bool = True) -> Dict[str, Any]:
-        """Which planned controls to fund within `budget` (first-year cost), and what that changes."""
+    def investment_plan(self, budget: float, include_in_progress: bool = True,
+                        allow_net_loss: bool = False) -> Dict[str, Any]:
+        """
+        Which planned controls to fund within `budget` (first-year cost), and what that changes. Each step
+        takes the control that saves the most a year, net of its annualised cost, per krone of the budget it
+        uses. A control that costs more a year than it saves is not chosen (unless allow_net_loss: it may
+        still be wanted for the tail or the appetite, which is then the reason to choose it by hand). What
+        is left out says why: over the budget (and what budget it would need) or a net loss.
+        """
         if budget is None or budget < 0:
             raise ValidationError("budget must be 0 or more.")
         statuses = CANDIDATES if include_in_progress else ("PLANNED",)
@@ -215,9 +222,10 @@ class Decisions(ServiceCore):
                 if spent + first_year > budget + 1e-9:
                     continue
                 v = self._value(c, ctx, tail=False)
-                if v["benefit"] <= 0:
+                if v["benefit"] <= 0 or (v["net_benefit"] <= 0 and not allow_net_loss):
                     continue
-                score = v["benefit"] / v["annualised_cost"] if v["annualised_cost"] > 0 else float("inf")
+                score = (v["net_benefit"] / first_year if first_year > 0 else float("inf"),
+                         v["net_benefit"])
                 if best is None or score > best[0]:
                     best = (score, c, v, first_year)
             if best is None:
@@ -238,11 +246,30 @@ class Decisions(ServiceCore):
                           "net_benefit": v["net_benefit"], "benefit_per_cost": v["benefit_per_cost"],
                           "cumulative_cost": spent, "via_driver": v["driver"]["name"] if v["driver"] else None})
         state = ctx["state"]
-        left_out = [{"id": c.id, "name": c.name,
-                     "first_year_cost": (c.implementation_cost or 0) + (c.annual_cost or 0)} for c in pool]
+        left_out = []
+        for c in pool:
+            first_year = (c.implementation_cost or 0) + (c.annual_cost or 0)
+            v = self._value(c, ctx, tail=False)
+            over = spent + first_year > budget + 1e-9
+            reason = ("no effect on the risks now" if v["benefit"] <= 0 else
+                      "costs more a year than it saves" if v["net_benefit"] <= 0 and not allow_net_loss else
+                      "over the budget")
+            left_out.append({"id": c.id, "name": c.name, "first_year_cost": first_year, "reason": reason,
+                             "benefit": v["benefit"], "net_benefit": v["net_benefit"],
+                             "rosi": v["rosi"],
+                             # what the budget would have to be to fund it as well
+                             "budget_needed": spent + first_year if over and reason == "over the budget" else None})
+        left_out.sort(key=lambda x: -(x["net_benefit"] or 0))
         units = {u.id: u.to_dict() for u in self.repo.list(BusinessUnit) if not u.closed_on}
         out: Dict[str, Any] = {"budget": budget, "spent": spent, "chosen": steps, "left_out": left_out,
-               "note": "Tail figures from the analytic engine (risks independent)."}
+               "note": "Chosen by net benefit a year per krone of the budget; a control that costs more than it "
+                       "saves is left out. Tail figures from the analytic engine (risks independent)."}
+        worth_more = [x for x in left_out if x["reason"] == "over the budget" and (x["net_benefit"] or 0) > 0]
+        if worth_more:
+            best_left = worth_more[0]
+            out["over_budget_but_worth_it"] = (
+                f"{best_left['name']} saves {best_left['net_benefit']:,.0f} a year net, but needs a budget of "
+                f"{best_left['budget_needed']:,.0f}.")
         if before:
             reports: Dict[str, Dict[str, Any]] = {}
             for key, risks in (("before", before), ("after", state)):
@@ -255,6 +282,11 @@ class Decisions(ServiceCore):
                                                                                 o["tolerance"]["breached"]),
                                             "mean": o["mean"]} for o in r.get("objectives", [])]}
             out["annual_benefit"] = out["before"]["mean"] - out["after"]["mean"]
+            still = [a["name"] for a in out["after"]["appetite"] if a["breached"]] + \
+                    [o["name"] for o in out["after"]["objectives"] if o["breached"]]
+            # the decision the board has to take: is the plan enough to be within the appetite?
+            out["within_appetite_after"] = not still
+            out["still_breached"] = still
         return out
 
     def implement_control(self, control_id: str) -> Control:
@@ -280,24 +312,17 @@ class Decisions(ServiceCore):
         reason = f"{self.reason} - {basis}" if self.reason else basis
         if self._has_direct(c):
             self._check_applicable(c)
+        built_in: Dict[str, Any] = {}
         with self.context(reason=reason):
             if self._has_direct(c):
-                for rid in c.risk_ids:
-                    risk = self.repo.get(Risk, rid)
-                    if risk is None:
-                        continue
-                    if risk.method and risk.method != QUANTITATIVE:
-                        self._adjust(risk, c, shorten_outage=True)
-                        continue
-                    r = dec.apply_effect(risk.to_dict(), *self._effect(c), event_ids=c.event_ids)
-                    changes = ({"events": r["events"]} if risk.events else
-                               {"residual_frequency": r["residual_frequency"], "residual_impact": r["residual_impact"]})
-                    if r.get("residual_outage_hours"):
-                        changes["residual_outage_hours"] = r["residual_outage_hours"]
-                    self.update_risk(rid, **changes)
+                fr, ir = self._effect(c)
+                share = (c.in_place or 0.0) if c.implementation_status != "IMPLEMENTED" else 0.0
+                moved = [rid for rid in c.risk_ids if self._move_effect(rid, c, fr, ir, c.event_ids, remove=False)]
+                built_in = {"frequency": fr, "impact": ir, "share": share, "risk_ids": moved,
+                            "event_ids": list(c.event_ids), "date": date.today().isoformat()}
             if dp:  # the driver is the state of things today: the control moves it
                 self.update_driver(dp[0], level=round(min(max(drivers[dp[0]].level * dp[1], 0.05), 20.0), 6))
-            done = self.update_control(control_id, implementation_status="IMPLEMENTED")
+            done = self.update_control(control_id, implementation_status="IMPLEMENTED", built_in=built_in)
             # risks estimated as they are today derive their figures before controls from the implemented
             # controls, which now include this one
             for rid in c.risk_ids:
@@ -306,6 +331,76 @@ class Decisions(ServiceCore):
                     self.update_risk(rid, events=risk.events)
             return done
 
+
+    # -- the effect built into the risks follows the control -------------------------------------
+
+    def _move_effect(self, risk_id: str, c: Control, fr: float, ir: float, event_ids: List[str],
+                     remove: bool) -> bool:
+        """Adds a control's effect to a risk's estimates after controls, or takes it out. False: no such risk."""
+        risk = self.repo.get(Risk, risk_id)
+        if risk is None or not (fr or ir):
+            return risk is not None
+        if risk.method and risk.method != QUANTITATIVE:
+            adjustments = dict(risk.method_adjustments)
+            if remove:
+                entry = adjustments.pop(c.id, None)
+                if entry is None or entry.get("included"):
+                    return True
+            else:
+                adjustments[c.id] = {"name": c.name, "frequency": round(1 - fr, 8), "impact": round(1 - ir, 8),
+                                     "date": date.today().isoformat()}
+            changes: Dict[str, Any] = {"method_adjustments": adjustments}
+            outage = risk.residual_outage_hours or (None if remove else risk.outage_hours)
+            if outage and ir:
+                changes["residual_outage_hours"] = dec.scale_impact(outage, 1 / (1 - ir) if remove else 1 - ir) or outage
+            self._update(Risk, risk.id, changes)
+            return True
+        r = dec.apply_effect(risk.to_dict(), fr, ir, remove=remove, event_ids=event_ids)
+        changes = ({"events": r["events"]} if risk.events else
+                   {"residual_frequency": r["residual_frequency"], "residual_impact": r["residual_impact"]})
+        if r.get("residual_outage_hours"):
+            changes["residual_outage_hours"] = r["residual_outage_hours"]
+        self.update_risk(risk_id, **changes)
+        return True
+
+    @staticmethod
+    def _built_effect(c: Control, share: float) -> Tuple[float, float]:
+        """The effect to build in now, of a control whose part `share` was in the estimates already."""
+        works = 1.0 - (c.failure_rate or 0.0)
+        full = (c.frequency_reduction or 0.0) * works, (c.impact_reduction or 0.0) * works
+        if share <= 0:
+            return full
+        rest = tuple(1.0 - (1.0 - e) / (1.0 - e * share) for e in full)
+        return rest[0], rest[1]
+
+    def _follow_control(self, before: Control, after: Control) -> Control:
+        """
+        A control whose effect was built into its risks changed: no longer implemented (taken out), or a
+        new failure rate or reduction (the old effect out, the new in). Called by update_control and
+        delete_control, as one change with it.
+        """
+        b = before.built_in
+        if before.implementation_status != "IMPLEMENTED" or not b:
+            return after
+        gone = after.implementation_status != "IMPLEMENTED"
+        new = (0.0, 0.0) if gone else self._built_effect(after, float(b.get("share") or 0.0))
+        old = (float(b.get("frequency") or 0.0), float(b.get("impact") or 0.0))
+        if not gone and all(abs(x - y) < 1e-9 for x, y in zip(new, old)):
+            return after
+        why = (f"control '{after.name}' is no longer implemented: its effect is taken out of its risks" if gone else
+               f"control '{after.name}' changed: its effect on its risks is now frequency -{new[0]:.0%}, loss per "
+               f"event -{new[1]:.0%} (was -{old[0]:.0%}, -{old[1]:.0%})")
+        with self.context(reason=f"{self.reason} - {why}" if self.reason else why):
+            moved = []
+            for rid in b.get("risk_ids") or []:
+                if self._move_effect(rid, after, *old, b.get("event_ids") or [], remove=True):
+                    if not gone and self._move_effect(rid, after, *new, b.get("event_ids") or [], remove=False):
+                        moved.append(rid)
+                    risk = self.repo.get(Risk, rid)
+                    if risk is not None and risk.estimates_after_controls and risk.events:
+                        self.update_risk(rid, events=risk.events)
+            kept = {} if gone else {**b, "frequency": new[0], "impact": new[1], "risk_ids": moved}
+            return self._update(Control, after.id, {"built_in": kept})
 
     # -- controls on risks assessed with a method ---------------------------------------------
 
@@ -388,6 +483,61 @@ class Decisions(ServiceCore):
                     row.update(expected_loss_now=self._own_eal(risk.to_dict()), expected_loss_with_effect=None,
                                problem=str(e))
                 out.append(row)
+        return out
+
+    def residual_consistency(self, tolerance: float = 0.25) -> List[Dict[str, Any]]:
+        """
+        Risks whose estimate after controls the implemented controls do not explain. The controls' effects
+        (with their failure rates) imply a loss after controls: the loss before them times (1 - effect) of
+        each. Listed: a risk whose estimate is more than `tolerance` (25%) below or above that, and a risk
+        whose estimate after controls is lower than before though no implemented control acts on it.
+        Risks whose figures follow from events or a method are left out: their controls are built in.
+        Only reads: an expert may know better, but should say so.
+        """
+        controls = [c for c in self.repo.list(Control)
+                    if c.implementation_status == "IMPLEMENTED" and self._has_direct(c)]
+        out = []
+        for risk in sorted(self.repo.list(Risk), key=lambda r: r.name.lower()):
+            if risk.events or (risk.method and risk.method != QUANTITATIVE):
+                continue
+            if not (risk.residual_frequency or risk.residual_impact):
+                continue
+            try:
+                before = risk_model.expected_annual_loss(risk.frequency, risk.impact)
+                after = self._own_eal(risk.to_dict())
+            except (ValueError, KeyError, TypeError):
+                continue
+            if before <= 0:
+                continue
+            acting = [c for c in controls if risk.id in c.risk_ids]
+            implied_factor = 1.0
+            for c in acting:
+                fr, ir = self._built_effect(c, 0.0)
+                implied_factor *= (1 - fr) * (1 - ir)
+            implied = before * implied_factor
+            ratio = after / implied if implied > 0 else None
+            if not acting:
+                if after >= before * 0.95:
+                    continue
+                verdict = "no_control"
+            elif ratio is None or 1 / (1 + tolerance) <= ratio <= 1 + tolerance:
+                continue
+            else:
+                verdict = "lower" if ratio < 1 else "higher"
+            out.append({
+                "risk_id": risk.id, "risk": risk.name, "verdict": verdict,
+                "before_controls": round(before, 2), "after_controls": round(after, 2),
+                "implied_by_controls": round(implied, 2), "ratio": round(ratio, 3) if ratio else None,
+                "controls": [{"id": c.id, "name": c.name, "effect": [round(x, 4) for x in self._built_effect(c, 0.0)],
+                              "failure_rate": c.failure_rate} for c in acting],
+                "explanation": {
+                    "no_control": "The estimate after controls is lower than before, but no implemented control "
+                                  "with an effect acts on the risk.",
+                    "lower": "The estimate after controls is lower than the implemented controls explain: a "
+                             "failed test or a retired control may not be in it yet.",
+                    "higher": "The estimate after controls is higher than the implemented controls imply: their "
+                              "effect may be overstated, or the estimate leaves them out.",
+                }[verdict]})
         return out
 
     @staticmethod

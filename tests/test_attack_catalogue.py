@@ -221,7 +221,7 @@ def test_coverage_shows_gaps_first_by_expected_loss():
     assert rows["T1486"]["expected_loss"] > rows["T1110"]["expected_loss"] > 0
     assert rows["T1486"]["name"] == "Data Encrypted for Impact" and rows["T1486"]["tactics"] == ["impact"]
     assert cov["summary"] == {"techniques": 3, "covered": 1, "partly": 1, "gaps": 1,
-                              "gap_expected_loss": rows["T1486"]["expected_loss"]}
+                              "gap_expected_loss": rows["T1486"]["expected_loss"], "risks_with_gaps": 1}
     assert [t["tactic"] for t in cov["tactics"]] == ["initial-access", "credential-access", "impact"]  # MITRE's order
     assert cov["tactics"][0]["name"] == "Initial Access"
     assert [c["name"] for c in cov["idle_controls"]] == ["WAF"]
@@ -298,3 +298,25 @@ def test_coverage_in_the_api_and_on_the_command_line(tmp_path, capsys, monkeypat
     assert json.loads(out.read_text(encoding="utf-8"))["techniques"]
     args.unit = "Nowhere"
     assert run(args, svc) == 1
+
+
+
+def test_a_control_that_often_fails_covers_only_partly():
+    """A failure rate from tests weakens the coverage; two controls on one technique count together."""
+    from riskmesh.services import RiskService
+    from riskmesh.storage import MemoryRepository
+    svc = RiskService(MemoryRepository())
+    bu = svc.create_business_unit("IT")
+    t = svc.create_threat("Ransomware", technique_ids=["T1486"])
+    r = svc.create_risk(bu.id, "R", {"type": "poisson", "rate": 1.0}, {"dist": "fixed", "value": 1000},
+                        threat_ids=[t.id])
+    backup = svc.create_control(bu.id, "Backup", risk_ids=[r.id], technique_ids=["T1486"],
+                                implementation_status="IMPLEMENTED", failure_rate=0.3)
+    row = svc.threat_coverage()["techniques"][0]
+    assert row["coverage"] == "partly" and row["in_place"] == pytest.approx(0.7)
+    svc.create_control(bu.id, "Immutable copies", risk_ids=[r.id], technique_ids=["T1486"],
+                       implementation_status="IMPLEMENTED", failure_rate=0.2)
+    row = svc.threat_coverage()["techniques"][0]
+    assert row["coverage"] == "covered" and row["in_place"] == pytest.approx(1 - 0.3 * 0.2)
+    svc.update_control(backup.id, failure_rate=0.0)
+    assert svc.threat_coverage()["techniques"][0]["in_place"] == pytest.approx(1.0)

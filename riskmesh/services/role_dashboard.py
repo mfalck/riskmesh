@@ -52,6 +52,7 @@ class RoleDashboard:
         def _graph(self) -> Dict[str, Any]: ...
         def risk_scores(self, risk: Risk, graph: Optional[Dict[str, Any]] = None) -> Dict[str, Any]: ...
         def latest_control_tests(self) -> Dict[str, ControlEvent]: ...
+        def residual_consistency(self, tolerance: float = 0.25) -> List[Dict[str, Any]]: ...
         def engine_for(self, purpose: str, unit_id: Optional[str] = None,
                        full: Optional[bool] = None) -> Tuple[str, Optional[str], bool]: ...
         def simulation_report(self, n_trials: int = 10_000, seed: Optional[int] = None,
@@ -149,7 +150,8 @@ class RoleDashboard:
         cards = [card("expected", "Expected loss a year", total, "money", "after controls, all risks")]
         appetite_rows: List[List[Any]] = []
         if risks:
-            engine, _, vary = self.engine_for("interactive")
+            # the appetite verdict for the management: with the dependence, as in the reports
+            engine, _, vary = self.engine_for("reports")
             report = self.simulation_report(10_000, 42, engine=engine, vary_drivers=vary)
             cards.append(card("p99", "A year in a hundred (P99)", report["total"]["p99"], "money",
                               "the loss is this or more once in 100 years"))
@@ -222,6 +224,12 @@ class RoleDashboard:
             todo.append([f"Finding overdue since {f.due_at}", f.title, self._role_person(ctx, f.owner_id)])
         for u in no_unit_owner:
             todo.append(["Unit without a risk owner", u.name, ""])
+        what = {"no_control": "Lower after controls, but no control acts on it",
+                "lower": "Lower after controls than its controls explain",
+                "higher": "Higher after controls than its controls imply"}
+        unit_of = {r.id: r.business_unit_id for r in risks}
+        for row in self.residual_consistency():
+            todo.append([what[row["verdict"]], row["risk"], self._role_unit(ctx, unit_of.get(row["risk_id"]))])
         cards = [
             card("no_owner", "Risks without an owner", len(no_owner), level="warn" if no_owner else "good"),
             card("no_control", "Risks without a control", len(no_control), hint="no implemented control",

@@ -34,6 +34,10 @@ def _ids(values: Any, kind: str, field_name: str) -> List[str]:
         raise ValidationError(f"{field_name}: {e}") from e
 
 
+# a technique is covered when the controls on it stop it at least this share of the time (in place, and
+# working as their tests say); below it, partly
+COVERED = 0.9
+
 class Threats(ServiceCore):
     """Mixin for RiskService."""
 
@@ -308,9 +312,9 @@ class Threats(ServiceCore):
                     and (units is None or c.business_unit_id in units or in_scope & set(c.risk_ids))]
 
         def in_place(c: Control) -> float:
-            if c.implementation_status == "IMPLEMENTED":
-                return 1.0
-            return max(0.0, min(1.0, c.in_place or 0.0))
+            """How much of the time the control stops what it covers: in place, and working (its tests)."""
+            share = 1.0 if c.implementation_status == "IMPLEMENTED" else max(0.0, min(1.0, c.in_place or 0.0))
+            return share * (1.0 - (c.failure_rate or 0.0))
 
         def stops(c: Control) -> Dict[str, str]:
             """technique -> how this control stops it."""
@@ -329,12 +333,17 @@ class Threats(ServiceCore):
                 if how:
                     found.append({"id": c.id, "name": c.name, "status": c.implementation_status,
                                   "in_place": in_place(c), "how": how})
-            degree = max((f["in_place"] for f in found), default=0.0)
+            # several controls on one technique: it gets through only when each of them fails
+            degree = 1.0
+            for f in found:
+                degree *= 1.0 - f["in_place"]
+            degree = 1.0 - degree if found else 0.0
             info = techniques.get(tech) or techniques.get(attack.parent(tech)) or {}
             tactics = sorted(info.get("tactics") or [], key=attack.tactic_rank)
             rows.append({
                 "id": tech, "name": (techniques.get(tech) or {}).get("name"), "tactics": tactics,
-                "coverage": "covered" if degree >= 1 else "partly" if degree > 0 else "gap", "in_place": degree,
+                "coverage": "covered" if degree >= COVERED else "partly" if degree > 0 else "gap",
+                "in_place": round(degree, 4),
                 "expected_loss": sum(eal.get(rid, 0.0) for rid in u["risks"]),
                 "risks": [{"id": rid, "name": name} for rid, name in sorted(u["risks"].items(), key=lambda x: x[1])],
                 "threats": sorted(u["threats"]), "controls": sorted(found, key=lambda f: (-f["in_place"], f["name"])),
@@ -388,9 +397,11 @@ class Threats(ServiceCore):
             "catalogues": cat["catalogues"] if cat else [],
             "summary": {"techniques": len(rows), "covered": sum(r["coverage"] == "covered" for r in rows),
                         "partly": sum(r["coverage"] == "partly" for r in rows), "gaps": len(gaps),
-                        # each risk once, though it may be behind several gaps
+                        # the whole expected loss of the risks that have at least one gap, each risk once:
+                        # not the loss the gaps cause (the coverage does not say how much a technique adds)
                         "gap_expected_loss": sum(eal.get(rid, 0.0) for rid in {x["id"] for r in gaps
-                                                                                 for x in r["risks"]})},
+                                                                                 for x in r["risks"]}),
+                        "risks_with_gaps": len({x["id"] for r in gaps for x in r["risks"]})},
             "techniques": rows, "tactics": tactics_out, "idle_controls": idle,
             "group_techniques": suggestions, "notes": notes,
         }

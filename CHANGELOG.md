@@ -95,6 +95,12 @@
   *Reports* page); reopening removes it with the frozen figures. The customer
   report (version 5) says how far its figures can be relied on.
 
+- **A check that the estimates after controls match the controls**
+  (`riskmesh residual-check`, `GET /api/residual-consistency`, and the risk
+  manager's to-do list): the risks whose estimate after controls is more than
+  25% off what their implemented controls imply (with their failure rates), or
+  lower than before though no control acts on them.
+
 ### Changed
 
 - **The desktop sidebar is in groups that fold**: the 29 pages sit under
@@ -112,9 +118,30 @@
   tree with the risks, expected loss, P80 and P99 with everything below, and
   the units and placed risks of each value. Dimensions and their values are
   added, edited and deleted there.
+- **The investment plan ranks by net saving.** Each step takes the control that
+  saves the most a year, net of its annualised cost, per krone of the budget it
+  uses, and a control that costs more than it saves is not chosen
+  (`allow_net_loss` lets it in). What is left out says why, the plan says what a
+  larger budget would buy, and whether the appetite holds after the plan.
+- **The appetite and tolerance verdicts include the dependence by default.** The
+  *Appetite* and *Objectives* pages and the management's dashboard follow the
+  reports' calculation mode, not the pages one browses; the box *With
+  dependence* still switches it off for a page.
+- **The ATT&CK coverage counts how often a control works.** A technique is
+  covered when its controls stop it at least 90% of the time, in place times
+  (1 - failure rate), several controls counting together. The amount with the
+  gaps is named for what it is: the whole expected loss of the risks with a gap.
 
 ### Fixed
 
+- **Calibration of a frequency**: the event that only marks when recording
+  began is no longer also counted (it doubled the rate of a risk with one or two
+  events), and a negative binomial estimate is its own prior instead of a
+  Poisson with two years' weight. The result shows how much the expert, the
+  benchmarks and the data each weigh.
+- **The risks follow their controls.** A control implemented with *Implement*
+  that later fails its tests, changes its reduction, is retired or deleted now
+  moves its risks' estimates after controls; before, its effect stayed in them.
 - A reference such as `A.12.6.1` (ISO 27001:2013) or `CIS 4.1` was cut to look
   like a 2022 Annex A number (`A.12.6`, `A.4.1`). It is now kept as written.
 - The ranges from the estimates (`riskmesh uncertainty`) failed for a

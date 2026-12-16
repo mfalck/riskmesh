@@ -1078,5 +1078,14 @@
 "The assessed risks it treats (why it applies):": "De vurderede risici, den behandler (derfor er den relevant):",
 "Why it applies, in words (a law, a contract; optional):": "Hvorfor den er relevant, med ord (en lov, en kontrakt; valgfrit):",
 "{} ({} a year)": "{} ({} om året)",
-"{} controls: {} covered, {} partly, {} only planned, {} without a control of yours. Statement of applicability: {} relevant ({} justified by a risk, {} without any reason), {} not relevant, {} not decided; {} relevant without a control.": "{} kontroller: {} dækket, {} delvist, {} kun planlagt, {} uden en af jeres kontroller. Anvendelseserklæring: {} relevante ({} begrundet med en risiko, {} uden begrundelse), {} ikke relevante, {} ikke besluttet; {} relevante uden kontrol."
+"{} controls: {} covered, {} partly, {} only planned, {} without a control of yours. Statement of applicability: {} relevant ({} justified by a risk, {} without any reason), {} not relevant, {} not decided; {} relevant without a control.": "{} kontroller: {} dækket, {} delvist, {} kun planlagt, {} uden en af jeres kontroller. Anvendelseserklæring: {} relevante ({} begrundet med en risiko, {} uden begrundelse), {} ikke relevante, {} ikke besluttet; {} relevante uden kontrol.",
+"  + {}{}   saves {}/yr net": "  + {}{}   sparer netto {}/år",
+"  (nothing within the budget saves more than it costs)": "  (intet inden for budgettet sparer mere, end det koster)",
+"Within the appetite after the plan.": "Inden for appetitten efter planen.",
+"Still outside after the plan: {}": "Stadig uden for efter planen: {}",
+"Not funded:": "Ikke finansieret:",
+"  - {}: {}": "  - {}: {}",
+"in {} risks with {} expected loss a year in all": "i {} risici med {} forventet tab om året i alt",
+"(Monte Carlo, {} years. Simulated, because {} pairs of risks are correlated and {} risks depend on drivers that vary from year to year.)": "(Monte Carlo, {} år. Simuleret, fordi {} par risici er korrelerede og {} risici afhænger af drivere, der varierer fra år til år.)",
+"(Monte Carlo. Simulated, because {} pairs of risks are correlated and {} risks depend on drivers that vary from year to year.)": "(Monte Carlo. Simuleret, fordi {} par risici er korrelerede og {} risici afhænger af drivere, der varierer fra år til år.)"
 }

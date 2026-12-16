@@ -58,7 +58,11 @@ def test_plan_respects_budget_and_does_not_double_count(svc):
     p = svc.investment_plan(50_000)
     assert [c["name"] for c in p["chosen"]] == ["Cheap"] and p["spent"] == 40_000
     assert p["after"]["mean"] == pytest.approx(p["before"]["mean"] - 50_000, rel=1e-3)
-    both = svc.investment_plan(1_000_000)
+    # Dear saves less than it costs a year, so it is left out, and says why
+    rich = svc.investment_plan(1_000_000)
+    assert [c["name"] for c in rich["chosen"]] == ["Cheap"]
+    assert [(x["name"], x["reason"]) for x in rich["left_out"]] == [("Dear", "costs more a year than it saves")]
+    both = svc.investment_plan(1_000_000, allow_net_loss=True)
     assert [c["name"] for c in both["chosen"]] == ["Cheap", "Dear"]
     # Dear on top of Cheap: halves the loss of the remaining 50k -> 25k, not 50k
     assert both["chosen"][1]["benefit"] == pytest.approx(25_000)
@@ -162,3 +166,111 @@ def test_driver_reduction_validation(svc):
         svc.create_control(it.id, "X", driver_reduction=0.3)
     with pytest.raises(ValidationError):
         svc.create_control(it.id, "Y", driver_id=d.id, driver_reduction=0.95)
+
+
+def _eal(svc, risk_id):
+    from riskmesh.domain import risk_model as rm
+    r = svc.get_risk(risk_id)
+    return rm.expected_annual_loss(r.residual_frequency or r.frequency, r.residual_impact or r.impact)
+
+
+def test_the_risk_follows_a_control_whose_effect_was_built_in():
+    """A failed test (a failure rate), a retired control and a deleted one move the residual."""
+    svc = RiskService(MemoryRepository())
+    bu = svc.create_business_unit("IT")
+    r = svc.create_risk(bu.id, "Q", {"type": "poisson", "rate": 1.0},
+                        {"dist": "lognorm_p10_p90", "p10": 1e4, "p90": 1e6})
+    start = _eal(svc, r.id)
+    c = svc.create_control(bu.id, "MFA", risk_ids=[r.id], frequency_reduction=0.6, impact_reduction=0.2)
+    svc.implement_control(c.id)
+    assert _eal(svc, r.id) == pytest.approx(start * 0.4 * 0.8, rel=1e-6)
+    assert svc.get_control(c.id).built_in["risk_ids"] == [r.id]
+    svc.update_control(c.id, failure_rate=0.5)                     # works half the time: half the effect
+    assert _eal(svc, r.id) == pytest.approx(start * 0.7 * 0.9, rel=1e-6)
+    svc.update_control(c.id, description="no change to the effect")
+    assert _eal(svc, r.id) == pytest.approx(start * 0.7 * 0.9, rel=1e-6)
+    svc.update_control(c.id, implementation_status="RETIRED")
+    assert _eal(svc, r.id) == pytest.approx(start, rel=1e-6) and svc.get_control(c.id).built_in == {}
+    svc.update_control(c.id, implementation_status="IMPLEMENTED")   # by hand: the estimate is the expert's
+    assert _eal(svc, r.id) == pytest.approx(start, rel=1e-6)
+    edr = svc.create_control(bu.id, "EDR", risk_ids=[r.id], frequency_reduction=0.5)
+    svc.implement_control(edr.id)
+    svc.delete_control(edr.id)
+    assert _eal(svc, r.id) == pytest.approx(start, rel=1e-6)
+    reasons = [e.reason or "" for e in svc.list_audit(entity_type="risk")]
+    assert any("is no longer implemented: its effect is taken out" in x for x in reasons)
+    assert svc.verify_audit()["ok"]
+
+
+def test_a_control_partly_in_place_keeps_its_share_when_it_moves():
+    svc = RiskService(MemoryRepository())
+    bu = svc.create_business_unit("IT")
+    r = svc.create_risk(bu.id, "Q", {"type": "poisson", "rate": 1.0},
+                        {"dist": "lognorm_p10_p90", "p10": 1e4, "p90": 1e6})
+    start = _eal(svc, r.id)        # with half of the control in place already
+    c = svc.create_control(bu.id, "Patching", risk_ids=[r.id], frequency_reduction=0.6,
+                           implementation_status="IN_PROGRESS", in_place=0.5)
+    svc.implement_control(c.id)
+    assert _eal(svc, r.id) == pytest.approx(start * 0.4 / 0.7, rel=1e-6)      # only the rest
+    svc.update_control(c.id, implementation_status="RETIRED")
+    assert _eal(svc, r.id) == pytest.approx(start, rel=1e-6)
+
+
+def test_a_method_risk_loses_the_adjustment_of_a_retired_control():
+    svc = RiskService(MemoryRepository())
+    bu = svc.create_business_unit("IT")
+    r = svc.create_risk(bu.id, "FAIR", method="fair", method_inputs={
+        "tef": {"min": 2, "mode": 6, "max": 20}, "vulnerability": {"min": 0.01, "mode": 0.03, "max": 0.1},
+        "primary_loss": {"min": 3e5, "mode": 1.5e6, "max": 8e6}})
+    before = _eal(svc, r.id)
+    c = svc.create_control(bu.id, "MFA on VPN", risk_ids=[r.id], frequency_reduction=0.7)
+    svc.implement_control(c.id)
+    assert _eal(svc, r.id) == pytest.approx(before * 0.3, rel=1e-3)
+    svc.update_control(c.id, implementation_status="RETIRED")
+    assert c.id not in svc.get_risk(r.id).method_adjustments
+    assert _eal(svc, r.id) == pytest.approx(before, rel=1e-3)
+
+
+def test_estimates_after_controls_that_the_controls_do_not_explain_are_listed():
+    svc = RiskService(MemoryRepository())
+    bu = svc.create_business_unit("IT")
+    spec = {"dist": "lognorm_p10_p90", "p10": 1e4, "p90": 1e6}
+    fits = svc.create_risk(bu.id, "Fits", {"type": "poisson", "rate": 1.0}, spec,
+                           residual_frequency={"type": "poisson", "rate": 0.5})
+    too_low = svc.create_risk(bu.id, "Too low", {"type": "poisson", "rate": 1.0}, spec,
+                              residual_frequency={"type": "poisson", "rate": 0.1})
+    nothing = svc.create_risk(bu.id, "No control", {"type": "poisson", "rate": 1.0}, spec,
+                              residual_frequency={"type": "poisson", "rate": 0.5})
+    svc.create_control(bu.id, "Half", risk_ids=[fits.id, too_low.id], frequency_reduction=0.5,
+                       implementation_status="IMPLEMENTED")
+    rows = {r["risk"]: r for r in svc.residual_consistency()}
+    assert set(rows) == {"Too low", "No control"}
+    assert rows["Too low"]["verdict"] == "lower" and rows["Too low"]["ratio"] == pytest.approx(0.2)
+    assert rows["No control"]["verdict"] == "no_control"
+    half = svc.list_controls()[0]
+    svc.update_control(half.id, failure_rate=0.5)        # a failed test: "Fits" is now too low as well
+    assert {r["risk"] for r in svc.residual_consistency()} == {"Too low", "No control", "Fits"}
+    todo = svc.role_dashboard("risk_manager")["tables"][0]["rows"]
+    assert ["Lower after controls than its controls explain", "Too low", "IT"] in todo
+    assert nothing.id
+
+
+
+def test_the_plan_ranks_by_net_saving_per_krone_and_says_what_a_larger_budget_buys():
+    svc = RiskService(MemoryRepository())
+    bu = svc.create_business_unit("IT")
+    a = svc.create_risk(bu.id, "A", {"type": "poisson", "rate": 1.0}, {"dist": "fixed", "value": 100_000})
+    # Small saves a little more per krone of its own cost than Big's net, but Big is the better buy overall
+    svc.create_control(bu.id, "Poor", risk_ids=[a.id], annual_cost=40_000, frequency_reduction=0.3)  # 30k vs 40k
+    svc.create_control(bu.id, "Big", risk_ids=[a.id], implementation_cost=300_000, lifetime_years=3,
+                       frequency_reduction=0.9)                                                        # 90k vs 100k
+    svc.create_control(bu.id, "Small", risk_ids=[a.id], annual_cost=10_000, frequency_reduction=0.2)  # 20k vs 10k
+    p = svc.investment_plan(100_000)
+    assert [c["name"] for c in p["chosen"]] == ["Small"]
+    reasons = {x["name"]: x["reason"] for x in p["left_out"]}
+    assert reasons == {"Big": "costs more a year than it saves", "Poor": "costs more a year than it saves"}
+    big = next(c for c in svc.list_controls() if c.name == "Big")
+    svc.update_control(big.id, implementation_cost=150_000)                                     # Big: 90k vs 50k
+    p = svc.investment_plan(100_000)
+    assert [c["name"] for c in p["chosen"]] == ["Small"]
+    assert "Big saves" in p["over_budget_but_worth_it"] and "160,000" in p["over_budget_but_worth_it"]

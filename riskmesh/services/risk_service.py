@@ -980,16 +980,24 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         return sorted(controls, key=lambda c: c.name)
 
     def update_control(self, control_id: str, **changes: Any) -> Control:
+        """
+        A control whose effect implement_control built into its risks takes them along: no longer
+        implemented, its effect is taken out; a new failure rate or reduction moves them.
+        """
+        before = Control.from_dict(self.get_control(control_id).to_dict())
         if changes.get("event_ids") or "risk_ids" in changes:
-            stored = self.get_control(control_id)
             if changes.get("event_ids"):
                 changes["event_ids"] = list(changes["event_ids"])
-            self._check_event_ids(changes.get("event_ids", stored.event_ids) if changes.get("event_ids") else None,
-                                  changes.get("risk_ids", stored.risk_ids) or [], stored.name)
-        return self._update(Control, control_id, changes)
+            self._check_event_ids(changes.get("event_ids", before.event_ids) if changes.get("event_ids") else None,
+                                  changes.get("risk_ids", before.risk_ids) or [], before.name)
+        return self._follow_control(before, self._update(Control, control_id, changes))
 
     def delete_control(self, control_id: str) -> None:
-        """Deletes the control and its test events."""
+        """Deletes the control and its test events, and takes an effect built into its risks out again."""
+        before = Control.from_dict(self.get_control(control_id).to_dict())
+        if before.built_in and before.implementation_status == "IMPLEMENTED":
+            gone = Control.from_dict({**before.to_dict(), "implementation_status": "RETIRED"})
+            self._follow_control(before, gone)
         self._delete(Control, control_id)
 
     def latest_control_tests(self) -> Dict[str, ControlEvent]:

@@ -742,6 +742,21 @@ def _lost_effects(args, svc: RiskService) -> int:
     return 0
 
 
+def _residual_check(args, svc: RiskService) -> int:
+    rows = svc.residual_consistency(args.tolerance)
+    if not rows:
+        print("The estimates after controls agree with the implemented controls.")
+        return 0
+    print("These risks' estimates after controls do not match their implemented controls. Nothing changes: "
+          "assess them again, or correct the controls.")
+    print(f"\n{'Risk':<40}{'Before':>14}{'After':>14}{'Controls imply':>16}")
+    for row in rows:
+        print(f"{row['risk'][:39]:<40}{money(row['before_controls'])}{money(row['after_controls'])}"
+              f"{money(row['implied_by_controls'])}  ")
+        print(f"    {row['explanation']}")
+    return 0
+
+
 def _third_party(args, svc: RiskService) -> int:
     cmd = args.tp_command
     if cmd == "overview":
@@ -1277,6 +1292,8 @@ def build_parser() -> argparse.ArgumentParser:
     sigp = sub.add_parser("significance", help="NIS2: how often a single incident would be significant")
     sigp.add_argument("--loss", type=float, help="threshold per incident (default: from the configuration)")
     sigp.add_argument("--hours", type=float, help="also count outages longer than this")
+    rcp = sub.add_parser("residual-check", help="risks whose estimate after controls their controls do not explain")
+    rcp.add_argument("--tolerance", type=float, default=0.25, help="how far off before it is listed (default 0.25)")
     lep = sub.add_parser("lost-effects", help="implemented controls whose effect on an ISO 27005 or FAIR risk was lost")
     which = lep.add_mutually_exclusive_group()
     which.add_argument("--add", nargs=2, metavar=("CONTROL", "RISK"), help="add the control's effect to the risk")
@@ -2424,7 +2441,8 @@ def run(args, svc: RiskService) -> int:
             p = svc.investment_plan(args.budget)
             print(f"\nPlan for a budget of {money(args.budget).strip()} (first-year cost):")
             for s_ in p["chosen"]:
-                print(f"  + {s_['name']:<40}{money(s_['first_year_cost'])}  removes {money(s_['benefit']).strip()}/yr")
+                print(f"  + {s_['name']:<40}{money(s_['first_year_cost'])}  saves {money(s_['net_benefit']).strip()}"
+                      "/yr net")
             if "before" in p:
                 b, a = p["before"], p["after"]
                 print(f"  expected loss {money(b['mean']).strip()} -> {money(a['mean']).strip()}, "
@@ -2432,6 +2450,12 @@ def run(args, svc: RiskService) -> int:
                 for ob, oa in zip(b["objectives"], a["objectives"]):
                     if ob["breached"] != oa["breached"]:
                         print(f"  objective '{oa['name']}' {'back within' if not oa['breached'] else 'now outside'} tolerance")
+                print("  within the appetite after the plan" if p["within_appetite_after"] else
+                      f"  still outside after the plan: {', '.join(p['still_breached'])}")
+            if p.get("over_budget_but_worth_it"):
+                print(f"  {p['over_budget_but_worth_it']}")
+            for x in p["left_out"]:
+                print(f"  - {x['name']}: {x['reason']}")
     elif args.command == "objectives":
         o = svc.objective_overview()
         for x in o["objectives"]:
@@ -2463,7 +2487,8 @@ def run(args, svc: RiskService) -> int:
         sm = cov["summary"]
         print(f"{cov['scope']['risks']} risks in scope. {sm['techniques']} ATT&CK techniques used by their threats: "
               f"{sm['covered']} covered, {sm['partly']} partly, {sm['gaps']} gaps "
-              f"(expected loss of the risks behind the gaps {money(sm['gap_expected_loss'])}).")
+              f"in {sm['risks_with_gaps']} risks (their whole expected loss {money(sm['gap_expected_loss']).strip()}"
+              " a year, not what the gaps cause).")
         cov_label = {"gap": "GAP", "partly": "partly", "covered": "covered"}
         for tac in cov["tactics"]:
             print(f"\n{tac['name']}")
@@ -2578,6 +2603,8 @@ def run(args, svc: RiskService) -> int:
               f"{tot['prob_at_least_one']:.1%} chance of at least one.")
     elif args.command == "lost-effects":
         return _lost_effects(args, svc)
+    elif args.command == "residual-check":
+        return _residual_check(args, svc)
     elif args.command == "methods":
         from ..domain import methods as m_
         if args.update:

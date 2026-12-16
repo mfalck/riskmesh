@@ -175,6 +175,7 @@ class Evidence(ServiceCore):
         matched = self._matches(risk, observations, units, suppliers)
         cats = self._categories(risk)
         start: Optional[str]
+        starts_with_event = False
         if since:
             self._date(since, "since")
             start = since[:10]
@@ -185,9 +186,15 @@ class Evidence(ServiceCore):
             sources = {o.source for o in relevant if o.source}
             dates = [o.date for o in relevant] + [o.date for o in observations if o.source in sources]
             start = min(dates) if dates else None
+            # when that first entry is one of the risk's own events, it is what started the clock: counting
+            # it would put an event at the very start of every window and overstate the rate (n / T with the
+            # first event at T's start). It only says when recording began.
+            starts_with_event = start is not None and any(o.date == start for o in matched)
         in_window = [o for o in matched if start is None or o.date >= start]
         years = cal.years_between(start, today.isoformat()) if start else 0.0
         events = sum(o.count for o in in_window)
+        not_counted = sum(o.count for o in in_window if o.date == start) if starts_with_event else 0
+        events -= not_counted
         benchmarks = [b for b in self.repo.list(Benchmark) if b.category.lower() in cats]
 
         freq_field = "residual_frequency" if risk.residual_frequency else "frequency"
@@ -210,6 +217,14 @@ class Evidence(ServiceCore):
             "risk": {"id": risk.id, "name": risk.name, "category": risk.category,
                      "evidence_categories": sorted(cats)},
             "since": start, "years": round(years, 2), "has_evidence": has_evidence,
+            # the window was read from the data, not stated: say when recording began (since) for a sound rate
+            "since_inferred": not since and start is not None,
+            "not_counted_at_start": not_counted,
+            "window_note": (f"Recording is taken to start with the first entry, on {start}: the "
+                            f"{not_counted} event(s) of that day only mark the start and are not counted. "
+                            "State when recording began (since) for a sound rate.") if not_counted else
+                           ("Recording is taken to start with the first entry. State when it began (since) "
+                            "if it was earlier.") if not since and start else None,
             # a method derives the estimates from its inputs, so a calibrated estimate would be lost
             "apply_blocked": (
                 "This risk has events, so its estimates follow from them. Use the suggestion to change the "
@@ -267,8 +282,13 @@ class Evidence(ServiceCore):
             changes[c["impact_field"]] = c["impact"]["suggested"]
         if not changes:
             raise ValidationError("Nothing to apply.")
-        basis = (f"calibrated from {c['frequency']['events']} observed events over {c['years']:g} years and "
-                 f"{len(c['benchmarks'])} benchmarks (expert weight {expert_years:g} years / {expert_events:g} events)")
+        f = c["frequency"]
+        basis = (f"calibrated from {f['events']} observed events over {c['years']:g} years and "
+                 f"{len(c['benchmarks'])} benchmarks (expert weight {f['weights']['expert_years']:g} years / "
+                 f"{expert_events:g} events)")
+        if c["not_counted_at_start"]:
+            basis += (f"; {c['not_counted_at_start']} event(s) on {c['since']} only mark when recording began "
+                      "and are not counted")
         if tail:
             t = c["tail"]
             basis += (f"; loss tail: GPD xi {t['xi']:.2f} over {t['threshold']:,.0f} fitted to the largest "
