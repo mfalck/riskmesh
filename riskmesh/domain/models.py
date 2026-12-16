@@ -981,11 +981,28 @@ class SandboxInfo(Entity):
 
 
 # Data entities in dependency order (referenced types first)
+@dataclass
+class ApplicabilityDecision(Entity):
+    """
+    Whether a control of a control framework applies to you, and why: one line of the statement of
+    applicability (ISO/IEC 27001 6.1.3 d). The framework is the catalogue's name and the control its
+    number as written there (services/frameworks.py), so a decision holds for every version of the
+    catalogue that keeps the number.
+    """
+    kind: ClassVar[str] = "applicability_decision"
+    framework: str
+    control: str
+    applicable: bool = True
+    justification: Optional[str] = None     # why it applies (a risk, a law, a contract) or why it does not
+    decided_by_id: Optional[str] = None     # a Person
+    decided_at: Optional[str] = None        # YYYY-MM-DD
+
+
 DATA_TYPES = (Person, ConsequenceScale, OrgDimension, OrgNode, BusinessUnit, Asset, Supplier, Service, Customer, Objective,
               ThreatActor, Threat, Weakness, Risk, Driver, DriverEffect,
               Scenario, Correlation, Appetite, Control,
               RiskEvent, ControlEvent, Incident, Observation, Benchmark, ImportFile, Finding, Kri, KriReading,
-              OrgEvent, DatasetInfo, SandboxRecord, SandboxInfo, CurrencySetting)
+              OrgEvent, DatasetInfo, SandboxRecord, SandboxInfo, CurrencySetting, ApplicabilityDecision)
 # Vulnerability is derived from the archived scans (ImportFile), so it is not a data type of its own
 ENTITY_TYPES = DATA_TYPES + (AuditEntry, AnalysisRun, User, ApiToken, AuditAnchor, ReportingPeriod, PeriodFact,
                              Vulnerability, NumberSeries, ClosingJob)
@@ -1010,6 +1027,7 @@ REFERENCES = [
     (Risk, "owner_id", Person, False, "OWNED_BY"),
     (Control, "business_unit_id", BusinessUnit, False, "BELONGS_TO"),
     (Control, "owner_id", Person, False, "OWNED_BY"),
+    (ApplicabilityDecision, "decided_by_id", Person, False, "DECIDED_BY"),
     (Control, "risk_ids", Risk, True, "MITIGATES"),
     (RiskEvent, "risk_id", Risk, False, "RELATED_TO"),
     (ControlEvent, "control_id", Control, False, "TESTS"),

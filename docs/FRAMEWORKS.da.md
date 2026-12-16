@@ -133,6 +133,44 @@ nummer eller et tilsvarende nummer som Annex A-reference). Derefter tallene per
 tema, og de referencer i jeres kontroller, som intet gemt katalog har
 (tastefejl, eller et rammeværk I ikke har importeret).
 
-**Ingen kontrol er ikke det samme som et hul.** En katalogkontrol er måske ikke
-relevant for jer. Skriv det, og hvorfor, i jeres anvendelseserklæring (SoA):
-det kan dækningen ikke afgøre.
+## Anvendelseserklæringen
+
+For hver katalogkontrol beslutter I, om den er relevant for jer eller ikke
+relevant, og hvorfor: anvendelseserklæringen (SoA) efter ISO/IEC 27001 6.1.3 d.
+En kontrol, der ikke er relevant, skal have en begrundelse. For en relevant
+kontrol er begrundelsen valgfri (en risiko, en lov, en kontrakt). Hver
+beslutning gemmer, hvem der besluttede og hvornår, og som enhver ændring står
+den i revisionsloggen.
+
+Dækningen kan så skelne mellem et hul og et valg:
+
+| | Ingen af jeres kontroller | En af jeres kontroller |
+|---|---|---|
+| **Relevant** | et **hul**: vises med rødt og tælles | som det skal være |
+| **Ikke relevant** | som det skal være | værd at se på: hvorfor er der en kontrol? |
+| **Ikke besluttet** | mangler en beslutning | mangler en beslutning |
+
+I skrivebordsprogrammet: *Kontroller > Dækning af rammeværk…*, vælg en række og
+*Relevant…*, *Ikke relevant…* eller *Ikke besluttet* (et dobbeltklik gør det
+samme). Filteret *Huller: relevante uden kontrol* viser, hvad erklæringen skal
+lukke, og *Endnu ikke besluttet*, hvad der mangler at blive besluttet.
+
+**Jeres eksisterende erklæring** (CSV eller Excel) kan læses, som den er: en
+kolonne med kontrollens nummer, en der siger, om den er relevant (*ja/nej*,
+*yes/no*, *x*, *relevant/ikke relevant*, *inkluderet/fravalgt*) og eventuelt en
+begrundelse. Enten gemmes det hele, eller intet. Rækker, der hverken siger ja
+eller nej, numre katalogets ikke har, og fravalg uden begrundelse udelades og
+vises.
+
+**Erklæringen som projektmappe**: hver katalogkontrol, om den er relevant og
+hvorfor, jeres kontroller, der opfylder den, og hvor langt de er implementeret,
+hvem der besluttede og hvornår.
+
+```
+riskmesh frameworks soa-import vores-soa.xlsx --framework "ISO/IEC 27001:2022"
+riskmesh frameworks decide A.7.1 --not-relevant --why "Vi lejer pladser i et kontorfællesskab"
+riskmesh frameworks soa anvendelseserklaering.xlsx
+```
+
+En beslutning hører til katalogets navn og kontrollens nummer, så den gælder for
+hver version af kataloget, der beholder nummeret.

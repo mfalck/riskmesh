@@ -2385,10 +2385,12 @@ class ModelCardDialog(QDialog):
 class FrameworkCoverageDialog(QDialog):
     """
     How your controls cover a control framework: ISO/IEC 27001 Annex A, CIS, NIST CSF or your own
-    catalogue (services/frameworks.py, docs/FRAMEWORKS.md). Also where a catalogue is imported.
+    catalogue (services/frameworks.py, docs/FRAMEWORKS.md), and the statement of applicability: whether
+    each catalogue control applies, and why. Also where a catalogue is imported.
     """
 
     STATUS = {"covered": "Covered", "partly": "Partly", "planned": "Only planned", "none": "No control"}
+    APPLICABLE = {True: "Relevant", False: "Not relevant", None: "Not decided"}
 
     def __init__(self, svc: RiskService, unit_id: Optional[str] = None, parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -2403,17 +2405,30 @@ class FrameworkCoverageDialog(QDialog):
         self.framework.currentIndexChanged.connect(self.refresh)
         bar.addWidget(self.framework, 1)
         self.gaps = QComboBox()
-        self.gaps.addItem("All controls of the framework", False)
-        self.gaps.addItem("Only those with a control of yours", True)
+        self.gaps.addItem("All controls of the framework", "all")
+        self.gaps.addItem("Only those with a control of yours", "mine")
+        self.gaps.addItem("Gaps: relevant without a control", "gaps")
+        self.gaps.addItem("Not decided yet", "undecided")
         self.gaps.currentIndexChanged.connect(self.refresh)
         bar.addWidget(self.gaps)
         layout.addLayout(bar)
         self.summary = QLabel()
         self.summary.setWordWrap(True)
         layout.addWidget(self.summary)
-        self.table = Table(["Id", "Title", "Theme", "Status", "Your controls", "Expected loss of their risks",
-                            "Open findings"], numeric=[5, 6])
+        self.table = Table(["Id", "Title", "Theme", "Applicable", "Status", "Your controls",
+                            "Expected loss of their risks", "Open findings", "Justification"], numeric=[6, 7])
+        self.table.doubleClicked.connect(self.decide)
         layout.addWidget(self.table, 1)
+        decide = QHBoxLayout()
+        decide.addWidget(QLabel("Statement of applicability:"))
+        for text, slot in (("Relevant…", self.mark_relevant), ("Not relevant…", self.mark_not_relevant),
+                           ("Not decided", self.mark_undecided), ("Export to Excel…", self.save_soa),
+                           ("Import from Excel…", self.import_soa)):
+            b = QPushButton(text)
+            b.clicked.connect(slot)
+            decide.addWidget(b)
+        decide.addStretch(1)
+        layout.addLayout(decide)
         self.unknown = QLabel()
         self.unknown.setWordWrap(True)
         layout.addWidget(self.unknown)
@@ -2428,6 +2443,7 @@ class FrameworkCoverageDialog(QDialog):
         close.clicked.connect(self.accept)
         buttons.addWidget(close)
         layout.addLayout(buttons)
+        self.rows: Dict[str, Dict[str, Any]] = {}
         self.load_frameworks()
 
     def load_frameworks(self, select: Optional[str] = None) -> None:
@@ -2444,6 +2460,7 @@ class FrameworkCoverageDialog(QDialog):
         from .widgets import guarded, money
         name = self.framework.currentData()
         if name is None:
+            self.rows = {}
             self.table.fill([])
             self.summary.setText("No control framework is stored yet. Save the template, write your own titles in "
                                  "it (or use your own catalogue with an Id column), and import it.")
@@ -2452,19 +2469,117 @@ class FrameworkCoverageDialog(QDialog):
         cov = guarded(self, lambda: self.svc.framework_coverage(name, self.unit_id))
         if not cov:
             return
+        soa = cov["applicability"]
         self.summary.setText(
             f"{cov['controls']} controls: {cov['covered']} covered, {cov['partly']} partly, "
-            f"{cov['planned']} only planned, {cov['none']} without a control of yours. " + cov["note"])
-        only_mine = self.gaps.currentData()
-        rows = [r for r in cov["rows"] if not only_mine or r["status"] != "none"]
-        self.table.fill([[r["id"], r["title"] or "", r["theme"] or "", self.STATUS[r["status"]],
-                          ", ".join(self._control(c, r["id"]) for c in r["controls"]),
-                          money(r["expected_loss"]) if r["controls"] else "", r["open_findings"] or ""]
-                         for r in rows])
+            f"{cov['planned']} only planned, {cov['none']} without a control of yours. "
+            f"Statement of applicability: {soa['relevant']} relevant, {soa['not_relevant']} not relevant, "
+            f"{soa['undecided']} not decided; {soa['gaps']} relevant without a control.")
+        show = self.gaps.currentData()
+        rows = [r for r in cov["rows"] if show == "all" or (show == "mine" and r["status"] != "none")
+                or (show == "gaps" and r["applicable"] is True and r["status"] == "none")
+                or (show == "undecided" and r["applicable"] is None)]
+        colors = {(i, 3): "#c0392b" for i, r in enumerate(rows) if r["applicable"] is True and r["status"] == "none"}
+        self.table.fill([[r["id"], r["title"] or "", r["theme"] or "", self.APPLICABLE[r["applicable"]],
+                          self.STATUS[r["status"]], ", ".join(self._control(c, r["id"]) for c in r["controls"]),
+                          money(r["expected_loss"]) if r["controls"] else "", r["open_findings"] or "",
+                          r["justification"] or ""] for r in rows], keys=[r["id"] for r in rows], colors=colors)
+        self.rows = {r["id"]: r for r in rows}
         unknown = cov["unknown_references"]
         self.unknown.setText(
             "References of your controls that this framework does not have: "
             + "; ".join(f"{u['reference']} ({', '.join(u['controls'])})" for u in unknown) if unknown else "")
+
+    def decide(self, *_: Any) -> None:
+        """A double-click: relevant or not, as the row is now (not relevant asks why)."""
+        row = self.rows.get(self.table.selected_key() or "")
+        if row is not None:
+            self._decide(row["applicable"] is not False)
+
+    def _selected(self) -> Optional[Dict[str, Any]]:
+        row = self.rows.get(self.table.selected_key() or "")
+        if row is None:
+            QMessageBox.information(self, "Statement of applicability", "Select a control of the framework first.")
+        return row
+
+    def _decide(self, applicable: Optional[bool]) -> None:
+        import functools
+
+        from PySide6.QtWidgets import QInputDialog
+
+        from .widgets import guarded
+        row = self._selected()
+        if row is None:
+            return
+        name = self.framework.currentData()
+        if applicable is None:
+            if row["applicable"] is not None:
+                guarded(self, functools.partial(self.svc.clear_applicability, name, row["id"]))
+            self.refresh()
+            return
+        question = ("Why does it apply? (a risk, a law, a contract; optional)" if applicable else
+                    "Why does it not apply? (required)")
+        why, ok = QInputDialog.getMultiLineText(self, f"{row['id']}: {'relevant' if applicable else 'not relevant'}",
+                                                question, row["justification"] or "")
+        if not ok:
+            return
+        guarded(self, functools.partial(self.svc.set_applicability, name, row["id"], applicable, why.strip() or None))
+        self.refresh()
+
+    def mark_relevant(self) -> None:
+        self._decide(True)
+
+    def mark_not_relevant(self) -> None:
+        self._decide(False)
+
+    def mark_undecided(self) -> None:
+        self._decide(None)
+
+    def save_soa(self) -> None:
+        import functools
+
+        from PySide6.QtWidgets import QFileDialog
+
+        from .widgets import guarded
+        name = self.framework.currentData()
+        if name is None:
+            return
+        path, _ = QFileDialog.getSaveFileName(self, "Statement of applicability", "statement-of-applicability.xlsx",
+                                              "Excel (*.xlsx)")
+        if not path:
+            return
+        content = guarded(self, functools.partial(self.svc.statement_of_applicability, name))
+        if content is not None:
+            with open(path, "wb") as f:
+                f.write(content)
+
+    def import_soa(self) -> None:
+        import functools
+
+        from PySide6.QtWidgets import QFileDialog
+
+        from ..domain import files
+        from .widgets import guarded
+        name = self.framework.currentData()
+        if name is None:
+            return
+        path, _ = QFileDialog.getOpenFileName(self, "Import a statement of applicability", "",
+                                              "Statement of applicability (*.xlsx *.csv)")
+        if not path:
+            return
+        content = guarded(self, functools.partial(files.read_at_most, path, files.MAX_UPLOAD_BYTES))
+        if content is None:
+            return
+        import os
+        done = guarded(self, functools.partial(self.svc.import_applicability, name, content, os.path.basename(path)))
+        if not done:
+            return
+        skipped = done["skipped"]
+        QMessageBox.information(
+            self, "Import a statement of applicability",
+            f"{done['rows']} decisions read: {done['changed']} stored, {done['unchanged']} unchanged."
+            + (f"\n\n{len(skipped)} rows left out:\n" + "\n".join(skipped[:20]) if skipped else ""))
+        self.refresh()
 
     @staticmethod
     def _control(c: Dict[str, Any], catalogue_id: str) -> str:

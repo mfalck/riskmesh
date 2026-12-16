@@ -63,7 +63,7 @@ from .dora import DoraExtract
 from .drivers import DRIVER_WRITE_METHODS, Drivers
 from .evidence import EVIDENCE_WRITE_METHODS, Evidence
 from .excel import ExcelExchange
-from .frameworks import ControlFrameworks
+from .frameworks import FRAMEWORK_WRITE_METHODS, ControlFrameworks
 from .incidents import INCIDENT_WRITE_METHODS, Incidents
 from .kris import KRI_WRITE_METHODS, KrisFindings
 from .management_report import ManagementReport
@@ -510,7 +510,8 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         elif not (self._validate_portfolio(e) or self._validate_incident(e) or self._validate_evidence(e)
                      or self._validate_objective(e) or self._validate_threat(e) or self._validate_driver(e)
                      or self._validate_scenario(e) or self._validate_kri(e)
-                     or self._validate_organisation(e) or self._validate_accountability(e)):
+                     or self._validate_organisation(e) or self._validate_accountability(e)
+                     or self._validate_frameworks(e)):
             self._validate_third_party(e)
         # Unit name uniqueness and hierarchy cycles need the repository:
         # see _check_unit_rules and import_data.
@@ -2249,7 +2250,7 @@ WRITE_METHODS = (
      + DECISION_WRITE_METHODS + DRIVER_WRITE_METHODS
      + SCENARIO_WRITE_METHODS + KRI_WRITE_METHODS + REFERENCE_WRITE_METHODS
      + ORGANISATION_WRITE_METHODS + ACCOUNTABILITY_WRITE_METHODS + SANDBOX_WRITE_METHODS
-     + SHEET_IMPORT_WRITE_METHODS)
+     + SHEET_IMPORT_WRITE_METHODS + FRAMEWORK_WRITE_METHODS)
 
 
 def _write(method):

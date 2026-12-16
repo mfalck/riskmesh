@@ -249,3 +249,118 @@ def test_an_oscal_catalogue(demo):
 def test_articles_are_the_same_however_they_are_written():
     assert fw.key("GDPR Art. 32") == fw.key("GDPR Article 32") == fw.key("gdpr art 32") == "GDPRART32"
     assert fw.key("Party 1") == "PARTY1"
+
+
+def soa_sheet(rows, header=("Kontrol id", "Relevant", "Begrundelse")) -> bytes:
+    wb = Workbook()
+    ws = wb.active
+    ws.append(list(header))
+    for r in rows:
+        ws.append(list(r))
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+@pytest.fixture()
+def iso(demo):
+    store(demo, demo.framework_template(), "iso.xlsx", "ISO/IEC 27001:2022")
+    return demo
+
+
+def test_a_decision_per_catalogue_control(iso):
+    d = iso.set_applicability("iso/iec 27001:2022", "a 7.1", False, "  We rent desks in a  shared office. ")
+    assert (d.framework, d.control, d.applicable, d.justification) == \
+        ("ISO/IEC 27001:2022", "A.7.1", False, "We rent desks in a shared office.")
+    with pytest.raises(ValidationError, match="needs a justification"):
+        iso.set_applicability("ISO/IEC 27001:2022", "A.7.2", False)
+    with pytest.raises(NotFoundError, match="not a control"):
+        iso.set_applicability("ISO/IEC 27001:2022", "A.9.9", True)
+    again = iso.set_applicability("ISO/IEC 27001:2022", "A.7.1", True)          # replaces it
+    assert again.id == d.id and again.applicable and again.justification is None
+    iso.clear_applicability("ISO/IEC 27001:2022", "A.7.1")
+    assert iso.framework_coverage()["applicability"]["undecided"] == 93
+    with pytest.raises(NotFoundError):
+        iso.clear_applicability("ISO/IEC 27001:2022", "A.7.1")
+    assert iso.verify_audit()["ok"]
+
+
+def test_a_gap_is_a_relevant_control_without_a_control_of_yours(iso):
+    iso.set_applicability("ISO/IEC 27001:2022", "A.5.1", True, "Our policy says so")
+    iso.set_applicability("ISO/IEC 27001:2022", "A.8.8", True)                      # the demo has a control
+    iso.set_applicability("ISO/IEC 27001:2022", "A.7.1", False, "No premises")
+    iso.set_applicability("ISO/IEC 27001:2022", "A.8.7", False, "Left out on purpose")  # but a control refers to it
+    soa = iso.framework_coverage()["applicability"]
+    assert soa == {"relevant": 2, "not_relevant": 2, "undecided": 89, "gaps": 1, "not_relevant_with_controls": 1,
+                   "decisions_without_control_in_catalogue": []}
+    row = next(r for r in iso.framework_coverage()["rows"] if r["id"] == "A.5.1")
+    assert row["applicable"] is True and row["justification"] == "Our policy says so" and row["decided_at"]
+
+
+def test_your_own_statement_of_applicability_is_read(iso):
+    person = iso.list_persons()[0]
+    content = soa_sheet([("A.8.8", "Ja", "Risk: ransomware"), ("a 7.1", "Nej", "No premises"),
+                         ("A.7.4", "nej", None), ("A.5.1", "x", None), ("A.5.2", "maybe", None),
+                         ("Z.1", "ja", None), (None, None, None)])
+    done = iso.import_applicability("ISO/IEC 27001:2022", content, "soa.xlsx", person.id)
+    assert (done["rows"], done["changed"], done["unchanged"]) == (3, 3, 0)
+    assert done["skipped"] == ["row 4: A.7.4 does not apply, but says no reason",
+                               "row 6: A.5.2 does not say yes or no", "row 7: Z.1 is not a control of ISO/IEC 27001:2022"]
+    again = iso.import_applicability("ISO/IEC 27001:2022", content, "soa.xlsx")
+    assert (again["changed"], again["unchanged"]) == (0, 3)
+    row = next(r for r in iso.framework_coverage()["rows"] if r["id"] == "A.7.1")
+    assert row["applicable"] is False and row["decided_by"] == person.name
+    with pytest.raises(ValidationError, match="whether it applies"):
+        iso.import_applicability("ISO/IEC 27001:2022", soa_sheet([("A.8.8",)], ("Id",)), "soa.xlsx")
+
+
+def test_the_statement_of_applicability_workbook(iso):
+    iso.set_applicability("ISO/IEC 27001:2022", "A.7.1", False, "=No premises")
+    iso.set_applicability("ISO/IEC 27001:2022", "A.8.8", True, "Ransomware")
+    wb = load_workbook(io.BytesIO(iso.statement_of_applicability()))
+    rows = list(wb.active.iter_rows(values_only=True))
+    assert rows[0][0] == "Statement of applicability: ISO/IEC 27001:2022"
+    assert rows[3] == ("Id", "Title", "Theme", "Applicable", "Justification", "Your controls", "Implementation",
+                       "Decided by", "Decided")
+    by_id = {r[0]: r for r in rows[4:]}
+    assert len(by_id) == 93 and by_id["A.5.1"][3] == "Not decided"
+    assert by_id["A.7.1"][3:5] == ("No", "=No premises")
+    cell = next(c for c in wb.active["E"] if c.value == "=No premises")
+    assert cell.data_type == "s" and cell.quotePrefix                                # text, never a formula
+    assert by_id["A.8.8"][3:7] == ("Yes", "Ransomware", "Annual penetration test", "Implemented")
+
+
+def test_the_statement_of_applicability_on_the_command_line_and_api(tmp_path, monkeypatch, capsys):
+    from riskmesh.presentation.cli import main
+    monkeypatch.chdir(tmp_path)
+    assert main(["demo"]) == 0
+    assert main(["frameworks", "template", "iso.xlsx"]) == 0
+    assert main(["frameworks", "import", "iso.xlsx", "--name", "ISO/IEC 27001:2022"]) == 0
+    assert main(["frameworks", "decide", "A.5.1", "--relevant", "--why", "Policy"]) == 0
+    assert main(["frameworks", "decide", "A.7.1", "--not-relevant", "--why", "No premises"]) == 0
+    (tmp_path / "soa.xlsx").write_bytes(soa_sheet([("A.7.2", "nej", "No premises")]))
+    assert main(["frameworks", "soa-import", "soa.xlsx"]) == 0
+    capsys.readouterr()
+    assert main(["frameworks", "coverage"]) == 0
+    out = capsys.readouterr().out
+    assert "1 relevant, 2 not relevant, 90 not decided; 1 relevant without a control" in out and "GAP" in out
+    assert main(["frameworks", "soa", "soa-out.xlsx"]) == 0 and (tmp_path / "soa-out.xlsx").exists()
+    assert main(["frameworks", "decide", "A.5.1", "--undecided"]) == 0
+
+
+def test_the_statement_of_applicability_api(iso, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from riskmesh.presentation import api, host_check
+    monkeypatch.setattr(host_check, "LOCAL_NAMES", host_check.LOCAL_NAMES | {"testserver"})
+    client = TestClient(api.create_app(iso))
+    body = {"framework": "ISO/IEC 27001:2022", "control": "A.7.1", "applicable": False}
+    assert client.put("/api/frameworks/applicability", json=body).status_code == 422     # no justification
+    saved = client.put("/api/frameworks/applicability", json={**body, "justification": "No premises"})
+    assert saved.status_code == 200 and saved.json()["control"] == "A.7.1"
+    done = client.post("/api/frameworks/applicability/import", params={"framework": "ISO/IEC 27001:2022"},
+                       content=soa_sheet([("A.8.8", "ja", None)])).json()
+    assert done["changed"] == 1
+    assert client.get("/api/frameworks/soa.xlsx").content[:2] == b"PK"
+    assert client.delete("/api/frameworks/applicability",
+                         params={"framework": "ISO/IEC 27001:2022", "control": "A.7.1"}).status_code == 204

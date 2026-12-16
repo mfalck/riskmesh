@@ -1367,6 +1367,21 @@ def build_parser() -> argparse.ArgumentParser:
                           '2022 as A., CIS, GDPR, NIS2, DORA and NIST CSF 2.0). See: riskmesh frameworks sources')
     fws = fw_sub.add_parser("sources", help="the frameworks a full SCF file maps to (for --map)")
     fws.add_argument("file")
+    fwd = fw_sub.add_parser("decide", help="statement of applicability: whether a catalogue control applies, and why")
+    fwd.add_argument("control", help="its number, e.g. A.7.1")
+    fwd_how = fwd.add_mutually_exclusive_group(required=True)
+    fwd_how.add_argument("--relevant", dest="applicable", action="store_true")
+    fwd_how.add_argument("--not-relevant", dest="applicable", action="store_false")
+    fwd_how.add_argument("--undecided", action="store_true", help="take the decision back")
+    fwd.add_argument("--why", help="the justification (required when it does not apply)")
+    fwd.add_argument("--framework", help="which catalogue (default: the first)")
+    fwo = fw_sub.add_parser("soa", help="write the statement of applicability as an Excel workbook")
+    fwo.add_argument("file", help="the .xlsx to write")
+    fwo.add_argument("--framework", help="which catalogue (default: the first)")
+    fwm = fw_sub.add_parser("soa-import", help="read your statement of applicability (CSV or .xlsx): the control's "
+                            "number, whether it applies (yes/no, ja/nej, x) and why")
+    fwm.add_argument("file")
+    fwm.add_argument("--framework", help="which catalogue (default: the first)")
     fw_sub.add_parser("list", help="the stored catalogues")
     fwc = fw_sub.add_parser("coverage", help="each catalogue control: your controls, in place or not, and the gaps")
     fwc.add_argument("name", nargs="?", help="which catalogue (default: the first)")
@@ -1685,6 +1700,32 @@ def _frameworks(svc: Any, args: argparse.Namespace) -> int:
         stored = svc.import_reference_data(content, name, args.name, None, None, shown["sha256"], maps)
         print(f"\nStored as {stored['name']} no. {stored['number']}. No risk or calculation was changed.")
         return 0
+    if args.frameworks_command == "decide":
+        if args.undecided:
+            svc.clear_applicability(args.framework or "", args.control)
+            print(f"{args.control}: not decided.")
+            return 0
+        d = svc.set_applicability(args.framework or "", args.control, args.applicable, args.why)
+        print(f"{d.control} in {d.framework}: {'relevant' if d.applicable else 'not relevant'}"
+              + (f" ({_plain(d.justification)})" if d.justification else "") + ".")
+        return 0
+    if args.frameworks_command == "soa":
+        try:
+            with open(args.file, "xb") as out_file:
+                out_file.write(svc.statement_of_applicability(args.framework))
+        except FileExistsError:
+            print(f"Error: {args.file} exists already.", file=sys.stderr)
+            return 1
+        print(f"Wrote {args.file}.")
+        return 0
+    if args.frameworks_command == "soa-import":
+        content = files.read_at_most(args.file, files.MAX_UPLOAD_BYTES)
+        done = svc.import_applicability(args.framework or "", content, os.path.basename(args.file))
+        print(f"{done['framework']}: {done['rows']} decisions read, {done['changed']} stored, "
+              f"{done['unchanged']} unchanged.")
+        for line in done["skipped"]:
+            print(f"  left out: {_plain(line)}")
+        return 0
     if args.frameworks_command == "list":
         items = svc.control_frameworks()
         for item in items:
@@ -1696,16 +1737,21 @@ def _frameworks(svc: Any, args: argparse.Namespace) -> int:
     cov = svc.framework_coverage(args.name, args.unit)
     print(f"{_plain(cov['framework']['name'])}: {cov['controls']} controls. Covered {cov['covered']}, partly "
           f"{cov['partly']}, only planned {cov['planned']}, no control of yours {cov['none']}.")
+    soa = cov["applicability"]
+    print(f"Statement of applicability: {soa['relevant']} relevant, {soa['not_relevant']} not relevant, "
+          f"{soa['undecided']} not decided; {soa['gaps']} relevant without a control.")
     for t in cov["themes"]:
         print(f"  {_plain(t['theme'] or '-'):<24} covered {t['covered']:>3}  partly {t['partly']:>3}  "
               f"planned {t['planned']:>3}  none {t['none']:>3}")
     print()
+    applies = {True: "relevant", False: "not rel.", None: "-"}
     for row in cov["rows"]:
-        if row["status"] == "none" and not args.all:
+        gap = row["applicable"] is True and row["status"] == "none"
+        if row["status"] == "none" and not args.all and not gap:
             continue
-        names = ", ".join(_plain(c["name"]) for c in row["controls"]) or "-"
-        print(f"{_plain(row['id']):<12}{row['status']:<9}{row['expected_loss']:>14,.0f}  "
-              f"{row['open_findings']} open findings  {names[:70]}")
+        names = ", ".join(_plain(c["name"]) for c in row["controls"]) or ("GAP" if gap else "-")
+        print(f"{_plain(row['id']):<12}{applies[row['applicable']]:<10}{row['status']:<9}"
+              f"{row['expected_loss']:>14,.0f}  {row['open_findings']} open findings  {names[:70]}")
     if cov["unknown_references"]:
         print("\nReferences of your controls that the catalogue does not have:")
         for u in cov["unknown_references"]:

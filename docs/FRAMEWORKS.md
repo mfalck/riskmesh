@@ -134,6 +134,46 @@ number or an equivalent as their Annex A reference). Then the counts per
 theme, and the references of your controls that no stored catalogue has
 (typing errors, or a framework you have not imported).
 
-**No control is not the same as a gap.** A catalogue control may not apply to
-you. Say so, and why, in your statement of applicability: the coverage cannot
-tell.
+## The statement of applicability
+
+For each catalogue control you decide whether it applies to you (*relevant*)
+or not (*not relevant*), and why: the statement of applicability of ISO/IEC
+27001 6.1.3 d. A control that does not apply needs a justification; for one
+that applies it is optional (a risk, a law, a contract). Each decision records
+who decided and when, and like every change it is in the audit log.
+
+The coverage then tells the difference between a gap and a choice:
+
+| | No control of yours | A control of yours |
+|---|---|---|
+| **Relevant** | a **gap**: shown in red, and counted | as it should be |
+| **Not relevant** | as it should be | worth a look: why is there a control? |
+| **Not decided** | still to decide | still to decide |
+
+In the desktop application: *Controls > Framework coverage…*, select a row and
+*Relevant…*, *Not relevant…* or *Not decided* (a double-click opens the same).
+The filter *Gaps: relevant without a control* lists what the statement must
+close; *Not decided yet* what is left to decide.
+
+**Your existing statement** (CSV or Excel) can be read as it is: a column with
+the control's number, one that says whether it applies (*yes/no*, *ja/nej*,
+*x*, *relevant/ikke relevant*, *included/excluded*) and, optionally, the
+justification. All of it is stored, or nothing; rows that say neither yes nor
+no, numbers the catalogue does not have and exclusions without a reason are
+left out and listed.
+
+**The statement as a workbook**: each catalogue control, whether it applies and
+why, your controls that meet it and how far they are in place, who decided
+and when.
+
+```
+riskmesh frameworks soa-import our-soa.xlsx --framework "ISO/IEC 27001:2022"
+riskmesh frameworks decide A.7.1 --not-relevant --why "We rent desks in a shared office"
+riskmesh frameworks soa statement-of-applicability.xlsx
+```
+
+API: `PUT` and `DELETE /api/frameworks/applicability`,
+`POST /api/frameworks/applicability/import`, `GET /api/frameworks/soa.xlsx`.
+
+A decision belongs to the catalogue's name and the control's number, so it
+holds for every version of the catalogue that keeps the number.

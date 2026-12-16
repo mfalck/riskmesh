@@ -1255,3 +1255,13 @@ class KriReadingCreate(_In):
     value: float
     note: Optional[str] = None
 
+
+
+class ApplicabilityIn(_In):
+    """One line of the statement of applicability (docs/FRAMEWORKS.md)."""
+    framework: str = Field(min_length=1, max_length=100)
+    control: str = Field(min_length=1, max_length=100)
+    applicable: bool
+    justification: Optional[str] = Field(default=None, max_length=2000)
+    decided_by_id: Optional[str] = None
+    decided_at: Optional[str] = None

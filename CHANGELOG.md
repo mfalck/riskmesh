@@ -4,6 +4,14 @@
 
 ### Added
 
+- **The statement of applicability** ([docs/FRAMEWORKS.md](docs/FRAMEWORKS.md)):
+  for each control of a framework, whether it applies to you and why (required
+  when it does not), who decided and when, in the audit log. The coverage then
+  tells a gap (relevant, no control of yours) from a choice. Your existing
+  statement is read from CSV or Excel (yes/no, ja/nej, x), and the statement is
+  written as an Excel workbook. *Controls > Framework coverage…*, `riskmesh
+  frameworks decide|soa|soa-import`, `/api/frameworks/applicability` and
+  `/api/frameworks/soa.xlsx`.
 - **Your own control frameworks** ([docs/FRAMEWORKS.md](docs/FRAMEWORKS.md)):
   import a catalogue of controls (ISO/IEC 27001:2022 or 2013, CIS, GDPR,
   NIST CSF or your own) from Excel, CSV or JSON as versioned reference data,

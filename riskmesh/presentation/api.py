@@ -777,6 +777,35 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         expected loss of the risks they act on, and open findings. Changes no figure."""
         return svc.framework_coverage(name, unit_id)
 
+    @api.put("/frameworks/applicability", tags=["threats"])
+    def set_applicability(body: s.ApplicabilityIn):
+        """The statement of applicability: whether a catalogue control applies to you, and why (required when
+        it does not). A new decision replaces the one before; the audit log keeps both."""
+        d = svc.set_applicability(body.framework, body.control, body.applicable, body.justification,
+                                  body.decided_by_id, body.decided_at)
+        return d.to_dict()
+
+    @api.delete("/frameworks/applicability", status_code=204, tags=["threats"])
+    def clear_applicability(framework: str, control: str):
+        """Takes a decision back: the catalogue control is not decided."""
+        svc.clear_applicability(framework, control)
+
+    @api.post("/frameworks/applicability/import", tags=["threats"])
+    async def import_applicability(request: Request, framework: str, filename: str = "soa.xlsx"):
+        """Your statement of applicability as a CSV or .xlsx (the request body): the control's number, whether
+        it applies and why. All of it or nothing; rows that cannot be read are listed."""
+        return svc.import_applicability(framework, await _upload(request), filename)
+
+    @api.get("/frameworks/soa.xlsx", tags=["threats"])
+    @figures
+    def statement_of_applicability(framework: Optional[str] = None):
+        """The statement of applicability as an Excel workbook: each catalogue control, whether it applies
+        and why, your controls that meet it and how far they are in place."""
+        return Response(svc.statement_of_applicability(framework),
+                        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        headers={"Content-Disposition":
+                                 f'attachment; filename="{_demo_prefix()}statement-of-applicability.xlsx"'})
+
     @api.get("/frameworks/template.xlsx", tags=["threats"])
     def framework_template(empty: bool = False):
         """A catalogue sheet to fill in: the ISO/IEC 27001:2022 Annex A numbers and themes with an empty
