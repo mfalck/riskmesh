@@ -59,6 +59,9 @@ TYPES: Dict[str, Tuple[str, Tuple[str, ...], str]] = {
 }
 KEV_NAME = "CISA KEV"
 EPSS_NAME = "FIRST EPSS"
+# where the public data is published, to fetch it (riskmesh reference fetch); [reference] in riskmesh.toml changes them
+FETCH_URLS = {"epss": "https://epss.empiricalsecurity.com/epss_scores-current.csv.gz",
+              "kev": "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"}
 WITH_SCENARIOS = (EXTERNAL, SCENARIOS, AREAS, OVERLAP)
 
 ANNEX_A = {"5": 37, "6": 8, "7": 14, "8": 34}  # ISO/IEC 27001:2022: controls per theme

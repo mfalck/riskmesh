@@ -1124,5 +1124,7 @@
 "Failover time": "Tid til failover",
 "Of the suppliers it depends on, those that back each other up: the service keeps running when one of them fails, after the failover time. A subcontractor they share takes them all down.": "De af leverandørerne, der kan overtage for hinanden: servicen kører videre, når én af dem falder ud, efter tiden til failover. En underleverandør, de har til fælles, tager dem alle ned.",
 "Of these, back each other up": "Heraf overtager for hinanden",
-"What each supplier puts at stake, with the redundancy that saves services and the single points of failure": "Hvad hver leverandør sætter på spil, med den redundans, der redder services, og de enkelte fejlpunkter"
+"What each supplier puts at stake, with the redundancy that saves services and the single points of failure": "Hvad hver leverandør sætter på spil, med den redundans, der redder services, og de enkelte fejlpunkter",
+"Fetch EPSS and KEV": "Hent EPSS og KEV",
+"Fetch the newest EPSS scores and KEV catalogue (from where [reference] in riskmesh.toml says) and store them when they have changed": "Hent de nyeste EPSS-scorer og det nyeste KEV-katalog (derfra, hvor [reference] i riskmesh.toml siger) og gem dem, når de er ændret"
 }

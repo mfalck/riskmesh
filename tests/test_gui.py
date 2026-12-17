@@ -66,7 +66,8 @@ def test_audit_page_verifies(window):
     page = window.pages[window.PAGES.index("Audit log")]
     page.refresh()
     page.verify()
-    assert "intact" in page.status.text()
+    assert "intact" in page.status.text() and "not anchored" in page.status.text()  # a note, not a dialog
+    assert "no anchors" in page.status.toolTip()
 
 
 def test_viewer_cannot_edit_in_the_desktop_app(app):

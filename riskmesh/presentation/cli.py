@@ -1393,6 +1393,10 @@ def build_parser() -> argparse.ArgumentParser:
     rda.add_argument("file", help="MITRE's STIX file, or an extract written with --out")
     rda.add_argument("--import", dest="store", action="store_true", help="store it (otherwise it is only checked)")
     rda.add_argument("--out", metavar="FILE", help="also write the extract to FILE (it can be uploaded through the API)")
+    rdf = rdp_sub.add_parser("fetch", help="fetch the newest EPSS scores and/or KEV catalogue and store them when "
+                                         "they have changed ([reference] in riskmesh.toml says from where)")
+    rdf.add_argument("kind", choices=["epss", "kev", "all"])
+    rdf.add_argument("--url", help="fetch from this address instead (https)")
     rdp_sub.add_parser("list", help="the reference data and its versions")
     rds = rdp_sub.add_parser("show", help="one version")
     rds.add_argument("id")
@@ -2374,6 +2378,25 @@ def run(args, svc: RiskService) -> int:
                           f"{_plain(rv['version'] or '-'):<14}{rv['id']}  {_plain(rv['filename'])}")
             print("* = current version" if sets else "No reference data yet.")
             return 0
+        if args.reference_command == "fetch":
+            if args.url and args.kind == "all":
+                print("Error: --url needs epss or kev, not all", file=sys.stderr)
+                return 1
+            failed = 0
+            # KEV first: its versions are independent of the scans, the EPSS scores are kept only for their CVEs
+            for kind in (["kev", "epss"] if args.kind == "all" else [args.kind]):
+                try:
+                    got = svc.fetch_reference_data(kind, args.url)
+                except ValidationError as bad:
+                    print(f"{kind.upper()}: {bad}", file=sys.stderr)
+                    failed += 1
+                    continue
+                if got["status"] == "unchanged":
+                    print(f"{kind.upper()}: unchanged since the last fetch ({got['date']}); nothing stored")
+                else:
+                    print(f"{kind.upper()}: stored {got['name']} no. {got['number']} of {got['date']} from {got['url']}"
+                          + ("" if got["current"] else " (not the current version: an older date)"))
+            return 1 if failed else 0
         if args.reference_command == "attack":
             from ..domain import attack as att
             raw = files.read_at_most(args.file, att.MAX_STIX_BYTES)

@@ -1830,6 +1830,22 @@ lets them move the analysis.
   riskmesh reference import epss_scores-2026-12-16.csv.gz
   riskmesh vulns exploitable
   ```
+
+  Or fetch them: `riskmesh reference fetch all` (*Fetch EPSS and KEV* on the
+  *Reference data* page, `POST /api/reference-data/fetch/{epss|kev}` for an
+  administrator) gets the newest KEV catalogue and EPSS file from where CISA and
+  FIRST publish them, or from the addresses in `[reference]` (`epss_url`,
+  `kev_url`: an internal mirror, for example), and stores each as a new version
+  when it has changed and has no errors; unchanged data is not stored again.
+  Https only; the proxy of the environment (`HTTPS_PROXY`) is used. The API
+  only fetches from the addresses in the settings. To fetch every night on
+  Windows, with the install script's folders:
+
+  ```powershell
+  $exe = Join-Path $HOME "RiskMesh\venv\Scripts\riskmesh.exe"
+  $cfg = Join-Path $HOME "RiskMesh\data\riskmesh.toml"
+  Register-ScheduledTask -TaskName "RiskMesh EPSS and KEV" -Trigger (New-ScheduledTaskTrigger -Daily -At 06:00) -Action (New-ScheduledTaskAction -Execute $exe -Argument "--config `"$cfg`" reference fetch all")
+  ```
 - **Control failure rates.** Failed tests and findings against a control (by
   the control or its ISO 27001 references) give the share of the time it does
   not work: a Beta-Binomial estimate with a starting point from the control's

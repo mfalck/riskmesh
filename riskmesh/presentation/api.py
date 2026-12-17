@@ -2114,6 +2114,16 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
                                   "so that only the file that was checked is stored.")
         return svc.import_reference_data(await _upload(request), filename, name, source, data_date, sha256)
 
+    @api.post("/reference-data/fetch/{kind}", tags=["reference data"])
+    @needs("admin")
+    def fetch_reference_data(kind: str):
+        """
+        Fetches the newest EPSS scores (`epss`) or KEV catalogue (`kev`) from the addresses in [reference]
+        (else where they are published) and stores them when they have changed. The address cannot be
+        given here: the server only fetches from where its settings say.
+        """
+        return svc.fetch_reference_data(kind)
+
     @api.get("/reference-data/{file_id}", tags=["reference data"])
     @figures
     def get_reference_data(file_id: str):

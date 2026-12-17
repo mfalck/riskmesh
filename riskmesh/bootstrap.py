@@ -47,6 +47,7 @@ def make_service(settings: Settings, actor: Optional[str] = None, source: str = 
     svc.trusted_keys = list(settings.audit_trusted_keys)
     svc.anchor_on_period_close = settings.anchor_on_period_close
     svc.segregation_of_duties = settings.segregation_of_duties
+    svc.reference_urls = dict(settings.reference_urls)
     svc.currency_defaults = CurrencyDefaults(code=settings.currency, impact_bands=tuple(settings.impact_bands),
                                              significant_loss=settings.significant_loss)
     svc.significant_outage_hours = settings.significant_outage_hours

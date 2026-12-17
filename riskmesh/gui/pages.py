@@ -1078,8 +1078,9 @@ class AuditPage(Page):
                                    "against trust kept outside the database</span>" if warnings else "")
                                 + (" · <span style='color:#b45309'>the newest entries are not anchored</span>"
                                    if coverage else ""))
-            if warnings or coverage:
-                QMessageBox.information(self, "Audit log", "\n\n".join(coverage + warnings[:30]))
+            self.status.setToolTip("\n\n".join(coverage))   # what the chain cannot show: no dialog each time
+            if warnings:
+                QMessageBox.information(self, "Audit log", "\n".join(warnings[:30]))
         else:
             problems = [f"#{e['seq']}: {e['error']}" for e in result["chain_errors"]]
             problems += [f"{e['entity_type']} {e['entity_id'][:8]}: {e['error']}" for e in result["data_errors"]]
@@ -3262,6 +3263,12 @@ class ReferenceDataPage(Page):
         self.layout_.addWidget(intro)
         bar = QHBoxLayout()
         bar.addStretch()
+        fetch = QPushButton("Fetch EPSS and KEV")
+        fetch.setToolTip("Fetch the newest EPSS scores and KEV catalogue (from where [reference] in riskmesh.toml "
+                         "says) and store them when they have changed")
+        fetch.clicked.connect(self.fetch)
+        self.edit_buttons.append(fetch)
+        bar.addWidget(fetch)
         upload = QPushButton("Check and store a file...")
         upload.setProperty("primary", True)
         upload.clicked.connect(self.upload)
@@ -3319,6 +3326,19 @@ class ReferenceDataPage(Page):
                 + (" (current)" if d["current"] else ""),
                 f"File {d['filename']}, {d['rows'] or 0} rows, SHA-256 {d['sha256']}", ""]
         self.detail.setPlainText("\n".join(head + reference_lines(d)))
+
+    def fetch(self) -> None:
+        lines = []
+        for kind in ("kev", "epss"):
+            try:
+                got = self.svc.fetch_reference_data(kind)
+            except DomainError as bad:
+                lines.append(f"{kind.upper()}: {bad}")
+                continue
+            lines.append(f"{kind.upper()}: unchanged since the last fetch ({got['date']})" if got["status"] == "unchanged"
+                         else f"{kind.upper()}: stored version {got['number']} of {got['date']}")
+        QMessageBox.information(self, "Fetch EPSS and KEV", "\n".join(lines))
+        self.changed()
 
     def upload(self):
         path, _ = QFileDialog.getOpenFileName(self, "Check and store reference data", "",

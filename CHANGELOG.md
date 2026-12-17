@@ -4,6 +4,15 @@
 
 ### Added
 
+- **EPSS and KEV are fetched.** `riskmesh reference fetch epss|kev|all`
+  (*Fetch EPSS and KEV* on the *Reference data* page, `POST
+  /api/reference-data/fetch/{kind}` for an administrator) gets the newest data
+  from where FIRST and CISA publish it, or from `epss_url` and `kev_url` in a
+  new `[reference]` section, and stores it as a new version when it has changed
+  and has no errors. Https only, through the environment's proxy; the API
+  fetches only from the configured addresses. The README shows how to fetch
+  every night with Windows' Task Scheduler.
+
 - **Redundancy between suppliers, and what each supplier puts at stake.** A
   service can name the suppliers that back each other up
   (`redundant_supplier_ids`) and the failover time (`failover_hours`); a

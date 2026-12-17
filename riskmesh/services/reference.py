@@ -37,6 +37,8 @@ def _age(f: ImportFile) -> Tuple[Any, ...]:
 
 
 class ReferenceData(ServiceCore):
+    # [reference] epss_url, kev_url: where to fetch the public data (default ref.FETCH_URLS)
+    reference_urls: Dict[str, str] = {}
     """Mixin for RiskService."""
 
     if TYPE_CHECKING:  # members of other service areas this one uses
@@ -239,6 +241,54 @@ class ReferenceData(ServiceCore):
                              {"type": identity.type, "name": name, "version": identity.version, "number": number})
         self._record_rows(file, identity.rows)
         return self.get_reference_data(file.id)
+
+    def fetch_reference_data(self, kind: str, url: Optional[str] = None, timeout: float = 60) -> Dict[str, Any]:
+        """
+        Fetches the newest public data (kind "epss": FIRST's EPSS scores, "kev": CISA's KEV catalogue) from
+        `url`, else [reference] in riskmesh.toml, else where it is published, and stores it as a new version
+        when it has changed and has no errors. Https only (http only to this computer); the proxy of the
+        environment (HTTPS_PROXY) is used. Returns {"status": "stored" | "unchanged", ...}.
+        """
+        from urllib.parse import urlsplit
+
+        import httpx
+
+        from ..config import is_secure_url
+        from ..domain import files
+        if kind not in ref.FETCH_URLS:
+            raise ValidationError(f"kind must be one of {', '.join(ref.FETCH_URLS)}.")
+        url = (url or self.reference_urls.get(kind) or ref.FETCH_URLS[kind]).strip()
+        if not is_secure_url(url):
+            raise ValidationError(f"The address must be https (got {url!r}); plain http only to this computer.")
+        chunks, size = [], 0
+        try:
+            with httpx.stream("GET", url, timeout=timeout, follow_redirects=True) as r:
+                if not is_secure_url(str(r.url)):
+                    raise ValidationError(f"{url} sent us on to {r.url}, which is not https.")
+                r.raise_for_status()
+                for chunk in r.iter_bytes():
+                    size += len(chunk)
+                    if size > files.MAX_UPLOAD_BYTES:
+                        raise ValidationError(f"{url} sent more than {files.MAX_UPLOAD_BYTES:,} bytes.")
+                    chunks.append(chunk)
+        except httpx.HTTPError as e:
+            raise ValidationError(f"Could not fetch {url}: {e}") from e
+        content = b"".join(chunks)
+        filename = urlsplit(url).path.rsplit("/", 1)[-1] or f"{kind}.json"
+        expected = {"epss": ref.EPSS, "kev": ref.KEV}[kind]
+        try:
+            shown = self.preview_reference_data(content, filename)
+        except ValidationError as e:
+            raise ValidationError(f"What {url} sent could not be read: {e}") from e
+        if shown["type"] != expected:
+            raise ValidationError(f"{url} did not send {ref.TYPES[expected][0]} but {shown['type_label']}.")
+        if any("already in the archive" in e for e in shown["errors"]):
+            return {"status": "unchanged", "url": url, "type_label": shown["type_label"], "date": shown["date"]}
+        if not shown["can_be_stored"]:
+            raise ValidationError(f"What {url} sent has errors and was not stored: " + " ".join(shown["errors"][:3]))
+        stored = self.import_reference_data(content, filename, shown["name"], urlsplit(url).hostname, None,
+                                            shown["sha256"])
+        return {"status": "stored", "url": url, **stored}
 
     # -- risks and scenarios
 

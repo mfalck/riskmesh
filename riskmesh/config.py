@@ -98,6 +98,12 @@ language = "en"                     # the desktop application: en | da (each use
 name = ""                           # name recorded in the audit log by the GUI/CLI (default: login name)
                                     # and by the API without login (default: "anonymous")
 
+[reference]
+# Where `riskmesh reference fetch` gets the public data (https; empty: where it is published). An internal
+# mirror or a copy behind the firewall works too; the proxy of the environment (HTTPS_PROXY) is used.
+epss_url = ""                       # default https://epss.empiricalsecurity.com/epss_scores-current.csv.gz
+kev_url = ""                        # default CISA's known_exploited_vulnerabilities.json
+
 [audit]
 # Anchoring makes removal of the newest audit entries detectable (see README).
 signing_key = ""                    # signing key file (riskmesh audit keygen); relative to this file
@@ -202,6 +208,7 @@ class Settings:
     audit_trusted_keys: List[str] = field(default_factory=list)
     anchor_on_period_close: bool = True
     segregation_of_duties: bool = False
+    reference_urls: Dict[str, str] = field(default_factory=dict)   # [reference] epss_url, kev_url
     auth_mode: str = "none"            # none | local | oidc | local+oidc
     session_hours: float = 12
     oidc_issuer: Optional[str] = None
@@ -310,6 +317,10 @@ class Settings:
         if isinstance(self.cors_origins, str):
             self.cors_origins = [self.cors_origins]
         self.cors_origins = list(dict.fromkeys(check_origin(o) for o in self.cors_origins))
+        for kind, url in self.reference_urls.items():
+            if not is_secure_url(url):
+                raise ValueError(f"reference.{kind}_url must be an https address (got {url!r}); "
+                                 "plain http is only accepted for a server on this computer")
         if self.audit_tsa_url and not is_secure_url(self.audit_tsa_url):
             raise ValueError(f"audit.tsa_url must be an https address (got {self.audit_tsa_url!r}); "
                              "plain http is only accepted for a time-stamp authority on this computer")
@@ -530,6 +541,9 @@ def load_settings(path: Optional[str] = None) -> Settings:
         s.language = str(data.get("ui", {}).get("language") or s.language)
         if data.get("branding", {}).get("logo"):
             s.logo = _resolve_path(data["branding"]["logo"], base)
+        reference_cfg = data.get("reference", {})
+        s.reference_urls = {k: str(reference_cfg[f"{k}_url"]).strip() for k in ("epss", "kev")
+                            if str(reference_cfg.get(f"{k}_url") or "").strip()}
         audit_cfg = data.get("audit", {})
         if audit_cfg.get("signing_key"):
             s.audit_signing_key = _resolve_path(audit_cfg["signing_key"], base)
