@@ -253,6 +253,8 @@ SHEETS: List[Tuple[str, Type[Entity], List[Col]]] = [
             width=14),
         Col("Uncertainty (JSON)", "estimate_uncertainty", "json", width=24,
             note='factors, e.g. {"frequency": 2, "loss": 3}'),
+        Col("Basis of the estimates", "estimate_basis", width=22,
+            note="the expert, workshop or benchmark; risks with one basis are uncertain together"),
         Col("Scenarios", "scenario_ids", "list", width=18, note="ids in the reference data"),
         Col("Threatens objectives", "objective_ids", "refs", ref=Objective, width=28),
         Col("Threats", "threat_ids", "refs", ref=Threat, width=28),

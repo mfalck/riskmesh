@@ -243,6 +243,8 @@ class RiskCreate(_In):
     estimate_source: Optional[str] = Field(None, description="data, elicitation or judgement")
     estimate_uncertainty: Dict[str, float] = Field(
         {}, description="factors of uncertainty, e.g. {\"frequency\": 2}: between half and twice the estimate")
+    estimate_basis: Optional[str] = Field(None, description="the expert, workshop or benchmark the estimates "
+                                                            "come from; risks with one basis are uncertain together")
     scenario_ids: List[str] = []
     objective_ids: List[str] = []
     threat_ids: List[str] = []
@@ -281,6 +283,7 @@ class RiskUpdate(_In):
     evidence_categories: Optional[List[str]] = None
     estimate_source: Optional[str] = None
     estimate_uncertainty: Optional[Dict[str, float]] = None
+    estimate_basis: Optional[str] = None
     scenario_ids: Optional[List[str]] = None
     objective_ids: Optional[List[str]] = None
     threat_ids: Optional[List[str]] = None
@@ -338,6 +341,7 @@ class RiskOut(_Out):
     evidence_categories: List[str] = []
     estimate_source: Optional[str] = None
     estimate_uncertainty: Dict[str, float] = {}
+    estimate_basis: Optional[str] = None
     scenario_ids: List[str] = []
     objective_ids: List[str] = []
     threat_ids: List[str] = []

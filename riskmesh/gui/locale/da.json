@@ -1114,5 +1114,8 @@
 "{} CVEs in your scans have no score in the file.": "{} CVE'er i jeres scanninger har ingen score i filen.",
 "Import a vulnerability scan with CVE numbers first: only the EPSS scores of the CVEs in your scans are kept.": "Indlæs først en sårbarhedsscanning med CVE-numre: kun EPSS-scorerne for CVE'erne i jeres scanninger gemmes.",
 "Host": "Vært",
-"Yes": "Ja"
+"Yes": "Ja",
+"Basis of the estimates": "Grundlag for estimaterne",
+"The expert, workshop or benchmark the estimates come from. Risks with the same basis are wrong together when it is wrong, which widens the range of the total.": "Den ekspert, workshop eller benchmark, estimaterne kommer fra. Risici med samme grundlag tager fejl sammen, når grundlaget tager fejl, og det gør spændet om totalen bredere.",
+"e.g. IT security workshop 2026, or DBIR 2026": "fx IT-sikkerhedsworkshop 2026 eller DBIR 2026"
 }

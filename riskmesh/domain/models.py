@@ -199,6 +199,9 @@ class Risk(Entity):
     # the risk's own factors of uncertainty: {"frequency": k, "loss": k}, the true value between the
     # estimate divided by k and times k with 90% probability
     estimate_uncertainty: Dict[str, float] = field(default_factory=dict)
+    # the shared basis of the estimates: the expert, workshop or benchmark they come from. Risks with the same
+    # basis are wrong together when it is wrong (domain/uncertainty.py), which widens the range of the total
+    estimate_basis: Optional[str] = None
     # the scenarios (ids in the reference data) this risk describes; the scenario overlap reference data then
     # shows risks that may describe the same loss and so count twice in the totals (for review only)
     scenario_ids: List[str] = field(default_factory=list)

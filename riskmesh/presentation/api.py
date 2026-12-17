@@ -1524,13 +1524,16 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     @api.post("/simulations/uncertainty", tags=["analysis"])
     @needs("viewer")
     @analysis
-    def input_uncertainty(draws: int = 100, seed: int = 42, unit_id: Optional[str] = None):
+    def input_uncertainty(draws: int = 100, seed: int = 42, unit_id: Optional[str] = None,
+                          common: Optional[float] = None, shared: Optional[float] = None):
         """
         The figures as ranges from the uncertainty of the estimates: each risk's frequency and loss
         factors (its own `estimate_uncertainty`, an interval from calibration with incidents, or its
-        `estimate_source`) drawn `draws` times, each draw exact. Not stored.
+        `estimate_source`) drawn `draws` times, each draw exact. The errors are partly shared: `common`
+        by all estimates (default 0.25), `shared` by those of the same `estimate_basis` (default 0.5).
+        Not stored.
         """
-        return svc.input_uncertainty(draws, seed, unit_id)
+        return svc.input_uncertainty(draws, seed, unit_id, common=common, shared=shared)
 
     @api.post("/simulations/bounds", tags=["analysis"])
     @needs("viewer")

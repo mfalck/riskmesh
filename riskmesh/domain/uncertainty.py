@@ -6,6 +6,17 @@ k: the true value is, with 90% probability, between the estimate divided by k an
 (a lognormal factor with median 1). Where k comes from (the source of the estimate, an interval from
 calibration, or a value of the risk's own) is decided by the caller; see `factors`.
 
+The errors of the estimates are not independent. Estimates made by the same expert, in the same workshop or
+from the same benchmark (the risk's `estimate_basis`) are wrong together when that basis is wrong, and all
+estimates of one organisation share some of the same bias. So a risk's error is drawn as
+
+    z = sqrt(common) * z_all + sqrt(shared) * z_basis + sqrt(1 - common - shared) * z_own
+
+(a risk with no basis puts the `shared` part on its own error), by default common 0.25 and shared 0.5: two
+risks of one basis have errors correlated 0.75, two of different bases 0.25. Treating the errors as
+independent would make them cancel out in the total and its range far too narrow. Frequency and loss are
+drawn apart in the same way.
+
 The figures are worked out for many draws of these factors, each exactly with the analytic engine (the
 risks added up as independent), and reported as ranges: the 5%, 50% and 95% of what the draws give,
 beside today's figure. There is no simulation in a draw, so the whole range is from the inputs. The
@@ -31,6 +42,8 @@ DEFAULT_FACTORS = {"data": 1.5, "elicitation": 2.0, "judgement": 3.0}  # the 90%
 Z90 = 1.6448536269514722
 LEVELS = 20
 DRAWS = 100
+COMMON = 0.25   # the share of an estimate's error that all estimates share
+SHARED = 0.5    # the share that estimates of the same basis (expert, workshop, benchmark) share
 FIGURES = ("mean", "p50", "p80", "p99", "tvar99")
 
 
@@ -70,30 +83,55 @@ def _figures(dist: LossDistribution) -> Dict[str, float]:
             "p99": dist.quantile(0.99), "tvar99": dist.tvar(0.99)}
 
 
+def basis_of(risk: Dict[str, Any]) -> Optional[str]:
+    """The shared basis of a risk's estimates, compared without case or surrounding spaces."""
+    b = str(risk.get("estimate_basis") or "").strip().casefold()
+    return b or None
+
+
 def propagate(risks: Dict[str, Dict[str, Any]], uncertainty: Dict[str, Dict[str, Any]],
               appetites: Sequence[Dict[str, Any]] = (), draws: int = DRAWS, seed: int = 42,
-              tick: Optional[Callable[[int], None]] = None) -> Dict[str, Any]:
+              tick: Optional[Callable[[int], None]] = None, common: float = COMMON,
+              shared: float = SHARED) -> Dict[str, Any]:
     """
     risks: engine risk dicts (their figures after controls are used). uncertainty: per risk id, the
-    output of `factors`. appetites: those of the whole organisation. Returns today's figures, the
-    ranges, and per appetite the share of the draws in which it is breached. `tick` is called with the
-    number of draws done, and can raise an exception to stop.
+    output of `factors`. appetites: those of the whole organisation. common, shared: the shares of an
+    estimate's error that all estimates, and those of the same basis, have in common (0 and 0: independent).
+    Returns today's figures, the ranges, and per appetite the share of the draws in which it is breached.
+    `tick` is called with the number of draws done, and can raise an exception to stop.
     """
     from .appetite import evaluate
     if not 20 <= draws <= 5_000:
         raise ValueError("draws must be between 20 and 5,000.")
+    if not (0 <= common <= 1 and 0 <= shared <= 1 and common + shared <= 1):
+        raise ValueError("The common and shared parts of the errors must be from 0 to 1, and at most 1 together.")
     order = sorted(risks)
     whole = [a for a in appetites if not a.get("business_unit_id")]
     rng = np.random.default_rng(seed)
     n = len(order)
+    bases = sorted({b for rid in order if (b := basis_of(risks[rid])) is not None})
+    group = np.array([bases.index(b) if (b := basis_of(risks[rid])) is not None else -1 for rid in order],
+                     dtype=int)
 
-    def lhs() -> np.ndarray:  # one uniform per draw, one in each of `draws` equal slices, shuffled
-        return (rng.permuted(np.tile(np.arange(draws), (n, 1)), axis=1) + rng.random((n, draws))) / draws
+    def lhs(rows: int) -> np.ndarray:  # one normal per draw, one in each of `draws` equal slices, shuffled
+        if rows == 0:
+            return np.zeros((0, draws))
+        u = (rng.permuted(np.tile(np.arange(draws), (rows, 1)), axis=1) + rng.random((rows, draws))) / draws
+        return sps.norm.ppf(u)
 
-    u_freq, u_loss = lhs(), lhs()
+    def errors() -> np.ndarray:
+        """Per risk and draw, the standard normal error of its estimate: common, shared and its own part."""
+        z_all, z_basis, z_own = lhs(1)[0], lhs(len(bases)), lhs(n)
+        own = np.where(group >= 0, 1.0 - common - shared, 1.0 - common)
+        z = math.sqrt(common) * z_all[None, :] + np.sqrt(own)[:, None] * z_own
+        if bases:
+            z = z + np.where((group >= 0)[:, None], math.sqrt(shared) * z_basis[np.maximum(group, 0)], 0.0)
+        return z
+
+    u_freq = sps.norm.cdf(errors())
+    loss_z = errors()
     level_of = np.minimum((u_freq * LEVELS).astype(int), LEVELS - 1)
     level_z = sps.norm.ppf((np.arange(LEVELS) + 0.5) / LEVELS)
-    loss_z = sps.norm.ppf(u_loss)
 
     today = {rid: analytic.annual_loss(analytic._specs(risks[rid], True)) for rid in order}
     at_level: Dict[Tuple[str, int], LossDistribution] = {}
@@ -149,8 +187,15 @@ def propagate(risks: Dict[str, Dict[str, Any]], uncertainty: Dict[str, Dict[str,
     if unsourced:
         notes.append(f"{len(unsourced)} of {n} risks have no source for their estimates and count as judgement "
                      f"(×{DEFAULT_FACTORS['judgement']:g}).")
+    no_basis = int((group < 0).sum())
+    if no_basis and shared:
+        notes.append(f"{no_basis} of {n} risks have no basis for their estimates (the expert, workshop or "
+                     "benchmark they come from), so only the part all estimates share ties them to the others. "
+                     "Give the basis to widen the range where estimates are wrong together.")
     return {"draws": draws, "seed": seed, "figures": ranges, "appetite": appetite, "notes": notes,
-            "risks": [{"id": rid, "name": risks[rid]["name"], **uncertainty[rid]} for rid in order],
-            "note": "Exact in each draw (analytic engine), the risks added up as independent, and the "
-                    "uncertainty of one risk's estimates independent of another's: the whole range is from the "
-                    "inputs, none from simulation."}
+            "errors": {"common": common, "shared": shared, "bases": len(bases), "without_basis": no_basis},
+            "risks": [{"id": rid, "name": risks[rid]["name"], "basis": risks[rid].get("estimate_basis"),
+                       **uncertainty[rid]} for rid in order],
+            "note": f"Exact in each draw (analytic engine), the risks added up as independent. The errors of the "
+                    f"estimates are not: {common:.0%} of each is shared by all estimates and {shared:.0%} by "
+                    "those of the same basis. The whole range is from the inputs, none from simulation."}

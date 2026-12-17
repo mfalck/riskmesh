@@ -237,10 +237,10 @@ def print_uncertainty(r: dict, factors: bool = False) -> None:
         print(f"Appetite '{a['name']}': {'breached' if a['breached_today'] else 'kept'} today, breached in "
               f"{a['share_breached']:.0%} of the draws")
     if factors:
-        print(f"\n{'Risk':34}{'Frequency ×':>12}  {'from':34}{'Loss ×':>8}  from")
+        print(f"\n{'Risk':34}{'Frequency ×':>12}  {'from':34}{'Loss ×':>8}  {'from':34}Basis")
         for x in r["risks"]:
             print(f"{x['name'][:33]:34}{x['frequency']:>12.2f}  {x['frequency_from'][:33]:34}{x['loss']:>8.2f}  "
-                  f"{x['loss_from']}")
+                  f"{x['loss_from'][:33]:34}{x.get('basis') or '-'}")
     for note in r["notes"]:
         print(f"Note: {note}")
     print(r["note"])
@@ -1506,6 +1506,8 @@ def build_parser() -> argparse.ArgumentParser:
     unc.add_argument("--draws", type=int, default=100, help="draws of the estimates (default 100)")
     unc.add_argument("--seed", type=int, default=42, help="seed (default 42)")
     unc.add_argument("--factors", action="store_true", help="also list each risk's factors and where they come from")
+    unc.add_argument("--common", type=float, help="the share of an estimate's error all estimates share (default 0.25)")
+    unc.add_argument("--shared", type=float, help="the share estimates of the same basis share (default 0.5)")
     unc.add_argument("--json", metavar="FILE", help="also write the full result to FILE")
 
     bnd = sub.add_parser("bounds", help="the total with independent risks, as modelled and with full correlation, "
@@ -2155,7 +2157,7 @@ def run(args, svc: RiskService) -> int:
         print(f"Report written to {args.out}")
 
     elif args.command == "uncertainty":
-        result = svc.input_uncertainty(args.draws, args.seed)
+        result = svc.input_uncertainty(args.draws, args.seed, common=args.common, shared=args.shared)
         print_uncertainty(result, args.factors)
         if args.json:
             with open(args.json, "w", encoding="utf-8") as f:

@@ -223,9 +223,14 @@ class RiskDialog(BaseDialog):
             unc.addWidget(QLabel(text))
             unc.addWidget(w)
         unc.addStretch(1)
+        self.basis = QLineEdit(risk.estimate_basis or "" if risk else "")
+        self.basis.setPlaceholderText("e.g. IT security workshop 2026, or DBIR 2026")
+        self.basis.setToolTip("The expert, workshop or benchmark the estimates come from. Risks with the same "
+                              "basis are wrong together when it is wrong, which widens the range of the total.")
         for label, w in (("Name", self.name), ("Organisation", self.unit), ("Risk type", self.category),
                          ("Risk owner", self.owner), ("Evidence categories", self.evidence),
                          ("Scenarios", self.scenarios), ("Source of the estimates", self.source),
+                         ("Basis of the estimates", self.basis),
                          ("Own uncertainty", unc), ("Description", self.description)):
             self.form.addRow(label, w)
 
@@ -545,6 +550,7 @@ class RiskDialog(BaseDialog):
             "supplier_ids": _checked(self.suppliers), "evidence_categories": _split(self.evidence.text()),
             "scenario_ids": _split(self.scenarios.text()),
             "estimate_source": self.source.currentData(),
+            "estimate_basis": self.basis.text().strip() or None,
             "estimate_uncertainty": {k: w.value() for k, w in (("frequency", self.freq_unc), ("loss", self.loss_unc))
                                      if w.value() > 1.0},
             "objective_ids": _checked(self.objectives),

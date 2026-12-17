@@ -144,3 +144,51 @@ def test_the_risk_dialog_and_the_page():
     assert page.ranges.item(0, 0).text() == "Expected annual loss" and page.range_notes.text()
     w.close()
     app.processEvents()
+
+
+# -- estimates that are wrong together --------------------------------------------------------------
+
+def _two(basis_a=None, basis_b=None):
+    svc = RiskService(MemoryRepository())
+    unit = svc.create_business_unit("IT")
+    for name, basis in (("Ransomware", basis_a), ("Phishing", basis_b)):
+        svc.create_risk(unit.id, name, frequency={"type": "poisson", "rate": 0.5}, impact=LOSS,
+                        estimate_uncertainty={"frequency": 1.0001, "loss": 3}, estimate_basis=basis)
+    return svc
+
+
+def _width(out):
+    m = out["figures"]["mean"]
+    return m["p95"] / m["p5"]
+
+
+def test_estimates_of_one_basis_widen_the_range_of_the_total():
+    independent = _width(_two().input_uncertainty(draws=150, common=0, shared=0))
+    common_only = _width(_two().input_uncertainty(draws=150))
+    one_basis = _width(_two("IT workshop 2026", " it workshop 2026 ").input_uncertainty(draws=150))
+    together = _width(_two().input_uncertainty(draws=150, common=1, shared=0))
+    assert independent < common_only < one_basis < together
+    # fully shared, two equal risks are one: the total spans the factor 3 each way, 9 in all
+    assert together == pytest.approx(9, rel=0.08)
+
+
+def test_the_result_says_how_the_errors_are_shared():
+    svc = _two("IT workshop 2026", None)
+    out = svc.input_uncertainty(draws=100)
+    assert out["errors"] == {"common": 0.25, "shared": 0.5, "bases": 1, "without_basis": 1}
+    assert {x["name"]: x["basis"] for x in out["risks"]} == {"Ransomware": "IT workshop 2026", "Phishing": None}
+    assert any("1 of 2 risks have no basis" in n for n in out["notes"])
+    assert "25%" in out["note"] and "50%" in out["note"]
+
+
+@pytest.mark.parametrize("common,shared", [(-0.1, 0.5), (0.6, 0.5), (0.2, 1.1)])
+def test_the_shares_are_checked(common, shared):
+    with pytest.raises(ValidationError, match="common and shared"):
+        _two().input_uncertainty(common=common, shared=shared)
+
+
+def test_the_basis_is_trimmed_and_checked():
+    svc, r = make(estimate_basis="  Workshop  ")
+    assert svc.get_risk(r.id).estimate_basis == "Workshop"
+    with pytest.raises(ValidationError, match="200 characters"):
+        svc.update_risk(r.id, estimate_basis="x" * 201)

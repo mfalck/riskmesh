@@ -465,6 +465,9 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
                     raise ValidationError(f"Risk '{e.name}': the {what} factor of uncertainty must be above 1 and "
                                           "at most 20 (2: between half and twice the estimate).")
             e.estimate_uncertainty = {k: float(v) for k, v in (e.estimate_uncertainty or {}).items()}
+            e.estimate_basis = (str(e.estimate_basis).strip() or None) if e.estimate_basis is not None else None
+            if e.estimate_basis and len(e.estimate_basis) > 200:
+                raise ValidationError(f"Risk '{e.name}': the basis of the estimates is at most 200 characters.")
             try:
                 e.frequency = risk_model.normalise_frequency(e.frequency) or e.frequency
                 e.residual_frequency = risk_model.normalise_frequency(e.residual_frequency)
@@ -1305,7 +1308,8 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
 
     def input_uncertainty(self, draws: int = 100, seed: int = 42, unit_id: Optional[str] = None,
                           stop: Optional[Callable[[], bool]] = None,
-                          progress: Optional[Callable[[int, str], None]] = None) -> Dict[str, Any]:
+                          progress: Optional[Callable[[int, str], None]] = None,
+                          common: Optional[float] = None, shared: Optional[float] = None) -> Dict[str, Any]:
         """
         The figures as ranges from the uncertainty of the estimates: each risk's frequency and loss
         factors (its own, from calibration with incidents, or from the source of its estimates) drawn
@@ -1341,7 +1345,9 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
                 if progress is not None:
                     progress(int(100 * done / draws), f"draw {done} of {draws}")
             try:
-                out = uncertainty.propagate(engine, factors, self.appetites_for(unit_id), draws, seed, tick)
+                out = uncertainty.propagate(engine, factors, self.appetites_for(unit_id), draws, seed, tick,
+                                            common=uncertainty.COMMON if common is None else common,
+                                            shared=uncertainty.SHARED if shared is None else shared)
             except analytic.AccuracyError as e:
                 raise ValidationError(str(e)) from e
             except ValueError as e:
@@ -1351,7 +1357,8 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
                 out["notes"].append(f"In the model {dependence[0].lower() + dependence[1:]}; that is left out "
                                     "here, so the ranges are those of independent risks.")
             return out
-        return self._remembered("uncertainty", {"draws": draws, "seed": seed}, unit_id, calculate)
+        return self._remembered("uncertainty", {"draws": draws, "seed": seed, "common": common, "shared": shared},
+                                unit_id, calculate)
 
     def model_card(self, unit_id: Optional[str] = None, run_id: Optional[str] = None, checks: bool = False,
                    stop: Optional[Callable[[], bool]] = None,

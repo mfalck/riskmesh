@@ -111,6 +111,15 @@
 
 ### Changed
 
+- **The errors of the estimates are no longer independent in the ranges.** A
+  risk can name the basis of its estimates (`estimate_basis`: the expert,
+  workshop or benchmark they come from), and in each draw an estimate's error
+  has a part all estimates share (0.25 by default), a part the risks of its
+  basis share (0.5) and a part of its own. Independent errors cancelled out in
+  the total and made its range far too narrow. `--common` and `--shared`
+  (`common`, `shared` in the API) change the parts; the result says how many
+  risks have no basis.
+
 - **The desktop sidebar is in groups that fold**: the 29 pages sit under
   Status, Risk register, Events and data, Calculations, Reporting and Setup.
   A click on a group opens or shuts it, the open groups are remembered on the

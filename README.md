@@ -1089,15 +1089,30 @@ figure, with the share of the draws in which each appetite is breached. An
 appetite breached in between 5% and 95% of the draws cannot be decided by the
 figures: a note says so, and the sensitivity above shows which estimates to
 narrow first. The whole range is from the inputs; there is no simulation in a
-draw. The risks are added up as independent, and the uncertainty of one risk's
-estimates is taken as independent of another's.
+draw. The risks are added up as independent.
+
+The factors 1.5, 2 and 3 are conventions, not measurements: where the expert
+can say how sure they are, give the risk its own factors instead (*Own
+uncertainty* in the risk dialog).
+
+The errors of the estimates are not independent. Estimates made by the same
+expert, in the same workshop or from the same benchmark are wrong together when
+that basis is wrong, so a risk can name its basis (`estimate_basis`, *Basis of
+the estimates*), and all estimates of one organisation share some of the same
+bias. A draw gives each risk's error a part all estimates share (`common`,
+0.25 by default), a part the risks of its basis share (`shared`, 0.5) and a
+part of its own; two risks of one basis then have errors correlated 0.75, two
+of different bases 0.25. Treated as independent, the errors would cancel out
+in the total and make its range far too narrow. A note says how many risks
+have no basis.
 
 ```powershell
 py -m riskmesh uncertainty                       # 100 draws, seed 42
-py -m riskmesh uncertainty --draws 500 --factors # each risk's factors and where they come from
+py -m riskmesh uncertainty --draws 500 --factors # each risk's factors, where they come from, and its basis
+py -m riskmesh uncertainty --common 0 --shared 0 # the errors as independent, to compare
 ```
 
-API: `POST /api/simulations/uncertainty` (`draws`, `seed`, `unit_id`). In the
+API: `POST /api/simulations/uncertainty` (`draws`, `seed`, `unit_id`, `common`, `shared`). In the
 desktop application: *Calculate ranges* on the *Sensitivity* page (it runs in
 the background, with Stop), and the source and the factors in the risk dialog.
 An Excel workbook has the columns *Source of the estimates* and *Uncertainty
