@@ -17,12 +17,14 @@ In the desktop application: *Reports > Management report…*. In the API:
 
 1. **Summary**: a few sentences. What we expect to lose a year and what the
    controls in place remove, the bad year (1 in 100) and the average of those
-   years, whether the losses are within the risk appetite, how few risks cause
+   years, how far those figures can move given how uncertain the estimates
+   are, whether the losses are within the risk appetite, how few risks cause
    half of the bad years, the change since the last closed period, and the
    control most worth doing next.
 2. **Key figures**: the expected loss with and without controls, P80, P99,
-   TVaR 99 and the chance of any loss in a year.
-3. **Risk appetite**: each tolerance point, accepted and actual chance.
+   TVaR 99 and the chance of any loss in a year; each with its 90% range.
+3. **Risk appetite**: each tolerance point, accepted and actual chance, and
+   whether it is within, outside or uncertain.
 4. **The largest risks**: by expected loss, with unit, owner and P90.
 5. **By unit**: the units one level down, each with the units below it.
 6. **Who causes the bad years**: each risk's share of the worst 1% of years.
@@ -42,6 +44,23 @@ risks depend on each other; see "Fast while browsing, full for reports" in the
 README), and a simulation uses 50,000 years and a fixed seed, so the same data
 gives the same report. The P99 of a unit cannot be added to another unit's: the
 report says so under the table.
+
+## How uncertain the figures are
+
+A figure calculated from estimates is no more precise than they are. So the
+amounts in the summary and the key figures are rounded to two significant
+digits (380,000, not 383,141), and each key figure has a 90% range from the
+uncertainty of the estimates: each risk's own factors, its source or its
+calibration, with the errors of estimates of the same basis taken as shared
+(see "The figures as ranges from the uncertainty of the estimates" in the
+README). The range is that of `riskmesh uncertainty` around its own figure,
+applied to the report's figure.
+
+An appetite has three verdicts. *Outside*: breached at the estimates. *Within*:
+kept at the estimates and in at least 95% of the cases they allow.
+*Uncertain*: kept at the estimates but breached in 5% or more of those cases;
+the report says how often and that the estimates that matter most should be
+narrowed before deciding on it. A board that reads "within" can rely on it.
 
 ## The files
 

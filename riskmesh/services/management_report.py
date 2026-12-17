@@ -10,6 +10,7 @@ full calculation where the configuration says so for reports); nothing is estima
 fingerprint and the audit position on the last page say exactly which data the report was made from.
 """
 
+import math
 from datetime import date
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
@@ -20,6 +21,7 @@ from ..domain.models import BusinessUnit, Person, Risk
 LANGUAGES = ("en", "da")
 TOP_RISKS = 10
 REPORT_TRIALS = 50_000      # when the reports mode simulates (as the customer report)
+UNCERTAIN_SHARE = 0.05      # an appetite kept at the estimates but breached in this share of the draws is uncertain
 
 TEXT: Dict[str, Dict[str, str]] = {
     "title": {"en": "Risk report", "da": "Risikorapport"},
@@ -37,6 +39,26 @@ TEXT: Dict[str, Dict[str, str]] = {
     "s_appetite_ok": {"en": "The losses are within every risk appetite.",
                       "da": "Tabene er inden for alle risikoappetitter."},
     "s_appetite_out": {"en": "Outside appetite: {}.", "da": "Uden for appetitten: {}."},
+    "s_appetite_uncertain": {"en": "The figures cannot say whether {} is kept: within what the estimates allow, it is "
+                                   "breached in {} of the cases. Narrow the estimates that matter most before "
+                                   "deciding on it.",
+                             "da": "Tallene kan ikke sige, om {} overholdes: inden for det, estimaterne tillader, "
+                                   "brydes den i {} af tilfældene. Gør de vigtigste estimater mere præcise, før der "
+                                   "besluttes på den."},
+    "s_range": {"en": "The estimates are uncertain: with 90% probability the expected loss is between {} and {}, and "
+                      "the year in a hundred between {} and {}.",
+                "da": "Estimaterne er usikre: med 90% sandsynlighed ligger det forventede tab mellem {} og {}, og "
+                      "året ud af hundrede mellem {} og {}."},
+    "range": {"en": "{} (90%: {} to {})", "da": "{} (90%: {} til {})"},
+    "uncertain": {"en": "UNCERTAIN ({})", "da": "USIKKER ({})"},
+    "m_range": {"en": "The ranges are from the uncertainty of the estimates (each risk's own factors, its source or "
+                      "calibration, with the errors of estimates of the same basis taken as shared); amounts are "
+                      "rounded to two significant digits. An appetite is uncertain when it is kept at the estimates "
+                      "but breached in 5% or more of the cases they allow.",
+                "da": "Spændene kommer fra usikkerheden om estimaterne (hver risikos egne faktorer, dens kilde eller "
+                      "kalibrering, hvor fejl i estimater med samme grundlag regnes som fælles); beløb er afrundet "
+                      "til to betydende cifre. En appetit er usikker, når den holder ved estimaterne, men brydes i "
+                      "5% eller flere af de tilfælde, de tillader."},
     "s_tail": {"en": "{} risks cause half of the bad years; the largest is {} ({}).",
                "da": "{} risici står for halvdelen af de dårlige år; den største er {} ({})."},
     "s_change": {"en": "Since {} the expected loss has gone {} by {} ({}).",
@@ -134,6 +156,21 @@ class Formatter:
             text = text.replace(".", ",")
         return f"{text}{unit} {self.currency}"
 
+    def rough(self, value: Optional[float]) -> str:
+        """An amount rounded to two significant digits: as precise as an estimate can be."""
+        if value is None:
+            return "–"
+        if value == 0:
+            return self.money(0)
+        step = 10 ** max(0, math.floor(math.log10(abs(value))) - 1)
+        return self.money(round(value / step) * step)
+
+    def band(self, value: Optional[float], band: Optional[Dict[str, float]]) -> str:
+        """The rounded amount with its 90% range, when there is one."""
+        if not band:
+            return self.rough(value)
+        return self.t("range", self.rough(value), self.rough(band["low"]), self.rough(band["high"]))
+
     def pct(self, value: Optional[float], digits: int = 0) -> str:
         if value is None:
             return "–"
@@ -153,6 +190,9 @@ class ManagementReport:
         def simulation_report(self, n_trials: int = 10_000, seed: Optional[int] = None, residual: bool = True,
                               unit_id: Optional[str] = None, engine: str = "analytic",
                               vary_drivers: bool = False) -> Dict[str, Any]: ...
+        def input_uncertainty(self, draws: int = 100, seed: int = 42, unit_id: Optional[str] = None,
+                              stop: Any = None, progress: Any = None, common: Optional[float] = None,
+                              shared: Optional[float] = None) -> Dict[str, Any]: ...
         def tail_contributions(self, n_trials: int = 100_000, seed: Optional[int] = 42, residual: bool = True,
                                unit_id: Optional[str] = None, level: float = 99,
                                engine: str = "auto") -> Dict[str, Any]: ...
@@ -214,7 +254,28 @@ class ManagementReport:
         next_controls = sorted((c for c in values.get("controls", []) if c.get("status") != "IMPLEMENTED"
                                 and c.get("net_benefit") is not None and any(x["id"] in in_scope for x in c["risks"])),
                                key=lambda c: -(c.get("net_benefit") or 0))[:5]
+        # the ranges from the uncertainty of the estimates: today's figure of the report moved by what the
+        # draws give around today's figure of independent risks
+        try:
+            ranges = self.input_uncertainty(unit_id=unit_id)
+        except ValidationError:
+            ranges = None
+        bands: Dict[str, Dict[str, float]] = {}
+        shares: Dict[str, float] = {}
+        if ranges:
+            for k in ("mean", "p80", "p99", "tvar99"):
+                r = ranges["figures"].get(k) or {}
+                if r.get("today") and total.get(k) is not None:
+                    bands[k] = {"low": total[k] * r["p5"] / r["today"], "high": total[k] * r["p95"] / r["today"]}
+            shares = {a["id"]: a["share_breached"] for a in ranges["appetite"]}
+
+        def status(a: Dict[str, Any]) -> str:
+            share = shares.get(a.get("id") or "")
+            if a["breached"]:
+                return "outside"
+            return "uncertain" if share is not None and share >= UNCERTAIN_SHARE else "within"
         appetite = [{"name": a["name"], "statement": a.get("statement"), "breached": a["breached"],
+                     "share_breached": shares.get(a.get("id") or ""), "status": status(a),
                      "points": [{k: p[k] for k in ("loss", "tolerance", "actual", "breached")} for p in a["points"]]}
                     for a in residual.get("appetite") or []]
         previous = None
@@ -228,12 +289,20 @@ class ManagementReport:
                             "currency": last.currency or self.currency_code}
         card = self.model_card(unit_id=unit_id)
         reduction = before["mean"] - total["mean"]
-        summary = [f.t("s_expected", f.money(total["mean"]), len(residual["risks"]), f.money(reduction),
+        summary = [f.t("s_expected", f.rough(total["mean"]), len(residual["risks"]), f.rough(reduction),
                        f.pct(reduction / before["mean"] if before["mean"] else None)),
-                   f.t("s_bad", f.money(total["p99"]), f.money(total.get("tvar99")))]
-        outside = [a["name"] for a in appetite if a["breached"]]
-        if appetite:
-            summary.append(f.t("s_appetite_out", ", ".join(outside)) if outside else f.t("s_appetite_ok"))
+                   f.t("s_bad", f.rough(total["p99"]), f.rough(total.get("tvar99")))]
+        if "mean" in bands and "p99" in bands:
+            summary.append(f.t("s_range", f.rough(bands["mean"]["low"]), f.rough(bands["mean"]["high"]),
+                               f.rough(bands["p99"]["low"]), f.rough(bands["p99"]["high"])))
+        outside = [a["name"] for a in appetite if a["status"] == "outside"]
+        uncertain = [a for a in appetite if a["status"] == "uncertain"]
+        if outside:
+            summary.append(f.t("s_appetite_out", ", ".join(outside)))
+        for a in uncertain:
+            summary.append(f.t("s_appetite_uncertain", a["name"], f.pct(a["share_breached"])))
+        if appetite and not outside and not uncertain:
+            summary.append(f.t("s_appetite_ok"))
         if tail_rows:
             summary.append(f.t("s_tail", half or len(tail_rows), tail_rows[0]["name"], f.pct(tail_rows[0]["share"])))
         if previous and previous["currency"] == self.currency_code and previous["mean"]:
@@ -248,6 +317,7 @@ class ManagementReport:
             "scope": {"unit_id": unit_id, "name": unit.name if unit else f.t("whole")},
             "made": date.today().isoformat(), "engine": residual.get("engine"), "dependence_note": note,
             "total": {k: total.get(k) for k in ("mean", "p50", "p80", "p90", "p99", "tvar99", "prob_any_loss")},
+            "bands": bands, "ranges_note": ranges["note"] if ranges else None,
             "inherent": {k: before.get(k) for k in ("mean", "p80", "p99", "tvar99")},
             "reduction": reduction, "risk_count": len(residual["risks"]), "summary": summary,
             "appetite": appetite, "top_risks": top, "units": by_unit, "tail": tail_rows, "tail_half": half,
@@ -270,10 +340,12 @@ class ManagementReport:
         doc.bullets(d["summary"])
         doc.heading(f.t("key"), 1)
         t = d["total"]
-        doc.label_value([(f.t("k_expected"), f.money(t["mean"])), (f.t("k_inherent"), f.money(d["inherent"]["mean"])),
-                         (f.t("k_p80"), f.money(t["p80"])), (f.t("k_p99"), f.money(t["p99"])),
-                         (f.t("k_tvar"), f.money(t["tvar99"])), (f.t("k_any"), f.pct(t["prob_any_loss"])),
-                         (f.t("k_risks"), str(d["risk_count"]))])
+        b = d["bands"]
+        doc.label_value([(f.t("k_expected"), f.band(t["mean"], b.get("mean"))),
+                         (f.t("k_inherent"), f.rough(d["inherent"]["mean"])),
+                         (f.t("k_p80"), f.band(t["p80"], b.get("p80"))), (f.t("k_p99"), f.band(t["p99"], b.get("p99"))),
+                         (f.t("k_tvar"), f.band(t["tvar99"], b.get("tvar99"))),
+                         (f.t("k_any"), f.pct(t["prob_any_loss"])), (f.t("k_risks"), str(d["risk_count"]))])
         doc.heading(f.t("appetite"), 1)
         if d["appetite"]:
             head = f.t("a_head").split("|")
@@ -282,8 +354,9 @@ class ManagementReport:
             for a in d["appetite"]:
                 for p in a["points"]:
                     rows.append([a["name"], f.money(p["loss"]), f.pct(p["tolerance"], 1), f.pct(p["actual"], 1),
-                                 f.t("outside") if p["breached"] else f.t("within")])
-                    colors.append(ooxml.RED if p["breached"] else ooxml.GREEN)
+                                 self._verdict(f, a, p)])
+                    colors.append(ooxml.RED if p["breached"] else
+                                  ooxml.AMBER if a["status"] == "uncertain" else ooxml.GREEN)
             doc.table(rows, right=[1, 2, 3], colors=colors)
         else:
             doc.paragraph(f.t("a_none"))
@@ -326,6 +399,14 @@ class ManagementReport:
         return doc.save()
 
     @staticmethod
+    def _verdict(f: Formatter, a: Dict[str, Any], p: Dict[str, Any]) -> str:
+        if p["breached"]:
+            return f.t("outside")
+        if a["status"] == "uncertain":
+            return f.t("uncertain", f.pct(a["share_breached"]))
+        return f.t("within")
+
+    @staticmethod
     def _status(f: Formatter, status: Optional[str]) -> str:
         key = f"status_{status}"
         return f.t(key) if key in TEXT else str(status or "")
@@ -334,7 +415,8 @@ class ManagementReport:
     def _method_lines(f: Formatter, d: Dict[str, Any]) -> List[str]:
         dep = f.t("dep_off") if d["dependence_note"] and d["dependence_note"].startswith("Exact") else (
             f.t("dep_on") if d["dependence_note"] else f.t("dep_none"))
-        return f.t("m_lines", dep, (d["fingerprint"] or "")[:16], d["audit_seq"]).split("|")
+        lines = f.t("m_lines", dep, (d["fingerprint"] or "")[:16], d["audit_seq"]).split("|")
+        return lines[:-1] + [f.t("m_range")] + lines[-1:] if d["bands"] else lines
 
     # -- PowerPoint -------------------------------------------------------------------------------
 
@@ -348,12 +430,14 @@ class ManagementReport:
         s.text(0.5, 2.1, 12.3, 4.6, ["• " + line for line in d["summary"]], size=18)
         s = deck.slide(f.t("key"))
         t = d["total"]
-        tiles = [(f.t("k_expected"), f.short(t["mean"]), ooxml.ACCENT), (f.t("k_p80"), f.short(t["p80"]), "2E75B6"),
-                 (f.t("k_p99"), f.short(t["p99"]), ooxml.AMBER), (f.t("k_tvar"), f.short(t["tvar99"]), ooxml.RED)]
-        for i, (label, value, color) in enumerate(tiles):
+        tiles = [("mean", f.t("k_expected"), ooxml.ACCENT), ("p80", f.t("k_p80"), "2E75B6"),
+                 ("p99", f.t("k_p99"), ooxml.AMBER), ("tvar99", f.t("k_tvar"), ooxml.RED)]
+        for i, (key, label, color) in enumerate(tiles):
             x = 0.5 + i * 3.1
-            s.box(x, 1.6, 2.9, 1.5, color, value, size=26)
-            s.text(x, 3.2, 2.9, 0.8, [label], size=13, align="ctr")
+            s.box(x, 1.6, 2.9, 1.5, color, f.short(t[key]), size=26)
+            band = d["bands"].get(key)
+            lines = [label] + ([f"90%: {f.short(band['low'])} – {f.short(band['high'])}"] if band else [])
+            s.text(x, 3.2, 2.9, 0.9, lines, size=13, align="ctr")
         s.text(0.5, 4.3, 12.3, 2.4, [
             f"{f.t('k_inherent')}: {f.money(d['inherent']['mean'])}",
             f"{f.t('k_any')}: {f.pct(t['prob_any_loss'])}   ·   {f.t('k_risks')}: {d['risk_count']}"], size=16)
@@ -363,7 +447,7 @@ class ManagementReport:
             for a in d["appetite"]:
                 for p in a["points"]:
                     rows.append([a["name"], f.money(p["loss"]), f.pct(p["tolerance"], 1), f.pct(p["actual"], 1),
-                                 f.t("outside") if p["breached"] else f.t("within")])
+                                 self._verdict(f, a, p)])
             s.table(0.5, 1.5, [4.3, 2.2, 2.0, 2.0, 1.8], rows[:14], right=[1, 2, 3])
         else:
             s.text(0.5, 1.6, 12.3, 1, [f.t("a_none")], size=16)

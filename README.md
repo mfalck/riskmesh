@@ -1959,7 +1959,8 @@ is only available on the command line.
 
 `riskmesh report board.docx` (or `.pptx`, `--language da`, `--unit ID`) writes
 what the figures say for management and the board: a summary in sentences, the
-key figures with and without controls, appetite, the largest risks, the units,
+key figures with and without controls (rounded, each with its 90% range from
+the uncertainty of the estimates), appetite (within, outside or uncertain), the largest risks, the units,
 who causes the bad years, the controls worth doing next, the change since the
 last closed period and how far the figures can be relied on. Also *Reports >
 Management report…* in the desktop application and `GET

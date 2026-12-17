@@ -111,6 +111,12 @@
 
 ### Changed
 
+- **The management report says how uncertain its figures are.** The amounts in
+  the summary and key figures are rounded to two significant digits, each key
+  figure has its 90% range from the uncertainty of the estimates, and an
+  appetite kept at the estimates but breached in 5% or more of the cases they
+  allow is *uncertain*, not *within*, with a sentence that says so.
+
 - **The errors of the estimates are no longer independent in the ranges.** A
   risk can name the basis of its estimates (`estimate_basis`: the expert,
   workshop or benchmark they come from), and in each draw an estimate's error

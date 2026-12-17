@@ -166,3 +166,43 @@ def test_the_dialog(tmp_path, monkeypatch, demo):
     monkeypatch.setattr(widgets.QMessageBox, "information", lambda *a, **k: None)
     assert dialog.save("docx") == str(target)
     assert "Risikorapport" in parts(target.read_bytes())["word/document.xml"]
+
+
+# -- how uncertain the figures are ---------------------------------------------------------------------
+
+def test_amounts_are_rounded_to_two_significant_digits():
+    from riskmesh.services.management_report import Formatter
+    f = Formatter("da", "DKK")
+    assert (f.rough(383_141), f.rough(1_234_567), f.rough(98), f.rough(0)) == \
+        ("380.000 DKK", "1.200.000 DKK", "98 DKK", "0 DKK")
+    assert f.band(1_000_000, {"low": 512_345, "high": 2_049_999}) == "1.000.000 DKK (90%: 510.000 DKK til 2.000.000 DKK)"
+
+
+def test_the_key_figures_have_ranges_around_them(demo):
+    d = demo.management_report()
+    for k in ("mean", "p80", "p99", "tvar99"):
+        assert d["bands"][k]["low"] < d["total"][k] < d["bands"][k]["high"]
+    assert any(s.startswith("The estimates are uncertain: with 90% probability") for s in d["summary"])
+    assert "errors of the estimates" in d["ranges_note"]
+    assert "Narrow" not in " ".join(d["summary"]) or any(a["status"] == "uncertain" for a in d["appetite"])
+
+
+def test_an_appetite_kept_only_at_the_estimates_is_uncertain():
+    svc = RiskService(MemoryRepository())
+    unit = svc.create_business_unit("IT")
+    svc.create_risk(unit.id, "Ransomware", frequency={"type": "poisson", "rate": 0.5},
+                    impact={"dist": "lognorm_p10_p90", "p10": 100_000, "p90": 2_000_000}, estimate_source="judgement")
+    p99 = svc.management_report()["total"]["p99"]
+    svc.create_appetite("Board appetite", points=[{"loss": p99 * 1.05, "probability": 0.01}])
+    d = svc.management_report()
+    a = d["appetite"][0]
+    assert (a["breached"], a["status"]) == (False, "uncertain") and 0.05 <= a["share_breached"] <= 0.95
+    text = " ".join(d["summary"])
+    assert "cannot say whether Board appetite is kept" in text and "within every risk appetite" not in text
+    word = document_text(svc.management_report_docx())
+    assert "UNCERTAIN (" in word and "two significant digits" in word
+
+
+def document_text(content: bytes) -> str:
+    with zipfile.ZipFile(io.BytesIO(content)) as z:
+        return z.read("word/document.xml").decode("utf-8")
