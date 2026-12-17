@@ -318,7 +318,8 @@ class OrganisationPage(Page):
         buttons.addStretch()
         self.layout_.addLayout(buttons)
         self.tree = QTreeWidget()
-        self.tree.setHeaderLabels(["Unit", "Number", "Code", "Type", "Risks", "Avg score", "Expected loss / year"])
+        self.tree.setHeaderLabels(["Unit", "Number", "Org. number", "Type", "Risks", "Avg score",
+                                   "Expected loss / year"])
         self.tree.itemDoubleClicked.connect(lambda *_: self.edit())
         self.tree.currentItemChanged.connect(lambda *_: self.show_assets())
         split = QSplitter(Qt.Vertical)

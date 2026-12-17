@@ -91,7 +91,8 @@ class BusinessUnit(Entity):
     # for a legal entity (the top company): what customers' DORA registers ask about us
     lei: Optional[str] = None                    # Legal Entity Identifier, 20 characters
     country: Optional[str] = None                # ISO country code, e.g. "DK"
-    # given by RiskMesh, unique, never changed and never reused ("BU-0012"); `code` is your own number
+    # given by RiskMesh, unique, never changed and never reused ("BU-0012"); `code` is your own org. number
+    # (e.g. from SAP or HR), unique among the units that exist. The id (a GUID) is what everything links to
     number: Optional[str] = None
     closed_on: Optional[str] = None              # ISO date from which the unit no longer exists (it is kept)
     dimension_node_ids: List[str] = field(default_factory=list)  # matrix: e.g. its product, project, country

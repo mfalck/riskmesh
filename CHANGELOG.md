@@ -150,6 +150,12 @@
 
 ### Changed
 
+- **A unit's own number is its org. number.** The field `code` is shown as
+  *Org. number* (e.g. from SAP), is unique among the units that exist (a
+  closed unit's number can be reused) and is found by imports before the name.
+  In the Excel workbook the GUID column (*ID*) is hidden, and the *Org. number*
+  column is also read under *Code*, *SAP* or *Cost center*.
+
 - **Reopening a period keeps what was reported, and needs a reason.** The
   frozen figures, the model card and who closed it are kept as an earlier
   version of the period, and `verify` checks them; `riskmesh period reopen`
