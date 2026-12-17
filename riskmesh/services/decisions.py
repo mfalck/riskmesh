@@ -51,6 +51,9 @@ class Decisions(ServiceCore):
         def update_control(self, control_id: str, **changes: Any) -> Control: ...
         def update_driver(self, driver_id: str, **changes: Any) -> Driver: ...
         def update_risk(self, risk_id: str, **changes: Any) -> Risk: ...
+        def policy_specs(self, risk_ids=None, status: str = "IN_FORCE") -> List[Dict[str, Any]]: ...
+        def insurance_values(self, residual: bool = True,
+                             state: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]: ...
 
 
     def _validate_control_economics(self, c: Control) -> None:
@@ -165,6 +168,9 @@ class Decisions(ServiceCore):
             current = base_p99 if base_p99 is not None else _total_p99(state)
             p_other = _total_p99(other)
             out["p99_without"], out["p99_with"] = (p_other, current) if implemented else (current, p_other)
+            cut = (p_other - current) if implemented else (current - p_other)
+            # comparable with a policy's (services/insurance.py): what a krone off the bad year costs net
+            out["cost_per_p99_reduction"] = max(cost - benefit, 0.0) / cut if cut > 0 else None
         return out
 
     def control_values(self, tail: bool = True) -> Dict[str, Any]:
@@ -195,8 +201,12 @@ class Decisions(ServiceCore):
             return out
         missing = sorted(({"id": c.id, "name": c.name, "status": c.implementation_status, "missing": gaps(c)}
                           for c in controls), key=lambda x: str(x["name"]))
-        return {"controls": valued, "not_quantified": [m for m in missing if m["missing"]],
-                "total_p99": base if base is not None else (_total_p99(risks) if risks else 0.0)}
+        out = {"controls": valued, "not_quantified": [m for m in missing if m["missing"]],
+               "total_p99": base if base is not None else (_total_p99(risks) if risks else 0.0)}
+        if tail and risks and (self.policy_specs(list(risks)) or self.policy_specs(list(risks), "PROPOSED")):
+            # insurance as the alternative to a control: what it recovers and does to the tail, for its premium
+            out["insurance"] = self.insurance_values(state=risks)
+        return out
 
     def investment_plan(self, budget: float, include_in_progress: bool = True,
                         allow_net_loss: bool = False) -> Dict[str, Any]:
@@ -287,6 +297,16 @@ class Decisions(ServiceCore):
             # the decision the board has to take: is the plan enough to be within the appetite?
             out["within_appetite_after"] = not still
             out["still_breached"] = still
+            if self.policy_specs(list(before)) or self.policy_specs(list(before), "PROPOSED"):
+                # gross and net of the insurance in force before and after the plan, and the proposed policies
+                # valued on top of the plan, as alternatives to the controls left out
+                values = {key: self.insurance_values(state=risks) for key, risks in (("before", before),
+                                                                                      ("after", state))}
+                out["insurance"] = {
+                    "premium": values["after"]["premium"],
+                    **{key: {"gross": {k: v["gross"][k] for k in ("mean", "p99")},
+                             "net": {k: v["net"][k] for k in ("mean", "p99")}} for key, v in values.items()},
+                    "alternatives": [p for p in values["after"]["policies"] if p["status"] == "PROPOSED"]}
         return out
 
     def implement_control(self, control_id: str) -> Control:

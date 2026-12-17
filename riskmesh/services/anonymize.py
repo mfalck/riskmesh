@@ -35,7 +35,7 @@ NUMBER_TEXT = re.compile(r"^[\s\d.,%+\-]*$")
 # keys whose text is always replaced, whatever its form (codes and identifiers of people and entities)
 ALWAYS = {"lei", "code", "number", "email", "external_id", "cvr", "vat", "iban", "phone", "website", "url",
           "address", "host", "hostname", "ip", "filename", "username", "display_name", "content_b64",
-          "source", "actor", "contact", "registration_number"}
+          "source", "actor", "contact", "registration_number", "insurer", "policy_number"}
 # keys whose numbers are amounts of money (anywhere above in the path), unless a key says otherwise
 MONEY = ("loss", "impact", "cost", "amount", "budget", "eal", "exposure", "penalty", "revenue", "value", "limit",
          "fine", "price", "per_hour", "financial", "benefit", "turnover", "salary", "premium", "deductible")
@@ -50,7 +50,8 @@ PREFIX = {"persons": "Person", "business_units": "Unit", "risks": "Risk", "contr
           "drivers": "Driver", "scenarios": "Scenario", "appetites": "Appetite", "incidents": "Incident",
           "risk_events": "Event", "findings": "Finding", "kris": "KRI", "org_dimensions": "Dimension",
           "org_nodes": "Value", "consequence_scales": "Scale", "observations": "Observation",
-          "benchmarks": "Benchmark", "control_events": "Test", "import_files": "File"}
+          "benchmarks": "Benchmark", "control_events": "Test", "import_files": "File",
+          "insurance_policies": "Policy"}
 NAME_KEYS = {"name", "title"}
 # keys of free text: always replaced, even a single word
 FREE_TEXT = ("description", "note", "statement", "rationale", "comment", "summary", "text", "reason", "label",

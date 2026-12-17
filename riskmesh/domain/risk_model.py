@@ -788,12 +788,30 @@ def _losses_at(spec: Dict[str, Any], counts: np.ndarray, year_edges: np.ndarray,
     return np.asarray(dist.ppf(stratified(edges, rng)), dtype=float)
 
 
+RECOVERED = "insurance:recovered"   # the key of what a policy's per-event terms recover (domain/insurance.py)
+
+
+def _recovered(trial_index: np.ndarray, losses: np.ndarray, n_trials: int,
+               cover: Optional[Dict[str, Any]]) -> Dict[str, np.ndarray]:
+    """{RECOVERED: per year, what the per-event terms recover of these events}, or {} without a cover."""
+    if cover is None:
+        return {}
+    from .insurance import recovered_per_event
+    return {RECOVERED: np.bincount(trial_index, weights=recovered_per_event(losses, cover), minlength=n_trials)}
+
+
 def simulate_annual_loss(frequency: Dict[str, Any], impact: Dict[str, Any],
                          n_trials: int, rng: np.random.Generator, stratify: bool = False) -> np.ndarray:
     """
     Simulates the annual loss of one risk. Returns an array of length
     n_trials, one total loss per simulated year. With stratify, see stratified().
     """
+    return _annual(frequency, impact, n_trials, rng, stratify)[0]
+
+
+def _annual(frequency: Dict[str, Any], impact: Dict[str, Any], n_trials: int, rng: np.random.Generator,
+            stratify: bool = False, cover: Optional[Dict[str, Any]] = None):
+    """simulate_annual_loss, and {RECOVERED: per year} with a cover (the same random numbers either way)."""
     if stratify:
         edges = batch_edges(n_trials)
         counts = _counts_at(frequency, stratified(edges, rng))
@@ -802,11 +820,13 @@ def simulate_annual_loss(frequency: Dict[str, Any], impact: Dict[str, Any],
         counts = sample_frequency(frequency, n_trials, rng)
         impacts = sample_impact(impact, int(counts.sum()), rng)
     trial_index = np.repeat(np.arange(n_trials), counts)
-    return np.bincount(trial_index, weights=impacts, minlength=n_trials)
+    return (np.bincount(trial_index, weights=impacts, minlength=n_trials),
+            _recovered(trial_index, impacts, n_trials, cover))
 
 
 def simulate_driven(frequency: Dict[str, Any], severity, n_trials: int, rng: np.random.Generator,
-                    freq_mult: np.ndarray, impact_mult: np.ndarray, stratify: bool = False):
+                    freq_mult: np.ndarray, impact_mult: np.ndarray, stratify: bool = False,
+                    cover: Optional[Dict[str, Any]] = None):
     """
     Like simulate_with_consequences, but each simulated year has its own multiplier on the
     frequency and on the loss per event (from the drivers behind the risk). `severity` is an
@@ -831,7 +851,8 @@ def simulate_driven(frequency: Dict[str, Any], severity, n_trials: int, rng: np.
     else:
         losses, parts = sample_impact(severity, n, rng), {}
     total = np.bincount(trial_index, weights=losses * scale, minlength=n_trials)
-    return total, {k: np.bincount(trial_index, weights=v * scale, minlength=n_trials) for k, v in parts.items()}
+    return total, {**{k: np.bincount(trial_index, weights=v * scale, minlength=n_trials) for k, v in parts.items()},
+                   **_recovered(trial_index, losses * scale, n_trials, cover)}
 
 
 def driver_multipliers(links: List[Dict[str, Any]], shocks: Dict[str, np.ndarray], n_trials: int):
@@ -856,14 +877,16 @@ def driver_multipliers(links: List[Dict[str, Any]], shocks: Dict[str, np.ndarray
 
 
 def simulate_with_consequences(frequency: Dict[str, Any], severity, n_trials: int,
-                               rng: np.random.Generator, stratify: bool = False):
+                               rng: np.random.Generator, stratify: bool = False,
+                               cover: Optional[Dict[str, Any]] = None):
     """Like simulate_annual_loss for a consequences.Severity; also returns the annual loss per term key."""
     counts = (_counts_at(frequency, stratified(batch_edges(n_trials), rng)) if stratify
               else sample_frequency(frequency, n_trials, rng))
     losses, parts = severity.sample(int(counts.sum()), rng)
     trial_index = np.repeat(np.arange(n_trials), counts)
     total = np.bincount(trial_index, weights=losses, minlength=n_trials)
-    return total, {k: np.bincount(trial_index, weights=v, minlength=n_trials) for k, v in parts.items()}
+    return total, {**{k: np.bincount(trial_index, weights=v, minlength=n_trials) for k, v in parts.items()},
+                   **_recovered(trial_index, losses, n_trials, cover)}
 
 
 def sample_percentile(losses: np.ndarray, p: float) -> float:
@@ -1099,6 +1122,8 @@ class SimulationResult:
         self.risk_losses = risk_losses
         self.risks = risks
         self.business_units = business_units
+        self.policies: List[Dict[str, Any]] = []        # insurance in force (domain/insurance.py)
+        self.recovered: Dict[str, np.ndarray] = {}      # per risk and year, what the per-event terms recover
 
     def _descendants(self, unit_id: str) -> List[str]:
         """unit_id plus all of its (grand)children."""
@@ -1189,6 +1214,10 @@ class SimulationResult:
                 {k: loss_statistics(v, percentiles) for k, v in self.term_losses.items()}, self.term_info)
         if self.correlation:
             report["correlation"] = self.correlation
+        if self.policies:
+            from .insurance import simulated_block
+            report["insurance"] = simulated_block(self.policies, self.risk_losses, self.recovered, percentiles,
+                                                  appetites, self.stratified_draws, self.n_trials, self.seed)
         if appetites:
             from .appetite import evaluate
             report["appetite"] = []
@@ -1268,15 +1297,16 @@ def check_simulation_size(risks: Dict[str, Dict[str, Any]], n_trials: int, resid
 
 
 def _simulate_years(frequency: Dict[str, Any], impact: Dict[str, Any], severity, n: int, rng: np.random.Generator,
-                    multipliers: Optional[Tuple[np.ndarray, np.ndarray]], stratify: bool = False):
-    """One risk: (annual losses, {term key: annual losses})."""
+                    multipliers: Optional[Tuple[np.ndarray, np.ndarray]], stratify: bool = False,
+                    cover: Optional[Dict[str, Any]] = None):
+    """One risk: (annual losses, {term key: annual losses}); with a cover also {RECOVERED: per year}."""
     if multipliers is not None:
         return simulate_driven(frequency, severity if severity.has_consequences else impact, n, rng, *multipliers,
-                               stratify=stratify)
+                               stratify=stratify, cover=cover)
     if severity.has_consequences:
-        return simulate_with_consequences(frequency, severity, n, rng, stratify)
+        return simulate_with_consequences(frequency, severity, n, rng, stratify, cover)
     # unchanged path, so risks without consequences keep exactly the same random numbers
-    return simulate_annual_loss(frequency, impact, n, rng, stratify), {}
+    return _annual(frequency, impact, n, rng, stratify, cover)
 
 
 PIECE_EVENTS = 5_000_000   # events simulated at a time when the years are split
@@ -1299,7 +1329,8 @@ def simulate_each(risks: Dict[str, Dict[str, Any]], n_trials: int, seed: Optiona
                   correlations: Optional[Sequence[Tuple[str, str, float]]],
                   use: Callable[[str, np.ndarray, Dict[str, np.ndarray]], None],
                   split: bool = False, tick: Optional[Callable[[], None]] = None,
-                  stratify: bool = False) -> Optional[Dict[str, Any]]:
+                  stratify: bool = False, covers: Optional[Dict[str, Dict[str, Any]]] = None
+                  ) -> Optional[Dict[str, Any]]:
     """
     Simulates one risk at a time and gives its annual losses to `use` (risk id, losses, {term key:
     losses}), which need not keep them. Risks with correlations come last, because their years are
@@ -1310,7 +1341,10 @@ def simulate_each(risks: Dict[str, Dict[str, Any]], n_trials: int, seed: Optiona
     the events take no more memory. The others get the same losses either way. `tick` is called
     after each piece and each risk, and can raise an exception to stop. With `stratify`, the
     draws are stratified (see stratified()); a closing does not, so its figures stay as they were.
+    `covers` (risk id -> a policy's terms) adds what the per-event terms recover of each year's events
+    to its parts, under RECOVERED; the losses themselves are the same with or without it.
     """
+    covers = covers or {}
     shared_rng = np.random.default_rng(seed)
     severities, _ = term_index(risks, residual)
     pairs = [(a, b, float(r)) for a, b, r in correlations or [] if a in risks and b in risks and a != b]
@@ -1342,13 +1376,15 @@ def simulate_each(risks: Dict[str, Dict[str, Any]], n_trials: int, seed: Optiona
             edges = _pieces(events, n_trials, multipliers[0] if multipliers else None)
             for a, b in zip(edges[:-1], edges[1:]):
                 here = (multipliers[0][a:b], multipliers[1][a:b]) if multipliers is not None else None
-                losses[a:b], some = _simulate_years(freq, imp, severities[risk_id], int(b - a), rng, here, stratify)
+                losses[a:b], some = _simulate_years(freq, imp, severities[risk_id], int(b - a), rng, here, stratify,
+                                                    covers.get(risk_id))
                 for key, values in some.items():  # a piece without events has none
                     parts.setdefault(key, np.zeros(n_trials))[a:b] = values
                 if tick:
                     tick()
         else:
-            losses, parts = _simulate_years(freq, imp, severities[risk_id], n_trials, rng, multipliers, stratify)
+            losses, parts = _simulate_years(freq, imp, severities[risk_id], n_trials, rng, multipliers, stratify,
+                                            covers.get(risk_id))
         if risk_id in correlated:
             waiting[risk_id], waiting_parts[risk_id] = losses, parts
         else:
@@ -1386,7 +1422,7 @@ def run_simulation(risks: Dict[str, Dict[str, Any]],
                    n_trials: int = 10_000, seed: Optional[int] = None,
                    residual: bool = True,
                    correlations: Optional[List[Tuple[str, str, float]]] = None,
-                   stratify: bool = True) -> SimulationResult:
+                   stratify: bool = True, policies: Optional[List[Dict[str, Any]]] = None) -> SimulationResult:
     """
     Simulates every risk on its own; with `correlations` (risk a, risk b,
     coefficient) the annual losses are then reordered across trials so that
@@ -1396,6 +1432,7 @@ def run_simulation(risks: Dict[str, Dict[str, Any]],
     With residual=True a risk's `residual_frequency` / `residual_impact`
     (after controls) is used when present, otherwise the inherent
     `frequency` / `impact`. The draws are stratified (see stratified()) unless stratify=False.
+    `policies` (insurance in force, see domain/insurance.py) add the net figures to the report.
     """
     if n_trials <= 0:
         raise ValueError("n_trials must be positive")
@@ -1406,10 +1443,19 @@ def run_simulation(risks: Dict[str, Dict[str, Any]],
     def keep(risk_id: str, losses: np.ndarray, parts: Dict[str, np.ndarray]) -> None:
         found[risk_id] = losses, parts
 
-    correlation = simulate_each(risks, n_trials, seed, residual, correlations, keep, stratify=stratify)
+    from .insurance import per_event
+    policies = [p for p in policies or [] if any(rid in risks for rid in p["risk_ids"])]
+    covers = {rid: p for p in policies if per_event(p) for rid in p["risk_ids"] if rid in risks}
+    correlation = simulate_each(risks, n_trials, seed, residual, correlations, keep, stratify=stratify, covers=covers)
     losses = {risk_id: found[risk_id][0] for risk_id in risks}  # in the order of the risks, so sums are always the same
     terms: Dict[str, np.ndarray] = {}
+    recovered: Dict[str, np.ndarray] = {}
     for risk_id in risks:
         for key, v in found[risk_id][1].items():
-            terms[key] = terms.get(key, 0) + v
-    return SimulationResult(n_trials, seed, losses, risks, business_units, terms, info, correlation, stratify)
+            if key == RECOVERED:
+                recovered[risk_id] = v
+            else:
+                terms[key] = terms.get(key, 0) + v
+    result = SimulationResult(n_trials, seed, losses, risks, business_units, terms, info, correlation, stratify)
+    result.policies, result.recovered = policies, recovered
+    return result

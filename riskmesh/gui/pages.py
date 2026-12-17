@@ -61,6 +61,7 @@ from .dialogs import (
     ObjectiveDialog,
     ObservationDialog,
     PasswordDialog,
+    PolicyDialog,
     PromoteDialog,
     ReferencePreviewDialog,
     RiskDialog,
@@ -800,6 +801,24 @@ def tolerance_text(points) -> str:
 
 # ---------------------------------------------------------------------------
 
+def insurance_summary(report: Dict[str, Any]) -> str:
+    """Gross, net and premium in one line, when insurance in force covers risks in the report."""
+    block = report.get("insurance")
+    if not block:
+        return ""
+    t = block["total"]
+    g, n, w = t["gross"], t["net"], t["net_with_premium"]
+    text = (f"Insurance in force (premium {money(t['premium']).strip()} a year): expected loss "
+            f"{money(g['mean']).strip()} gross, {money(n['mean']).strip()} net, {money(w['mean']).strip()} net plus "
+            f"premium. P99 {money(g['p99']).strip()} gross, {money(n['p99']).strip()} net.")
+    breached = [a["name"] for a in block.get("appetite", []) if a["breached"]]
+    if breached:
+        text += "\n" + f"Net of insurance outside the appetite: {', '.join(breached)}."
+    elif block.get("appetite"):
+        text += "\n" + "Net of insurance within the appetite."
+    return text
+
+
 def sampling_note(report: Dict[str, Any]) -> str:
     """For a Monte Carlo report: how far the total's figures may be from an endless simulation's."""
     se = report.get("total_std_errors") or {}
@@ -850,6 +869,9 @@ class AnalysisPage(Page):
         self.appetite_info = QLabel("")
         self.appetite_info.setWordWrap(True)
         self.layout_.addWidget(self.appetite_info)
+        self.insurance_info = QLabel("")
+        self.insurance_info.setWordWrap(True)
+        self.layout_.addWidget(self.insurance_info)
         self.margins = QLabel("")
         self.margins.setWordWrap(True)
         role(self.margins, "muted")
@@ -937,6 +959,7 @@ class AnalysisPage(Page):
         # outage consequences are already part of the risks above; listed to show who carries them
         self.per_risk.fill(rows + extra, colors={(len(rows) + i, 0): "#f1f5f9" for i in range(len(extra))})
         self.appetite_info.setText(appetite_summary(report["residual"]))
+        self.insurance_info.setText(insurance_summary(report["residual"]))
         self.margins.setText(sampling_note(report["residual"]))
         self._draw_chart(report)
 
@@ -956,6 +979,19 @@ class AnalysisPage(Page):
             series.setName(name)
             series.setPen(QPen(QColor(color), 2))
             for p in report[key]["loss_exceedance_curve"]:
+                if p["loss"] > 0:
+                    series.append(p["loss"], p["prob_exceed"] * 100)
+            chart.addSeries(series)
+            series.attachAxis(x_axis)
+            series.attachAxis(y_axis)
+        net = (report["residual"].get("insurance") or {}).get("total", {}).get("loss_exceedance_curve")
+        if net:   # with controls, after the insurance in force
+            series = QLineSeries()
+            series.setName("Net of insurance")
+            pen = QPen(QColor(theme.SERIES[1]), 2)
+            pen.setStyle(Qt.DotLine)
+            series.setPen(pen)
+            for p in net:
                 if p["loss"] > 0:
                     series.append(p["loss"], p["prob_exceed"] * 100)
             chart.addSeries(series)
@@ -2205,9 +2241,15 @@ class DecisionsPage(Page):
         bar.addWidget(implement)
         self.layout_.addLayout(bar)
         split = QSplitter(Qt.Vertical)
-        self.table = Table(["Control", "Status", "Loss removed /yr", "Cost /yr", "Net /yr", "Return", "P99 effect"],
-                           numeric=[2, 3, 4, 5, 6])
+        self.table = Table(["Control", "Status", "Loss removed /yr", "Cost /yr", "Net /yr", "Return", "P99 effect",
+                            "Cost per P99"], numeric=[2, 3, 4, 5, 6, 7])
         split.addWidget(self.table)
+        # insurance as the alternative to a control: what it recovers and takes off the tail, for its premium
+        self.insurance = Table(["Insurance", "Status", "Recovers /yr", "Premium /yr", "Net /yr", "Loss ratio",
+                                "P99 effect", "Cost per P99"], numeric=[2, 3, 4, 5, 6, 7])
+        self.insurance.setToolTip("Cost per P99: what each krone off the total's P99 costs a year, net of what it "
+                                  "saves or recovers on average")
+        split.addWidget(self.insurance)
         self.plan = QPlainTextEdit()
         self.plan.setReadOnly(True)
         self.plan.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
@@ -2222,8 +2264,15 @@ class DecisionsPage(Page):
             colors[(i, 4)] = "#bbf7d0" if c["net_benefit"] > 0 else "#fecaca"
             rows.append([c["name"], title(c["status"]), money(c["benefit"]), money(c["annualised_cost"]),
                          money(c["net_benefit"]), "" if c["rosi"] is None else f"{c['rosi']:+.0%}",
-                         money(c.get("p99_without", 0) - c.get("p99_with", 0))])
+                         money(c.get("p99_without", 0) - c.get("p99_with", 0)), per_p99(c.get("cost_per_p99_reduction"))])
         self.table.fill(rows, keys=[c["id"] for c in v["controls"]], colors=colors)
+        policies = (v.get("insurance") or {}).get("policies", [])
+        self.insurance.setVisible(bool(policies))
+        self.insurance.fill([[p["name"], title(p["status"]), money(p["expected_recovery"]), money(p["premium"]),
+                              money(p["net_benefit"]),
+                              "" if p["expected_loss_ratio"] is None else f"{p['expected_loss_ratio']:.0%}",
+                              money(p["p99_reduction"]), per_p99(p["cost_per_p99_reduction"])] for p in policies],
+                            keys=[p["id"] for p in policies])
         missing = [f"{m['name']} (missing {', '.join(m['missing'])})" for m in v["not_quantified"]]
         if missing and not self.plan.toPlainText():
             self.plan.setPlaceholderText("Not quantified yet: " + "; ".join(missing))
@@ -2249,6 +2298,14 @@ class DecisionsPage(Page):
         if "within_appetite_after" in p:
             lines += ["", "Within the appetite after the plan." if p["within_appetite_after"] else
                       "Still outside after the plan: " + ", ".join(p["still_breached"])]
+        if p.get("insurance"):
+            i = p["insurance"]
+            lines += ["", f"With the insurance in force (premium {money(i['premium']).strip()} a year): net expected "
+                          f"loss {money(i['before']['net']['mean']).strip()} -> {money(i['after']['net']['mean']).strip()}"
+                          f"   net P99 {money(i['before']['net']['p99']).strip()} -> "
+                          f"{money(i['after']['net']['p99']).strip()}"]
+            lines += [f"Alternative: {x['name']} for {money(x['premium']).strip()} a year takes "
+                      f"{money(x['p99_reduction']).strip()} off the net P99" for x in i["alternatives"]]
         if p.get("over_budget_but_worth_it"):
             lines += [p["over_budget_but_worth_it"]]
         if p["left_out"]:
@@ -2267,6 +2324,107 @@ class DecisionsPage(Page):
             return
         if guarded(self, lambda: self.svc.implement_control(key)):
             self.changed()
+
+
+def per_p99(value: Optional[float]) -> str:
+    """What a krone off the total's P99 costs a year (empty when it does not lower the P99)."""
+    return "" if value is None else f"{value:.3f}"
+
+
+class InsurancePage(Page):
+    """Insurance policies on the risks, and the total gross and net of them."""
+
+    def __init__(self, svc, on_change):
+        super().__init__(svc, on_change)
+        self.layout_.addWidget(heading("Insurance"))
+        intro = QLabel("A policy in force transfers part of its risks' losses: of each event the loss above the "
+                       "deductible up to the limit, and of a year at most the annual limit above the annual "
+                       "deductible. Every analysis shows the total gross and net of it. A proposed policy is an "
+                       "alternative to a control, compared on the Decisions page.")
+        intro.setWordWrap(True)
+        self.layout_.addWidget(intro)
+        bar = QHBoxLayout()
+        self.info = QLabel("")
+        role(self.info, "muted")
+        self.info.setWordWrap(True)
+        bar.addWidget(self.info, 1)
+        for text, slot in (("New", self.add), ("Edit", self.edit), ("Delete", self.delete)):
+            b = QPushButton(text)
+            b.setProperty("primary", slot == self.add)
+            b.clicked.connect(slot)
+            self.edit_buttons.append(b)
+            bar.addWidget(b)
+        self.layout_.addLayout(bar)
+        split = QSplitter(Qt.Vertical)
+        self.table = Table(["Policy", "Status", "Insurer", "Risks", "Deductible", "Limit", "Annual deductible",
+                            "Annual limit", "Premium /yr", "Recovers /yr", "P99 effect"],
+                           numeric=[3, 4, 5, 6, 7, 8, 9, 10])
+        self.table.doubleClicked.connect(lambda *_: self.edit())
+        split.addWidget(self.table)
+        self.totals = Table(["Whole organisation", "Gross", "Net", "Net plus premium"], numeric=[1, 2, 3])
+        split.addWidget(self.totals)
+        self.layout_.addWidget(split, 1)
+
+    def refresh(self) -> None:
+        policies = self.svc.list_policies()
+        values: Dict[str, Any] = {}
+        self.info.setText("")
+        if policies:
+            try:
+                values = self.svc.insurance_values()
+            except (DomainError, ValueError) as e:
+                self.info.setText(str(e))
+        by_id = {x["id"]: x for x in values.get("policies", [])}
+        risks = {r.id: r.name for r in self.svc.list_risks()}
+        rows = []
+        for p in policies:
+            v = by_id.get(p.id, {})
+            rows.append([p.name, title(p.status), p.insurer or "", len(p.risk_ids),
+                         money(p.deductible) if p.deductible else "", money(p.limit) if p.limit is not None else "",
+                         money(p.aggregate_deductible) if p.aggregate_deductible else "",
+                         money(p.aggregate_limit) if p.aggregate_limit is not None else "",
+                         money(p.premium), money(v.get("expected_recovery")), money(v.get("p99_reduction"))])
+        self.table.fill(rows, keys=[p.id for p in policies])
+        for row, p in enumerate(policies):
+            item = self.table.item(row, 3)
+            if item is not None:
+                item.setToolTip("\n".join(risks.get(r, r) for r in p.risk_ids))
+        if values:
+            g, n, premium = values["gross"], values["net"], values["premium"]
+            self.totals.fill([[label, money(g[k]), money(n[k]), money(n[k] + premium)]
+                              for k, label in (("mean", "Expected annual loss"), ("p99", "Value at Risk (P99)"),
+                                               ("tvar99", "Expected shortfall (TVaR 99)"))]
+                             + [["Premium", "", "", money(premium)]])
+            if not self.info.text():
+                self.info.setText(values["note"])
+        else:
+            self.totals.fill([])
+
+    def add(self):
+        dialog = PolicyDialog(self.svc, parent=self)
+        if dialog.exec():
+            def create():
+                v = dialog.values()
+                return self.svc.create_policy(v.pop("name"), v.pop("risk_ids"), **v)
+            if guarded(self, create):
+                self.changed()
+
+    def edit(self):
+        key = self.table.selected_key()
+        if not key:
+            return
+        dialog = PolicyDialog(self.svc, self.svc.get_policy(key), parent=self)
+        if dialog.exec():
+            with self.svc.context(reason=dialog.change_reason()):
+                if guarded(self, lambda: self.svc.update_policy(key, **dialog.values())):
+                    self.changed()
+
+    def delete(self):
+        key = self.table.selected_key()
+        if key and QMessageBox.question(self, "Delete", f"Delete the policy '{self.svc.get_policy(key).name}'?"
+                                        ) == QMessageBox.Yes:
+            if guarded(self, lambda: self.svc.delete_policy(key)) is not None:
+                self.changed()
 
 
 class ObjectivesPage(Page):
@@ -4144,6 +4302,7 @@ for _cls, _names in ((OrganisationPage, ("add", "add_child", "edit", "delete", "
                      (IncidentsPage, ("add", "edit", "delete", "mark")),
                      (EvidencePage, ("add", "edit", "delete", "apply")),
                      (ObjectivesPage, ("add", "edit", "delete")),
+                     (InsurancePage, ("add", "edit", "delete")),
                      (DecisionsPage, ("implement",)),
                      (DriversPage, ("add", "edit", "delete", "add_effect", "edit_effect")),
                      (ScenariosPage, ("add", "edit", "copy", "delete")),

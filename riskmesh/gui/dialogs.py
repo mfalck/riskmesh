@@ -7,6 +7,7 @@ without a parent then lives until Python shuts down, where deleting it can crash
 """
 
 import html
+import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from PySide6.QtCore import Qt
@@ -70,6 +71,7 @@ from ..domain.models import (
     DriverEffect,
     Finding,
     Incident,
+    InsurancePolicy,
     Kri,
     KriReading,
     Objective,
@@ -1905,6 +1907,73 @@ class ObjectiveDialog(BaseDialog):
                 "service_ids": _checked(self.services), "kpi": self.kpi.text().strip() or None,
                 "target_date": self.target.text().strip() or None, "tolerance_loss": _float(self.tol_loss),
                 "tolerance_probability": None if prob is None else prob / 100,
+                "description": self.description.toPlainText().strip() or None}
+
+
+def _amount_edit(value: Optional[float], hint: str) -> QLineEdit:
+    """An amount in whole currency units, written in full (not 1e+06)."""
+    w = QLineEdit("" if value is None else f"{value:.0f}" if float(value).is_integer() else f"{value}")
+    w.setPlaceholderText(hint)
+    return w
+
+
+def _amount(w: QLineEdit) -> Optional[float]:
+    """An amount as typed: 1000000, 1 000 000, 1.000.000 or 1,000,000 (thousands), or 2500,50."""
+    text = w.text().strip().replace(" ", "").replace("\u00a0", "").replace("'", "")
+    if not text:
+        return None
+    if re.fullmatch(r"\d{1,3}([.,]\d{3})+", text) and len(set(re.findall(r"[.,]", text))) == 1:
+        text = re.sub(r"[.,]", "", text)
+    try:
+        return float(text.replace(",", "."))
+    except ValueError:
+        raise ValueError(f"'{w.text()}' is not an amount") from None
+
+
+class PolicyDialog(BaseDialog):
+    """An insurance policy: the risks it covers, its terms per event and per year, and its premium."""
+
+    def __init__(self, svc: RiskService, policy: Optional[InsurancePolicy] = None, parent: Optional[QWidget] = None):
+        super().__init__("Edit policy" if policy else "New policy", policy is not None, parent)
+        p = policy
+        self.name = QLineEdit(p.name if p else "")
+        self.status = QComboBox()
+        self.status.addItem("In force (in the net figures)", "IN_FORCE")
+        self.status.addItem("Proposed (an alternative, see Decisions)", "PROPOSED")
+        self.status.setCurrentIndex(max(0, self.status.findData(p.status if p else "IN_FORCE")))
+        self.insurer = QLineEdit((p.insurer or "") if p else "")
+        self.number = QLineEdit((p.policy_number or "") if p else "")
+        self.owner = _person_combo(svc, p.owner_id if p else None)
+        self.risks = _check_list(svc.list_risks(), set(p.risk_ids) if p else set(), height=120)
+        self.deductible = _amount_edit(p.deductible if p and p.deductible else None, "per event; empty: none")
+        self.limit = _amount_edit(p.limit if p else None, "per event; empty: no limit")
+        self.agg_deductible = _amount_edit(p.aggregate_deductible if p and p.aggregate_deductible else None,
+                                           "per year; empty: none")
+        self.agg_limit = _amount_edit(p.aggregate_limit if p else None, "per year; empty: no limit")
+        self.premium = _amount_edit(p.premium if p and p.premium else None, "per year")
+        self.renewal = _date_edit(p.renewal_date if p else None, "YYYY-MM-DD")
+        hint = QLabel("Of each event the insurer pays the loss above the deductible, up to the limit. Of a year it "
+                      "pays at most the annual limit, once what it would pay is above the annual deductible.")
+        hint.setWordWrap(True)
+        role(hint, "muted")
+        self.description = QPlainTextEdit((p.description or "") if p else "")
+        self.description.setFixedHeight(50)
+        for label, w in (("Name", self.name), ("Status", self.status), ("Insurer", self.insurer),
+                         ("Policy number", self.number), ("Owner", self.owner), ("Risks covered", self.risks),
+                         ("Deductible per event", self.deductible), ("Limit per event", self.limit),
+                         ("Annual aggregate deductible", self.agg_deductible),
+                         ("Annual aggregate limit", self.agg_limit), ("Premium per year", self.premium),
+                         ("", hint), ("Renewal date", self.renewal), ("Description", self.description)):
+            self.form.addRow(label, w)
+        self.finish()
+
+    def values(self) -> Dict[str, Any]:
+        return {"name": self.name.text(), "status": self.status.currentData(),
+                "insurer": self.insurer.text().strip() or None, "policy_number": self.number.text().strip() or None,
+                "owner_id": self.owner.currentData(), "risk_ids": _checked(self.risks),
+                "deductible": _amount(self.deductible) or 0.0, "limit": _amount(self.limit),
+                "aggregate_deductible": _amount(self.agg_deductible) or 0.0, "aggregate_limit": _amount(self.agg_limit),
+                "premium": _amount(self.premium) or 0.0, "renewal_date": self.renewal.text().strip() or None,
                 "description": self.description.toPlainText().strip() or None}
 
 

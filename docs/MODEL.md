@@ -133,6 +133,39 @@ from the controls' effects:
 A control on the loss scales the loss distribution. Where a distribution
 cannot be scaled that way, the change is refused rather than ignored.
 
+### Insurance: risk transfer (`riskmesh/domain/insurance.py`)
+
+A policy transfers part of the losses of the risks it covers. It does not
+change a risk's estimates: every report shows the total **gross** (before
+insurance, as before), **net** (after it) and **net plus premium** (the cost
+of the risk with the policy). With X the loss of one event:
+
+- **Per event**, with deductible d and limit L, the insurer pays
+  R(X) = min(max(X - d, 0), L) and the organisation keeps X - R(X). No limit
+  is L = infinity. An event's loss here is all of it: the ordinary loss and
+  its outage consequences together, and for a risk with several kinds of
+  events, whichever happened.
+- **Per year**, with aggregate deductible D and aggregate limit A, the insurer
+  pays min(max(Y - D, 0), A), where Y is what the per-event terms recover from
+  all the events of the policy's risks in the year. Without per-event terms Y
+  is the covered risks' gross annual loss: a stop-loss cover.
+- **Premium** P: a certain cost per year, added to the net loss.
+
+A risk is covered by one policy in force at most (layers of one programme
+are written as one policy). A **proposed** policy is not in the net figures:
+it is an alternative, valued in the decisions like a control (README,
+*Insurance*). In the decisions a policy's value is the change in the whole
+organisation's net expected loss, P99 and TVaR 99 with it and without it (a
+proposed policy replaces the policy in force on the same risks), against the
+change in premium. Since the premium is usually above the expected recovery,
+the cost of transfer (premium less expected recovery) is the price of the
+smaller tail, and *cost per P99* (that price per krone taken off the total's
+P99) compares it with a control's.
+
+The appetite is checked on the net total as well (the organisation's
+appetites, not a unit's). In a report on one unit, a policy's annual terms
+apply to its risks in that unit only.
+
 ## 4. Drivers: common causes
 
 A driver is a cause behind several risks (patch hygiene, the economic
@@ -252,6 +285,15 @@ are added up the same way.
   returning a figure that may be wrong.
 - **Repeatability.** No randomness: the same data always gives the same
   figures.
+- **Insurance.** The per-event terms map the points of one event's loss
+  (before the grids) to what is kept and what is recovered, which are then
+  compounded like any loss; so the net and the recovered annual loss have the
+  accuracy of the gross. Aggregate terms on a policy without per-event terms
+  map the covered risks' annual loss (their exact sum) point by point. A
+  policy with terms per event *and* per year needs the joint distribution of
+  what is kept and what is recovered, which this engine does not have: that
+  report's insurance figures are simulated (100,000 years, seed 42) and say so,
+  as are they when the report includes the dependence between the risks.
 
 ### Analytic with dependence (`riskmesh/domain/conditional.py`)
 
@@ -292,6 +334,10 @@ multipliers are almost the same, so the drivers' dependence is kept.
   are stratified (Latin hypercube) where the inverse distribution is cheap,
   which reduces the error at no cost to correctness.
 - **Repeatability.** The same seed gives the same figures.
+- **Insurance.** Each simulated event's recovery under the per-event terms is
+  added up per year, from the same random numbers as the gross loss (which is
+  therefore unchanged by a policy), and moves with the gross loss when
+  correlated risks are reordered. The aggregate terms act on that sum.
 - **Correlations in extreme years.** A correlated risk is only reordered
   among years with almost the same driver shock, so in a driver's most extreme
   years (the worst 0.1-1%) the strata are small and the correlation acts
@@ -383,6 +429,10 @@ in a known direction.
   Omin example, P99 is within about 4% and TVaR 99 within 6-7% (90%
   intervals). Correlations act among years of similar driver shocks only, which
   weakens them slightly in a driver's most extreme years.
+- **Insurance is in the reports, not in a closing.** A closed period's figures
+  are gross. A policy's terms are certain (no insurer default, no exclusions or
+  disputed claims), and terms per event and per year together are simulated
+  even by the analytic engine.
 - **Figures closed with earlier versions keep what was reported.** Known
   errors in earlier versions, and which periods they affect, are listed in the
   README (`analytic-3`, `closing-3`, FAIR version 2, and the reference cases'
@@ -394,7 +444,9 @@ in a known direction.
   CI): small portfolios whose figures follow from formulas in the test
   (fixed losses with Poisson, negative binomial and Bernoulli counts, a rare
   lognormal event, controls, a driver's level, a driver varying frequency or
-  loss, correlated rare events, ISO 27005, FAIR and NIS2). The analytic engine,
+  loss, correlated rare events, ISO 27005, FAIR, NIS2, and insurance: a
+  deductible on exponential losses, a layer of lognormal losses and an annual
+  deductible and limit on whole numbers of events). The analytic engine,
   Monte Carlo and the closing method must each give the formula's answer within
   their stated accuracy. They found two errors, both corrected (section 13).
 - **Engine against engine.** The analytic engine is tested against exact
@@ -437,5 +489,6 @@ with another version is not reused.
 | `monte_carlo-3`, `closing-3` | correlated risks reordered only among years with almost the same driver shock; earlier a correlation removed the dependence a shared driver gives |
 | `stratified-1` | stratified draws in Monte Carlo |
 | `worst-share-1` | Monte Carlo percentiles are losses that can occur (no interpolation) and TVaR is exactly the worst 1%; earlier, with many equal years, P99 could be an impossible amount and TVaR too high or too low |
+| `insurance-1` | gross, net and premium in the reports (risk transfer); runs with policies in force record it, runs without keep their fingerprints |
 | `conditional-3` | the analytic engine splits the shocks of a driver that scales the loss as finely as the risk needs; earlier, with a narrow loss, P99 could be 15% too low |
 | FAIR version 2 | primary and secondary loss kept apart, and the frequency's uncertainty included; earlier the mean could be too high and the tail too low |

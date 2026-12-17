@@ -27,7 +27,7 @@ from typing import Any, Dict, List, Optional
 from .. import bootstrap
 from ..bootstrap import make_service
 from ..config import FILE_NAME, load_settings, user_config_dir, write_template
-from ..domain import backtest, closing, files, heatmap, jsonfile, reference, risk_model
+from ..domain import backtest, closing, files, heatmap, insurance, jsonfile, reference, risk_model
 from ..domain.errors import DomainError, NotFoundError, ValidationError
 from ..domain.models import AnalysisRun
 from ..services import RiskService
@@ -43,6 +43,61 @@ CURRENCY = ""  # the workspace's currency (ISO 4217), shown after every amount; 
 
 def money(value: float) -> str:
     return f"{value:>14,.0f}" + (f" {CURRENCY}" if CURRENCY else "")
+
+
+def _insurance(args, svc: RiskService) -> int:
+    """riskmesh insurance list | values | add | update | remove (docs/MODEL.md, risk transfer)."""
+    cmd = args.insurance_command
+    if cmd == "list":
+        policies = svc.list_policies()
+        risks = {r.id: r.name for r in svc.list_risks()}
+        for p in policies:
+            print(f"{p.name}  [{p.status.replace('_', ' ').lower()}]" + (f"  {p.insurer}" if p.insurer else ""))
+            print(f"  {insurance.describe(p.to_dict(), lambda v: money(v).strip())}; premium {money(p.premium).strip()}")
+            print(f"  covers: {', '.join(risks.get(r, r) for r in p.risk_ids)}")
+        if not policies:
+            print("No policies.")
+            return 0
+        report = svc.simulation_report(engine="analytic")
+        if report.get("insurance"):
+            print_insurance(report["insurance"])
+        return 0
+    if cmd == "values":
+        print_insurance_values(svc.insurance_values())
+        return 0
+    if cmd in ("update", "remove"):
+        policy = _find(svc.list_policies(), args.name)
+        if policy is None:
+            print(f"Error: no policy called {args.name!r}", file=sys.stderr)
+            return 1
+        if cmd == "remove":
+            svc.delete_policy(policy.id)
+            print(f"Deleted {policy.name}")
+            return 0
+    fields: Dict[str, Any] = {}
+    if args.risks:
+        ids = []
+        for name in args.risks:
+            risk = _find(svc.list_risks(), name)
+            if risk is None:
+                print(f"Error: no risk called {name!r}", file=sys.stderr)
+                return 1
+            ids.append(risk.id)
+        fields["risk_ids"] = ids
+    for key in ("deductible", "aggregate_deductible", "premium", "insurer"):
+        if getattr(args, key) is not None:
+            fields[key] = getattr(args, key)
+    for key in ("limit", "aggregate_limit"):
+        if getattr(args, key) is not None:
+            fields[key] = getattr(args, key) or None   # 0: no limit
+    if args.status:
+        fields["status"] = args.status.upper()
+    if cmd == "add":
+        p = svc.create_policy(args.name, fields.pop("risk_ids"), **fields)
+    else:
+        p = svc.update_policy(policy.id, **fields)
+    print(f"{p.name}: {insurance.describe(p.to_dict(), lambda v: money(v).strip())}; premium {money(p.premium).strip()}")
+    return 0
 
 
 def _sheet(args, svc: RiskService) -> int:
@@ -363,12 +418,47 @@ def print_report(report: Dict[str, Any], title: str) -> None:
     if report.get("non_monetary"):
         print_non_monetary(report["non_monetary"])
 
+    if report.get("insurance"):
+        print_insurance(report["insurance"])
+
     for a in report.get("appetite", []):
         print(f"\nAppetite: {a['name']} - {'OUTSIDE' if a['breached'] else 'within'}")
         print(f"  {'Loss above':>16}{'Accepted':>10}{'Actual':>10}")
         for pt in a["points"]:
             print(f"  {money(pt['loss']):>16}{pt['tolerance']:>10.2%}{pt['actual']:>10.2%}"
                   f"{'  exceeded' if pt['breached'] else ''}")
+
+
+def print_insurance(block: Dict[str, Any]) -> None:
+    """Gross, net and premium: the insurance in force (domain/insurance.py)."""
+    t = block["total"]
+    print(f"\n{'Insurance':<32}{'EAL':>14}{'P90':>14}{'P99':>14}{'TVaR 99':>14}")
+    for label, x in (("Gross (before insurance)", t["gross"]), ("Net (after insurance)", t["net"]),
+                     ("Net plus premium", t["net_with_premium"])):
+        print(f"{label:<32}{money(x['mean'])}{money(x['p90'])}{money(x['p99'])}{money(x['tvar99'])}")
+    print(f"{'Premium':<32}{money(t['premium'])}")
+    for p in block["policies"]:
+        ratio = f", expected loss ratio {p['expected_loss_ratio']:.0%}" if p["expected_loss_ratio"] is not None else ""
+        print(f"  {p['name']}: {p['terms']}; recovers {money(p['recovered']['mean']).strip()} a year on average, "
+              f"P99 {money(p['recovered']['p99']).strip()}{ratio}")
+    for a in block.get("appetite", []):
+        print(f"  Appetite on the net loss: {a['name']} - {'OUTSIDE' if a['breached'] else 'within'}")
+    if block.get("note"):
+        print(f"  {block['note']}")
+
+
+def print_insurance_values(v: Dict[str, Any]) -> None:
+    """The policies as alternatives to the controls."""
+    print(f"\n{'Insurance':<30}{'Status':<10}{'Premium':>12}{'Recovers':>12}{'Net':>12}{'P99 effect':>13}"
+          f"{'Cost/P99':>10}")
+    for p in v["policies"]:
+        per = f"{p['cost_per_p99_reduction']:>10.3f}" if p["cost_per_p99_reduction"] is not None else f"{'-':>10}"
+        print(f"{p['name'][:29]:<30}{p['status'].replace('_', ' ').lower():<10}{money(p['premium'])[-12:]:>12}"
+              f"{money(p['expected_recovery'])[-12:]:>12}{money(p['net_benefit'])[-12:]:>12}"
+              f"{money(p['p99_reduction'])[-13:]:>13}{per}")
+        if p["replaces"]:
+            print(f"    replaces {', '.join(p['replaces'])}")
+    print("Cost/P99: what each krone off the total's P99 costs a year, net of what it recovers on average.")
 
 
 def print_tree(nodes: List[Dict[str, Any]], indent: int = 0) -> None:
@@ -1455,6 +1545,24 @@ def build_parser() -> argparse.ArgumentParser:
                       help='try driver levels, e.g. --what-if "Patch and access hygiene=0.6"')
     decp = sub.add_parser("decisions", help="what each control is worth, and what to fund within a budget")
     decp.add_argument("--budget", type=float, help="show the investment plan for this first-year budget")
+    insp = sub.add_parser("insurance", help="insurance policies on the risks: gross, net and premium")
+    ins_sub = insp.add_subparsers(dest="insurance_command", required=True)
+    ins_sub.add_parser("list", help="the policies and what they do to the total")
+    ins_sub.add_parser("values", help="each policy as an alternative to a control")
+    for name, text in (("add", "add a policy"), ("update", "change a policy")):
+        x = ins_sub.add_parser(name, help=text)
+        x.add_argument("name", help="the policy's name" + (" (or id)" if name == "update" else ""))
+        x.add_argument("--risks", nargs="+", metavar="RISK", required=name == "add", help="the risks it covers")
+        x.add_argument("--deductible", type=float, help="per event")
+        x.add_argument("--limit", type=float, help="per event (0: no limit)")
+        x.add_argument("--aggregate-deductible", type=float, help="per year")
+        x.add_argument("--aggregate-limit", type=float, help="per year (0: no limit)")
+        x.add_argument("--premium", type=float, help="per year")
+        x.add_argument("--insurer")
+        x.add_argument("--status", choices=["in_force", "proposed"],
+                       help="proposed: an alternative, valued in the decisions (default for add: in_force)")
+    x = ins_sub.add_parser("remove", help="delete a policy")
+    x.add_argument("name", help="the policy's name (or id)")
     calp = sub.add_parser("calibrate", help="what observed events and benchmarks say about the estimates")
     calp.add_argument("risk", nargs="?", help="risk name: show the details (and --apply)")
     calp.add_argument("--expert-years", type=float, default=2.0, help="weight of the estimate in years of data")
@@ -2507,6 +2615,8 @@ def run(args, svc: RiskService) -> int:
                   f"{money(c['annualised_cost'])[-11:]:>11}{money(c['net_benefit'])[-12:]:>12}{money(p99)[-13:]:>13}")
         for m in v["not_quantified"]:
             print(f"  not quantified: {m['name']} (missing {', '.join(m['missing'])})")
+        if v.get("insurance"):
+            print_insurance_values(v["insurance"])
         if args.budget is not None:
             p = svc.investment_plan(args.budget)
             print(f"\nPlan for a budget of {money(args.budget).strip()} (first-year cost):")
@@ -2522,10 +2632,20 @@ def run(args, svc: RiskService) -> int:
                         print(f"  objective '{oa['name']}' {'back within' if not oa['breached'] else 'now outside'} tolerance")
                 print("  within the appetite after the plan" if p["within_appetite_after"] else
                       f"  still outside after the plan: {', '.join(p['still_breached'])}")
+            if p.get("insurance"):
+                i = p["insurance"]
+                print(f"  with the insurance in force (premium {money(i['premium']).strip()}): net expected loss "
+                      f"{money(i['before']['net']['mean']).strip()} -> {money(i['after']['net']['mean']).strip()}, "
+                      f"net P99 {money(i['before']['net']['p99']).strip()} -> {money(i['after']['net']['p99']).strip()}")
+                for x in i["alternatives"]:
+                    print(f"  alternative: {x['name']} ({x['terms']}) for {money(x['premium']).strip()} a year takes "
+                          f"{money(x['p99_reduction']).strip()} off the net P99")
             if p.get("over_budget_but_worth_it"):
                 print(f"  {p['over_budget_but_worth_it']}")
             for x in p["left_out"]:
                 print(f"  - {x['name']}: {x['reason']}")
+    elif args.command == "insurance":
+        return _insurance(args, svc)
     elif args.command == "objectives":
         o = svc.objective_overview()
         for x in o["objectives"]:

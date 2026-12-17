@@ -1589,6 +1589,55 @@ riskmesh decisions --budget 400000
 
 The desktop application and the web app have a *Decisions* page; the control
 forms and the Excel workbook (*Controls*) have the cost and effect fields.
+With insurance, the page and `riskmesh decisions` also list the policies as
+alternatives to the controls (next section).
+
+## Insurance: risk transfer
+
+An **insurance policy** covers one or more risks with terms per event and per
+year (`docs/MODEL.md`, section 3):
+
+| Field | Meaning |
+|---|---|
+| `deductible`, `limit` | per event: the insurer pays the loss above the deductible, up to the limit (none: no limit) |
+| `aggregate_deductible`, `aggregate_limit` | per year, on what the per-event terms recover: the insurer pays at most the limit, above the deductible |
+| `premium` | per year |
+| `status` | `IN_FORCE` (in the net figures; a risk in one such policy at most) or `PROPOSED` (an alternative) |
+
+Every analysis then shows the total **gross**, **net** and **net plus
+premium** side by side (`insurance` in the report: per policy what it
+recovers, its expected loss ratio and cost of transfer, and whether the net
+total is within the appetite). Both engines calculate it: the analytic engine
+exactly, except a policy with terms per event *and* per year, which is
+simulated with a note; Monte Carlo from the same simulated years as the gross
+figures.
+
+`GET /api/decisions/insurance` values each policy as an alternative to a
+control: what it recovers on average against its premium, and what it takes
+off the whole organisation's net P99 and TVaR 99. A proposed policy replaces
+the policy in force on the same risks. *Cost per P99* (premium less the
+expected recovery, per krone off the P99) is also given for each control, so a
+policy and a control can be compared on the tail. The investment plan shows
+the net figures before and after the plan, and the proposed policies valued on
+top of it.
+
+```bash
+riskmesh insurance add "Cyber" --risks "Ransomware attack" "Payment fraud" \
+    --deductible 250000 --limit 5000000 --aggregate-limit 10000000 --premium 180000
+riskmesh insurance add "Stop loss" --risks "Payment fraud" --aggregate-deductible 1000000 \
+    --premium 60000 --status proposed
+riskmesh insurance list       # the policies, and gross, net and premium of the total
+riskmesh insurance values     # each policy as an alternative to a control
+riskmesh insurance update "Cyber" --limit 0     # 0: no limit
+riskmesh insurance remove "Stop loss"
+```
+
+API: `GET/POST /api/policies`, `GET/PATCH/DELETE /api/policies/{id}`. The
+desktop application has an *Insurance* page (under *Risk register*); the
+*Analysis* page shows the net figures and the curve net of insurance, and the
+*Decisions* page the policies next to the controls. The Excel workbook has an
+*Insurance* sheet; the policies are in backups and every change is in the
+audit log.
 
 ## Objectives: what the risks threaten
 
@@ -2317,7 +2366,7 @@ All data can be downloaded as one Excel workbook, edited and uploaded again;
 with no data yet the download is an empty template.
 
 * One sheet per kind of data (organisation, people, assets, suppliers,
-  services, customers, risks, controls, risk events, control tests) and a
+  services, customers, risks, controls, insurance, risk events, control tests) and a
   *Read me* sheet that explains the columns.
 * References are names (with drop-down lists); the ID column keeps the link
   to stored rows, and an ID can be used wherever a name is not unique. Lists

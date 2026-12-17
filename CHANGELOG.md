@@ -4,6 +4,24 @@
 
 ### Added
 
+- **Risk transfer: insurance.** A policy (`InsurancePolicy`) covers one or
+  more risks with a deductible and limit per event, an annual aggregate
+  deductible and limit, and a premium; it is in force or proposed. Every
+  analysis shows the total gross, net and net plus premium (`insurance` in the
+  report: per policy what it recovers, its expected loss ratio and cost of
+  transfer, and the appetite on the net total). The analytic engine applies the
+  per-event terms exactly to the loss of one event, and aggregate terms exactly
+  to the covered risks' annual loss; a policy with both is simulated, with a
+  note. Monte Carlo sums each event's recovery per year from the same random
+  numbers, so the gross figures are unchanged. The decisions value each policy
+  as an alternative to a control (`GET /api/decisions/insurance`, *cost per
+  P99* for controls and policies), and the investment plan shows the net
+  figures and the proposed policies. `riskmesh insurance list|values|add|update|remove`,
+  `/api/policies`, an *Insurance* page in the desktop application, the net
+  curve on its *Analysis* page, an *Insurance* sheet in the Excel workbook, in
+  backups and the audit log. Reference cases with known answers in
+  `tests/test_known_answers.py`; `docs/MODEL.md` (section 3) has the model.
+
 - **EPSS and KEV are fetched.** `riskmesh reference fetch epss|kev|all`
   (*Fetch EPSS and KEV* on the *Reference data* page, `POST
   /api/reference-data/fetch/{kind}` for an administrator) gets the newest data

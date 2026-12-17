@@ -507,6 +507,7 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
             "regulations": m.REGULATIONS,
             "incident_statuses": m.INCIDENT_STATUSES,
             "objective_criticalities": m.OBJECTIVE_CRITICALITIES,
+            "policy_statuses": m.POLICY_STATUSES,
             "threat_actor_types": m.THREAT_ACTOR_TYPES,
             "weakness_types": m.WEAKNESS_TYPES,
             "control_types": m.CONTROL_TYPES,
@@ -1366,6 +1367,34 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     def investment_plan(budget: float, include_in_progress: bool = True):
         """Which planned controls to fund within the budget (first-year cost), and what that changes."""
         return svc.investment_plan(budget, include_in_progress)
+
+    @api.get("/decisions/insurance", tags=["decisions"])
+    @analysis
+    def insurance_values():
+        """Each policy as an alternative to a control: expected recovery vs premium, and its effect on the tail."""
+        return svc.insurance_values()
+
+    @api.get("/policies", response_model=List[s.PolicyOut], tags=["insurance"])
+    async def list_policies(risk_id: Optional[str] = None, status: Optional[str] = None):
+        return [x.to_dict() for x in svc.list_policies(risk_id, status)]
+
+    @api.get("/policies/{policy_id}", response_model=s.PolicyOut, tags=["insurance"])
+    async def get_policy(policy_id: str):
+        return svc.get_policy(policy_id).to_dict()
+
+    @api.post("/policies", response_model=s.PolicyOut, status_code=201, tags=["insurance"])
+    async def create_policy(body: s.PolicyCreate):
+        """An insurance policy on some risks; in force, it is in the net figures of every analysis."""
+        d = body.model_dump(exclude_unset=True)
+        return svc.create_policy(d.pop("name"), d.pop("risk_ids"), **d).to_dict()
+
+    @api.patch("/policies/{policy_id}", response_model=s.PolicyOut, tags=["insurance"])
+    async def update_policy(policy_id: str, body: s.PolicyUpdate):
+        return svc.update_policy(policy_id, **_changes(body)).to_dict()
+
+    @api.delete("/policies/{policy_id}", status_code=204, tags=["insurance"])
+    async def delete_policy(policy_id: str):
+        svc.delete_policy(policy_id)
 
     @api.post("/controls/{control_id}/implement", response_model=s.ControlOut, tags=["decisions"])
     async def implement_control(control_id: str):

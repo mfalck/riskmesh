@@ -299,3 +299,101 @@ def test_nis2_significant_incidents():
     error = 4 * math.sqrt(share * (1 - share) / 20_000)           # its share is from 20,000 drawn events
     assert report["expected_per_year"] == pytest.approx(rate * share, abs=rate * error)
     assert report["prob_at_least_one"] == pytest.approx(1 - math.exp(-rate * share), abs=rate * error)
+
+
+# -- 8. Risk transfer: insurance with terms per event and per year ------------------------------------------
+
+TOLERANCE = 0.005   # the analytic engine's promise for a percentile (compound.py)
+
+
+def insured(svc, engine):
+    """The report's insurance block (gross, recovered and net), from the analytic engine or Monte Carlo."""
+    if engine == "analytic":
+        return svc.simulation_report(engine="analytic")["insurance"]
+    return svc.simulation_report(TRIALS, SEED, engine="monte_carlo")["insurance"]
+
+
+def _compound_poisson_exponential(rate: float, scale: float):
+    """The distribution function of a Poisson number of exponential losses (a gamma for each count)."""
+    counts = np.arange(1, int(stats.poisson(rate).isf(1e-15)) + 2)
+    weights = stats.poisson(rate).pmf(counts)
+
+    def cdf(s: float) -> float:
+        return float(math.exp(-rate) + np.dot(weights, stats.gamma.cdf(s, counts, scale=scale)))
+    return cdf
+
+
+@pytest.mark.parametrize("engine", ["analytic", "monte_carlo"])
+def test_a_deductible_on_exponential_losses(engine):
+    """
+    Of an exponential loss X (mean m) above the deductible d the insurer pays X - d, which is exponential
+    again (no memory), with probability e^(-d/m). So the recovered annual loss is a Poisson number (rate
+    lambda e^(-d/m)) of exponential losses, and what is kept of each event is min(X, d), whose mean is
+    m (1 - e^(-d/m)) and mean square 2 m^2 (1 - e^(-d/m) (1 + d/m)).
+    """
+    rate, m, d = 3.0, 100_000.0, 150_000.0
+    svc, ids = portfolio(("R", {"type": "poisson", "rate": rate}, {"dist": "expon", "params": {"scale": m}}))
+    svc.create_policy("Cover", ids, deductible=d, premium=10_000)
+    block = insured(svc, engine)
+    policy, total = block["policies"][0], block["total"]
+    cdf = _compound_poisson_exponential(rate * math.exp(-d / m), m)
+    sampled = engine == "monte_carlo"
+    for q in (80, 90, 95, 99):
+        exact = optimize.brentq(lambda s, q=q: cdf(s) - q / 100, 1.0, 1e8)
+        assert policy["recovered"][f"p{q}"] == pytest.approx(exact, rel=0.02 if sampled else TOLERANCE), q
+    kept_mean = rate * m * (1 - math.exp(-d / m))
+    kept_square = 2 * m * m * (1 - math.exp(-d / m) * (1 + d / m))
+    assert policy["recovered"]["mean"] == pytest.approx(rate * m * math.exp(-d / m), rel=0.01 if sampled else 1e-3)
+    assert total["net"]["mean"] == pytest.approx(kept_mean, rel=0.01 if sampled else 1e-3)
+    assert total["net"]["std"] == pytest.approx(math.sqrt(rate * kept_square), rel=0.01 if sampled else 2e-3)
+    assert total["net_with_premium"]["mean"] == pytest.approx(total["net"]["mean"] + 10_000)
+    assert total["gross"]["mean"] == pytest.approx(rate * m, rel=0.01 if sampled else 1e-6)
+
+
+@pytest.mark.parametrize("engine", ["analytic", "monte_carlo"])
+def test_a_layer_of_lognormal_losses(engine):
+    """
+    A layer L xs d of a lognormal loss: the insurer pays E[min(X, d + L)] - E[min(X, d)] per event, with
+    the limited expected value E[min(X, u)] = e^(mu + s^2/2) N((ln u - mu - s^2) / s) + u (1 - N((ln u - mu) / s)).
+    """
+    rate, p10, p90, d, limit = 2.0, 2e4, 2e6, 1e5, 1e6
+    mu, sigma = lognormal(p10, p90)
+
+    def limited(u: float) -> float:
+        return (math.exp(mu + sigma ** 2 / 2) * stats.norm.cdf((math.log(u) - mu - sigma ** 2) / sigma)
+                + u * stats.norm.sf((math.log(u) - mu) / sigma))
+    svc, ids = portfolio(("R", {"type": "poisson", "rate": rate}, {"dist": "lognorm_p10_p90", "p10": p10, "p90": p90}))
+    svc.create_policy("Layer", ids, deductible=d, limit=limit)
+    block = insured(svc, engine)
+    recovered = rate * (limited(d + limit) - limited(d))
+    sampled = engine == "monte_carlo"
+    assert block["policies"][0]["recovered"]["mean"] == pytest.approx(recovered, rel=0.01 if sampled else 2e-3)
+    assert block["total"]["net"]["mean"] == pytest.approx(rate * math.exp(mu + sigma ** 2 / 2) - recovered,
+                                                          rel=0.01 if sampled else 2e-3)
+
+
+@pytest.mark.parametrize("engine", ["analytic", "monte_carlo"])
+def test_an_annual_deductible_and_limit_on_whole_numbers_of_events(engine):
+    """
+    A fixed loss of 100 per event and a Poisson number N of events: the insurer pays min(max(100 N - 150,
+    0), 200) a year, i.e. 0, 0, 50, 150 and 200 for 0, 1, 2, 3 and 4 or more events.
+    """
+    svc, ids = portfolio(("R", {"type": "poisson", "rate": 2.0}, {"dist": "fixed", "value": 100}))
+    svc.create_policy("Stop loss", ids, aggregate_deductible=150, aggregate_limit=200, premium=40)
+    block = insured(svc, engine)
+    n = np.arange(0, 60)
+    pmf = POISSON.pmf(n)
+    paid = np.clip(100 * n - 150, 0, 200)
+    net = 100 * n - paid
+    sampled = engine == "monte_carlo"
+    recovered, kept = block["policies"][0]["recovered"], block["total"]["net"]
+    assert recovered["mean"] == pytest.approx(float(paid @ pmf), rel=0.01 if sampled else 1e-9)
+    assert kept["mean"] == pytest.approx(float(net @ pmf), rel=0.01 if sampled else 1e-9)
+    assert recovered["prob_any_loss"] == pytest.approx(float(pmf[paid > 0].sum()), abs=0.005 if sampled else 1e-9)
+    for q in PERCENTILES:
+        order = np.argsort(net, kind="stable")
+        at = order[np.searchsorted(np.cumsum(pmf[order]), q / 100 - 1e-12)]
+        assert kept[f"p{q}"] == pytest.approx(float(net[at]), abs=1e-6), q
+        order = np.argsort(paid, kind="stable")
+        at = order[np.searchsorted(np.cumsum(pmf[order]), q / 100 - 1e-12)]
+        assert recovered[f"p{q}"] == pytest.approx(float(paid[at]), abs=1e-6), q

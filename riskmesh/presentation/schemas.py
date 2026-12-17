@@ -767,6 +767,57 @@ class ObjectiveOut(_Out):
     tolerance_probability: Optional[float] = None
 
 
+PolicyStatus = Literal["IN_FORCE", "PROPOSED"]
+
+
+class PolicyCreate(_In):
+    name: str
+    risk_ids: List[str] = Field(..., min_length=1, description="the risks it covers")
+    status: PolicyStatus = Field("IN_FORCE", description="PROPOSED: an alternative, valued in the decisions")
+    insurer: Optional[str] = None
+    policy_number: Optional[str] = None
+    description: Optional[str] = None
+    owner_id: Optional[str] = None
+    deductible: float = Field(0.0, ge=0, description="per event")
+    limit: Optional[float] = Field(None, gt=0, description="per event; null: no limit")
+    aggregate_deductible: float = Field(0.0, ge=0, description="per year, on what the per-event terms recover")
+    aggregate_limit: Optional[float] = Field(None, gt=0, description="per year; null: no limit")
+    premium: float = Field(0.0, ge=0, description="per year")
+    renewal_date: Optional[str] = None
+
+
+class PolicyUpdate(_In):
+    name: Optional[str] = None
+    risk_ids: Optional[List[str]] = None
+    status: Optional[PolicyStatus] = None
+    insurer: Optional[str] = None
+    policy_number: Optional[str] = None
+    description: Optional[str] = None
+    owner_id: Optional[str] = None
+    deductible: Optional[float] = Field(None, ge=0)
+    limit: Optional[float] = Field(None, gt=0)
+    aggregate_deductible: Optional[float] = Field(None, ge=0)
+    aggregate_limit: Optional[float] = Field(None, gt=0)
+    premium: Optional[float] = Field(None, ge=0)
+    renewal_date: Optional[str] = None
+
+
+class PolicyOut(_Out):
+    name: str
+    status: str
+    insurer: Optional[str] = None
+    policy_number: Optional[str] = None
+    description: Optional[str] = None
+    owner_id: Optional[str] = None
+    risk_ids: List[str] = []
+    deductible: float = 0.0
+    limit: Optional[float] = None
+    aggregate_deductible: float = 0.0
+    aggregate_limit: Optional[float] = None
+    premium: float = 0.0
+    renewal_date: Optional[str] = None
+
+
 class ObservationCreate(_In):
     date: str
     category: str

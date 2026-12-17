@@ -30,6 +30,7 @@ FINDING_STATUSES = ("OPEN", "IN_PROGRESS", "CLOSED", "ACCEPTED")
 IMPORT_KINDS = ("vulnerability_scan", "findings", "reference_data", "assessment_sheet")
 THREAT_ACTOR_TYPES = ("CRIMINAL", "STATE", "INSIDER", "HACKTIVIST", "COMPETITOR", "ACCIDENTAL", "OTHER")
 WEAKNESS_TYPES = ("TECHNICAL", "PROCESS", "PEOPLE", "SUPPLIER", "PHYSICAL")
+POLICY_STATUSES = ("IN_FORCE", "PROPOSED")     # insurance: in the net figures, or an alternative
 KRI_METRICS = ("patched_within_days", "open_vulnerability_age", "open_vulnerabilities", "open_findings",
                "overdue_findings", "finding_recurrence", "manual", "known_exploited_open", "expected_exploited")
 
@@ -593,6 +594,31 @@ class Control(Entity):
 
 
 @dataclass
+class InsurancePolicy(Entity):
+    """
+    Insurance that transfers part of some risks' losses: of an event that costs X the insurer pays
+    min(max(X - deductible, 0), limit), and of a year at most the aggregate limit, once what it would
+    pay is above the aggregate deductible (domain/insurance.py). A risk is covered by one policy in
+    force at most; a proposed policy is an alternative to a control, valued in the decisions.
+    """
+    kind: ClassVar[str] = "insurance_policy"
+    collection: ClassVar[str] = "insurance_policies"
+    name: str
+    status: str = "IN_FORCE"                     # POLICY_STATUSES
+    insurer: Optional[str] = None
+    policy_number: Optional[str] = None
+    description: Optional[str] = None
+    owner_id: Optional[str] = None
+    risk_ids: List[str] = field(default_factory=list)
+    deductible: float = 0.0                      # per event
+    limit: Optional[float] = None                # per event; None: no limit
+    aggregate_deductible: float = 0.0            # per year
+    aggregate_limit: Optional[float] = None      # per year; None: no limit
+    premium: float = 0.0                         # per year
+    renewal_date: Optional[str] = None
+
+
+@dataclass
 class RiskEvent(Entity):
     """Something that happened: an incident, near miss or audit finding."""
     kind: ClassVar[str] = "risk_event"
@@ -1019,7 +1045,7 @@ class ApplicabilityDecision(Entity):
 
 DATA_TYPES = (Person, ConsequenceScale, OrgDimension, OrgNode, BusinessUnit, Asset, Supplier, Service, Customer, Objective,
               ThreatActor, Threat, Weakness, Risk, Driver, DriverEffect,
-              Scenario, Correlation, Appetite, Control,
+              Scenario, Correlation, Appetite, Control, InsurancePolicy,
               RiskEvent, ControlEvent, Incident, Observation, Benchmark, ImportFile, Finding, Kri, KriReading,
               OrgEvent, DatasetInfo, SandboxRecord, SandboxInfo, CurrencySetting, ApplicabilityDecision)
 # Vulnerability is derived from the archived scans (ImportFile), so it is not a data type of its own
@@ -1049,6 +1075,8 @@ REFERENCES = [
     (ApplicabilityDecision, "decided_by_id", Person, False, "DECIDED_BY"),
     (ApplicabilityDecision, "risk_ids", Risk, True, "JUSTIFIED_BY"),
     (Control, "risk_ids", Risk, True, "MITIGATES"),
+    (InsurancePolicy, "risk_ids", Risk, True, "COVERS"),
+    (InsurancePolicy, "owner_id", Person, False, "OWNED_BY"),
     (RiskEvent, "risk_id", Risk, False, "RELATED_TO"),
     (ControlEvent, "control_id", Control, False, "TESTS"),
     (Risk, "service_ids", Service, True, "DISRUPTS"),
