@@ -105,9 +105,10 @@ class Col:
 
     def __init__(self, header: str, field: str, kind: str = "text", required: bool = False,
                  values: Tuple[str, ...] = (), ref: Optional[Type[Entity]] = None, width: int = 18,
-                 note: str = ""):
+                 note: str = "", aliases: Tuple[str, ...] = ()):
         self.header, self.field, self.kind, self.required = header, field, kind, required
         self.values, self.ref, self.width, self.note = values, ref, width, note
+        self.aliases = aliases   # earlier or other headers of the column, read as this one
 
     @property
     def target(self) -> Type[Entity]:
@@ -135,7 +136,8 @@ SHEETS: List[Tuple[str, Type[Entity], List[Col]]] = [
         Col("Owner", "owner_id", "ref", ref=Person, width=20), Col("Description", "description", width=40)]),
     ("Organisation", BusinessUnit, [
         Col("Name", "name", required=True, width=28), Col("Number", "number", width=11),
-        Col("Code", "code", width=10),
+        Col("Org. number", "code", width=12, aliases=("code", "org number", "org.nr.", "org. nr.", "orgnr",
+                                                      "sap", "sap number", "cost center", "cost centre")),
         Col("Type", "organization_type", "enum", values=ORGANIZATION_TYPES, width=14),
         Col("Parent", "parent_id", "ref", ref=BusinessUnit, width=24),
         Col("Risk owner", "risk_owner_id", "ref", ref=Person, width=20),
@@ -741,6 +743,7 @@ class ExcelExchange(ServiceCore):
                 cell.alignment = Alignment(wrap_text=True, vertical="top")
                 ws.column_dimensions[get_column_letter(i)].width = width
             ws.row_dimensions[1].height = 32
+            ws.column_dimensions["A"].hidden = True   # the GUID: what the rows are matched on, never changed
             ws.freeze_panes = "C2"
             ws.auto_filter.ref = ws.dimensions
             last = max(ws.max_row, 2) + 500
@@ -869,6 +872,11 @@ class ExcelExchange(ServiceCore):
             for i, h in enumerate(header):
                 key = (_text(h) or "").rstrip("*").strip().lower()
                 index[key] = i
+            for c in cols:
+                if c.header.lower() not in index:
+                    alias = next((a for a in c.aliases if a in index), None)
+                    if alias is not None:
+                        index[c.header.lower()] = index.pop(alias)
             if "id" not in index:
                 errors.append(f"{title}: the first row must contain the column headers (ID, ...).")
                 continue

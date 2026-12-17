@@ -1126,5 +1126,7 @@
 "Of these, back each other up": "Heraf overtager for hinanden",
 "What each supplier puts at stake, with the redundancy that saves services and the single points of failure": "Hvad hver leverandør sætter på spil, med den redundans, der redder services, og de enkelte fejlpunkter",
 "Fetch EPSS and KEV": "Hent EPSS og KEV",
-"Fetch the newest EPSS scores and KEV catalogue (from where [reference] in riskmesh.toml says) and store them when they have changed": "Hent de nyeste EPSS-scorer og det nyeste KEV-katalog (derfra, hvor [reference] i riskmesh.toml siger) og gem dem, når de er ændret"
+"Fetch the newest EPSS scores and KEV catalogue (from where [reference] in riskmesh.toml says) and store them when they have changed": "Hent de nyeste EPSS-scorer og det nyeste KEV-katalog (derfra, hvor [reference] i riskmesh.toml siger) og gem dem, når de er ændret",
+"Org. number": "Org.nr.",
+"Your own number, e.g. from SAP": "Jeres eget nummer, fx fra SAP"
 }

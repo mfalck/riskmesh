@@ -1260,10 +1260,17 @@ controls; deleting a person clears the roles they held.
 Departments are renamed, moved, split and merged. RiskMesh keeps track of who
 became what, so risks and figures can be followed through a reorganisation.
 
-- **Permanent numbers.** RiskMesh gives each unit a number (`BU-0012`) that
-  never changes and is never reused, not even after the unit is deleted or the
-  data is replaced by an import. `code` is free for your own number, e.g. from
-  HR.
+- **Permanent numbers.** Each unit has a hidden id, a GUID that never changes
+  and that every link, history entry and frozen figure points to; RiskMesh also
+  gives it a readable number (`BU-0012`) that never changes and is never
+  reused, not even after the unit is deleted or the data is replaced by an
+  import. Your own number, the **org. number** (`code`, e.g. from SAP or HR),
+  is shown in the forms and tables, and an import finds a unit by it before its
+  name, so a unit renamed in SAP is still found. Two units that exist cannot
+  have the same org. number; a closed unit's number can be given to a new one
+  (the GUID tells them apart). In the Excel workbook the GUID is the hidden
+  first column (*ID*), which the import matches rows on; the *Org. number*
+  column is also read under the headers *Code*, *SAP* or *Cost center*.
 - **History.** Every change of name, parent, code, type or matrix membership is
   recorded with the date it took effect, whether it was made in a form, in
   Excel or by an import. The date can be earlier than today, but not before
