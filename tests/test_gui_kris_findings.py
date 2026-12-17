@@ -288,6 +288,7 @@ def test_a_finding_closed_before_it_was_found_is_refused(window, monkeypatch):
 
 
 def test_a_findings_list_is_imported_from_a_file(window, tmp_path, monkeypatch):
+    from riskmesh.gui import pages
     svc = window.svc
     page = open_page(window, "Findings")
     path = tmp_path / "isae-findings.csv"
@@ -295,13 +296,23 @@ def test_a_findings_list_is_imported_from_a_file(window, tmp_path, monkeypatch):
                     "Access reviews late;ISAE-2026-21;High;2026-04-01;Open\n"
                     "Change log incomplete;ISAE-2026-22;Medium;2026-04-01;Open\n", encoding="utf-8")
     monkeypatch.setattr(QtWidgets.QFileDialog, "getOpenFileName", lambda *a, **k: (str(path), ""))
-    monkeypatch.setattr(QtWidgets.QInputDialog, "getItem", lambda *a, **k: ("Isae3402", True))
+    seen = []
+
+    def choose(dialog):
+        seen.append(dialog.summary.text())
+        dialog.source.setCurrentIndex(dialog.source.findData("ISAE3402"))
+        dialog.report.setText("ISAE 3402 Portal")
+        dialog.year.setText("2025")
+        return True
+    monkeypatch.setattr(pages.FindingsImportDialog, "exec", choose)
     told = []
     monkeypatch.setattr(QtWidgets.QMessageBox, "information", lambda *a, **k: told.append(a[2]))
     page.import_list()
     got = {f.reference: f for f in svc.list_findings() if f.reference in ("ISAE-2026-21", "ISAE-2026-22")}
     assert set(got) == {"ISAE-2026-21", "ISAE-2026-22"}
     assert got["ISAE-2026-21"].source_type == "ISAE3402" and got["ISAE-2026-21"].severity == "HIGH"
+    assert (got["ISAE-2026-21"].report_name, got["ISAE-2026-21"].report_year) == ("ISAE 3402 Portal", 2025)
+    assert seen and seen[0].startswith("2 findings, 0 of them closed")
     assert told and "2 new" in told[0]
     assert page.table.rowCount() == len(svc.list_findings())
 

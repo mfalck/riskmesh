@@ -88,7 +88,7 @@ if (Test-Path -LiteralPath $venvPython) {
 }
 Invoke-Checked $venvPython @("-m", "pip", "install", "--quiet", "--upgrade", "pip") "Updating pip"
 Write-Step "Installing RiskMesh with the desktop application (this takes a few minutes)"
-Invoke-Checked $venvPython @("-m", "pip", "install", "--quiet", "--upgrade", "riskmesh[gui] @ $package") "Installing RiskMesh"
+Invoke-Checked $venvPython @("-m", "pip", "install", "--quiet", "--upgrade", "riskmesh[gui,pdf] @ $package") "Installing RiskMesh"
 # pip leaves an installed RiskMesh alone when the version number is the same, so a fix since the
 # last release would not arrive: RiskMesh itself (not the libraries it uses) is installed again
 Invoke-Checked $venvPython @("-m", "pip", "install", "--quiet", "--force-reinstall", "--no-deps", "riskmesh @ $package") "Updating RiskMesh"

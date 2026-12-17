@@ -1922,9 +1922,16 @@ lets them move the analysis.
 ```
 riskmesh vulns import qualys-2026-11.csv --source Qualys --date 2026-11-15
 riskmesh findings import isae3402-2025.xlsx --type isae3402 --source "ISAE 3402 2025"
+riskmesh assurance extract soc2-2025.pdf soc2-2025.json   # a supplier's report: PDF -> draft to review
+riskmesh assurance import soc2-2025.json --pdf soc2-2025.pdf
 riskmesh kris                      # values, status, trend, suggested driver levels
 riskmesh failure-rates             # tests and findings per control
 ```
+
+Suppliers' assurance reports (ISAE 3402, SOC 2) are read from their PDF on
+this computer into a draft you review before it is imported, and findings lists
+from your own audit are read with their title row, grey closed rows and control
+references: see [docs/ASSURANCE.md](docs/ASSURANCE.md).
 
 The web app has a *KRIs & findings* page with the indicators, findings,
 vulnerabilities, control failure rates and the archive (each file can be

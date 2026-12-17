@@ -53,6 +53,7 @@ from ..domain.models import (
 )
 from .accountability import ACCOUNTABILITY_WRITE_METHODS, Accountability
 from .anchors import ANCHOR_WRITE_METHODS, AnchorAdmin
+from .assurance import ASSURANCE_WRITE_METHODS, AssuranceReports
 from .branding import Branding
 from .closing import CLOSING_WRITE_METHODS, Closing
 from .core import ScoringScale, _is_optional, _now, _package_version  # noqa: F401
@@ -108,7 +109,7 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
                   Objectives, Threats, Decisions, Insurance, Drivers,
                   Scenarios, CustomerReport, RoleDashboard, ManagementReport, Significance, ExcelExchange, KrisFindings,
                   ReferenceData, Organisation, Accountability, Tour, Sandboxes, Promotion, Branding, SheetImport,
-                  ControlFrameworks):
+                  ControlFrameworks, AssuranceReports):
 
     # How much to calculate (analysis.interactive / analysis.reports in the config): "exact" adds the
     # risks up exactly with the analytic engine and leaves their dependence out (said in a note);
@@ -531,7 +532,7 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
                      or self._validate_objective(e) or self._validate_insurance(e) or self._validate_threat(e) or self._validate_driver(e)
                      or self._validate_scenario(e) or self._validate_kri(e)
                      or self._validate_organisation(e) or self._validate_accountability(e)
-                     or self._validate_frameworks(e)):
+                     or self._validate_frameworks(e) or self._validate_assurance(e)):
             self._validate_third_party(e)
         # Unit name uniqueness and hierarchy cycles need the repository:
         # see _check_unit_rules and import_data.
@@ -2316,7 +2317,7 @@ WRITE_METHODS = (
      + DECISION_WRITE_METHODS + INSURANCE_WRITE_METHODS + DRIVER_WRITE_METHODS
      + SCENARIO_WRITE_METHODS + KRI_WRITE_METHODS + REFERENCE_WRITE_METHODS
      + ORGANISATION_WRITE_METHODS + ACCOUNTABILITY_WRITE_METHODS + SANDBOX_WRITE_METHODS
-     + SHEET_IMPORT_WRITE_METHODS + FRAMEWORK_WRITE_METHODS)
+     + SHEET_IMPORT_WRITE_METHODS + FRAMEWORK_WRITE_METHODS + ASSURANCE_WRITE_METHODS)
 
 
 def _write(method):

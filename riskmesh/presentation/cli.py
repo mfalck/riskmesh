@@ -27,7 +27,7 @@ from typing import Any, Dict, List, Optional
 from .. import bootstrap
 from ..bootstrap import make_service
 from ..config import FILE_NAME, load_settings, user_config_dir, write_template
-from ..domain import backtest, closing, files, heatmap, insurance, jsonfile, reference, risk_model
+from ..domain import backtest, closing, files, heatmap, insurance, jsonfile, kri, reference, risk_model
 from ..domain.errors import DomainError, NotFoundError, ValidationError
 from ..domain.models import AnalysisRun
 from ..services import RiskService
@@ -279,6 +279,61 @@ def print_sensitivity(r: dict, measure: str = "p99", top: int = 15) -> None:
     for note in r["notes"]:
         print(f"Note: {note}")
     print(r["note"])
+
+
+def _assurance(svc: Any, args: Any) -> int:
+    from ..services.assurance import draft_text
+    if args.assurance_command == "extract":
+        draft = svc.extract_assurance_report(files.read_at_most(args.pdf, files.MAX_UPLOAD_BYTES),
+                                             os.path.basename(args.pdf))
+        with open(args.out, "w", encoding="utf-8", newline="\n") as out:
+            out.write(draft_text(draft))
+        print(f"{draft['standard'] or '?'} type {draft['type'] or '?'}, {draft['period_start'] or '?'} to "
+              f"{draft['period_end'] or '?'}, opinion {draft['opinion'] or '?'}, auditor {draft['auditor'] or '?'}")
+        print(f"{len(draft['controls'])} tested controls "
+              f"({sum(1 for c in draft['controls'] if c['deviations'])} with deviations), {len(draft['cuecs'])} CUECs")
+        for note in draft["notes"]:
+            print(f"  To check: {note}")
+        unsure = [f for f, v in draft["found"].items() if not v["sure"]]
+        if unsure:
+            print(f"  Not sure of: {', '.join(unsure)} (see 'found' for the pages)")
+        print(f"Review and correct {args.out}, then: riskmesh assurance import {args.out} --pdf {args.pdf}")
+        return 0
+    if args.assurance_command == "import":
+        text = files.read_at_most(args.draft, files.MAX_UPLOAD_BYTES)
+        shown = svc.preview_assurance_report(text)
+        r = shown["report"]
+        if r:
+            print(f"{r['name']}: {r['standard'] or '?'} type {r['type'] or '?'}, {r['period_start'] or '?'} to "
+                  f"{r['period_end'] or '?'}, opinion {r['opinion'] or '?'}")
+            rate = shown["deviation_rate"]
+            print(f"{shown['tested']} tested controls, {shown['with_deviations']} with deviations"
+                  + (f" ({rate:.1%} of the items tested)" if rate is not None else "")
+                  + ("; it replaces the stored report" if shown["replaces"] else ""))
+        for w in shown["warnings"]:
+            print(f"  Warning: {w}")
+        for e in shown["errors"]:
+            print(f"  Error: {e}", file=sys.stderr)
+        if args.check or shown["errors"]:
+            return 1 if shown["errors"] else 0
+        pdf = files.read_at_most(args.pdf, files.MAX_UPLOAD_BYTES) if args.pdf else None
+        stored = svc.import_assurance_report(text, pdf, os.path.basename(args.pdf or "report.pdf"), shown["sha256"])
+        print(f"Stored. {shown['findings']} tested controls with deviations are findings on the supplier."
+              + (" The PDF is archived." if stored.import_file_id and pdf else ""))
+        return 0
+    o = svc.assurance_overview()
+    for row in o["reports"]:
+        rate = row["deviation_rate"]
+        print(f"{row['supplier'] or '?'}: {row['name']} ({row['standard'] or '?'} type {row['type'] or '?'}, "
+              f"{row['period_end'] or '?'}, {row['opinion'] or '?'}"
+              + (f", deviations {rate:.1%}" if rate is not None else "") + ")")
+        for issue in row["issues"]:
+            print(f"    {issue}")
+    for s in o["suppliers_without_current_report"]:
+        print(f"No current report: {s['name']} ({s['tier'].lower()})")
+    if not o["reports"]:
+        print("No assurance reports yet.")
+    return 0
 
 
 def print_supplier_concentration(r: Dict[str, Any]) -> None:
@@ -1529,13 +1584,31 @@ def build_parser() -> argparse.ArgumentParser:
     fwc.add_argument("name", nargs="?", help="which catalogue (default: the first)")
     fwc.add_argument("--unit", help="only this unit and the units below it")
     fwc.add_argument("--all", action="store_true", help="also the catalogue controls without a control of yours")
+    asp = sub.add_parser("assurance", help="suppliers' assurance reports (ISAE 3402, SOC 2): read the PDF into a "
+                         "draft, review it, import it")
+    asp_sub = asp.add_subparsers(dest="assurance_command", required=True)
+    ase = asp_sub.add_parser("extract", help="read a report's PDF into a draft (JSON) to review; nothing is stored")
+    ase.add_argument("pdf")
+    ase.add_argument("out", help="where to write the draft, e.g. report.json")
+    asi = asp_sub.add_parser("import", help="store a reviewed draft (with --pdf, the PDF is archived with it)")
+    asi.add_argument("draft")
+    asi.add_argument("--pdf", help="the PDF the draft was read from")
+    asi.add_argument("--check", action="store_true", help="only show what it gives and what is wrong")
+    asp_sub.add_parser("list", help="the reports, and what a review of the suppliers would ask about")
     fp = sub.add_parser("findings", help="audit, ISAE 3402 and penetration test findings")
     fp_sub = fp.add_subparsers(dest="findings_command", required=True)
     fpi = fp_sub.add_parser("import", help="import a findings list (CSV or .xlsx), archived as received")
     fpi.add_argument("file")
     fpi.add_argument("--source", help='e.g. "ISAE 3402 report 2025"')
     fpi.add_argument("--type", default="AUDIT", help="AUDIT, ISAE3402, PENTEST, INTERNAL, SUPPLIER or OTHER")
-    fpi.add_argument("--date", help="report date, for rows without a date")
+    fpi.add_argument("--date", help="report date, for rows without a date (and the closing date of grey rows)")
+    fpi.add_argument("--report", help="the report the findings are from (default: the title above the headers)")
+    fpi.add_argument("--year", type=int, help="the report's year (default: the year in that title)")
+    fpi.add_argument("--service", help="the solution (service) the report is about (default: named in the title)")
+    fpi.add_argument("--customer", help="the customer the report is for (default: named in the title)")
+    fpi.add_argument("--status", help="for rows without a status: open, in progress, closed or accepted")
+    fpi.add_argument("--closed-fill", help="the background colour of closed rows, e.g. D9D9D9 (default: any grey)")
+    fpi.add_argument("--check", action="store_true", help="only show what the list gives; nothing is stored")
     fp_sub.add_parser("list", help="open findings")
     frp = sub.add_parser("failure-rates", help="how often each control fails, from tests and findings")
     frp.add_argument("--years", type=float, default=3.0)
@@ -2548,10 +2621,42 @@ def run(args, svc: RiskService) -> int:
             return 1
     elif args.command == "frameworks":
         return _frameworks(svc, args)
+    elif args.command == "assurance":
+        return _assurance(svc, args)
     elif args.command == "findings":
         if args.findings_command == "import":
             content = files.read_at_most(args.file, files.MAX_UPLOAD_BYTES)
-            imported = svc.import_findings(content, os.path.basename(args.file), args.source, args.type.upper(), args.date)
+            service = customer = None
+            for flag, items in (("service", svc.list_services()), ("customer", svc.list_customers())):
+                name = getattr(args, flag)
+                if name:
+                    hit = _find(items, name)
+                    if hit is None:
+                        print(f"Error: no {flag} called {name!r}", file=sys.stderr)
+                        return 1
+                    service, customer = (hit.id, customer) if flag == "service" else (service, hit.id)
+            try:
+                status = kri.finding_status(args.status) if args.status else None
+            except ValueError as bad:
+                print(f"Error: --status: {bad}", file=sys.stderr)
+                return 1
+            seen = svc.preview_findings(content, os.path.basename(args.file), args.type.upper(), args.date,
+                                        args.closed_fill)
+            labels: Dict[str, Dict[str, str]] = {"service": {x.id: x.name for x in svc.list_services()},
+                     "customer": {x.id: x.name for x in svc.list_customers()}}
+            print(f"{seen['rows']} findings, {seen['closed']} closed"
+                  + (f" ({seen['closed_by_colour']} by their grey background)" if seen["closed_by_colour"] else ""))
+            print(f"  report    {args.report or seen['report_name'] or '-'}")
+            print(f"  year      {args.year or seen['report_year'] or '-'}")
+            print(f"  solution  {args.service or labels['service'].get(seen['service_id'] or '') or '-'}")
+            print(f"  customer  {args.customer or labels['customer'].get(seen['customer_id'] or '') or '-'}")
+            for w in seen["warnings"]:
+                print(f"  Warning: {w}")
+            if args.check:
+                return 0
+            imported = svc.import_findings(content, os.path.basename(args.file), args.source, args.type.upper(),
+                                           args.date, args.report, args.year, service, customer, status,
+                                           args.closed_fill)
             print(f"{imported['rows']} findings: {imported['created']} new, {imported['updated']} updated, {imported['unchanged']} unchanged. "
                   f"Archived with SHA-256 {imported['file']['sha256'][:16]}...")
         else:

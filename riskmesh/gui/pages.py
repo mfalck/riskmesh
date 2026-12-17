@@ -43,6 +43,7 @@ from . import theme
 from .dialogs import (
     AppetiteDialog,
     AssetDialog,
+    AssuranceReportsDialog,
     BenchmarkDialog,
     ControlDialog,
     ControlTestDialog,
@@ -52,6 +53,7 @@ from .dialogs import (
     DriverDialog,
     DriverEffectDialog,
     FindingDialog,
+    FindingsImportDialog,
     IncidentDialog,
     KriDialog,
     KriReadingDialog,
@@ -1555,6 +1557,11 @@ class ThirdPartyPage(Page):
                                  "single points of failure")
         concentration.clicked.connect(self.run_concentration)
         bar.addWidget(concentration)
+        reports = QPushButton("Assurance reports…")
+        reports.setToolTip("Suppliers' ISAE 3402 and SOC 2 reports: read the PDF, review, import; and what a review "
+                           "would ask about")
+        reports.clicked.connect(lambda: AssuranceReportsDialog(self.svc, self, self.can_edit).exec())
+        bar.addWidget(reports)
         dora = QPushButton("DORA register extract…")
         dora.setToolTip("For the selected customer: what its DORA register of information needs from us")
         dora.clicked.connect(self.export_dora)
@@ -3391,16 +3398,14 @@ class FindingsPage(Page):
         path, _ = QFileDialog.getOpenFileName(self, "Import a findings list", "", "Findings list (*.csv *.xlsx)")
         if not path:
             return
-        kinds = [title(s) for s in FINDING_SOURCES]
-        kind, ok = QInputDialog.getItem(self, "Import a findings list", "Where the findings come from (rows that do "
-                                        "not say):", kinds, 0, False)
-        if not ok:
-            return
         content = guarded(self, lambda: files.read_at_most(path, files.MAX_UPLOAD_BYTES))
         if content is None:
             return
-        result = guarded(self, lambda: self.svc.import_findings(content, os.path.basename(path),
-                                                                source_type=FINDING_SOURCES[kinds.index(kind)]))
+        dialog = guarded(self, lambda: FindingsImportDialog(self.svc, content, os.path.basename(path), parent=self))
+        if not dialog or not dialog.exec():
+            return
+        v = dialog.values()
+        result = guarded(self, lambda: self.svc.import_findings(content, os.path.basename(path), **v))
         if result:
             QMessageBox.information(self, "Import a findings list",
                                     f"{result['rows']} rows read: {result['created']} new, {result['updated']} "

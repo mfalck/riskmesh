@@ -35,7 +35,11 @@ NUMBER_TEXT = re.compile(r"^[\s\d.,%+\-]*$")
 # keys whose text is always replaced, whatever its form (codes and identifiers of people and entities)
 ALWAYS = {"lei", "code", "number", "email", "external_id", "cvr", "vat", "iban", "phone", "website", "url",
           "address", "host", "hostname", "ip", "filename", "username", "display_name", "content_b64",
-          "source", "actor", "contact", "registration_number", "insurer", "policy_number"}
+          "source", "actor", "contact", "registration_number", "insurer", "policy_number", "auditor",
+          "auditor_contact",
+          "subservice_organisations", "report_name"}
+# keys whose values are a fixed list of the data model with spaces or digits in them: kept as they are
+FIXED = {"standard": ("ISAE 3402", "ISAE 3000", "SOC 1", "SOC 2", "SOC 3", "OTHER")}
 # keys whose numbers are amounts of money (anywhere above in the path), unless a key says otherwise
 MONEY = ("loss", "impact", "cost", "amount", "budget", "eal", "exposure", "penalty", "revenue", "value", "limit",
          "fine", "price", "per_hour", "financial", "benefit", "turnover", "salary", "premium", "deductible")
@@ -56,6 +60,8 @@ NAME_KEYS = {"name", "title"}
 # keys of free text: always replaced, even a single word
 FREE_TEXT = ("description", "note", "statement", "rationale", "comment", "summary", "text", "reason", "label",
              "message", "body", "kpi", "remark")
+# keys of free text that only an exact match finds (the words are parts of other keys: control_type ...)
+FREE_KEYS = {"objective", "result", "test", "management_response", "control"}
 
 
 class Pseudonyms:
@@ -207,7 +213,9 @@ def _text(value: str, key: str, prefix: str, names: Pseudonyms) -> str:
         t = value.strip()
         keep = not t or UUID.match(t) or REFERENCE.match(t) or t in known_values()
         return value if keep else names.get(value, "id")
-    free = k in NAME_KEYS or any(w in k for w in FREE_TEXT)
+    if value.strip() in FIXED.get(k, ()):
+        return value
+    free = k in NAME_KEYS or k in FREE_KEYS or any(w in k for w in FREE_TEXT)
     if k not in ALWAYS and (plain(value) or (not free and value.strip() in known_values())):
         return value
     if k not in ALWAYS and not free and code_like(value):

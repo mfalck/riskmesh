@@ -248,14 +248,20 @@ FINDING_COLUMNS: Dict[str, Sequence[str]] = {
     "due_at": ("due", "due date", "deadline", "target date", "remediation date"),
     "closed_at": ("closed", "closed at", "date closed", "resolved", "closed date"),
     "iso_control": ("iso control", "iso 27001", "annex a", "iso27001", "iso 27001 control", "control reference",
-                    "control ref"),
+                    "control ref", "report reference", "report ref", "kontrolreference", "kontrol reference"),
     "control": ("control", "our control", "control name"),
     "source_type": ("source", "type", "source type", "finding type"),
     "business_unit": ("business unit", "unit", "department", "area"),
     "supplier": ("supplier", "vendor", "provider"),
-    "owner": ("owner", "responsible", "assignee"),
-    "description": ("description", "details", "recommendation", "comment"),
+    "owner": ("owner", "responsible", "assignee", "ansvarlig"),
+    "description": ("description", "details", "beskrivelse"),
+    "recommendation": ("recommendation", "recommendations", "anbefaling", "anbefalinger"),
+    "comment": ("comment", "comments", "management comment", "management response", "kommentar",
+                "ledelsens kommentar"),
+    "auditor_contact": ("auditor contact", "auditor", "revisor", "kontaktperson revisor"),
 }
+# columns named by who they belong to ("<company> Responsible", "<audit firm> Contact"): found by how they end
+_ENDS = {"owner": ("responsible", "ansvarlig"), "auditor_contact": ("contact", "kontakt", "kontaktperson")}
 _FINDING_SOURCE_WORDS = {"audit": "AUDIT", "internal audit": "AUDIT", "external audit": "AUDIT",
                          "isae": "ISAE3402", "isae 3402": "ISAE3402", "isae3402": "ISAE3402", "soc 2": "ISAE3402",
                          "soc2": "ISAE3402", "pentest": "PENTEST", "penetration test": "PENTEST",
@@ -296,14 +302,39 @@ def iso_control(raw: Any) -> Optional[str]:
     return f"A.{int(m[1])}.{int(m[2])}" if m else text
 
 
+def report_year(text: Optional[str]) -> Optional[int]:
+    """The year a report's title names ("ISAE 3402 Solution X 2025" gives 2025), the last if several."""
+    years = re.findall(r"(?<!\d)(19\d\d|20\d\d)(?!\d)", text or "")
+    return int(years[-1]) if years else None
+
+
 def parse_findings(content: bytes, filename: str = "", default_source: str = "AUDIT",
-                   report_date: Optional[str] = None) -> List[Dict[str, Any]]:
+                   report_date: Optional[str] = None, closed_fill: Optional[str] = None,
+                   info: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
     """
     The rows of a findings list as dicts; names of controls, units etc. are left for the
     service to match. Severity and status are None when the list does not give them.
+    info, if given, gets the title above the column headers ("title"), warnings ("warnings") and
+    the rows read as closed because of their grey background. In a workbook a row with a grey
+    background (or the colour closed_fill) is closed; a status it does not know is a warning.
     """
     rows = read_table(content, filename)
     header, cols = find_columns(rows, FINDING_COLUMNS, ("title",))
+    names = [_norm(c) for c in rows[header]]
+    for key, endings in _ENDS.items():
+        if key not in cols:
+            hit = next((i for i, n in enumerate(names) if i not in cols.values()
+                        and any(n == e or n.endswith(" " + e) for e in endings)), None)
+            if hit is not None:
+                cols[key] = hit
+    above = [" ".join(str(c).split()) for r in rows[:header] for c in r if c is not None and str(c).strip()]
+    grey: List[bool] = []
+    if filename.lower().endswith((".xlsx", ".xlsm")) or content[:2] == b"PK":
+        wb = xlsx.open_workbook(content)
+        grey = xlsx.grey_rows(wb.worksheets[0], closed_fill)
+    warnings: List[str] = []
+    if info is not None:
+        info.update({"title": above[0] if above else None, "warnings": warnings, "closed_by_colour": 0})
     out: List[Dict[str, Any]] = []
     errors: List[str] = []
 
@@ -324,15 +355,36 @@ def parse_findings(content: bytes, filename: str = "", default_source: str = "AU
             if not found:
                 raise ValueError("no date found (add a 'Found' column or give the report date)")
             sev = severity(cell(row, "severity")) if text(row, "severity") else None
-            status = finding_status(cell(row, "status")) if text(row, "status") else None
+            try:
+                status = finding_status(cell(row, "status")) if text(row, "status") else None
+            except ValueError:
+                warnings.append(f"row {n} ('{title[:40]}'): the status '{text(row, 'status')}' is not known; "
+                                "it was read as open")
+                status = "OPEN"
             closed = parse_date(cell(row, "closed_at"))
+            marked = n - 1 < len(grey) and grey[n - 1]
+            if marked and status != "CLOSED":
+                if status is not None:
+                    warnings.append(f"row {n} ('{title[:40]}'): grey (closed) but its status says {status.lower()}; "
+                                    "it was read as closed")
+                status = "CLOSED"
+                closed = closed or report_date or found
+                if info is not None:
+                    info["closed_by_colour"] += 1
+            elif status == "CLOSED" and grey and not marked:
+                warnings.append(f"row {n} ('{title[:40]}'): its status says closed, but it is not grey")
+            extra = [f"{label}: {v}" for label, v in (("Recommendation", text(row, "recommendation")),
+                                                      ("Comment", text(row, "comment"))) if v]
+            desc = text(row, "description")
+            described = "\n\n".join(([desc] if desc else []) + extra) or None
             out.append({"title": title, "reference": text(row, "reference"), "severity": sev,
                         "found_at": found, "status": status, "due_at": parse_date(cell(row, "due_at")),
                         "closed_at": closed, "iso_control": iso_control(cell(row, "iso_control")),
                         "control": text(row, "control"),
                         "source_type": finding_source(cell(row, "source_type"), default_source),
                         "business_unit": text(row, "business_unit"), "supplier": text(row, "supplier"),
-                        "owner": text(row, "owner"), "description": text(row, "description")})
+                        "owner": text(row, "owner"), "description": described,
+                        "auditor_contact": text(row, "auditor_contact")})
         except ValueError as e:
             errors.append(f"row {n}: {e}")
     if errors:

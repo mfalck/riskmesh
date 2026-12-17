@@ -22,6 +22,30 @@
   backups and the audit log. Reference cases with known answers in
   `tests/test_known_answers.py`; `docs/MODEL.md` (section 3) has the model.
 
+- **Suppliers' assurance reports** (ISAE 3402, ISAE 3000, SOC 1, SOC 2;
+  [docs/ASSURANCE.md](docs/ASSURANCE.md)): `riskmesh assurance extract` reads
+  the PDF on this computer (the optional `pdf` extra, pdfplumber) into a draft
+  to review: standard and type, period, auditor, opinion, carve-out or
+  inclusive, the tested controls with sample and deviations, and the CUECs,
+  each field with its page and whether the reading is sure. The reviewed draft
+  is checked and imported with its PDF archived; each tested control with
+  deviations becomes a finding on the supplier. `riskmesh assurance list`
+  (*Third parties > Assurance reports…*, `/api/assurance-reports`) shows what a
+  review asks about: out of date, no bridge letter, a qualified opinion, type 1
+  for a critical supplier, deviations without a response, CUECs with none of
+  your controls, carved-out subservice organisations, and critical suppliers
+  without a current report.
+- **Findings lists from your own audit** are read as they come: the title row
+  above the headers gives the report's name, year, service and customer;
+  *Report reference* is the control reference; Description, Recommendation and
+  Comment are joined; a column ending in *Responsible* is the owner and one
+  ending in *Contact* the auditor's contact; grey rows and the status *Closed*
+  close a finding (a warning when they disagree); an unknown status is read as
+  open with a warning. `riskmesh findings import --report --year --service
+  --customer --status --closed-fill --check`, a dialog in the desktop
+  application, and `POST /api/findings/preview`. Findings get the report's
+  name and year, the service and the customer.
+
 - **EPSS and KEV are fetched.** `riskmesh reference fetch epss|kev|all`
   (*Fetch EPSS and KEV* on the *Reference data* page, `POST
   /api/reference-data/fetch/{kind}` for an administrator) gets the newest data

@@ -36,12 +36,14 @@ from ..domain.models import (
     BusinessUnit,
     Control,
     ControlEvent,
+    Customer,
     Driver,
     Finding,
     ImportFile,
     Kri,
     KriReading,
     Person,
+    Service,
     Supplier,
     Vulnerability,
 )
@@ -132,6 +134,17 @@ class KrisFindings(ServiceCore):
             if e.status == "CLOSED" and not e.closed_at:
                 e.closed_at = date.today().isoformat()
             e.iso_control = k.iso_control(e.iso_control)
+            if e.report_year is not None:
+                if isinstance(e.report_year, bool) or not isinstance(e.report_year, int) \
+                        or not 1900 <= e.report_year <= 2200:
+                    raise ValidationError("report_year must be a year, e.g. 2025.")
+            for f in ("report_name", "auditor_contact"):
+                v = getattr(e, f)
+                if v is not None:
+                    v = " ".join(str(v).split()) or None
+                    if v and len(v) > 300:
+                        raise ValidationError(f"{f} can be at most 300 characters.")
+                    setattr(e, f, v)
             return True
         if isinstance(e, Kri):
             self._name(e, "KRI")
@@ -449,21 +462,76 @@ class KrisFindings(ServiceCore):
     def delete_finding(self, finding_id: str) -> None:
         self._delete(Finding, finding_id)
 
+    def _report_of(self, title: Optional[str]) -> Dict[str, Any]:
+        """What a findings list's title says: the report's name and year, and the solution and customer it names."""
+        found: Dict[str, Any] = {"report_name": title, "report_year": k.report_year(title),
+                                 "service_id": None, "customer_id": None}
+        text = (title or "").casefold()
+        candidates: Dict[str, List[Tuple[str, str]]] = {
+            "service_id": [(x.id, x.name.strip()) for x in self.repo.list(Service)],
+            "customer_id": [(x.id, x.name.strip()) for x in self.repo.list(Customer)]}
+        for key, named in candidates.items():
+            hits = [(i, n) for i, n in named if n and n.casefold() in text]
+            longest = max((len(n) for _, n in hits), default=0)
+            best = [i for i, n in hits if len(n) == longest]
+            if len(best) == 1:     # the most specific name it contains; two of the same length say nothing
+                found[key] = best[0]
+        return found
+
+    def preview_findings(self, content: bytes, filename: str = "findings.csv", source_type: str = "AUDIT",
+                         report_date: Optional[str] = None, closed_fill: Optional[str] = None) -> Dict[str, Any]:
+        """
+        What a findings list would give, nothing stored: the rows, the report it is from (from the title above
+        the column headers: its name, year, and the solution and customer it names), the rows closed because
+        they are grey, and warnings. The import takes the report's fields as given, so they can be corrected.
+        """
+        self._check_size(content)
+        self._enum(source_type, FINDING_SOURCES, "source_type")
+        info: Dict[str, Any] = {}
+        try:
+            rows = k.parse_findings(content, filename, source_type, report_date, closed_fill, info)
+        except ValueError as e:
+            raise ValidationError(f"Could not read the findings: {e}") from e
+        report = self._report_of(info.get("title"))
+        return {"rows": len(rows), "title": info.get("title"), **report,
+                "closed": sum(1 for r in rows if r["status"] == "CLOSED"),
+                "closed_by_colour": info.get("closed_by_colour", 0), "warnings": info.get("warnings", []),
+                "findings": [{key: r[key] for key in ("reference", "title", "severity", "status", "iso_control")}
+                             for r in rows]}
+
     def import_findings(self, content: bytes, filename: str = "findings.csv", source: Optional[str] = None,
-                        source_type: str = "AUDIT", report_date: Optional[str] = None) -> Dict[str, Any]:
+                        source_type: str = "AUDIT", report_date: Optional[str] = None,
+                        report_name: Optional[str] = None, report_year: Optional[int] = None,
+                        service_id: Optional[str] = None, customer_id: Optional[str] = None,
+                        default_status: Optional[str] = None, closed_fill: Optional[str] = None,
+                        from_title: bool = True) -> Dict[str, Any]:
         """
         Archives a findings list (CSV or Excel) and creates or updates its findings.
         A row with a reference updates the finding with that reference from the same
         kind of source; otherwise one with the same title and date; otherwise it is new.
+        The report the findings are from (name, year, solution, customer) is what is given, else what the
+        title above the column headers says (from_title). default_status: for the rows that give none.
+        A row with a grey background (or the colour closed_fill) is closed.
         """
         self._check_size(content)
         self._enum(source_type, FINDING_SOURCES, "source_type")
+        if default_status is not None:
+            self._enum(default_status, FINDING_STATUSES, "default_status")
         if report_date:
             self._date(report_date, "report_date")
+        for kind, value in ((Service, service_id), (Customer, customer_id)):
+            if value is not None:
+                self._require(kind, value, kind.__name__)
+        info: Dict[str, Any] = {}
         try:
-            rows = k.parse_findings(content, filename, source_type, report_date)
+            rows = k.parse_findings(content, filename, source_type, report_date, closed_fill, info)
         except ValueError as e:
             raise ValidationError(f"Could not read the findings: {e}") from e
+        titled = self._report_of(info.get("title")) if from_title else {}
+        report = {"report_name": report_name or titled.get("report_name"),
+                  "report_year": report_year or titled.get("report_year"),
+                  "service_id": service_id or titled.get("service_id"),
+                  "customer_id": customer_id or titled.get("customer_id")}
         lookups = {
             "control": {c.name.strip().lower(): c.id for c in self.repo.list(Control)},
             "business_unit": {u.name.strip().lower(): u.id for u in self.repo.list(BusinessUnit)
@@ -474,25 +542,36 @@ class KrisFindings(ServiceCore):
         errors = []
         for n, r in enumerate(rows, start=1):
             for col in lookups:
+                if col == "owner":
+                    continue    # a responsible person not in RiskMesh is kept in the text, not refused
                 if r[col] and r[col].strip().lower() not in lookups[col]:
                     errors.append(f"finding {n} ('{r['title'][:40]}'): no {col.replace('_', ' ')} called '{r[col]}'")
         if errors:
             raise ValidationError("Could not read the findings: " + "; ".join(errors[:10]))
-        file = self._archive("findings", content, filename, source, report_date, {"source_type": source_type})
+        warnings = list(info.get("warnings", []))
+        file = self._archive("findings", content, filename, source, report_date,
+                             {"source_type": source_type, **{key: v for key, v in report.items() if v is not None}})
         self._record_rows(file, len(rows))
         stored = self.repo.list(Finding)
         created = updated = unchanged = 0
         for r in rows:
+            owner = r["owner"]
+            owner_id = lookups["owner"].get((owner or "").strip().lower())
+            description = r["description"]
+            if owner and not owner_id:
+                description = "\n\n".join(x for x in (description, f"Responsible: {owner}") if x)
             data = {"title": r["title"], "reference": r["reference"], "severity": r["severity"],
-                    "found_at": r["found_at"], "status": r["status"], "due_at": r["due_at"],
+                    "found_at": r["found_at"], "status": r["status"] or default_status, "due_at": r["due_at"],
                     "closed_at": r["closed_at"], "iso_control": r["iso_control"], "source_type": r["source_type"],
-                    "description": r["description"], "import_file_id": file.id,
+                    "description": description, "import_file_id": file.id,
                     "control_id": lookups["control"].get((r["control"] or "").lower()),
                     "business_unit_id": lookups["business_unit"].get((r["business_unit"] or "").lower()),
                     "supplier_id": lookups["supplier"].get((r["supplier"] or "").lower()),
-                    "owner_id": lookups["owner"].get((r["owner"] or "").lower())}
+                    "owner_id": owner_id, "auditor_contact": r.get("auditor_contact"), **report}
+            # the same reference in another report (or year) is another finding
             match = next((f for f in stored if r["reference"] and f.reference == r["reference"]
-                          and f.source_type == r["source_type"]), None) or \
+                          and f.source_type == r["source_type"] and f.report_name == report["report_name"]
+                          and f.report_year == report["report_year"]), None) or \
                 next((f for f in stored if f.title.lower() == r["title"].lower() and f.found_at == r["found_at"]),
                      None)
             if match is None:
@@ -509,7 +588,8 @@ class KrisFindings(ServiceCore):
             else:
                 unchanged += 1
         return {"file": {key: v for key, v in file.to_dict().items() if key != "content_b64"},
-                "rows": len(rows), "created": created, "updated": updated, "unchanged": unchanged}
+                "rows": len(rows), "created": created, "updated": updated, "unchanged": unchanged,
+                **report, "closed_by_colour": info.get("closed_by_colour", 0), "warnings": warnings}
 
     def finding_summary(self) -> Dict[str, Any]:
         today = date.today().isoformat()
