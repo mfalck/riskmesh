@@ -1528,6 +1528,7 @@ class ControlTestDialog(BaseDialog):
         self.status = _enum_combo(CONTROL_EVENT_STATUSES, e.status if e else "PASSED")
         self.description = QPlainTextEdit((e.description or "") if e else "")
         self.description.setFixedHeight(60)
+        self.recorded = e.status if e else None
         hint = QLabel("Passed, failed and partial results count in the control's failure rate (a partial one as half "
                       "a failure; a finding against the control counts as a failure); one in progress does not "
                       "count yet.")
@@ -1544,6 +1545,17 @@ class ControlTestDialog(BaseDialog):
         if not self.editing:
             out["control_id"] = self.control.currentData()
         return out
+
+    def accept(self) -> None:
+        from ..services.risk_service import RECORDED_RESULTS
+        # a recorded result is evidence: changing it needs a reason (asked here, so nothing typed is lost)
+        if (self.recorded in RECORDED_RESULTS and self.status.currentData() != self.recorded
+                and not self.change_reason()):
+            QMessageBox.information(self, "Reason for change", "The result was recorded as "
+                                    f"{self.recorded}: give the reason for changing it.")
+            self.reason.setFocus()
+            return
+        super().accept()
 
 
 class SandboxDialog(BaseDialog):

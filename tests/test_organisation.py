@@ -382,9 +382,13 @@ def test_the_upgrade_does_not_hide_tampering(tmp_path):
 
 
 def test_period_facts_have_the_fields_their_hash_was_made_from():
-    """The frozen figures are hashed field by field, so the period facts must not get new fields."""
+    """
+    The frozen figures are hashed field by field, so the period facts must not get new fields; except
+    `superseded` (which closing of a reopened period they belong to), which the hash leaves out.
+    """
     from riskmesh.domain.models import PeriodFact
-    assert "number" not in PeriodFact.field_names() and len(PeriodFact.field_names()) == 29
+    assert "number" not in PeriodFact.field_names() and len(PeriodFact.field_names()) == 30
+    # test_closing_service checks that the hash leaves `superseded` out
 
 
 # -- trends ---------------------------------------------------------------------------------------------------------

@@ -112,6 +112,7 @@ def test_control_tests_and_the_failure_rate(window, monkeypatch):
 
     def partial(dialog):
         dialog.status.setCurrentIndex(dialog.status.findData("PARTIAL"))
+        dialog.reason.setText("Re-run showed the restore finished, but late")
         return True
     monkeypatch.setattr(pages.ControlTestDialog, "exec", partial)
     page.edit_test()

@@ -226,7 +226,7 @@ def test_endpoints_that_change_data_stay_on_the_event_loop():
     # 34, the two reading endpoints of reference data, the tail split, the heat map, non-monetary,
     # the loss curves of a risk and of the total, the preview of one event's loss, and the calculation
     # modes (with the dependence), the demo tour, the dependence bounds, the sensitivity and uncertainty of the inputs, the model card, the management report, the overview per role, the coverage of a control framework, the statement of applicability and the residual check
-    assert len(in_threads) == 53
+    assert len(in_threads) == 54
     assert re.findall(r"@(?:analysis|figures)[^(]*def (_[a-z_]+)[(]", source) == ["_reproduce_ordinary"]
     assert re.findall(r"(?:analysis|figures|closings)[.]start[(].*", source) == [
         "closings.start(lambda: _job(target, target.begin_reproduction(run_id),",
