@@ -134,6 +134,10 @@
 
 ### Fixed
 
+- **A long reason in the audit log no longer fails on PostgreSQL.** The reason was
+  a column of 255 characters there; a calibration that quotes its basis could
+  exceed it. The database is upgraded to schema version 3, which widens it.
+
 - **Calibration of a frequency**: the event that only marks when recording
   began is no longer also counted (it doubled the rate of a risk with one or two
   events), and a negative binomial estimate is its own prior instead of a

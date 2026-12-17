@@ -143,14 +143,17 @@ def test_postgres_anchor_columns_are_widened_from_varchar():
     engine = create_engine(url)
     with engine.begin() as conn:   # as a version-1 database left it
         conn.execute(text('ALTER TABLE audit_anchors ALTER COLUMN "tsa_token" TYPE VARCHAR(255)'))
+        conn.execute(text('ALTER TABLE audit_entrys ALTER COLUMN "reason" TYPE VARCHAR(255)'))
         conn.execute(text("UPDATE riskmesh_meta SET value = '1' WHERE key = 'schema_version'"))
     repo = SqlRepository(url)
     try:
         with engine.connect() as conn:
             columns = {c["name"]: c["type"] for c in inspect(conn).get_columns("audit_anchors")}
+            reason = {c["name"]: c["type"] for c in inspect(conn).get_columns("audit_entrys")}["reason"]
         assert getattr(columns["tsa_token"], "length", None) is None
+        assert getattr(reason, "length", None) is None
         repo.save(AuditAnchor(seq=1, head_hash="0" * 64, statement="{}", tsa_token="A" * 6000))
-        assert repo.schema_version() == SCHEMA_VERSION == 2
+        assert repo.schema_version() == SCHEMA_VERSION == 3
     finally:
         repo.clear()
         repo.close()

@@ -53,12 +53,13 @@ from .base import E, Repository, StorageError
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 metadata = MetaData()
 LONG_TEXT = {"description", "details", "impact_description",
              "content_b64",                                         # an archived file
-             "statement", "public_key", "signature", "tsa_token"}   # an anchor: a time-stamp token is kilobytes
+             "statement", "public_key", "signature", "tsa_token",  # an anchor: a time-stamp token is kilobytes
+             "reason"}                                              # a reason can quote its basis at length
 
 
 def _column(name: str, hint: Any) -> Column:
@@ -94,7 +95,8 @@ TABLES: Dict[Type[Entity], Table] = {cls: _table(cls) for cls in ENTITY_TYPES}
 
 
 def _widen_long_text(conn: Connection) -> None:
-    """Version 2: columns that became TEXT were VARCHAR(255), which PostgreSQL enforces (SQLite does not)."""
+    """Versions 2 and 3: columns that became TEXT were VARCHAR(255), which PostgreSQL enforces (SQLite does
+    not). Version 3 widens an audit entry's reason, which can quote the basis of a calibration at length."""
     if conn.dialect.name != "postgresql":
         return
     inspector = inspect(conn)
@@ -108,7 +110,7 @@ def _widen_long_text(conn: Connection) -> None:
 
 
 # Non-additive migrations: {version: function(connection)}, run in order when upgrading.
-MIGRATIONS: Dict[int, Callable[[Connection], None]] = {2: _widen_long_text}
+MIGRATIONS: Dict[int, Callable[[Connection], None]] = {2: _widen_long_text, 3: _widen_long_text}
 AUDIT = TABLES[AuditEntry]
 # one entry per sequence number: two writers can never both append entry n
 Index("ux_audit_seq", AUDIT.c.seq, unique=True)
