@@ -169,7 +169,8 @@ class UnitDialog(BaseDialog):
                                      lambda n: f"{dims[n.dimension_id]}: {n.name}", 90)
         if unit:
             self.form.addRow("Number", QLabel(unit.number or "-"))
-        for label, w in (("Name", self.name), ("Own number (code)", self.code), ("Type", self.kind),
+        self.code.setPlaceholderText("Your own number, e.g. from SAP")
+        for label, w in (("Name", self.name), ("Org. number", self.code), ("Type", self.kind),
                          ("Part of", self.parent_unit), ("Risk owner", self.owner), ("LEI", self.lei),
                          ("Country", self.country), ("Also belongs to", self.nodes),
                          ("Description", self.description),

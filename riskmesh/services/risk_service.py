@@ -559,6 +559,12 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         for other in self.repo.list(BusinessUnit, name=bu.name.strip() if bu.name else bu.name):
             if other.id != bu.id and not other.closed_on and not bu.closed_on:
                 raise ConflictError(f"Business unit with name '{bu.name}' already exists.")
+        code = (bu.code or "").strip().casefold()
+        if code and not bu.closed_on:   # a closed unit's org. number can be given to a new one; the GUID tells them apart
+            other = next((o for o in self.repo.list(BusinessUnit) if o.id != bu.id and not o.closed_on
+                          and (o.code or "").strip().casefold() == code), None)
+            if other:
+                raise ConflictError(f"The org. number '{bu.code}' is already used by '{other.name}'.")
         if bu.parent_id and bu.parent_id in self._descendant_ids(bu.id):
             raise ValidationError("A business unit cannot be placed below itself.")
 
@@ -2181,6 +2187,11 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         dupes = [n for n, c in names.items() if c > 1]
         if dupes:
             raise ConflictError(f"Duplicate business unit names: {', '.join(dupes)}")
+        codes = Counter((u.code or "").strip().casefold() for u in units if not u.closed_on and (u.code or "").strip())
+        dupes = sorted({(u.code or "").strip() for u in units if not u.closed_on
+                        and codes[(u.code or "").strip().casefold()] > 1})
+        if dupes:
+            raise ConflictError(f"Org. numbers used by more than one unit: {', '.join(dupes)}")
         for u in batch[BusinessUnit]:
             if u.parent_id and u.parent_id in self._descendant_ids(u.id, units):
                 raise ValidationError(f"Business unit '{u.name}' is placed below itself.")
