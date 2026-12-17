@@ -1119,5 +1119,10 @@
 "The expert, workshop or benchmark the estimates come from. Risks with the same basis are wrong together when it is wrong, which widens the range of the total.": "Den ekspert, workshop eller benchmark, estimaterne kommer fra. Risici med samme grundlag tager fejl sammen, når grundlaget tager fejl, og det gør spændet om totalen bredere.",
 "e.g. IT security workshop 2026, or DBIR 2026": "fx IT-sikkerhedsworkshop 2026 eller DBIR 2026",
 "Reopen": "Genåbn",
-"Reopen {}? Its frozen figures are kept as an earlier version.\n\nReason (required, recorded in the audit log):": "Genåbn {}? De frosne tal gemmes som en tidligere version.\n\nBegrundelse (skal udfyldes, gemmes i revisionsloggen):"
+"Reopen {}? Its frozen figures are kept as an earlier version.\n\nReason (required, recorded in the audit log):": "Genåbn {}? De frosne tal gemmes som en tidligere version.\n\nBegrundelse (skal udfyldes, gemmes i revisionsloggen):",
+"Concentration": "Koncentration",
+"Failover time": "Tid til failover",
+"Of the suppliers it depends on, those that back each other up: the service keeps running when one of them fails, after the failover time. A subcontractor they share takes them all down.": "De af leverandørerne, der kan overtage for hinanden: servicen kører videre, når én af dem falder ud, efter tiden til failover. En underleverandør, de har til fælles, tager dem alle ned.",
+"Of these, back each other up": "Heraf overtager for hinanden",
+"What each supplier puts at stake, with the redundancy that saves services and the single points of failure": "Hvad hver leverandør sætter på spil, med den redundans, der redder services, og de enkelte fejlpunkter"
 }

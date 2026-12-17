@@ -711,6 +711,16 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         """What an outage of exactly `hours` costs per service and customer if a supplier or service goes down."""
         return svc.stress_test(hours, supplier_id=supplier_id, service_id=service_id)
 
+    @api.get("/third-parties/concentration", tags=["third parties"])
+    @figures
+    def supplier_concentration(hours: float = 24.0):
+        """
+        Per supplier (fourth parties included): the services its failure takes down and those saved by
+        redundancy, the customers and contract value behind them, the expected loss at stake, and what an
+        outage of `hours` costs; with the single points of failure and backups that share a subcontractor.
+        """
+        return svc.supplier_concentration(hours)
+
     @api.get("/risks/{risk_id}/consequences", tags=["third parties"])
     @figures
     def risk_consequences(risk_id: str):

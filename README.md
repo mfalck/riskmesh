@@ -1381,7 +1381,8 @@ supplier ─┬─ its subcontractors (our fourth parties)
   country, data locations, certifications or assurance reports, contract and
   review dates, exit plan, and their own subcontractors.
 * **Services** (`/api/services`): what we deliver, who delivers it, criticality,
-  RTO/RPO, the suppliers and assets it needs.
+  RTO/RPO, the suppliers and assets it needs, and which of those suppliers back
+  each other up (`redundant_supplier_ids`, with `failover_hours`).
 * **Customers** (`/api/customers`): sector, regulation (NIS2 essential/important,
   DORA, CER, GDPR), the services they use, whether we support a critical or
   important function for them (DORA), contract value, contractual incident
@@ -1445,6 +1446,29 @@ riskmesh third-party stress "Nordic Cloud A/S" 24
 
 Risks without `outage_hours` are calculated exactly as before, so stored runs
 of existing data stay valid.
+
+### Redundancy and what each supplier puts at stake
+
+A service can name the suppliers that back each other up
+(`redundant_supplier_ids`, *Of these, back each other up* in the service form):
+it keeps running when one of them fails while another works, after
+`failover_hours` (*Failover time*). The failure of a supplier then hits only
+the services it is not backed up for, and those that fail over are down for
+the failover time: their cost and the penalties of their customers are capped
+at what those hours cost, in the stress test and in a risk's outage
+consequences alike. A subcontractor the backups share takes them all down, so
+the redundancy does not hold against it.
+
+`riskmesh third-party concentration [--hours 24]`
+(`GET /api/third-parties/concentration`, *Concentration* on the *Third
+parties* page) shows per supplier, fourth parties included: the services its
+failure takes down, those saved by a backup, the customers and the share of the
+contract value behind them, the expected loss of the risks that start at it,
+and what an outage of the given length costs. It names the single points of
+failure (a supplier that takes down a critical service, or carries 25% or more
+of the contract value) and the backups that share a subcontractor. The
+expected loss of the services hit overlaps between suppliers and cannot be
+added up.
 
 The desktop application and the web app have a *Third parties* page with the
 same views, the stress test for a selected supplier or service, and the

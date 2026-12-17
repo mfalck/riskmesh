@@ -292,6 +292,10 @@ class Service(Entity):
     owner_id: Optional[str] = None
     asset_ids: List[str] = field(default_factory=list)
     supplier_ids: List[str] = field(default_factory=list)
+    # of supplier_ids, those that back each other up: the service survives the failure of one of them while
+    # another works (after failover_hours). A subcontractor they share takes them all down
+    redundant_supplier_ids: List[str] = field(default_factory=list)
+    failover_hours: Optional[float] = None       # the outage while it switches to the other supplier
     rto_hours: Optional[float] = None            # recovery time objective
     rpo_hours: Optional[float] = None            # recovery point objective
     outage_cost_per_hour: Optional[float] = None  # our own cost while it is down (staff, recovery, lost sales)
@@ -1055,6 +1059,7 @@ REFERENCES = [
     (Service, "owner_id", Person, False, "OWNED_BY"),
     (Service, "asset_ids", Asset, True, "RUNS_ON"),
     (Service, "supplier_ids", Supplier, True, "DEPENDS_ON"),
+    (Service, "redundant_supplier_ids", Supplier, True, "BACKED_UP_BY"),
     (Customer, "service_ids", Service, True, "USES"),
     (Customer, "account_owner_id", Person, False, "ACCOUNT_OWNER"),
     (Driver, "owner_id", Person, False, "OWNED_BY"),

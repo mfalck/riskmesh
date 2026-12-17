@@ -1512,6 +1512,11 @@ class ThirdPartyPage(Page):
         stress = QPushButton("Stress test selected")
         stress.setToolTip("What an outage of this length costs us and our customers")
         stress.clicked.connect(self.run_stress)
+        concentration = QPushButton("Concentration")
+        concentration.setToolTip("What each supplier puts at stake, with the redundancy that saves services and the "
+                                 "single points of failure")
+        concentration.clicked.connect(self.run_concentration)
+        bar.addWidget(concentration)
         dora = QPushButton("DORA register extract…")
         dora.setToolTip("For the selected customer: what its DORA register of information needs from us")
         dora.clicked.connect(self.export_dora)
@@ -1650,6 +1655,27 @@ class ThirdPartyPage(Page):
                          + ", ".join(st["notification_deadlines_missed"]))
         if st["customers_without_penalty_terms"]:
             lines.append("No penalty terms registered for: " + ", ".join(st["customers_without_penalty_terms"]))
+        self.exposure.setPlainText("\n".join(lines))
+
+    def run_concentration(self) -> None:
+        hours = self.stress_hours.value()
+        r = guarded(self, lambda: self.svc.supplier_concentration(hours))
+        if not r:
+            return
+        lines = [f"What each supplier puts at stake (an outage of {hours} hours)"]
+        for x in r["suppliers"]:
+            share = f", {x['share_of_contract_value']:.0%} of the contract value" \
+                if x["share_of_contract_value"] is not None else ""
+            lines.append(f"{x['name']}{'' if x['direct'] else ' (fourth party)'}: {len(x['services_hit'])} services, "
+                         f"{x['customer_count']} customers{share}; own expected loss "
+                         f"{money(x['own_expected_loss']).strip()}, outage {money(x['outage_cost']).strip()}")
+            if x["saved_by_redundancy"]:
+                lines.append(f"    saved by a backup: {', '.join(x['saved_by_redundancy'])}")
+        lines += [f"Single point of failure: {p['name']}: {'; '.join(p['why'])}"
+                  for p in r["single_points_of_failure"]]
+        lines += [f"Shared subcontractor: {s['service']} is backed up by {' and '.join(s['backups'])}, but all "
+                  f"depend on {s['subcontractor']}" for s in r["shared_subcontractors"]]
+        lines += [f"Note: {n}" for n in r["notes"]]
         self.exposure.setPlainText("\n".join(lines))
 
     def export_dora(self) -> None:

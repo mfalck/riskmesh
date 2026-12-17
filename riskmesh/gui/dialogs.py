@@ -954,6 +954,11 @@ class ServiceDialog(BaseDialog):
         self.cost = QLineEdit("" if not s or s.outage_cost_per_hour is None else f"{s.outage_cost_per_hour:g}")
         self.cost.setPlaceholderText("our own cost per hour while it is down")
         self.suppliers = _check_list(svc.list_suppliers(), set(s.supplier_ids) if s else set())
+        self.backups = _check_list(svc.list_suppliers(), set(s.redundant_supplier_ids) if s else set(), height=70)
+        self.backups.setToolTip("Of the suppliers it depends on, those that back each other up: the service keeps "
+                                "running when one of them fails, after the failover time. A subcontractor they share "
+                                "takes them all down.")
+        self.failover = _hours(s.failover_hours if s else None)
         self.assets = _check_list(svc.list_assets(), set(s.asset_ids) if s else set(), height=90)
         self.description = QPlainTextEdit((s.description or "") if s else "")
         self.description.setFixedHeight(50)
@@ -966,6 +971,7 @@ class ServiceDialog(BaseDialog):
                          ("Owner", self.owner), ("Recovery time (RTO)", self.rto),
                          ("Recovery point (RPO)", self.rpo), ("Outage cost per hour", self.cost),
                          ("Depends on suppliers", self.suppliers),
+                         ("Of these, back each other up", self.backups), ("Failover time", self.failover),
                          ("Runs on assets", self.assets), ("Description", self.description)):
             self.form.addRow(label, w)
         self.finish()
@@ -976,6 +982,7 @@ class ServiceDialog(BaseDialog):
                 "rto_hours": _float(self.rto), "rpo_hours": _float(self.rpo),
                 "outage_cost_per_hour": _float(self.cost),
                 "supplier_ids": _checked(self.suppliers), "asset_ids": _checked(self.assets),
+                "redundant_supplier_ids": _checked(self.backups), "failover_hours": _float(self.failover),
                 "ict_service_type": self.ict_type.text().strip() or None,
                 "data_locations": _split(self.locations.text()),
                 "description": self.description.toPlainText().strip() or None}

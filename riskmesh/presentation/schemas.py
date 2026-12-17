@@ -906,6 +906,8 @@ class ServiceCreate(_In):
     owner_id: Optional[str] = None
     asset_ids: List[str] = []
     supplier_ids: List[str] = []
+    redundant_supplier_ids: List[str] = Field([], description="of supplier_ids, those that back each other up")
+    failover_hours: Optional[float] = Field(None, ge=0)
     rto_hours: Optional[float] = Field(None, ge=0)
     rpo_hours: Optional[float] = Field(None, ge=0)
     outage_cost_per_hour: Optional[float] = Field(None, ge=0)
@@ -921,6 +923,8 @@ class ServiceUpdate(_In):
     owner_id: Optional[str] = None
     asset_ids: Optional[List[str]] = None
     supplier_ids: Optional[List[str]] = None
+    redundant_supplier_ids: Optional[List[str]] = None
+    failover_hours: Optional[float] = Field(None, ge=0)
     rto_hours: Optional[float] = Field(None, ge=0)
     rpo_hours: Optional[float] = Field(None, ge=0)
     outage_cost_per_hour: Optional[float] = Field(None, ge=0)
@@ -936,6 +940,8 @@ class ServiceOut(_Out):
     owner_id: Optional[str] = None
     asset_ids: List[str] = []
     supplier_ids: List[str] = []
+    redundant_supplier_ids: List[str] = []
+    failover_hours: Optional[float] = None
     rto_hours: Optional[float] = None
     rpo_hours: Optional[float] = None
     outage_cost_per_hour: Optional[float] = None

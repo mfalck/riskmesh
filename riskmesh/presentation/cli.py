@@ -226,6 +226,25 @@ def print_sensitivity(r: dict, measure: str = "p99", top: int = 15) -> None:
     print(r["note"])
 
 
+def print_supplier_concentration(r: Dict[str, Any]) -> None:
+    """What each supplier puts at stake."""
+    print(f"What each supplier puts at stake (an outage of {r['hours']:g} hours)")
+    print(f"{'Supplier':28}{'Services':>9}{'Customers':>10}{'Share':>7}{'Own exp. loss':>16}{'Outage cost':>16}")
+    for x in r["suppliers"]:
+        share = f"{x['share_of_contract_value']:.0%}" if x["share_of_contract_value"] is not None else "-"
+        print(f"{x['name'][:27]:28}{len(x['services_hit']):>9}{x['customer_count']:>10}{share:>7}"
+              f"{money(x['own_expected_loss']):>16}{money(x['outage_cost']):>16}"
+              + ("" if x["direct"] else "  (fourth party)")
+              + (f"  saved by backup: {', '.join(x['saved_by_redundancy'])}" if x["saved_by_redundancy"] else ""))
+    for p in r["single_points_of_failure"]:
+        print(f"Single point of failure: {p['name']}: {'; '.join(p['why'])}")
+    for s in r["shared_subcontractors"]:
+        print(f"Shared subcontractor: {s['service']} is backed up by {' and '.join(s['backups'])}, but all depend "
+              f"on {s['subcontractor']}")
+    for note in r["notes"]:
+        print(f"Note: {note}")
+
+
 def print_uncertainty(r: dict, factors: bool = False) -> None:
     """The figures as ranges from the uncertainty of the estimates."""
     print(f"The figures as ranges from the uncertainty of the estimates ({r['draws']} draws, seed {r['seed']})")
@@ -838,10 +857,14 @@ def _third_party(args, svc: RiskService) -> int:
         for row in st["costs"]:
             what = "own cost" if row["kind"] == "service" else "penalty"
             print(f"  {what:<9} {row['name'][:30]:<31}{money(row['loss'])}")
+        for x in st.get("failing_over", []):
+            print(f"  fails over {x['name']} (down {x['failover_hours']:g} hours while it switches)")
         if st["notification_deadlines_missed"]:
             print("  Notification deadline shorter than the outage: " + ", ".join(st["notification_deadlines_missed"]))
         if st["customers_without_penalty_terms"]:
             print("  No penalty terms registered for: " + ", ".join(st["customers_without_penalty_terms"]))
+    elif cmd == "concentration":
+        print_supplier_concentration(svc.supplier_concentration(args.hours))
     elif cmd == "customer":
         c = _find(svc.list_customers(), args.name)
         if not c:
@@ -1260,6 +1283,9 @@ def build_parser() -> argparse.ArgumentParser:
     tpd.add_argument("--xlsx", metavar="FILE", help="also write it as an Excel workbook")
     tpc = tp_sub.add_parser("customer", help="what a customer depends on")
     tpc.add_argument("name", help="customer name (or id)")
+    tpk = tp_sub.add_parser("concentration", help="what each supplier puts at stake, with redundancy, and the "
+                                                  "single points of failure")
+    tpk.add_argument("--hours", type=float, default=24.0, help="the outage to cost (default 24)")
     tps = tp_sub.add_parser("stress", help="what an outage of N hours costs (own cost and penalties)")
     tps.add_argument("name", help="supplier or service name (or id)")
     tps.add_argument("hours", type=float)

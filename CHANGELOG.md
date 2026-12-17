@@ -4,6 +4,18 @@
 
 ### Added
 
+- **Redundancy between suppliers, and what each supplier puts at stake.** A
+  service can name the suppliers that back each other up
+  (`redundant_supplier_ids`) and the failover time (`failover_hours`); a
+  supplier's failure then hits only the services it is not backed up for, and
+  those that fail over cost their failover time, in the stress test and in a
+  risk's outage consequences. A shared subcontractor defeats the backup.
+  `riskmesh third-party concentration` (`GET /api/third-parties/concentration`,
+  *Concentration* on the *Third parties* page) gives per supplier the services
+  hit and saved, the customers and share of contract value, the expected loss
+  of the risks that start at it and the cost of an outage, with the single
+  points of failure and the backups that share a subcontractor.
+
 - **A risk-based justification in the statement of applicability**: a
   relevant control links to the assessed risks it treats (ISO/IEC 27001
   6.1.3), shown with their expected loss in the coverage and the workbook,
