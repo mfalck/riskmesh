@@ -127,6 +127,8 @@ class KrisFindings(ServiceCore):
                     setattr(e, f, str(v)[:10])
             if e.closed_at and e.closed_at < e.found_at:
                 raise ValidationError("closed_at cannot be before found_at.")
+            if e.closed_at and e.closed_at > date.today().isoformat():
+                raise ValidationError(f"closed_at cannot be in the future ({e.closed_at}).")
             if e.status == "CLOSED" and not e.closed_at:
                 e.closed_at = date.today().isoformat()
             e.iso_control = k.iso_control(e.iso_control)
@@ -438,6 +440,10 @@ class KrisFindings(ServiceCore):
         return sorted(out, key=lambda f: (f.found_at, f.title), reverse=True)
 
     def update_finding(self, finding_id: str, **changes: Any) -> Finding:
+        """With segregation of duties a finding is closed by someone other than who recorded it."""
+        finding = self.get_finding(finding_id)
+        if changes.get("status") == "CLOSED" and finding.status != "CLOSED":
+            self._check_duties("closing a finding", self.last_set_by("finding", finding_id, "title"))
         return self._update(Finding, finding_id, changes)
 
     def delete_finding(self, finding_id: str) -> None:

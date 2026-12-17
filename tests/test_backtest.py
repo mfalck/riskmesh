@@ -132,7 +132,7 @@ def test_incidents_of_risks_outside_the_forecast_are_listed(closed):
 
 
 def test_an_open_or_unknown_period_cannot_be_backtested(closed):
-    closed.reopen_period("2026-11")
+    closed.reopen_period("2026-11", "Corrected estimates")
     with pytest.raises(ConflictError):
         closed.backtest("2026-11")
     closed.close_period("2026-11")

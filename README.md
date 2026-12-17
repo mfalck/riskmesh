@@ -792,8 +792,8 @@ always recalculated. Closed periods and stored runs keep what was reported:
 `riskmesh period accuracy` lists the closed figures that show signs of the
 error, and the periods with outage consequences, whose expected losses and
 scores cannot be checked this way. It changes nothing, and no signs is not a
-guarantee. Do not reopen a period to correct it: reopening deletes the frozen
-figures, and closing again uses today's data. Keep what was reported, note what
+guarantee. Do not reopen a period to correct it: reopening sets the frozen
+figures aside as an earlier version, and closing again uses today's data. Keep what was reported, note what
 is wrong with it, and look again at decisions based on affected figures.
 
 ### Fast while browsing, full for reports
@@ -1149,7 +1149,7 @@ selected closed period.
 Closing a period keeps its model card with it (without the checks), so what the
 figures rested on and the conditions for using them stay as they were when they
 were reported; a later change of the data does not change it, and reopening the
-period removes it with the frozen figures. The customer report has a section
+period keeps it with the frozen figures as an earlier version. The customer report has a section
 *How far these figures can be relied on* with the conditions for the customer's
 own figures (report version 5).
 
@@ -2184,6 +2184,22 @@ With the SQL backend the database refuses `UPDATE` and `DELETE` on the audit
 table (triggers on SQLite; PostgreSQL trigger included but not yet tested).
 The JSON and Neo4j backends cannot block edits, but `verify` detects them.
 
+`verify` also says what it cannot show: without anchors (below), or for the
+entries after the newest anchor, a removal of the newest entries leaves an
+intact chain. It then says *OK* only "as far as it goes" and notes how many
+entries are not covered.
+
+### Evidence and segregation of duties
+
+A control test's recorded result (passed, failed, partial) is evidence:
+changing it needs a reason (the *Reason* field of the dialog, the
+`X-Change-Reason` header in the API), and neither a result nor the closing of
+a finding can be dated in the future. With `segregation_of_duties = true` in
+`[audit]`, who records a test result cannot change it, who records a finding
+cannot close it, and who reopens a closed period cannot close it again: each
+needs a second person. It is off by default, because it needs more than one
+user.
+
 ### Anchors: proof from outside the chain
 
 The chain alone cannot reveal that its *newest* entries were removed. An
@@ -2311,8 +2327,12 @@ sub-units), every category and every risk - expected loss with and without
 controls, P50/P90/P99/TVaR, 1-5 scores, number of controls, recorded events and
 actual losses in the period - records the facts' SHA-256 in the audit trail (so
 `verify` detects later edits) and anchors the chain if configured. The figures
-come from a stored run ("Period 2026-Q4"). Reopening (admin) removes the facts
-and is recorded too.
+come from a stored run ("Period 2026-Q4"). Reopening (admin,
+`riskmesh period reopen 2026-Q4 --reason "..."`) needs a reason and does not
+delete what was reported: the facts, the model card and who closed it are kept
+as an earlier version of the period (`versions`; `period_facts(key,
+version=1)`), `verify` checks that they are unchanged, and the reason is in the
+audit log.
 
 ### Backtesting the forecast
 

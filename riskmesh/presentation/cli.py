@@ -890,7 +890,8 @@ def _period(args, svc: RiskService) -> int:
         p = svc.close_period(args.key, args.note, accept, prepare=False)
         print(f"Closed {p.key} ({p.start} – {p.end}); figures frozen" + (", audit chain anchored" if p.anchor_id else ""))
     elif cmd == "reopen":
-        print(f"Reopened {svc.reopen_period(args.key).key}")
+        p = svc.reopen_period(args.key, args.reason)
+        print(f"Reopened {p.key}; the figures of closing {len(p.versions)} are kept")
     elif cmd == "list":
         details = svc.period_details()
         for p in svc.list_periods():
@@ -1114,8 +1115,8 @@ def _period_accuracy(svc: RiskService) -> None:
         print("No closed periods were calculated with closing-1, with closing-2 and correlated risks with a varying "
               "driver, or with an earlier version of the analytic engine.")
         return
-    print("This only reads, and nothing is changed. Do not reopen a period because of it: that deletes its frozen "
-          "figures, and closing it again uses today's data.")
+    print("This only reads, and nothing is changed. Do not reopen a period because of it: that sets its frozen "
+          "figures aside as an earlier version, and closing it again uses today's data.")
     for kind, text in (
             ("grid", "P50-P99 and TVaR of these periods come from an earlier version of the analytic engine. Expected "
                      "losses and scores are only affected for risks with outage consequences."),
@@ -1609,7 +1610,9 @@ def build_parser() -> argparse.ArgumentParser:
     pc.add_argument("--accept", type=int, metavar="RUN", help="accept the uncertain figures of this run number")
     pc.add_argument("--reason", help="why they are accepted (recorded in the audit log)")
     per_sub.add_parser("prepare", help="calculate the figures for the next closing (close does it if needed)")
-    per_sub.add_parser("reopen", help="unfreeze a closed period").add_argument("key")
+    pro = per_sub.add_parser("reopen", help="unfreeze a closed period (its figures are kept as an earlier version)")
+    pro.add_argument("key")
+    pro.add_argument("--reason", required=True, help="why it is reopened (recorded in the audit log)")
     per_sub.add_parser("list", help="closed periods")
     pcmp = per_sub.add_parser("compare", help="compare two closed periods")
     pcmp.add_argument("a")
@@ -2751,9 +2754,14 @@ def run(args, svc: RiskService) -> int:
             print(f"  WARN   #{warn['seq']}: {warn['warning']}")
         if result["anchors"]:
             print(f"Anchors: {len(result['anchors'])}, newest covers #{max(a['seq'] for a in result['anchors'])}")
+        for warn in result.get("coverage_warnings", []):
+            print(f"  NOTE   {warn}")
         if result["ok"] and result.get("anchor_warnings"):
             print("OK - audit log intact; the anchors' proofs were not all checked against trust kept outside "
                   "the database (see WARN)")
+        elif result["ok"] and result.get("coverage_warnings"):
+            print("OK - audit log intact as far as it goes; its newest entries are not covered by an anchor "
+                  "(see NOTE)")
         else:
             print("OK - audit log intact" if result["ok"] else "FAILED - see errors above")
         return 0 if result["ok"] else 2

@@ -111,6 +111,17 @@
 
 ### Changed
 
+- **Reopening a period keeps what was reported, and needs a reason.** The
+  frozen figures, the model card and who closed it are kept as an earlier
+  version of the period, and `verify` checks them; `riskmesh period reopen`
+  takes `--reason`, and the API a body with `reason`.
+- **A recorded test result is evidence.** Changing it needs a reason, and
+  neither a result nor a finding's closing can be dated in the future.
+  `segregation_of_duties = true` in `[audit]` makes changing a result, closing a
+  finding and closing a reopened period the work of a second person.
+- **`verify` says what it cannot show**: without anchors, or for the entries
+  after the newest one, a removal of the newest entries leaves an intact chain.
+
 - **The management report says how uncertain its figures are.** The amounts in
   the summary and key figures are rounded to two significant digits, each key
   figure has its 90% range from the uncertainty of the estimates, and an

@@ -1148,6 +1148,11 @@ class ImpactPreview(_In):
                                           "p_high": 80, "high": 90_000}])
 
 
+class PeriodReopen(_In):
+    reason: str = Field(..., min_length=1, max_length=1000,
+                        description="why the period is reopened; its figures are kept as an earlier version")
+
+
 class PeriodClose(_In):
     note: Optional[str] = Field(None, max_length=1000)
     accept: Optional[AcceptedFigures] = None

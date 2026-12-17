@@ -52,11 +52,12 @@ def test_dates_move_by_whole_months_and_never_into_the_future():
 def test_the_small_demo_is_marked_and_moves_with_the_day():
     a, b = RiskService(MemoryRepository()), RiskService(MemoryRepository())
     seed(a, "demo", today=REFERENCE)
-    seed(b, "demo", today=date(2027, 3, 10))
+    earlier = date(2026, 8, 27)   # in the past: a result cannot be dated in the future
+    seed(b, "demo", today=earlier)
     assert a.is_demo and a.dataset_info().name == "demo" and "DEMO DATA" in a.demo_notice()
     def handled(svc):
         return next(i.detected_at for i in svc.list_incidents() if i.status == "CLOSED")
-    assert handled(a) == "2026-10-21T07:40" and handled(b) == "2027-01-21T07:40"
+    assert handled(a) == "2026-10-21T07:40" and handled(b) == Dates(earlier)("2026-10-21T07:40") != handled(a)
     assert sorted(r.name for r in a.list_risks()) == sorted(r.name for r in b.list_risks())
     assert len(a.list_risks()) == 7
 

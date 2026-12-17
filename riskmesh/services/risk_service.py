@@ -87,6 +87,7 @@ log = logging.getLogger(__name__)
 EXPORT_VERSION = "3.0"
 BACKUP_FORMAT_VERSION = 1  # backup_data(); restore_data() reads only this version
 CONTROL_TEST_SCORE = {"PASSED": 1.0, "PARTIAL": 0.5, "FAILED": 0.0}
+RECORDED_RESULTS = tuple(CONTROL_TEST_SCORE)   # a control test's result: evidence once recorded
 
 
 def _finite(e: Entity) -> None:
@@ -369,8 +370,20 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         if check_data:
             data_errors.extend(self.check_periods())
             data_errors.extend(self.check_archive(entries))
+        # what the chain alone cannot show: the newest entries removed, from the end, leave a chain that is intact
+        coverage: List[str] = []
+        newest = max((a["seq"] for a in anchors["anchors"]), default=0)
+        if entries and not anchors["anchors"]:
+            coverage.append("There are no anchors, so the chain cannot show that its newest entries were removed: "
+                            "a closing, a deletion or any change at the end of the log could be taken out without "
+                            "a trace. Set up anchoring (riskmesh audit keygen, [audit] signing_key) and anchor "
+                            "regularly.")
+        elif uncovered := [e for e in entries if e.seq > newest and e.action != "ANCHOR"]:  # not the anchor's own
+            coverage.append(f"{len(uncovered)} entries after the newest anchor (#{newest}) are not covered: their "
+                            "removal from the end could not be detected. Anchor again (riskmesh audit anchor).")
         return {
             "ok": not chain_errors and not data_errors and not anchors["anchor_errors"],
+            "coverage_warnings": coverage,
             **anchors,
             "entries": len(entries),
             "head_seq": entries[-1].seq if entries else 0,
@@ -510,6 +523,9 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
             self._enum(e.event_type, CONTROL_EVENT_TYPES, "event_type")
             self._enum(e.status, CONTROL_EVENT_STATUSES, "status")
             self._date(e.date, "date")
+            if e.status in RECORDED_RESULTS and str(e.date)[:10] > date.today().isoformat():
+                raise ValidationError(f"A result ({e.status}) cannot be dated in the future ({e.date}); a test that "
+                                      "is planned is IN_PROGRESS.")
         elif not (self._validate_portfolio(e) or self._validate_incident(e) or self._validate_evidence(e)
                      or self._validate_objective(e) or self._validate_threat(e) or self._validate_driver(e)
                      or self._validate_scenario(e) or self._validate_kri(e)
@@ -1055,6 +1071,17 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         return sorted(events, key=lambda e: e.date, reverse=True)
 
     def update_control_event(self, event_id: str, **changes: Any) -> ControlEvent:
+        """
+        A recorded result (passed, failed, partial) is evidence: changing it needs a reason, and with
+        segregation of duties someone other than who recorded it.
+        """
+        event = self.get_control_event(event_id)
+        if "status" in changes and changes["status"] != event.status and event.status in RECORDED_RESULTS:
+            if not (self.reason or "").strip():
+                raise ValidationError(f"The test result was recorded as {event.status}: give the reason for "
+                                      "changing it (recorded in the audit log).")
+            self._check_duties("changing a recorded test result", self.last_set_by("control_event", event_id,
+                                                                                   "status"))
         return self._update(ControlEvent, event_id, changes)
 
     def delete_control_event(self, event_id: str) -> None:

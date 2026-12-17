@@ -767,6 +767,10 @@ class ReportingPeriod(Entity):
     # the model card of its figures as they were at closing (domain/modelcard.py; without the Markdown,
     # which is made from it); empty for periods closed before cards were kept
     model_card: Dict[str, Any] = field(default_factory=dict)
+    # the earlier closings of a reopened period, oldest first: {"version", "closed_at", "closed_by", "run_id",
+    # "facts_hash", "note", "currency", "model_card", "reopened_at", "reopened_by", "reason"}. Their facts are
+    # kept with `superseded` set to the version
+    versions: List[Dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -780,6 +784,8 @@ class PeriodFact(Entity):
     period_key: str
     period_end: str
     level: str                           # total | unit | category | risk
+    # the earlier closing this row belongs to, after the period was reopened; None: the current figures
+    superseded: Optional[int] = None
     entity_id: Optional[str] = None
     name: Optional[str] = None
     business_unit_id: Optional[str] = None

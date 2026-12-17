@@ -1070,13 +1070,16 @@ class AuditPage(Page):
         if result is None:
             return
         warnings = [f"anchor #{w['seq']}: {w['warning']}" for w in result.get("anchor_warnings", [])]
+        coverage = list(result.get("coverage_warnings", []))
         if result["ok"]:
             self.status.setText(f"<span style='color:#15803d'><b>Audit log intact</b></span> – {result['entries']} "
                                 f"entries, head #{result['head_seq']} <code>{result['head_hash'][:16]}…</code>"
                                 + (f" · <span style='color:#b45309'>{len(warnings)} anchor proofs not checked "
-                                   "against trust kept outside the database</span>" if warnings else ""))
-            if warnings:
-                QMessageBox.information(self, "Audit log", "\n".join(warnings[:30]))
+                                   "against trust kept outside the database</span>" if warnings else "")
+                                + (" · <span style='color:#b45309'>the newest entries are not anchored</span>"
+                                   if coverage else ""))
+            if warnings or coverage:
+                QMessageBox.information(self, "Audit log", "\n\n".join(coverage + warnings[:30]))
         else:
             problems = [f"#{e['seq']}: {e['error']}" for e in result["chain_errors"]]
             problems += [f"{e['entity_type']} {e['entity_id'][:8]}: {e['error']}" for e in result["data_errors"]]
@@ -1281,9 +1284,13 @@ class ReportsPage(Page):
 
     def reopen_period(self) -> None:
         key = self.periods.selected_key()
-        if key and QMessageBox.question(self, "Reopen", f"Reopen {key}? Its frozen figures are removed "
-                                        "(recorded in the audit log).") == QMessageBox.Yes:
-            if guarded(self, lambda: self.svc.reopen_period(key)):
+        if not key:
+            return
+        reason, ok = QInputDialog.getText(
+            self, "Reopen", f"Reopen {key}? Its frozen figures are kept as an earlier version.\n\n"
+            "Reason (required, recorded in the audit log):")
+        if ok and reason.strip():
+            if guarded(self, lambda: self.svc.reopen_period(key, reason)):
                 self.changed()
 
 

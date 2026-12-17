@@ -89,7 +89,7 @@ def test_wrong_requests(series):
             svc.transitions(**kwargs)
     with pytest.raises(ConflictError):
         svc.transitions(period_type="year")
-    svc.reopen_period("2026-12")
+    svc.reopen_period("2026-12", "Corrected estimates")
     with pytest.raises(ConflictError):
         svc.transitions("2026-11", "2026-12")
 

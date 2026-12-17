@@ -1709,8 +1709,9 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
 
     @api.post("/periods/{key}/reopen", tags=["reports"])
     @needs("admin")
-    async def reopen_period(key: str):
-        return svc.reopen_period(key).to_dict()
+    async def reopen_period(key: str, body: s.PeriodReopen):
+        """Opens a closed period with the reason why; its figures are kept as an earlier version."""
+        return svc.reopen_period(key, body.reason).to_dict()
 
     @api.get("/periods/{key}/model-card", tags=["reports"])
     async def period_model_card(key: str):

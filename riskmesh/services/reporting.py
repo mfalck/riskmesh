@@ -55,8 +55,8 @@ ADDITIVE_METRICS = ("risk_count", "high_risk_count", "eal_inherent", "eal_residu
 
 def _facts_hash(facts: List[PeriodFact]) -> str:
     rows = sorted((f.to_dict() for f in facts), key=lambda d: (d["level"], d["entity_id"] or ""))
-    for r in rows:  # ids and timestamps are storage details, not figures
-        for k in ("id", "created_at", "updated_at"):
+    for r in rows:  # ids and timestamps are storage details, not figures; nor is a later reopening
+        for k in ("id", "created_at", "updated_at", "superseded"):
             r.pop(k, None)
     return audit.sha256(rows)
 
@@ -236,6 +236,10 @@ class Reporting(ServiceCore):
         `accept` is {"run_id", "figures", "reason"}: exactly the uncertain figures of that run.
         """
         self.check_period_can_close(key)  # before a long calculation
+        existing = self._periods_like(key)
+        if existing and existing[0].versions:
+            self._check_duties(f"closing period {existing[0].key} again after it was reopened",
+                               existing[0].versions[-1].get("reopened_by"))
         if prepare:
             self.prepare_closing()
         period = self._close_prepared(key, note, accept)
@@ -322,32 +326,70 @@ class Reporting(ServiceCore):
         self._save(period, "UPDATE", before, details=f"period {period.key} anchored")
         return period
 
-    def reopen_period(self, key: str) -> ReportingPeriod:
-        """Removes the frozen facts so the period can be closed again. Recorded in the audit trail."""
+    def reopen_period(self, key: str, reason: Optional[str] = None) -> ReportingPeriod:
+        """
+        Opens a closed period so it can be closed again, with the reason why. The frozen figures are
+        not deleted: they are kept as an earlier version of the period (`versions`, and the facts with
+        `superseded` set), so what was reported stays on record. Recorded in the audit trail.
+        """
+        reason = (reason or "").strip()
+        if not reason:
+            raise ValidationError("Give the reason for reopening the period: its figures may have been reported.")
+        if len(reason) > 1000:
+            raise ValidationError("The reason is at most 1,000 characters.")
         period = self.get_period(key)
         if period.status != "closed":
             raise ConflictError(f"Period {period.key} is not closed.")
         before = ReportingPeriod.from_dict(period.to_dict())
-        for fact in self.repo.list(PeriodFact, period_key=period.key):
-            self.repo.delete(PeriodFact, fact.id)
+        version = len(period.versions or []) + 1
+        for fact in self._current_facts(period_key=period.key):
+            fact.superseded = version
+            self.repo.save(fact)
+        period.versions = list(period.versions or []) + [{
+            "version": version, "closed_at": period.closed_at, "closed_by": period.closed_by,
+            "run_id": period.run_id, "facts_hash": period.facts_hash, "note": period.note,
+            "currency": period.currency, "anchor_id": period.anchor_id, "model_card": period.model_card,
+            "reopened_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "reopened_by": self.actor,
+            "reason": reason}]
         period.status = "open"
         period.facts_hash = None
         period.model_card = {}
-        self._save(period, "UPDATE", before, details=f"period {period.key} reopened")
+        with self.context(reason=reason):
+            self._save(period, "UPDATE", before,
+                       details=f"period {period.key} reopened; the figures of closing {version} are kept")
         return period
 
-    def period_facts(self, key: Optional[str] = None, level: Optional[str] = None) -> List[PeriodFact]:
+    def _current_facts(self, **filters: Any) -> List[PeriodFact]:
+        """The facts of the current closings, without those of earlier closings of reopened periods."""
+        return [f for f in self.repo.list(PeriodFact, **filters) if f.superseded is None]
+
+    def period_facts(self, key: Optional[str] = None, level: Optional[str] = None,
+                     version: Optional[int] = None) -> List[PeriodFact]:
+        """The frozen figures; with `version`, those of an earlier closing of a reopened period."""
         filters = {k: v for k, v in (("period_key", parse_period(key)[0] if key else None), ("level", level)) if v}
-        facts = self.repo.list(PeriodFact, **filters)
+        facts = self._current_facts(**filters) if version is None else \
+            [f for f in self.repo.list(PeriodFact, **filters) if f.superseded == version]
         return sorted(facts, key=lambda f: (f.period_end, f.level, f.name or ""))
 
     def check_periods(self) -> List[Dict[str, Any]]:
-        """For verify_audit(): the stored facts of every closed period must match the recorded hash."""
+        """
+        For verify_audit(): the stored facts of every closed period, and of every earlier closing of a
+        reopened one, must match the recorded hash.
+        """
         errors = []
         for p in self.repo.list(ReportingPeriod):
-            if p.status == "closed" and _facts_hash(self.repo.list(PeriodFact, period_key=p.key)) != p.facts_hash:
+            if p.status == "closed" and _facts_hash(self._current_facts(period_key=p.key)) != p.facts_hash:
                 errors.append({"entity_type": "reporting_period", "entity_id": p.id,
                                "error": f"the frozen figures of period {p.key} were changed"})
+            if not p.versions:
+                continue
+            kept = self.repo.list(PeriodFact, period_key=p.key)
+            for v in p.versions:
+                rows = [f for f in kept if f.superseded == v.get("version")]
+                if v.get("facts_hash") and _facts_hash(rows) != v["facts_hash"]:
+                    errors.append({"entity_type": "reporting_period", "entity_id": p.id,
+                                   "error": f"the kept figures of closing {v['version']} of period {p.key} "
+                                            "were changed"})
         return errors
 
     def transitions(self, a: Optional[str] = None, b: Optional[str] = None, period_type: Optional[str] = None,
@@ -379,7 +421,7 @@ class Reporting(ServiceCore):
             return {f.entity_id: {"name": f.name, "likelihood": getattr(f, f"likelihood_{basis}"),
                                   "impact": getattr(f, f"impact_{basis}"), "score": getattr(f, f"score_{basis}"),
                                   "eal_inherent": f.eal_inherent, "eal_residual": f.eal_residual}
-                    for f in self.repo.list(PeriodFact, period_key=key, level="risk") if f.entity_id}
+                    for f in self._current_facts(period_key=key, level="risk") if f.entity_id}
 
         pairs = []
         for x, y in zip(periods, periods[1:]):
@@ -753,7 +795,7 @@ class Reporting(ServiceCore):
             raise ValidationError(f"metric must be one of {', '.join(FACT_METRICS)}.")
         closed = {p.key: p for p in self.repo.list(ReportingPeriod) if p.status == "closed"
                   and (period_type is None or p.period_type == period_type)}
-        rows = [f for f in self.repo.list(PeriodFact, level=level)
+        rows = [f for f in self._current_facts(level=level)
                 if f.period_key in closed and (entity_id is None or f.entity_id == entity_id)]
         if level != "total" and entity_id is None:
             raise ValidationError("Give entity_id for unit, category or risk trends.")
@@ -787,7 +829,7 @@ class Reporting(ServiceCore):
         out = []
         for period in sorted(closed.values(), key=lambda p: p.end):
             value = unallocated = 0.0
-            for f in self.repo.list(PeriodFact, period_key=period.key, level="risk"):
+            for f in self._current_facts(period_key=period.key, level="risk"):
                 now = risk_unit.get(str(f.entity_id))
                 if now is None:  # deleted since: where its unit then belongs today
                     if f.business_unit_id not in where:
@@ -820,8 +862,8 @@ class Reporting(ServiceCore):
         changed = methods[0] != methods[1]
         closings = all(r is not None and r.engine == "closing" for r in (run_a, run_b))
         accepted = [self._accepted_in(r, p) for r, p in ((run_a, pa), (run_b, pb))]
-        fa = {(f.level, f.entity_id): f for f in self.repo.list(PeriodFact, period_key=pa.key)}
-        fb = {(f.level, f.entity_id): f for f in self.repo.list(PeriodFact, period_key=pb.key)}
+        fa = {(f.level, f.entity_id): f for f in self._current_facts(period_key=pa.key)}
+        fb = {(f.level, f.entity_id): f for f in self._current_facts(period_key=pb.key)}
 
         def diff_rows(level: str) -> List[Dict[str, Any]]:
             keys = sorted({k for k in fa if k[0] == level} | {k for k in fb if k[0] == level},
@@ -916,7 +958,7 @@ def facts_to_csv(facts: List[PeriodFact], details: Optional[Dict[str, Dict[str, 
     import io
 
     from .spreadsheet import csv_value
-    columns = [c for c in PeriodFact.field_names() if c not in ("id", "created_at", "updated_at")]
+    columns = [c for c in PeriodFact.field_names() if c not in ("id", "created_at", "updated_at", "superseded")]
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\r\n")
     extra = details is not None and certainty is not None

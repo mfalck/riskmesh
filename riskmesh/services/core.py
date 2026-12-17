@@ -16,7 +16,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, Optional, Set, Tuple, Type, cast
 
 from ..domain import audit, risk_model
-from ..domain.errors import NotFoundError, ValidationError
+from ..domain.errors import NotFoundError, PermissionDenied, ValidationError
 from ..domain.models import NESTED_REFERENCES, REFERENCES, AuditEntry, BusinessUnit, Entity, nested_ids, without_nested
 from ..storage.base import E, Repository
 
@@ -76,6 +76,10 @@ def _is_optional(cls: Type[Entity], field_name: str) -> bool:
 class ServiceCore:
     """Repository, audit chain and generic persistence. Subclasses provide _validate."""
 
+    # [governance] segregation_of_duties: who records a control's test result cannot change it, who creates a
+    # finding cannot close it, and who reopens a period cannot close it again (see _check_duties)
+    segregation_of_duties: bool = False
+
     def __init__(self, repo: Repository, scoring: Optional[ScoringScale] = None, actor: str = "system",
                  source: str = "system"):
         self.repo = repo
@@ -127,6 +131,18 @@ class ServiceCore:
     @reason.setter
     def reason(self, value: Optional[str]) -> None:
         self._audit_context().reason = value
+
+    def last_set_by(self, entity_type: str, entity_id: str, field_name: str) -> Optional[str]:
+        """Who last set a field of an entity, from the audit log: its creator, or the last to change it."""
+        for e in sorted(self.repo.list(AuditEntry, entity_id=entity_id), key=lambda a: a.seq, reverse=True):
+            if e.entity_type == entity_type and (e.action == "CREATE" or field_name in (e.changes or {})):
+                return e.user_id
+        return None
+
+    def _check_duties(self, what: str, by: Optional[str]) -> None:
+        """With segregation of duties: the one who did `by`'s part cannot do this one too."""
+        if self.segregation_of_duties and by and by == self.actor:
+            raise PermissionDenied(f"Segregation of duties: {what} must be done by someone other than {by}.")
 
     @contextmanager
     def context(self, actor: Optional[str] = None, source: Optional[str] = None, reason: Optional[str] = None):

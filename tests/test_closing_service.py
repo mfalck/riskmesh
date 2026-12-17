@@ -120,14 +120,22 @@ def test_a_closed_period_is_refused_before_a_long_calculation(demo, monkeypatch)
 
 
 def test_period_facts_have_the_same_fields_as_before():
-    """They are hashed field by field: a new field would make every closed period look changed."""
+    """
+    They are hashed field by field: a new field would make every closed period look changed, unless the
+    hash leaves it out (as `superseded`, set when a period is reopened).
+    """
     assert sorted(PeriodFact.field_names()) == [
         "actual_loss", "business_unit_id", "category", "control_effectiveness", "controls", "created_at",
         "eal_inherent", "eal_residual", "entity_id", "events", "high_risk_count", "id", "impact_inherent",
         "impact_residual", "level", "likelihood_inherent", "likelihood_residual", "name", "p50", "p90",
         "p99", "p99_inherent", "period_end", "period_key", "risk_count", "score_inherent", "score_residual",
-        "tvar99", "updated_at",
+        "superseded", "tvar99", "updated_at",
     ]
+    from riskmesh.services.reporting import _facts_hash
+    fact = PeriodFact(period_key="2026", period_end="2026-12-31", level="total", eal_residual=1.0)
+    plain = _facts_hash([fact])
+    fact.superseded = 2
+    assert _facts_hash([fact]) == plain
 
 
 # -- the job ------------------------------------------------------------------------------------------
@@ -624,7 +632,7 @@ def test_uncertain_figures_are_marked_everywhere(uncertain):
 def test_closed_again_without_uncertain_figures_is_not_marked(uncertain, monkeypatch):
     svc, run, figures = uncertain
     svc.close_period("2026-11", accept={"run_id": run.id, "figures": figures, "reason": REASON})
-    svc.reopen_period("2026-11")
+    svc.reopen_period("2026-11", "Corrected estimates")
     assert svc.period_details() == {}
     monkeypatch.setattr(closing, "MUST_ACCEPT", ())
     svc.close_period("2026-11")

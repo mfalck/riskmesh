@@ -1117,5 +1117,7 @@
 "Yes": "Ja",
 "Basis of the estimates": "Grundlag for estimaterne",
 "The expert, workshop or benchmark the estimates come from. Risks with the same basis are wrong together when it is wrong, which widens the range of the total.": "Den ekspert, workshop eller benchmark, estimaterne kommer fra. Risici med samme grundlag tager fejl sammen, når grundlaget tager fejl, og det gør spændet om totalen bredere.",
-"e.g. IT security workshop 2026, or DBIR 2026": "fx IT-sikkerhedsworkshop 2026 eller DBIR 2026"
+"e.g. IT security workshop 2026, or DBIR 2026": "fx IT-sikkerhedsworkshop 2026 eller DBIR 2026",
+"Reopen": "Genåbn",
+"Reopen {}? Its frozen figures are kept as an earlier version.\n\nReason (required, recorded in the audit log):": "Genåbn {}? De frosne tal gemmes som en tidligere version.\n\nBegrundelse (skal udfyldes, gemmes i revisionsloggen):"
 }

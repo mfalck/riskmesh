@@ -104,6 +104,9 @@ signing_key = ""                    # signing key file (riskmesh audit keygen); 
 tsa_url = ""                        # RFC 3161 time-stamp authority, e.g. "https://freetsa.org/tsr" (only a hash is sent;
                                     # https only, plain http only to this computer)
 anchor_on_period_close = true
+# Segregation of duties: who records a control's test result cannot change it, who records a finding cannot
+# close it, and who reopens a closed period cannot close it again. Needs more than one user.
+segregation_of_duties = false
 # What `verify` trusts. Keep these outside the database (and ideally outside the server's reach):
 # without them a verification only shows that an anchor agrees with the key and certificate stored in it.
 # tsa_ca_file = "tsa-ca.pem"        # the authority's CA certificate(s), PEM; relative to this file
@@ -198,6 +201,7 @@ class Settings:
     audit_tsa_ca_file: Optional[str] = None
     audit_trusted_keys: List[str] = field(default_factory=list)
     anchor_on_period_close: bool = True
+    segregation_of_duties: bool = False
     auth_mode: str = "none"            # none | local | oidc | local+oidc
     session_hours: float = 12
     oidc_issuer: Optional[str] = None
@@ -537,6 +541,7 @@ def load_settings(path: Optional[str] = None) -> Settings:
             keys = [keys]
         s.audit_trusted_keys = [_check_fingerprint(k) for k in keys if str(k).strip()]
         s.anchor_on_period_close = bool(audit_cfg.get("anchor_on_period_close", True))
+        s.segregation_of_duties = bool(audit_cfg.get("segregation_of_duties", False))
         auth = data.get("auth", {})
         oidc = auth.get("oidc", {})
         s.auth_mode = auth.get("mode", s.auth_mode)

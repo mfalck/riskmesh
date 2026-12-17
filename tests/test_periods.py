@@ -78,8 +78,8 @@ def test_compare_bridge_adds_up_and_trend(svc):
 def test_reopen_and_close_again(svc):
     seed_demo(svc)
     svc.close_period("2026")
-    svc.reopen_period("2026")
-    assert svc.repo.list(PeriodFact, period_key="2026") == []
+    svc.reopen_period("2026", "Corrected estimates")
+    assert svc.period_facts("2026") == [] and svc.repo.list(PeriodFact, period_key="2026")  # kept, as version 1
     assert svc.close_period("2026").status == "closed"
     assert svc.verify_audit()["ok"]
 
@@ -91,3 +91,36 @@ def test_close_anchors_when_configured(svc, tmp_path):
     period = svc.close_period("2026-Q4")
     assert period.anchor_id and svc.list_anchors()[0].reason == "period 2026-Q4 closed"
     assert svc.verify_audit()["ok"]
+
+
+# -- reopening keeps what was reported ------------------------------------------------------------------
+
+def test_reopening_needs_a_reason_and_keeps_the_figures_as_an_earlier_version(svc):
+    seed_demo(svc)
+    svc.close_period("2026")
+    before = {(f.level, f.entity_id): f.eal_residual for f in svc.period_facts("2026")}
+    with pytest.raises(ValidationError, match="reason"):
+        svc.reopen_period("2026", "  ")
+    p = svc.reopen_period("2026", "A loss was booked in the wrong year")
+    assert p.status == "open" and svc.period_facts("2026") == []
+    v = p.versions[0]
+    assert (v["version"], v["reason"], v["reopened_by"]) == (1, "A loss was booked in the wrong year", svc.actor)
+    assert v["facts_hash"] and v["closed_at"]
+    assert {(f.level, f.entity_id): f.eal_residual for f in svc.period_facts("2026", version=1)} == before
+    entry = next(e for e in svc.list_audit() if e.entity_type == "reporting_period" and "reopened" in (e.details or ""))
+    assert entry.reason == "A loss was booked in the wrong year" and "kept" in entry.details
+    assert svc.verify_audit()["ok"]
+    svc.close_period("2026")
+    assert len(svc.period_facts("2026")) == len(before) and len(svc.period_facts("2026", version=1)) == len(before)
+    assert svc.verify_audit()["ok"]
+
+
+def test_a_changed_earlier_closing_is_found(svc):
+    seed_demo(svc)
+    svc.close_period("2026")
+    svc.reopen_period("2026", "Corrected estimates")
+    fact = svc.period_facts("2026", version=1)[0]
+    fact.eal_residual = (fact.eal_residual or 0) + 1
+    svc.repo.save(fact)
+    errors = svc.check_periods()
+    assert any("kept figures of closing 1 of period 2026 were changed" in e["error"] for e in errors)

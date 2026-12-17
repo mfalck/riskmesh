@@ -136,7 +136,7 @@ def test_a_closing_keeps_its_card_as_it_was():
     # a later change of the data does not change what was kept
     svc.update_risk(risks[1].id, estimate_source="data")
     assert svc.period_model_card("2026-11")["inputs"]["by_source"] == {"data": 1, "judgement": 1}
-    svc.reopen_period("2026-11")
+    svc.reopen_period("2026-11", "Corrected estimates")
     assert svc.get_period("2026-11").model_card == {}
     with pytest.raises(Exception, match="not closed"):
         svc.period_model_card("2026-11")
