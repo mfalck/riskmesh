@@ -4,6 +4,13 @@
 
 ### Added
 
+- **The multi-year projection, exact** ([docs/HORIZON.md](docs/HORIZON.md), step 2 of 5):
+  `RiskService.horizon_projection` gives the loss of each year of a horizon of up to 30 years and of
+  the horizon as a whole, undiscounted and as present value at a stated real rate: the expected loss
+  with and without controls, P90 and P99, and the chance that each threat has arrived. Exact in the
+  analytic engine as a mixture over the arrival years, checked against Monte Carlo and against the
+  PQC example in the design. The CLI, API, cost of waiting and a desktop page are the next steps.
+
 - **EPSS and KEV are fetched.** `riskmesh reference fetch epss|kev|all`
   (*Fetch EPSS and KEV* on the *Reference data* page, `POST
   /api/reference-data/fetch/{kind}` for an administrator) gets the newest data
