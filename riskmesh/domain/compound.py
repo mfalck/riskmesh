@@ -182,8 +182,9 @@ def _discretise_json(key: str) -> Tuple[Part, ...]:
         return (primary,) if dist.probability == 0 else (primary, secondary.thinned(dist.probability))
     if isinstance(dist, Mixture):
         return (_mixture(dist),)
-    if isinstance(dist, Sum):  # independent amounts that are added: exactly what the parts are
-        return tuple(p for spec in dist.specs for p in discretise(spec))
+    if isinstance(dist, Sum):  # independent amounts that are added: exactly what the parts are (each as likely)
+        from .risk_model import sum_parts
+        return tuple(sum_parts(dist))
     return (_discretise(dist),)
 
 

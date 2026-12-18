@@ -823,6 +823,8 @@ class ObservationCreate(_In):
     category: str
     count: int = Field(1, ge=0)
     loss: Optional[float] = Field(None, ge=0)
+    outage_hours: Optional[float] = Field(None, gt=0, lt=1e6)   # hours down per event
+    penalties_paid: Optional[float] = Field(None, ge=0)          # of the loss, paid to customers
     business_unit_id: Optional[str] = None
     supplier_id: Optional[str] = None
     risk_id: Optional[str] = None
@@ -835,6 +837,8 @@ class ObservationUpdate(_In):
     category: Optional[str] = None
     count: Optional[int] = Field(None, ge=0)
     loss: Optional[float] = Field(None, ge=0)
+    outage_hours: Optional[float] = Field(None, gt=0, lt=1e6)   # hours down per event
+    penalties_paid: Optional[float] = Field(None, ge=0)          # of the loss, paid to customers
     business_unit_id: Optional[str] = None
     supplier_id: Optional[str] = None
     risk_id: Optional[str] = None
@@ -847,6 +851,8 @@ class ObservationOut(_Out):
     category: str
     count: int = 1
     loss: Optional[float] = None
+    outage_hours: Optional[float] = None
+    penalties_paid: Optional[float] = None
     business_unit_id: Optional[str] = None
     supplier_id: Optional[str] = None
     risk_id: Optional[str] = None
@@ -897,6 +903,14 @@ class CalibrationApply(_In):
     expert_events: float = Field(5.0, gt=0)
     uncertain: bool = False
     tail: bool = False   # the spliced loss: calibrated lognormal body and a GPD tail
+    outage: bool = False   # the outage duration calibrated from the observed outages' hours
+    reason: Optional[str] = Field(None, max_length=2000)   # why: recorded in the audit log
+
+
+class CalibrationKeep(_In):
+    reason: str = Field(..., min_length=1, max_length=2000)   # why the estimate stays: in the audit log
+    expert_years: float = Field(2.0, gt=0)
+    expert_events: float = Field(5.0, gt=0)
 
 
 class CorrelationCreate(_In):

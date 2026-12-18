@@ -377,7 +377,9 @@ SHEETS: List[Tuple[str, Type[Entity], List[Col]]] = [
         Col("Organisation", "business_unit_id", "ref", ref=BusinessUnit, width=22),
         Col("Supplier", "supplier_id", "ref", ref=Supplier, width=22),
         Col("Risk", "risk_id", "ref", ref=Risk, width=24),
-        Col("Source", "source", width=20), Col("Description", "description", width=40)]),
+        Col("Source", "source", width=20), Col("Description", "description", width=40),
+        Col("Outage hours", "outage_hours", "number", width=10),
+        Col("Penalties paid", "penalties_paid", "number", width=14)]),
     ("Benchmarks", Benchmark, [
         Col("Name", "name", required=True, width=32), Col("Category", "category", required=True, width=20),
         Col("Events per year", "events_per_year", "number", width=12),

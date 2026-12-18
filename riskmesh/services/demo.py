@@ -289,10 +289,12 @@ def seed_demo(svc: RiskService, today: Optional[date] = None) -> None:
 
     # Evidence: what we have recorded in the last two years, and public figures (illustrative only:
     # replace them with real sources such as a national statistics office or the data protection authority)
-    for d, n, loss in ((D("2025-02-11"), 1, 18_000), (D("2025-05-03"), 2, 41_000), (D("2025-09-22"), 1, 9_500),
-                       (D("2026-01-15"), 1, 64_000), (D("2026-04-08"), 1, 12_000), (D("2026-08-30"), 1, 27_000)):
+    # (date, events, loss, hours per event, penalties paid to customers)
+    for d, n, loss, hours, paid in ((D("2025-02-11"), 1, 18_000, 2.0, 0), (D("2025-05-03"), 2, 41_000, 2.5, 6_000),
+                                    (D("2025-09-22"), 1, 9_500, 1.0, 0), (D("2026-01-15"), 1, 64_000, 6.0, 20_000),
+                                    (D("2026-04-08"), 1, 12_000, 1.5, 0), (D("2026-08-30"), 1, 27_000, 3.0, 4_000)):
         svc.create_observation(d, "hosting outage", count=n, loss=loss, supplier_id=hosting.id,
-                               source="Incident log")
+                               outage_hours=hours, penalties_paid=paid, source="Incident log")
     svc.create_observation(D("2025-06-17"), "data breach", loss=85_000, business_unit_id=dev.id, source="Incident log",
                            description="Customer data exposed through a misconfigured API")
     svc.create_observation(D("2025-03-12"), "payment fraud", loss=35_000, business_unit_id=finance.id,

@@ -240,6 +240,10 @@ class Risk(Entity):
     # consequences that are not money (safety, environment, reputation ...), see nonmonetary.py:
     # [{"scale_id", "level", "probability": chance per event}], at most one per scale
     non_monetary: List[Dict[str, Any]] = field(default_factory=list)
+    # the last decision on what its observed events say about the estimate (services/evidence.py):
+    # {"decision": "kept" | "applied", "reason", "date", "by", "events", "last_event", "current_rate",
+    # "interval"}. It keeps the risk off the review list until new events are recorded. Not an input.
+    calibration_review: Optional[Dict[str, Any]] = None
 
 
 @dataclass
@@ -444,6 +448,11 @@ class Observation(Entity):
     risk_id: Optional[str] = None               # when it is known which risk it was
     description: Optional[str] = None
     source: Optional[str] = None                # e.g. "incident log", "insurance claims 2025"
+    # how long the outage lasted, in hours per event (the average when several): calibrates the risk's
+    # outage duration and backtests what the model says such an outage costs against `loss`
+    outage_hours: Optional[float] = None
+    # of the loss, what was paid to customers as penalties or service credits
+    penalties_paid: Optional[float] = None
 
 
 @dataclass

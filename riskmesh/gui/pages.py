@@ -2538,13 +2538,14 @@ class ObjectivesPage(Page):
 class EvidencePage(Page):
     """Observed events and public benchmarks, and what they say about the estimates."""
 
-    TABS = ("Calibration", "Observations", "Benchmarks")
+    TABS = ("Calibration", "To review", "Observations", "Benchmarks")
 
     def __init__(self, svc, on_change):
         super().__init__(svc, on_change)
         self.layout_.addWidget(heading("Data and calibration"))
         intro = QLabel("Observed events (with their level: group, unit or supplier) and public benchmarks check the "
-                       "estimates. Nothing changes until you apply a suggestion. Import many rows at once through the "
+                       "estimates. Nothing changes until you apply a suggestion. To review lists the risks whose "
+                       "observed events disagree with their estimate. Import many rows at once through the "
                        "Excel workbook (sheets Observations and Benchmarks).")
         intro.setWordWrap(True)
         self.layout_.addWidget(intro)
@@ -2572,6 +2573,11 @@ class EvidencePage(Page):
         self.tail_btn.clicked.connect(lambda: self.apply(tail=True))
         self.tail_btn.setEnabled(False)  # only for a risk with a fitted tail, and for editors (show_detail)
         bar.addWidget(self.tail_btn)
+        self.review_btn = QPushButton("Review…")
+        self.review_btn.setToolTip("The calibrated value and its interval, and the decision: apply it or keep the "
+                                   "estimate, with a reason")
+        self.review_btn.clicked.connect(self.review)
+        bar.addWidget(self.review_btn)
         for text, slot in (("New", self.add), ("Edit", self.edit), ("Delete", self.delete)):
             b = QPushButton(text)
             b.setProperty("primary", slot == self.add)  # the main action, in the accent colour
@@ -2591,17 +2597,29 @@ class EvidencePage(Page):
         self.layout_.addWidget(split, 1)
 
     def _tab(self) -> str:
-        return self.kind.currentText()
+        # by position: the shown text is translated
+        return self.TABS[max(self.kind.currentIndex(), 0)]
 
     def refresh(self) -> None:
         tab = self._tab()
         self.apply_btn.setVisible(tab == "Calibration")
         self.tail_btn.setVisible(tab == "Calibration")
         self.tail_btn.setEnabled(False)
+        self.review_btn.setVisible(tab in ("Calibration", "To review"))
         units = unit_names(self.svc)
         sups = {s.id: s.name for s in self.svc.list_suppliers()}
         risks = {r.id: r.name for r in self.svc.list_risks()}
-        if tab == "Calibration":
+        if tab == "To review":
+            from .calibration import status_text
+            checks = self.svc.calibration_reviews(float(self.expert.value()), include_kept=True)
+            headers = ["Risk", "Status", "Events", "Years", "Estimate /yr", "Calibrated /yr", "90% interval",
+                       "Decided"]
+            rows = [[r["risk"], status_text(r), r["events"], f"{r['years']:.1f}", f"{r['current_rate']:.3f}",
+                     f"{r['calibrated_rate']:.3f}", f"{r['interval'][0]:.3f} – {r['interval'][1]:.3f}",
+                     (r["review"] or {}).get("date", "") if not r["needs_review"] else ""] for r in checks]
+            keys, numeric = [r["risk_id"] for r in checks], [2, 3, 4, 5]
+            colors = {(i, 1): "#fecaca" if r["needs_review"] else "#f1f5f9" for i, r in enumerate(checks)}
+        elif tab == "Calibration":
             rows_ = self.svc.calibration_overview(float(self.expert.value()))
             headers = ["Risk", "Events", "Years", "Benchmarks", "Estimate /yr", "Data /yr", "Suggested /yr", "Change",
                        "Loss median"]
@@ -2635,6 +2653,16 @@ class EvidencePage(Page):
 
     def show_detail(self) -> None:
         key = self.table.selected_key()
+        if key and self._tab() == "To review":
+            check = self.svc.calibration_check(key, float(self.expert.value()))
+            from .calibration import REASONS, STATUS
+            lines = [check["risk"], STATUS[check["status"]], *[REASONS.get(r["kind"], r["text"])
+                                                               for r in check["reasons"]]]
+            if check["review"]:
+                rv = check["review"]
+                lines.append(f"Last decision: {rv.get('decision')} {rv.get('date')} – {rv.get('reason') or '-'}")
+            self.detail.setPlainText("\n".join(lines))
+            return
         if not key or self._tab() != "Calibration":
             return
         c = self.svc.calibrate_risk(key, float(self.expert.value()))
@@ -2671,6 +2699,16 @@ class EvidencePage(Page):
         if guarded(self, lambda: self.svc.apply_calibration(key, expert_years=float(self.expert.value()), tail=tail)):
             self.changed()
 
+    def review(self) -> None:
+        key = self.table.selected_key()
+        if not key or self._tab() not in ("Calibration", "To review"):
+            QMessageBox.information(self, "Calibration", "Select a risk in the Calibration or To review list first.")
+            return
+        from .calibration import CalibrationReviewDialog
+        dialog = CalibrationReviewDialog(self.svc, key, self.can_edit, float(self.expert.value()), parent=self)
+        if dialog.exec():
+            self.changed()
+
     def _ops(self):
         if self._tab() == "Observations":
             return (ObservationDialog, self.svc.get_observation, self.svc.update_observation,
@@ -2680,8 +2718,8 @@ class EvidencePage(Page):
                 lambda v: self.svc.create_benchmark(v.pop("name"), v.pop("category"), **v))
 
     def add(self):
-        if self._tab() == "Calibration":
-            self.kind.setCurrentText("Observations")
+        if self._tab() in ("Calibration", "To review"):
+            self.kind.setCurrentIndex(self.TABS.index("Observations"))
         dialog_cls, _, _, _, create = self._ops()
         dialog = dialog_cls(self.svc, parent=self)
         if dialog.exec() and guarded(self, lambda: create(dialog.values())):
@@ -2689,6 +2727,9 @@ class EvidencePage(Page):
 
     def edit(self):
         key = self.table.selected_key()
+        if key and self._tab() == "To review":
+            self.review()
+            return
         if not key or self._tab() == "Calibration":
             return
         dialog_cls, get, update, _, _ = self._ops()
@@ -2700,7 +2741,7 @@ class EvidencePage(Page):
 
     def delete(self):
         key = self.table.selected_key()
-        if not key or self._tab() == "Calibration":
+        if not key or self._tab() in ("Calibration", "To review"):
             return
         _, _, _, remove, _ = self._ops()
         if QMessageBox.question(self, "Delete", "Delete the selected row?") == QMessageBox.Yes:

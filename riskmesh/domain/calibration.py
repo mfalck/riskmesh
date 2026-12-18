@@ -218,3 +218,33 @@ def years_between(first: str, last: str) -> float:
     from datetime import date
     d0, d1 = date.fromisoformat(first[:10]), date.fromisoformat(last[:10])
     return max((d1 - d0).days + 1, 1) / 365.25
+
+
+# -- does the data disagree with the estimate? (the review list, services/evidence.py) ---------------------
+
+def disagreement(frequency: Dict[str, Any], tail: Optional[Dict[str, Any]] = None) -> list:
+    """
+    Why the observed events disagree with the estimate, as reasons (empty: they fit). The frequency
+    disagrees when the current rate lies outside the calibrated 90% interval: the interval already
+    includes the estimate itself as a prior (worth expert_years, or its own negative binomial), so a
+    few years of data never flag it, and an estimate stated with much confidence takes more data. Only
+    with data of our own (years > 0): benchmarks alone are no incidents. The loss is flagged when a
+    tail fitted to the observed losses (fit_tail) is heavier than the estimate's.
+    """
+    reasons = []
+    low, high = frequency["interval"]
+    rate = frequency["current_rate"]
+    if frequency["years"] > 0 and high > 0:
+        if rate > high:
+            reasons.append({"kind": "frequency_above", "text": (
+                f"The estimate of {rate:.3f} events a year is above the calibrated 90% interval "
+                f"{low:.3f} - {high:.3f}: {frequency['events']} events in {frequency['years']:.1f} years")})
+        elif rate < low:
+            reasons.append({"kind": "frequency_below", "text": (
+                f"The estimate of {rate:.3f} events a year is below the calibrated 90% interval "
+                f"{low:.3f} - {high:.3f}: {frequency['events']} events in {frequency['years']:.1f} years")})
+    if tail and tail.get("verdict") == "heavier":
+        reasons.append({"kind": "tail_heavier", "text": (
+            f"The largest observed losses have a heavier tail than the estimate: P99 per event "
+            f"{tail['ratio_p99']:.1f} times the estimate's")})
+    return reasons

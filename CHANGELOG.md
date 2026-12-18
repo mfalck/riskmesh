@@ -13,6 +13,44 @@
   against Monte Carlo for Poisson, Bernoulli and negative binomial risks.
   Where too many events a year exceed the deductible to count, the figures are
   still simulated, with a note. Version `insurance-2`.
+
+- **Outages checked against what they cost.** An observation can say how long
+  the outage lasted (`outage_hours`) and what was paid to customers
+  (`penalties_paid`). Calibrating a risk with outage hours backtests each
+  observed outage: the model's cost of an outage of exactly that length
+  against its actual cost, and the predicted penalties against those paid.
+  A model more than twice or less than half the cost puts the risk on the
+  review list. The outage duration is calibrated from the observed hours
+  (`riskmesh calibrate --apply --outage`, `outage` in the API, a check box in
+  the calibration dialog), and the loss per event is calibrated on what is
+  left after the outage's cost, so it is not counted twice. The demo's hosting
+  outages have their hours and penalties: the model puts them at 3.4 times
+  what they cost.
+
+- **One event, several outcomes.** A consequence of an event can happen in a
+  share of the events only (`probability` on the consequence, *Happens in* in
+  the consequence dialog): ransomware where every attack costs recovery and
+  30% also leak data, or a compromised supplier that leaks your data in 40% of
+  the cases on top of the outage. The frequency is counted once and the
+  outcomes come in the same events, instead of separate risks that count the
+  attacks twice. Both engines calculate it exactly (a new known-answer test),
+  and the cyber guide (English and Danish) shows how.
+
+- **Calibration in the workflow.** A risk whose observed events disagree with
+  its estimate says so: the estimate outside the calibrated 90% interval of
+  the frequency, or a fitted loss tail heavier than its own. The calibrated
+  value and its interval are one click away (*Calibration…* on the risk's
+  profile), *Data > To review* lists the risks waiting for a decision, and the
+  risk manager's and risk owner's overviews count them. Nothing changes by
+  itself: applying the calibrated value or keeping the estimate ("seen, kept")
+  is a decision with a reason in the audit log, kept with the risk
+  (`calibration_review`), and the risk stays off the list until new events are
+  recorded. `riskmesh calibrate --review`, `--keep REASON` and
+  `--apply --reason`; `GET /api/calibration/review`,
+  `GET /api/risks/{id}/calibration/check`, `POST /api/risks/{id}/calibration/keep`
+  and `reason` in `.../calibration/apply`. Danish texts in the desktop
+  application.
+
 - **The multi-year projection, exact** ([docs/HORIZON.md](docs/HORIZON.md), step 2 of 5):
   `RiskService.horizon_projection` gives the loss of each year of a horizon of up to 30 years and of
   the horizon as a whole, undiscounted and as present value at a stated real rate: the expected loss

@@ -19,8 +19,9 @@ A risk is described by two distributions:
                                          # always the primary loss; sometimes a secondary one on top
     {"dist": "mixture", "parts": [{"weight": 2, "impact": <spec>, "event": "<id>"}, ...]}
                                          # one of several kinds of events (the events under a risk)
-    {"dist": "sum", "parts": [{"name": "Fine", "impact": <spec>}, ...]}
-                                         # independent losses that happen together (the consequences of an event)
+    {"dist": "sum", "parts": [{"name": "Fine", "impact": <spec>, "probability": 0.3}, ...]}
+                                         # independent losses that happen together (the consequences of an event);
+                                         # a part with a probability happens in that share of the events only
     {"dist": "spliced", "body": {"dist": "lognorm_p10_p90", ...}, "threshold": u, "tail_share": 0.1,
      "xi": 0.3, "scale": 50_000}         # a lognormal body below u and a GPD tail above it (Spliced)
     {"dist": "<one of SCIPY_DISTRIBUTIONS>", "params": {...}}   # e.g. "gamma"
@@ -390,8 +391,10 @@ class Spliced:
 class Sum:
     """
     The loss of one event as the sum of several independent losses that happen together, e.g. the
-    consequences of one event: recovery costs, lost revenue and a fine. The distribution of the sum
-    (for cdf, ppf and median) is calculated with the analytic engine.
+    consequences of one event: recovery costs, lost revenue and a fine. A part with a `probability`
+    happens in that share of the events only (independently of the other parts): ransomware that also
+    leaks data in 30% of the attacks. The distribution of the sum (for cdf, ppf and median) is
+    calculated with the analytic engine.
     """
 
     def __init__(self, spec: Dict[str, Any]):
@@ -400,23 +403,29 @@ class Sum:
         if not isinstance(parts, list) or not 1 <= len(parts) <= MAX_MIXTURE_PARTS:
             raise ValueError(f"a sum needs 1 to {MAX_MIXTURE_PARTS} parts")
         self.specs: List[Dict[str, Any]] = []
+        self.probabilities: List[float] = []
         for part in parts:
             if not isinstance(part, dict) or not isinstance(part.get("impact"), dict):
                 raise ValueError("each part of a sum needs an impact")
             if part["impact"].get("dist") in ("sum", "mixture"):
                 raise ValueError("a part of a sum cannot be a sum or a mixture")
+            p = part.get("probability", 1.0)
+            if isinstance(p, bool) or not isinstance(p, (int, float)) or not 0 < float(p) <= 1:
+                raise ValueError("the probability of a part of a sum must be above 0 and at most 1")
             self.specs.append(part["impact"])
+            self.probabilities.append(float(p))
         self.dists = [build_impact_distribution(s) for s in self.specs]
         self._loss: Any = None
 
     def _distribution(self):
         if self._loss is None:
-            from .compound import discretise, one_event
-            self._loss = one_event([p for s in self.specs for p in discretise(s)])
+            from .compound import one_event
+            self._loss = one_event(sum_parts(self))
         return self._loss
 
     def mean(self) -> float:
-        return float(sum(float(_part(d, s, "mean")) for d, s in zip(self.dists, self.specs)))
+        return float(sum(p * float(_part(d, s, "mean"))
+                         for d, s, p in zip(self.dists, self.specs, self.probabilities)))
 
     def cdf(self, x):
         loss = self._distribution()
@@ -439,9 +448,28 @@ class Sum:
 
     def rvs(self, size: int, random_state: np.random.Generator) -> np.ndarray:
         out = np.zeros(size)
-        for spec in self.specs:
-            out += sample_impact(spec, size, random_state)
+        for spec, p in zip(self.specs, self.probabilities):
+            loss = sample_impact(spec, size, random_state)
+            if p < 1:
+                loss = np.where(random_state.random(size) < p, loss, 0.0)
+            out += loss
         return out
+
+
+def sum_parts(dist: "Sum") -> list:
+    """The parts of a sum as points for the analytic engine: each thinned to its probability."""
+    from .compound import discretise
+    out: list = []
+    for spec, p in zip(dist.specs, dist.probabilities):
+        pieces = discretise(spec)
+        if p < 1:
+            if len(pieces) > 1:          # several amounts in one part (a primary and secondary loss): added first
+                from .compound import Part, one_event
+                loss = one_event(pieces)
+                pieces = (Part(loss.x, loss.pmf, loss.mean, loss.var),)
+            pieces = tuple(piece.thinned(p) for piece in pieces)
+        out.extend(pieces)
+    return out
 
 
 def lognorm_from_percentiles(spec: Dict[str, Any]):

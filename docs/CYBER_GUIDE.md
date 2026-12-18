@@ -30,6 +30,32 @@ These are invented examples. Use your own incidents, industry data or
 calibrated experts, and say which in *Source of the estimates*: it decides how
 uncertain the figures are.
 
+### One attack, several outcomes
+
+Ransomware with double extortion is one attack with more than one outcome:
+every attack costs recovery and downtime, and some of them also leak data,
+with notification, a possible fine and lost customers. Do not make the leak a
+risk of its own: then each leak counts as an extra attack, and the two never
+hit in the same year more often than chance. Make it one event with several
+consequences instead (*Risks > New risk > Events > Add event > Add
+consequence*), and say in *Happens in* how big a share of the attacks each
+consequence comes with:
+
+| Consequence | Loss (P10 / P90) | Happens in |
+|---|---|---|
+| Recovery and downtime | 200,000 / 4m DKK | 100% |
+| Data leak: notification, fine, lost customers | 500,000 / 15m DKK | 30% |
+
+The attack's frequency is counted once. The expected loss is recovery plus 30%
+of the leak, and the bad years have both. Both engines calculate it exactly.
+
+**A compromised supplier** works the same way: a risk that *Comes from
+suppliers* (the hosting or SaaS supplier) with an event *Supplier compromised*.
+If the supplier also goes down, tick *An event takes services down*: each
+compromise then costs its outage hours to you and your customers. The
+consequences add what the outage does not cover, such as your data leaked from
+the supplier in 40% of the compromises.
+
 ### Who, how and why: *Threats*
 
 - **Threat actors**: who could do it, such as a ransomware affiliate, an
@@ -70,7 +96,8 @@ For each control in *Controls*:
 ### Suppliers
 
 *Third parties*: the suppliers and services you depend on (hosting, cloud,
-payment), how long an outage costs, and their findings. This is also what a
+payment), how long an outage costs, and their findings. A supplier that is
+compromised rather than only down is a risk with several outcomes, see above. This is also what a
 DORA customer's register of information needs (`riskmesh third-party dora`).
 
 ## 2. Is something missing? The coverage view

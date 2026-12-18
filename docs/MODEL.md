@@ -95,6 +95,14 @@ event: it says neither how often events happen nor what one costs.
 - **Several consequences per event** (`consequences`) happen together: the
   event's loss is their sum (`sum`), never separate events. The expected loss
   is the same either way, but the bad years are worse.
+- **A consequence in a share of the events only** (`probability`, above 0 and
+  at most 1): e.g. ransomware where 30% of the attacks also leak data. In each
+  event the consequence happens with that probability, independently of the
+  other consequences; its amount is then 0 or its loss. The analytic engine
+  thins its points (`Part.thinned`), Monte Carlo draws it, so both are exact
+  for the same model. With a Poisson rate the events with the consequence are
+  again a Poisson number (rate times probability), which is what the
+  known-answer test checks.
 
 ### Assessment methods
 
@@ -424,7 +432,12 @@ in a known direction.
   estimates exactly (analytic) or with a stated sampling error (Monte Carlo).
   Neither says whether the estimates are right. The intervals in a closing are
   about the simulation only. Calibration against observed events and public
-  benchmarks is available (README, *Data and calibration*) but optional.
+  benchmarks is available (README, *Data and calibration*) but optional. A
+  risk whose observed events put its frequency estimate outside the
+  calibrated 90% interval (which includes the estimate itself as a prior, so
+  a few years of data never flag it), or whose largest losses have a heavier
+  tail than its estimate, is put on a review list; nothing changes until
+  someone applies the calibrated value or keeps the estimate, with a reason.
 - **Parameter uncertainty is partial.** An uncertain rate (`negbin`, FAIR) is
   included in the distribution. Uncertainty about a loss distribution's
   parameters is not: a lognormal's P10 and P90 are taken as known.

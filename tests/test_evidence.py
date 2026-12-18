@@ -199,3 +199,63 @@ def test_a_negative_binomial_is_its_own_prior():
     assert f["shares"]["expert"] == pytest.approx(27.7 / 28.7)
     poisson = cal.calibrate_frequency({"type": "poisson", "rate": 0.2}, events=1, years=0.21, benchmarks=[])
     assert poisson["weights"]["expert_years"] == 2.0 and poisson["shares"]["data"] == pytest.approx(1 / 1.4)
+
+
+def outage_case(svc):
+    """A portal on a cloud supplier: 1,000 an hour for us, a customer's penalty of 500 an hour after 2 hours."""
+    it = svc.create_business_unit("IT")
+    cloud = svc.create_supplier("Cloud")
+    portal = svc.create_service(it.id, "Portal", supplier_ids=[cloud.id], outage_cost_per_hour=1_000)
+    svc.create_customer("Customer", service_ids=[portal.id], penalty_per_hour=500, penalty_grace_hours=2)
+    risk = svc.create_risk(it.id, "Cloud down", {"type": "poisson", "rate": 2.0}, {"dist": "fixed", "value": 3_000},
+                           supplier_ids=[cloud.id], evidence_categories=["hosting outage"],
+                           outage_hours={"dist": "lognorm_p10_p90", "p10": 1, "p90": 24})
+    return risk, cloud
+
+
+def test_observed_outages_backtest_the_cost_of_an_outage(svc):
+    risk, cloud = outage_case(svc)
+    for d, hours, loss, paid in (("2025-01-10", 1.0, 3_500, 0), ("2025-06-01", 4.0, 9_000, 1_000),
+                                 ("2026-03-01", 6.0, 12_000, 2_000)):
+        svc.create_observation(d, "hosting outage", supplier_id=cloud.id, loss=loss, outage_hours=hours,
+                               penalties_paid=paid, source="log")
+    o = svc.calibrate_risk(risk.id, today=TODAY)["outage"]
+    rows = {r["hours"]: r for r in o["outages"]}
+    # 3,000 ordinary + 1,000 an hour + 500 an hour beyond 2 hours
+    assert rows[1.0]["predicted"] == pytest.approx(4_000) and rows[1.0]["predicted_penalties"] == 0
+    assert rows[4.0]["predicted"] == pytest.approx(3_000 + 4_000 + 1_000)
+    assert rows[6.0]["predicted_penalties"] == pytest.approx(2_000)
+    bt = o["backtest"]
+    assert bt["predicted"] == pytest.approx(4_000 + 8_000 + 11_000) and bt["observed"] == 24_500
+    assert bt["penalties_paid"] == 3_000 and bt["predicted_penalties"] == pytest.approx(3_000)
+    assert bt["note"] is None                       # within a factor of 2: it fits
+    # the duration is calibrated from the observed hours, with the estimate as a prior
+    assert o["duration"]["observed"]["count"] == 3
+    assert o["duration"]["suggested"]["p90"] < 24
+    svc.apply_calibration(risk.id, frequency=False, impact=False, outage=True, reason="observed outages")
+    assert svc.get_risk(risk.id).outage_hours == o["duration"]["suggested"]
+
+
+def test_an_outage_model_far_from_the_observed_cost_is_flagged(svc):
+    risk, cloud = outage_case(svc)
+    svc.update_risk(risk.id, impact={"dist": "fixed", "value": 50_000})
+    for d in ("2025-01-10", "2025-06-01", "2026-03-01"):
+        svc.create_observation(d, "hosting outage", supplier_id=cloud.id, loss=5_000, outage_hours=2, source="log")
+    check = svc.calibration_check(risk.id, today=TODAY)
+    assert check["outage"]["backtest"]["ratio"] == pytest.approx(52_000 / 5_000)
+    assert "outage_cost" in {r["kind"] for r in check["reasons"]} and check["needs_review"]
+    # an observation without its hours cannot tell the outage's cost from the ordinary loss: left out
+    svc.create_observation("2026-05-01", "hosting outage", supplier_id=cloud.id, loss=1_000_000, source="log")
+    c = svc.calibrate_risk(risk.id, today=TODAY)
+    assert len(c["outage"]["outages"]) == 3 and c["impact"] is None      # the loss is a fixed value: by hand
+    with pytest.raises(ValidationError, match="outage_hours"):
+        svc.create_observation("2026-05-02", "hosting outage", outage_hours=0)
+    with pytest.raises(ValidationError, match="penalties_paid"):
+        svc.create_observation("2026-05-02", "hosting outage", loss=100, penalties_paid=200)
+
+
+def test_a_risk_without_outage_hours_has_no_outage_backtest(svc):
+    x = build(svc)
+    assert svc.calibrate_risk(x["breach"].id, today=TODAY)["outage"] is None
+    with pytest.raises(ValidationError, match="no calibrated outage duration"):
+        svc.apply_calibration(x["breach"].id, outage=True, reason="x")

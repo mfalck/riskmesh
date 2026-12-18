@@ -607,12 +607,23 @@ class ConsequenceDialog(BaseDialog):
         self.impact = ImpactEditor(caption="Loss")
         if consequence:
             self.impact.set_spec(consequence["impact"])
+        self.share = QDoubleSpinBox()
+        self.share.setRange(1, 100)
+        self.share.setDecimals(0)
+        self.share.setSuffix(" %")
+        self.share.setValue(round(100 * float((consequence or {}).get("probability", 1))))
+        self.share.setToolTip("The share of the events where this consequence happens too, e.g. 30% of the "
+                              "ransomware attacks also leak data. 100% when it always happens.")
         self.form.addRow("Name", self.name)
+        self.form.addRow("Happens in", self.share)
         self.layout_.addWidget(self.impact)
         self.finish()
 
     def values(self) -> Dict[str, Any]:
-        return {"name": self.name.text().strip(), "impact": self.impact.spec()}
+        out = {"name": self.name.text().strip(), "impact": self.impact.spec()}
+        if self.share.value() < 100:
+            out["probability"] = self.share.value() / 100
+        return out
 
 
 class EventDialog(BaseDialog):
@@ -675,10 +686,13 @@ class EventDialog(BaseDialog):
         self.finish()
 
     def _show_consequences(self) -> None:
+        from .i18n import tr
         from .widgets import describe_impact
         self.consequence_list.clear()
         for c in self.consequences:
-            self.consequence_list.addItem(f"{c['name']}: {describe_impact(c['impact'])}")
+            share = f" ({tr('in {}% of the events'.format(round(100 * c['probability'])))})" \
+                if c.get("probability", 1) < 1 else ""
+            self.consequence_list.addItem(f"{c['name']}: {describe_impact(c['impact'])}{share}")
         self.impact.setEnabled(not self.consequences)
 
     def add_consequence(self) -> None:
@@ -1858,6 +1872,10 @@ class ObservationDialog(BaseDialog):
         self.count.setValue(o.count if o else 1)
         self.loss = QLineEdit("" if not o or o.loss is None else f"{o.loss:g}")
         self.loss.setPlaceholderText("total loss of these events, if known")
+        self.outage_hours = QLineEdit("" if not o or o.outage_hours is None else f"{o.outage_hours:g}")
+        self.outage_hours.setPlaceholderText("hours down per event, for an outage")
+        self.penalties_paid = QLineEdit("" if not o or o.penalties_paid is None else f"{o.penalties_paid:g}")
+        self.penalties_paid.setPlaceholderText("of the loss, paid to customers as penalties")
         self.level = QComboBox()
         self.level.addItem("The whole group", "group:")
         for u in svc.list_business_units():
@@ -1878,6 +1896,7 @@ class ObservationDialog(BaseDialog):
         self.source.setPlaceholderText("e.g. incident log - the period counts from its first entry")
         self.description = QLineEdit((o.description or "") if o else "")
         for label, w in (("Date", self.date), ("Category", self.category), ("Count", self.count), ("Loss", self.loss),
+                         ("Outage hours", self.outage_hours), ("Penalties paid", self.penalties_paid),
                          ("Level", self.level), ("Risk", self.risk), ("Source", self.source),
                          ("Description", self.description)):
             self.form.addRow(label, w)
@@ -1887,6 +1906,7 @@ class ObservationDialog(BaseDialog):
         level, ref = self.level.currentData().split(":", 1)
         return {"date": self.date.text().strip(), "category": self.category.currentText().strip(),
                 "count": self.count.value(), "loss": _float(self.loss),
+                "outage_hours": _float(self.outage_hours), "penalties_paid": _float(self.penalties_paid),
                 "business_unit_id": ref if level == "unit" else None,
                 "supplier_id": ref if level == "supplier" else None, "risk_id": self.risk.currentData(),
                 "source": self.source.text().strip() or None, "description": self.description.text().strip() or None}

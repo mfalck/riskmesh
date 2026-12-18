@@ -960,6 +960,26 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         """Every risk with evidence: its estimate, what the data says and the suggested estimate."""
         return svc.calibration_overview(expert_years, expert_events)
 
+    @api.get("/calibration/review", tags=["evidence"])
+    @figures
+    def calibration_reviews(expert_years: float = 2.0, expert_events: float = 5.0, include_kept: bool = False):
+        """
+        The review list: risks whose observed events disagree with their estimate (the estimate outside the
+        calibrated 90% interval of the frequency, or a heavier loss tail) and wait for a decision. With
+        include_kept also those decided since their last event. Nothing changes.
+        """
+        return svc.calibration_reviews(expert_years, expert_events, include_kept)
+
+    @api.get("/risks/{risk_id}/calibration/check", tags=["evidence"])
+    async def calibration_check(risk_id: str, expert_years: float = 2.0, expert_events: float = 5.0):
+        """Whether the risk's observed events disagree with its estimate, with the calibrated value and interval."""
+        return svc.calibration_check(risk_id, expert_years, expert_events)
+
+    @api.post("/risks/{risk_id}/calibration/keep", tags=["evidence"])
+    async def keep_estimate(risk_id: str, body: s.CalibrationKeep):
+        """Seen, kept: the estimate stays, with the reason in the audit log, until new events are recorded."""
+        return svc.keep_estimate(risk_id, **body.model_dump()).to_dict()
+
     @api.get("/risks/{risk_id}/calibration", tags=["evidence"])
     async def calibrate_risk(risk_id: str, expert_years: float = 2.0, expert_events: float = 5.0,
                              since: Optional[str] = None):
@@ -967,7 +987,7 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
 
     @api.post("/risks/{risk_id}/calibration/apply", tags=["evidence"])
     async def apply_calibration(risk_id: str, body: s.CalibrationApply):
-        """Replaces the estimate with the suggestion (recorded in the audit log with its basis)."""
+        """Replaces the estimate with the suggestion (recorded in the audit log with its basis and the reason)."""
         return svc.apply_calibration(risk_id, **body.model_dump()).to_dict()
 
     @api.get("/incidents/overview", tags=["incidents"])

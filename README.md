@@ -386,7 +386,9 @@ The quantitative views, drawn from the analytic engine (no simulation needed):
   list the gaps, and double-click a risk to name its owner. Below, the risks
   that may count twice (from their scenarios and the scenario overlap
   reference data).
-- The risk dialog edits the **events** under a risk and their consequences, its
+- The risk dialog edits the **events** under a risk and their consequences (each
+  in all the events or in a share of them, e.g. a data leak in 30% of the
+  ransomware attacks), its
   **owner in each accountable structure** (or none, to take it from its place
   there) and its **consequences that are not money** (scale, level, share of
   events); the
@@ -1454,6 +1456,22 @@ riskmesh third-party stress "Nordic Cloud A/S" 24
 Risks without `outage_hours` are calculated exactly as before, so stored runs
 of existing data stay valid.
 
+**Checked against observed outages.** An observation can say how long the
+outage lasted (`outage_hours`, per event) and what of its loss was paid to
+customers (`penalties_paid`), in the observation form, the Excel sheet and the
+API. Calibrating a risk with outage hours then backtests each observed outage:
+what the model says an outage of exactly that length costs (the mean ordinary
+loss plus every service's and customer's cost for those hours) against what it
+cost, and the penalties it predicts against those paid (`outage` in
+`riskmesh calibrate "<risk>"`, the calibration dialog and
+`GET /api/risks/{id}/calibration`). A model more than twice or less than half
+the observed cost over three or more outages puts the risk on the review list.
+The outage duration is calibrated from the observed hours like a loss (the
+estimate counts as five observations); `--apply --outage` (*Also apply the
+calibrated outage duration*) stores it. The loss per event is then calibrated
+on what is left of each observed loss after the modelled cost of its hours, so
+the outage is not counted twice; observations without hours are left out of it.
+
 ### Redundancy and what each supplier puts at stake
 
 A service can name the suppliers that back each other up
@@ -1762,6 +1780,39 @@ riskmesh calibrate                       # every risk with evidence: estimate, d
 riskmesh calibrate "Database outage"     # the details; --apply to accept, --expert-years 4 to trust it more
 riskmesh calibrate "Claims" --apply --tail   # the loss gets the fitted GPD tail (50+ observed losses)
 ```
+
+**Calibration in the workflow.** A risk says when its observed events
+disagree with its estimate: when the estimate lies outside the calibrated 90%
+interval of the frequency, or when the tail fitted to its largest losses is
+heavier than its own. The interval includes the estimate itself (worth
+`expert_years`, or its own negative binomial), so a few years of data never
+flag it, and only events of our own count: benchmarks alone flag nothing. The
+calibrated value and its interval are one click away (*Calibration…* on the
+risk's profile in the desktop application), and *Data > To review* lists the
+risks that wait for a decision; the risk manager's overview counts them, and
+a risk owner's shows their own. Nothing changes by itself. Someone decides,
+with a reason that goes to the audit log:
+
+- *apply the calibrated value* (`apply_calibration` with `reason`), or
+- *keep the estimate*, seen and kept (`keep_estimate`).
+
+Either decision is kept with the risk (`calibration_review`: the decision,
+reason, who, when and the events it was based on), and the risk stays off the
+list until new events are recorded for it. Calibration counts the
+observations: when the incident register or the risk events have incidents
+for the risk, the review says how many, since an incident that is not also an
+observation is not counted.
+
+```bash
+riskmesh calibrate --review              # the risks whose observed events disagree with the estimate
+riskmesh calibrate --review --all        # also those decided since their last event
+riskmesh calibrate "Phishing" --apply --reason "Five years of the incident log"
+riskmesh calibrate "Phishing" --keep "The filter catches most; the estimate is of those that get through"
+```
+
+API: `GET /api/calibration/review` (`include_kept=true`),
+`GET /api/risks/{id}/calibration/check`, `POST /api/risks/{id}/calibration/keep`
+(`{"reason": ...}`), and `reason` in `POST /api/risks/{id}/calibration/apply`.
 
 Load many rows through the Excel workbook: the sheets *Observations* and
 *Benchmarks* (a workbook with only those sheets leaves everything else as it

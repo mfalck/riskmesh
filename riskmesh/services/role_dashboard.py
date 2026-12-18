@@ -6,7 +6,8 @@ management: the figures - the expected loss and the bad year, appetite, the larg
 change since the last closed period, open incidents and overdue findings.
 risk_manager: what needs doing in the register - risks without an owner or a control, drafts and
 risks converted from a score, assessments not reviewed for a year, controls not tested for a year,
-units without a risk owner and overdue findings, each with the item it is about.
+units without a risk owner, overdue findings and estimates the observed events disagree with, each with
+the item it is about.
 owner: one person's risks, controls and findings, with what is overdue.
 
 Simulation-free where it can be (the scores and expected losses of the overview), and the analytic
@@ -53,6 +54,8 @@ class RoleDashboard:
         def risk_scores(self, risk: Risk, graph: Optional[Dict[str, Any]] = None) -> Dict[str, Any]: ...
         def latest_control_tests(self) -> Dict[str, ControlEvent]: ...
         def residual_consistency(self, tolerance: float = 0.25) -> List[Dict[str, Any]]: ...
+        def calibration_reviews(self, expert_years: float = 2.0, expert_events: float = 5.0,
+                                include_kept: bool = False, today: Optional[date] = None) -> List[Dict[str, Any]]: ...
         def engine_for(self, purpose: str, unit_id: Optional[str] = None,
                        full: Optional[bool] = None) -> Tuple[str, Optional[str], bool]: ...
         def simulation_report(self, n_trials: int = 10_000, seed: Optional[int] = None,
@@ -230,6 +233,11 @@ class RoleDashboard:
         unit_of = {r.id: r.business_unit_id for r in risks}
         for row in self.residual_consistency():
             todo.append([what[row["verdict"]], row["risk"], self._role_unit(ctx, unit_of.get(row["risk_id"]))])
+        # the observed events disagree with the estimate and nobody has decided yet (services/evidence.py)
+        disputed = self.calibration_reviews(today=ctx["today"])
+        for row in disputed:
+            todo.append(["Observed events disagree with the estimate", row["risk"],
+                         self._role_unit(ctx, row["business_unit_id"])])
         cards = [
             card("no_owner", "Risks without an owner", len(no_owner), level="warn" if no_owner else "good"),
             card("no_control", "Risks without a control", len(no_control), hint="no implemented control",
@@ -242,6 +250,9 @@ class RoleDashboard:
                  ("warn" if untested else "good")),
             card("findings", "Overdue findings", len(overdue), hint=f"of {len(ctx['findings'])} open",
                  level="bad" if overdue else "good"),
+            card("calibration", "Estimates the data disagrees with", len(disputed),
+                 hint="see Data, To review: apply the calibration or keep the estimate",
+                 level="warn" if disputed else "good"),
         ]
         return {"cards": cards, "tables": [table("todo", "To do", ["What", "Item", "Unit or owner"], todo,
                                                  empty="Nothing to do: the register is up to date.")]}
@@ -265,6 +276,10 @@ class RoleDashboard:
             card("findings", "My open findings", len(findings), hint=f"{len(overdue)} overdue",
                  level="bad" if overdue else ""),
         ]
+        disputed = [r for r in self.calibration_reviews(today=ctx["today"]) if r["owner_id"] == person.id]
+        if disputed:
+            cards.append(card("calibration", "My estimates the data disagrees with", len(disputed),
+                              hint=", ".join(r["risk"] for r in disputed[:3]), level="warn"))
 
         def test_text(c: Control) -> str:
             last = ctx["tests"].get(c.id)
