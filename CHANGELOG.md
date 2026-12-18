@@ -4,6 +4,29 @@
 
 ### Added
 
+- **Tail dependence: the t-copula and tail stress.** Correlated risks can be
+  joined by a t-copula with chosen degrees of freedom (2-100, default 4)
+  instead of the Gaussian copula, and their correlations can be stressed in
+  the tail: in 10% of the years every correlation of a group of correlated
+  risks moves a chosen part of the way towards 1. Neither changes a risk's own
+  losses. Both work in Monte Carlo (and so in a closing) and in the analytic
+  engine with dependence, where the t-copula's common scale is one more
+  dimension to integrate and the stressed years a second set of factor levels;
+  where the analytic engine cannot integrate them out within 800 levels, the
+  figures are simulated with a note that says why. Chosen with
+  `analysis.copula`, `degrees_of_freedom` and `tail_stress` in the
+  configuration, `--copula`, `--df` and `--tail-stress` on the command line,
+  `GET`/`PUT /api/analysis/copula`, and *Calculation > Tail dependence* in the
+  desktop application. The dependence bounds (`riskmesh bounds`) and the model
+  card name the copula. The Gaussian copula without stress stays the default
+  and gives exactly the figures it gave before; a run records any other
+  copula in its settings, so it is never reused for another, and closed
+  periods keep their figures. Engine versions `monte_carlo-4` and
+  `conditional-4`, so stored runs are recalculated once. Checked against known
+  answers (the joint tail of two Bernoulli risks, from the bivariate normal and
+  t) and the engines against each other (`tests/test_tail_dependence.py`,
+  docs/MODEL.md section 6).
+
 - **Risk transfer: insurance.** A policy (`InsurancePolicy`) covers one or
   more risks with a deductible and limit per event, an annual aggregate
   deductible and limit, and a premium; it is in force or proposed. Every

@@ -63,7 +63,7 @@ def test_other_simulations_give_exactly_the_same_losses_as_before():
     each = {}
     risk_model.simulate_each(risks, 500, 11, True, None, lambda k, x, parts: each.update({k: x}), split=True)
     assert all(np.array_equal(each[k], want[k]) for k in risks)
-    assert risk_model.ENGINE_VERSION == "monte_carlo-3"
+    assert risk_model.ENGINE_VERSION == "monte_carlo-4"   # 4: tail dependence; the same draws as 3 with the Gaussian copula
 
 
 def simulate_split(risks, years, seed, correlations=None, tick=None):

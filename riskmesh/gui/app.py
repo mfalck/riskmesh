@@ -30,6 +30,7 @@ from .. import __version__
 from ..bootstrap import make_service
 from ..config import Settings, load_settings
 from ..domain import files, jsonfile
+from ..domain.errors import DomainError
 from ..services.datasets import DATASETS
 from ..services.datasets import seed as seed_dataset
 from . import widgets
@@ -296,6 +297,11 @@ class MainWindow(QMainWindow):
                                     "simulate with its own 'With dependence' box.")
         self.full_action.toggled.connect(self._set_interactive)
         calc_menu.addAction(self.full_action)
+        self.copula_action = QAction("Tail dependence…", self)
+        self.copula_action.setToolTip("How correlated risks' worst years come together: the Gaussian copula, "
+                                      "the t-copula, and tail stress.")
+        self.copula_action.triggered.connect(self.choose_copula)
+        calc_menu.addAction(self.copula_action)
         calc_menu.setToolTipsVisible(True)
         help_menu = self.menuBar().addMenu("&Help")
         self.tour_action = QAction("Guided tour of the demo data", self)
@@ -323,6 +329,20 @@ class MainWindow(QMainWindow):
             code = next(k for k, v in i18n.LANGUAGES.items() if v == name)
             i18n.remember(code)
             QMessageBox.information(self, "RiskMesh", "Language changes when RiskMesh is opened again.")
+
+    def choose_copula(self) -> None:
+        """The copula of the calculations (this session; the config sets the start)."""
+        from .dialogs import CopulaDialog
+        dialog = CopulaDialog(self.svc, self)
+        if not dialog.exec():
+            return
+        try:
+            info = self.svc.set_copula(*dialog.values())
+        except DomainError as e:
+            QMessageBox.warning(self, "RiskMesh", str(e))
+            return
+        self.statusBar().showMessage(f"Correlated risks are joined by a {info['name']}.", 8000)
+        self.refresh_all()
 
     def _set_interactive(self, full: bool) -> None:
         """How much the pages one clicks through calculate (this session; the config sets the start)."""

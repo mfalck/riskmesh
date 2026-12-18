@@ -74,6 +74,9 @@ reports = "full"                    # customer reports: full (simulates when ris
 prepare = true                      # the API calculates the full figures in the background after changes
 n_trials = 50000                    # Monte Carlo only
 seed = 42                           # Monte Carlo only
+copula = "gaussian"                 # how correlated risks' bad years are joined: gaussian | t (docs/MODEL.md)
+# degrees_of_freedom = 4            # the t-copula's, 2-100: the fewer, the more the worst years come together
+# tail_stress = 0                   # 0-1: in 10% of the years every correlation moves this far towards 1
 
 [scoring]
 # 1-5 likelihood from P(at least one event per year); 1-5 impact from the median loss per event
@@ -193,6 +196,9 @@ class Settings:
     prepare: bool = False          # see presentation/prepare.py; on by default in a loaded config (load_settings)
     n_trials: int = 50_000
     seed: Optional[int] = 42
+    copula: str = "gaussian"           # see domain/dependence.Copula
+    degrees_of_freedom: Optional[float] = None
+    tail_stress: float = 0.0
     likelihood_bands: Tuple[float, ...] = (0.05, 0.20, 0.50, 0.80)
     impact_bands: Tuple[float, ...] = (50_000, 250_000, 1_000_000, 5_000_000)
     currency: str = "DKK"
@@ -299,6 +305,11 @@ class Settings:
         for key in ("interactive", "reports"):
             if getattr(self, key) not in ("exact", "full"):
                 raise ValueError(f"analysis.{key} must be exact or full (got {getattr(self, key)!r})")
+        from .domain.dependence import Copula
+        try:
+            Copula.make(self.copula, self.degrees_of_freedom, self.tail_stress)
+        except ValueError as e:
+            raise ValueError(f"analysis.{e}") from e
         if not isinstance(self.prepare, bool):
             raise ValueError(f"analysis.prepare must be true or false (got {self.prepare!r})")
         for name in ("likelihood_bands", "impact_bands"):
@@ -531,6 +542,9 @@ def load_settings(path: Optional[str] = None) -> Settings:
         s.prepare = analysis.get("prepare", s.prepare)
         s.n_trials = int(analysis.get("n_trials", s.n_trials))
         s.seed = analysis.get("seed", s.seed)
+        s.copula = str(analysis.get("copula", s.copula))
+        s.degrees_of_freedom = analysis.get("degrees_of_freedom", s.degrees_of_freedom)
+        s.tail_stress = float(analysis.get("tail_stress", s.tail_stress) or 0.0)
         s.likelihood_bands = tuple(scoring.get("likelihood_bands", s.likelihood_bands))
         s.impact_bands = tuple(scoring.get("impact_bands", s.impact_bands))
         s.currency = scoring.get("currency", s.currency)

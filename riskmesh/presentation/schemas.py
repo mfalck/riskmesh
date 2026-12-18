@@ -1332,3 +1332,10 @@ class ApplicabilityIn(_In):
     risk_ids: List[str] = Field(default_factory=list, max_length=500)   # the assessed risks it treats
     decided_by_id: Optional[str] = None
     decided_at: Optional[str] = None
+
+
+class CopulaIn(_In):
+    """How correlated risks' bad years are joined (docs/MODEL.md, tail dependence)."""
+    copula: Literal["gaussian", "t"] = "gaussian"
+    degrees_of_freedom: Optional[float] = Field(default=None, ge=2, le=100)   # t only; default 4
+    tail_stress: float = Field(default=0.0, ge=0, le=1)

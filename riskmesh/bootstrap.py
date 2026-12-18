@@ -42,6 +42,7 @@ def make_service(settings: Settings, actor: Optional[str] = None, source: str = 
     svc.anchor_key_path = settings.audit_signing_key
     svc.logo_path = settings.logo
     svc.calculation = {"interactive": settings.interactive, "reports": settings.reports}
+    svc.set_copula(settings.copula, settings.degrees_of_freedom, settings.tail_stress)
     svc.tsa_url = settings.audit_tsa_url
     svc.tsa_ca_file = settings.audit_tsa_ca_file
     svc.trusted_keys = list(settings.audit_trusted_keys)

@@ -91,7 +91,8 @@ def analyse(risks: Dict[str, Dict[str, Any]], business_units: Dict[str, Dict[str
             appetites: Optional[List[Dict[str, Any]]] = None,
             correlated: int = 0, objectives: Optional[List[Dict[str, Any]]] = None,
             tick: Optional[Callable[[], None]] = None, vary_drivers: bool = False,
-            correlations: Optional[Sequence[Tuple[str, str, float]]] = None) -> Dict[str, Any]:
+            correlations: Optional[Sequence[Tuple[str, str, float]]] = None,
+            copula: Any = None) -> Dict[str, Any]:
     """
     Same report structure as the Monte Carlo SimulationResult.report(),
     plus `engine` and grid information. The analytic engine adds up
@@ -103,6 +104,7 @@ def analyse(risks: Dict[str, Dict[str, Any]], business_units: Dict[str, Dict[str
     (conditional.py): the risks of a driver have their bad years together. Otherwise only the
     drivers' levels count (as in a closing). With vary_drivers, `correlations` (risk a, risk b,
     coefficient) count as well, as in Monte Carlo (conditional.py); then `correlated` is not needed.
+    `copula` (dependence.Copula, default Gaussian) joins the correlated risks' bad years (with vary_drivers).
     """
     from .conditional import Joint
     percentiles = tuple(percentiles)
@@ -110,7 +112,7 @@ def analyse(risks: Dict[str, Dict[str, Any]], business_units: Dict[str, Dict[str
     joint: Optional[Joint] = None
     if vary_drivers:
         try:
-            joint = Joint(risks, residual, correlations or ())
+            joint = Joint(risks, residual, correlations or (), copula)
         except AccuracyError as e:
             what = "the drivers' variation and the correlations" if correlations else "the drivers' variation"
             raise AccuracyError(f"The analytic engine cannot include {what}: {e}. Use Monte Carlo instead.") from e
@@ -189,6 +191,10 @@ def analyse(risks: Dict[str, Dict[str, Any]], business_units: Dict[str, Dict[str
                                             "achieved": joint.loss_correlation(a, b)} for a, b, rho in joint.pairs],
                                  "note": "The correlations are included, without simulation: the risks' bad luck is "
                                          "written as common factors, which are integrated over."}
+        copula_note = joint.copula_note()
+        if copula_note:   # only then, so reports of the Gaussian copula are as they were
+            report["correlation"]["copula"] = {**joint.copula.as_dict(), "name": joint.copula.name()}
+            report["correlation"]["note"] += " " + copula_note
     elif correlated:
         report["correlation"] = {"applied": False, "pair_count": correlated,
                                  "note": "The analytic engine treats risks as independent; "

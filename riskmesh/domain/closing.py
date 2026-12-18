@@ -236,8 +236,8 @@ class Simulation:
     """One basis (before or after controls) of the closing figures, extended block by block."""
 
     def __init__(self, risks: Dict[str, Dict[str, Any]], units: Dict[str, Dict[str, Any]], residual: bool,
-                 correlations: Sequence[Pair]):
-        self.risks, self.units, self.residual = risks, units, residual
+                 correlations: Sequence[Pair], copula: Any = None):
+        self.risks, self.units, self.residual, self.copula = risks, units, residual, copula
         self.correlations = [p for p in correlations if p[0] in risks and p[1] in risks and p[0] != p[1]]
         self.below = _below(units)
         _, self.term_info = risk_model.term_index(risks, residual)
@@ -280,7 +280,7 @@ class Simulation:
             self.by_risk[risk_id].add(losses)
 
         correlation = risk_model.simulate_each(self.risks, BLOCK_YEARS, self.blocks + 1, self.residual,
-                                               self.correlations, use, split=True, tick=tick)
+                                               self.correlations, use, split=True, tick=tick, copula=self.copula)
         for uid, losses in sums.rolled_up(self.below):
             self.rolled_up[uid].add(losses)
             self.own[uid].add(sums.own[uid])
@@ -457,7 +457,7 @@ def _kept(figures: Dict[str, Any]) -> Dict[str, float]:
 # =========================================================================
 
 def simulate(risks: Dict[str, Dict[str, Any]], units: Dict[str, Dict[str, Any]], correlations: Sequence[Pair],
-             progress: Optional[Progress] = None) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+             progress: Optional[Progress] = None, copula: Any = None) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
     """
     The figures before and after controls, {"inherent": report, "residual": report}, and the
     uncertain ones that must be accepted. Both always have the same number of blocks.
@@ -466,7 +466,7 @@ def simulate(risks: Dict[str, Dict[str, Any]], units: Dict[str, Dict[str, Any]],
         if progress:
             progress(0, SIMULATING)
 
-    both = [Simulation(risks, units, residual, correlations) for residual in (False, True)]
+    both = [Simulation(risks, units, residual, correlations, copula) for residual in (False, True)]
     uncertain: List[Dict[str, Any]] = []
     for blocks in STAGES:
         while both[0].blocks < blocks:
@@ -481,13 +481,17 @@ def simulate(risks: Dict[str, Dict[str, Any]], units: Dict[str, Dict[str, Any]],
 
 
 def calculate(risks: Dict[str, Dict[str, Any]], units: Dict[str, Dict[str, Any]], correlations: Sequence[Pair],
-              progress: Optional[Progress] = None) -> Dict[str, Any]:
-    """Everything a closing needs. The control comes first: it is the quickest to stop on."""
+              progress: Optional[Progress] = None, copula: Any = None) -> Dict[str, Any]:
+    """
+    Everything a closing needs. The control comes first: it is the quickest to stop on. `copula`
+    (dependence.Copula, default Gaussian) joins the correlated risks; a closing records it when it is
+    not the default.
+    """
     check_size(risks)  # before anything is simulated
     checked = control(risks, units, progress)
-    reports, uncertain = simulate(risks, units, correlations, progress)
+    reports, uncertain = simulate(risks, units, correlations, progress, copula)
     inherent, residual = reports["inherent"]["total"], reports["residual"]["total"]
-    return {**reports,
+    out = {**reports,
             "reduction_in_expected_loss": inherent["mean"] - residual["mean"],
             "reduction_in_p99": inherent["p99"] - residual["p99"],
             "closing": {"method": METHOD, "blocks": reports["residual"]["blocks"], "block_years": BLOCK_YEARS,
@@ -496,3 +500,6 @@ def calculate(risks: Dict[str, Dict[str, Any]], units: Dict[str, Dict[str, Any]]
                         "target": TARGET, "tvar_target": TVAR_TARGET, "interval_level": pooled.LEVEL,
                         "must_accept": [list(m) for m in MUST_ACCEPT],
                         "versions": versions(), "control": checked, "uncertain": uncertain}}
+    if copula is not None and not copula.is_default:
+        out["closing"]["copula"] = {**copula.as_dict(), "name": copula.name()}
+    return out

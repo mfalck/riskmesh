@@ -1205,5 +1205,22 @@
 "Critical and important suppliers without a current report: {}": "Kritiske og vigtige leverandører uden en gældende erklæring: {}",
 "Critical and important suppliers without a current report: none.": "Kritiske og vigtige leverandører uden en gældende erklæring: ingen.",
 "{} of {}": "{} af {}",
-"The draft cannot be stored yet:\n\n{}": "Udkastet kan ikke gemmes endnu:\n\n{}"
+"The draft cannot be stored yet:\n\n{}": "Udkastet kan ikke gemmes endnu:\n\n{}",
+"Tail dependence…": "Haleafhængighed…",
+"Tail dependence": "Haleafhængighed",
+"How correlated risks' worst years come together: the Gaussian copula, the t-copula, and tail stress.": "Hvordan korrelerede risicis værste år falder sammen: den Gaussiske copula, t-copulaen og halestress.",
+"The Gaussian copula links correlated risks less in the very worst years than practice suggests. The t-copula puts more of their worst years together, the more so the fewer its degrees of freedom. Tail stress moves every correlation towards 1 in 10% of the years. Neither changes a risk's own losses; only how its bad years coincide with others'.": "Den Gaussiske copula binder korrelerede risici svagere sammen i de allerværste år, end praksis tyder på. t-copulaen lægger flere af deres værste år sammen, og mere jo færre frihedsgrader den har. Halestress flytter alle korrelationer mod 1 i 10% af årene. Ingen af dem ændrer en risikos egne tab, kun hvordan dens dårlige år falder sammen med andres.",
+"Gaussian copula (the default)": "Gaussisk copula (standard)",
+"t-copula": "t-copula",
+"Copula": "Copula",
+"Degrees of freedom": "Frihedsgrader",
+"Fewer degrees of freedom: the worst years come together more often (4 is common).": "Færre frihedsgrader: de værste år falder oftere sammen (4 er almindeligt).",
+"Tail stress": "Halestress",
+"How far every correlation moves towards 1 in the stressed years (0: no stress).": "Hvor langt alle korrelationer flyttes mod 1 i de stressede år (0: ingen stress).",
+"Stored runs keep the copula they were made with, and closed periods keep their figures.": "Gemte kørsler beholder den copula, de blev lavet med, og lukkede perioder beholder deres tal.",
+"Correlated risks are joined by a {}.": "Korrelerede risici er bundet sammen af en {}.",
+"Gaussian copula": "Gaussisk copula",
+"t-copula with {} degrees of freedom": "t-copula med {} frihedsgrader",
+"Gaussian copula, correlations stressed {} of the way towards 1 in {} of the years": "Gaussisk copula, korrelationerne stresset {} af vejen mod 1 i {} af årene",
+"t-copula with {} degrees of freedom, correlations stressed {} of the way towards 1 in {} of the years": "t-copula med {} frihedsgrader, korrelationerne stresset {} af vejen mod 1 i {} af årene"
 }

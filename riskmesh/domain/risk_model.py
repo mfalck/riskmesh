@@ -46,13 +46,15 @@ from .errors import ValidationError
 
 Z90 = stats.norm.ppf(0.9)  # ~1.2816
 DEFAULT_PERCENTILES = (50, 80, 90, 95, 99)
-ENGINE_VERSION = "monte_carlo-3"  # bump when results change, so stored runs are not reused
+ENGINE_VERSION = "monte_carlo-4"  # bump when results change, so stored runs are not reused
 SAMPLING = "stratified-1"   # how run_simulation draws (see stratified()); part of a run's settings. A closing
                             # draws as before, so ENGINE_VERSION (in its settings) is unchanged
 STATISTICS = "worst-share-1"  # how figures are read from the simulated years (sample_percentile, worst_share);
                               # part of a run's settings. A closing reads its own (closing.py)
 # monte_carlo-3: correlations act on top of the drivers (see dependence.py); before, they removed what a shared
 # varying driver gave
+# monte_carlo-4: the copula can be a t-copula and the correlations stressed in the tail (dependence.Copula); the
+# Gaussian copula, the default, gives the same figures as monte_carlo-3
 
 
 # =========================================================================
@@ -1329,8 +1331,8 @@ def simulate_each(risks: Dict[str, Dict[str, Any]], n_trials: int, seed: Optiona
                   correlations: Optional[Sequence[Tuple[str, str, float]]],
                   use: Callable[[str, np.ndarray, Dict[str, np.ndarray]], None],
                   split: bool = False, tick: Optional[Callable[[], None]] = None,
-                  stratify: bool = False, covers: Optional[Dict[str, Dict[str, Any]]] = None
-                  ) -> Optional[Dict[str, Any]]:
+                  stratify: bool = False, covers: Optional[Dict[str, Dict[str, Any]]] = None,
+                  copula: Any = None) -> Optional[Dict[str, Any]]:
     """
     Simulates one risk at a time and gives its annual losses to `use` (risk id, losses, {term key:
     losses}), which need not keep them. Risks with correlations come last, because their years are
@@ -1405,11 +1407,14 @@ def simulate_each(risks: Dict[str, Dict[str, Any]], n_trials: int, seed: Optiona
         # a driver that only changes how the loss is split: frequency up and loss per event down
         return key if np.ptp(key) > dependence.FLAT else log_f
 
-    perms, adjusted = dependence.reorder(waiting, pairs, rng, key_of)
+    copula = copula or dependence.GAUSSIAN
+    perms, adjusted = dependence.reorder(waiting, pairs, rng, key_of, copula)
     for rid, perm in perms.items():
         waiting[rid] = waiting[rid][perm]
         waiting_parts[rid] = {k: v[perm] for k, v in waiting_parts[rid].items()}
     done = {"applied": True, "adjusted": adjusted, "pairs": dependence.achieved(waiting, pairs)}
+    if not copula.is_default:   # only then, so reports of the Gaussian copula are as they were
+        done["copula"] = {**copula.as_dict(), "name": copula.name()}
     for rid in list(waiting):
         use(rid, waiting.pop(rid), waiting_parts.pop(rid))
         if tick:
@@ -1422,7 +1427,8 @@ def run_simulation(risks: Dict[str, Dict[str, Any]],
                    n_trials: int = 10_000, seed: Optional[int] = None,
                    residual: bool = True,
                    correlations: Optional[List[Tuple[str, str, float]]] = None,
-                   stratify: bool = True, policies: Optional[List[Dict[str, Any]]] = None) -> SimulationResult:
+                   stratify: bool = True, policies: Optional[List[Dict[str, Any]]] = None,
+                   copula: Any = None) -> SimulationResult:
     """
     Simulates every risk on its own; with `correlations` (risk a, risk b,
     coefficient) the annual losses are then reordered across trials so that
@@ -1433,6 +1439,7 @@ def run_simulation(risks: Dict[str, Dict[str, Any]],
     (after controls) is used when present, otherwise the inherent
     `frequency` / `impact`. The draws are stratified (see stratified()) unless stratify=False.
     `policies` (insurance in force, see domain/insurance.py) add the net figures to the report.
+    `copula` (dependence.Copula, default Gaussian) joins the correlated risks' bad years.
     """
     if n_trials <= 0:
         raise ValueError("n_trials must be positive")
@@ -1446,7 +1453,8 @@ def run_simulation(risks: Dict[str, Dict[str, Any]],
     from .insurance import per_event
     policies = [p for p in policies or [] if any(rid in risks for rid in p["risk_ids"])]
     covers = {rid: p for p in policies if per_event(p) for rid in p["risk_ids"] if rid in risks}
-    correlation = simulate_each(risks, n_trials, seed, residual, correlations, keep, stratify=stratify, covers=covers)
+    correlation = simulate_each(risks, n_trials, seed, residual, correlations, keep, stratify=stratify, covers=covers,
+                                copula=copula)
     losses = {risk_id: found[risk_id][0] for risk_id in risks}  # in the order of the risks, so sums are always the same
     terms: Dict[str, np.ndarray] = {}
     recovered: Dict[str, np.ndarray] = {}

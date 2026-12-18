@@ -230,6 +230,39 @@ luck, given their drivers; a coefficient of 0 leaves the risks as their
 drivers make them. Pairwise coefficients that do not fit together are replaced
 by the nearest consistent set, and the report says so (`adjusted`).
 
+### Tail dependence: the copula (`riskmesh/domain/dependence.py`)
+
+The Gaussian copula has no tail dependence: the further out in the tail, the
+more two correlated risks' worst years come apart, which is weaker than
+practice suggests in the very worst years. Two options change that, on top of
+the same coefficients, and neither changes a risk's own annual loss (its
+expected loss and percentiles); only how its bad years coincide with others':
+
+- **The t-copula** with `degrees_of_freedom` ν (2 to 100, default 4). In each
+  year the normal scores of a group of correlated risks (risks linked by
+  correlations, directly or through others) are divided by one common
+  √(W/ν), W chi-squared with ν degrees of freedom. A year with a small W is
+  bad for all of them together. Its tail dependence coefficient (the share of
+  one risk's very worst years that the other shares) is
+  2 t<sub>ν+1</sub>(−√((ν+1)(1−ρ)/(1+ρ))): for ρ = 0.5 and ν = 4 about 0.25,
+  where the Gaussian copula's is 0. As ν grows it becomes the Gaussian copula.
+- **Tail stress** s (0 to 1, default 0). In 10% of the years (drawn for each
+  group of correlated risks) the group's correlation matrix moves s of the way
+  towards all ones: ρ + s(1 − ρ) for every two risks of the group, also those
+  without a coefficient of their own. That is a valid correlation matrix for
+  any s. The worst years of the total come mostly from the stressed years; the
+  average correlation over all years rises by 0.1·s·(1 − ρ).
+
+Groups of correlated risks stay independent of each other, as do risks
+without correlations. The Gaussian copula without stress is the default, and
+gives exactly the figures it gave before the options came in. The choice is
+`analysis.copula`, `degrees_of_freedom` and `tail_stress` in the
+configuration, `--copula`, `--df` and `--tail-stress` on the command line,
+`GET`/`PUT /api/analysis/copula`, and *Calculation > Tail dependence* in the
+desktop application. A run records a copula other than the default in its
+settings, so a run with another copula is never reused; closed periods keep
+their figures. The dependence bounds and the model card name the copula.
+
 Everything else is independent: risks without a shared driver, outage or
 correlation; events under a risk; the losses of the events in a year (given
 the year's driver shocks).
@@ -317,16 +350,35 @@ the integration over the shocks:
   and the risks are independent. The factors are integrated like the shocks,
   with enough levels that each risk's chance of its worst 10%, 1% and 0.1% is
   within 1%, and two risks' chance of being there together within 2%.
+- **Tail dependence.** With the t-copula, the common scale √(W/ν) is one more
+  dimension to integrate: given the factors and the scale, a risk's
+  distribution function G becomes Φ((T<sub>ν</sub><sup>−1</sup>(G)·√(W/ν) −
+  b·F)/√(1 − |b|²)). The scale is integrated by Gauss-Legendre quadrature over
+  log W between W's 10<sup>−7</sup> and 1 − 10<sup>−7</sup> quantiles (8 to 24
+  points; the small values of W, which make the tail, need points of their
+  own). With tail stress, the stressed years have their own factors, so the
+  levels are those of the ordinary years with weight 0.9 and those of the
+  stressed years with weight 0.1. The levels are checked as for the Gaussian
+  copula, against the exact tail probabilities of the t-copula (an integral
+  over W of the bivariate normal's, written with Owen's T) and of the mixture,
+  with at most 800 levels for a group.
 - **When it cannot.** Too many drivers acting together, or correlations too
-  strong or tangled for 300 levels, raise an error and the analysis goes to
-  Monte Carlo, with a note.
+  strong or tangled for 300 levels (800 with tail dependence), raise an error
+  and the analysis goes to Monte Carlo, with a note that says why (for tail
+  dependence: which copula could not be integrated out). For example a
+  t-copula with tail stress on three risks whose correlations need two common
+  factors is simulated.
 
 ### Monte Carlo (`riskmesh/domain/risk_model.py`)
 
 Simulates many years. Each year draws each risk's number of events, each
 event's loss and each driver's shock; correlated risks are then reordered
 (Iman-Conover, the same Gaussian copula), among years where their drivers'
-multipliers are almost the same, so the drivers' dependence is kept.
+multipliers are almost the same, so the drivers' dependence is kept. With the
+t-copula, each group's scores are divided by the year's common √(W/ν) before
+they are ranked; with tail stress, the stressed years take their scores from a
+second set with the stressed correlations. Both are drawn after the Gaussian
+scores, so the default draws exactly as before.
 
 - **Accuracy.** Sampling error, which shrinks with the number of years. Each
   report gives the standard error of every total figure (batch means over 20
@@ -388,11 +440,13 @@ in a known direction.
    TVaR of the year depend strongly on it.
 4. **Risks are independent** unless a driver, an outage or a correlation
    joins them. Unmodelled common causes make the total's tail too light.
-5. **A correlation is a Gaussian copula.** It has no tail dependence: in the
-   most extreme years, correlated risks are less likely to be bad together
-   than under a copula with tail dependence (e.g. Student t). A driver with
-   variation gives tail dependence for a reason that can be named, and is the
-   preferred way to model a shared cause.
+5. **A correlation is a Gaussian copula by default.** It has no tail
+   dependence: in the most extreme years, correlated risks are less likely to
+   be bad together than under a copula with tail dependence. The t-copula and
+   tail stress (section 6) add it, by assumption: their degrees of freedom and
+   stress are judgement, not estimated from data. A driver with variation gives
+   tail dependence for a reason that can be named, and is the preferred way to
+   model a shared cause.
 6. **A driver's shock is lognormal**, with its spread given by the 1-in-10
    multiplier. The multipliers average 1, so the expected loss is the estimate.
 7. **Controls act as multipliers** on frequency and loss per event, combine
@@ -417,8 +471,14 @@ in a known direction.
   parameters is not: a lognormal's P10 and P90 are taken as known.
 - **The analytic engine's dependence is limited.** It includes drivers and
   correlations only up to 300 levels (in practice, up to three drivers acting
-  on one risk and moderately tangled correlations); beyond that, Monte Carlo is
-  used. Its checks are numerical estimates of the error, not a proof.
+  on one risk and moderately tangled correlations), and tail dependence up to
+  800; beyond that, Monte Carlo is used. Its checks are numerical estimates of
+  the error, not a proof. With tail dependence it is also slower: each level
+  is a sum of the group's risks, so a t-copula on a few risks takes seconds to
+  tens of seconds.
+- **The copula's parameters are not estimated.** The degrees of freedom and
+  the tail stress are chosen, not fitted to data; compare the figures with and
+  without them (`riskmesh bounds`) rather than treating either as the answer.
 - **A probability cannot exceed 1.** A Bernoulli risk whose probability is
   scaled by a driver level or shock is capped at 1, so with a strong driver on
   a likely event the expected loss is slightly below the estimate.
@@ -454,6 +514,15 @@ in a known direction.
   against a million simulated years (`tests/test_conditional.py`), FAIR against
   an independent FAIR simulation, and correlated Monte Carlo against an
   independent calculation of the same copula.
+- **Tail dependence** (`tests/test_tail_dependence.py`). Two risks with at
+  most one event a year and a fixed loss have both their events exactly when
+  both are beyond their quantile, so the chance of the double loss is the
+  copula's joint exceedance: a closed form (bivariate normal) or one integral
+  (bivariate t). Both engines must give it, for the Gaussian copula, the
+  t-copula with 4 and 10 degrees of freedom, tail stress and both together;
+  and the engines must agree with each other on the P99 and TVaR of three
+  correlated lognormal risks, also with a driver. Each risk's own losses must
+  be unchanged, and the Gaussian copula must draw exactly as before.
 - **At every closing**, the analytic engine and a separate simulation must
   agree before the period can be closed.
 - **What the figures may be used for** (`riskmesh model-card`,
@@ -491,4 +560,5 @@ with another version is not reused.
 | `worst-share-1` | Monte Carlo percentiles are losses that can occur (no interpolation) and TVaR is exactly the worst 1%; earlier, with many equal years, P99 could be an impossible amount and TVaR too high or too low |
 | `insurance-1` | gross, net and premium in the reports (risk transfer); runs with policies in force record it, runs without keep their fingerprints |
 | `conditional-3` | the analytic engine splits the shocks of a driver that scales the loss as finely as the risk needs; earlier, with a narrow loss, P99 could be 15% too low |
+| `monte_carlo-4`, `conditional-4` | the t-copula and tail stress of the correlations; with the Gaussian copula (the default) the figures are those of `monte_carlo-3` and `conditional-3`, so stored runs are only recalculated |
 | FAIR version 2 | primary and secondary loss kept apart, and the frequency's uncertainty included; earlier the mean could be too high and the tail too low |

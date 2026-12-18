@@ -14,6 +14,9 @@ modelled TVaR can only be above it by simulation noise. P99 has no such bound: w
 total's P99 can be above the sum of the P99s, and negative correlations can bring a total below the
 independent one. Both are said in a note when they happen.
 
+The copula that joins the correlated risks (dependence.Copula) is named in the result: with the
+t-copula or tail stress the modelled figures move towards full correlation, never beyond its TVaR.
+
 The simulation is run with several seeds: the same seed always gives the same figures (that checks
 the program), while different seeds show whether the number of years is enough for the figure (that
 checks convergence). Where the exact figure exists, the simulation is compared with it too.
@@ -39,13 +42,13 @@ def _spread(values: Sequence[float]) -> Optional[float]:
 
 def summarise(independent: Dict[str, Any], risks: Sequence[Dict[str, Any]], exact: Optional[Dict[str, Any]],
               simulated: Sequence[Tuple[int, Dict[str, Any]]], n_trials: int, dependent: bool,
-              negative: bool) -> Dict[str, Any]:
+              negative: bool, copula: Any = None) -> Dict[str, Any]:
     """
     independent: the total's statistics without dependence; risks: each risk's own statistics;
     exact: the total's statistics with the dependence, exactly (None if it cannot be calculated or
     there is no dependence); simulated: (seed, the total's statistics) per seed. dependent: whether
     anything in the model makes the risks depend on each other; negative: whether a correlation is
-    below zero.
+    below zero. copula: the dependence.Copula of the correlations (None without correlations).
     """
     p, t = f"p{LEVEL}", f"tvar{LEVEL}"
     rows: Dict[str, Any] = {
@@ -110,5 +113,11 @@ def summarise(independent: Dict[str, Any], risks: Sequence[Dict[str, Any]], exac
     if stability.get("agrees") is False:
         notes.append(f"The simulation is more than {AGREES_WITH_EXACT:.0%} from the exact figure: simulate more "
                      "years, or use the exact one.")
-    return {"level": LEVEL, "rows": rows, "stability": stability, "notes": notes,
-            "position": position, "dependent": dependent}
+    out = {"level": LEVEL, "rows": rows, "stability": stability, "notes": notes,
+           "position": position, "dependent": dependent}
+    if copula is not None:
+        out["copula"] = {**copula.as_dict(), "name": copula.name()}
+        notes.append(f"The correlated risks are joined by a {copula.name()}."
+                     + ("" if copula.is_default else " It puts more of their worst years together than the "
+                        "Gaussian copula with the same correlations would."))
+    return out

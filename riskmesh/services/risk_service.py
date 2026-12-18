@@ -15,6 +15,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, cast
 
 from ..domain import analytic, audit, decisions, methods, risk_model
+from ..domain import dependence as copulas
 from ..domain import events as risk_events
 from ..domain.consequences import Severity
 from ..domain.errors import ConflictError, NotFoundError, ValidationError
@@ -116,6 +117,29 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
     # "full" includes the dependence: exactly where the analytic engine can (domain/conditional.py),
     # otherwise by simulation.
     calculation: Dict[str, str] = {"interactive": "exact", "reports": "full"}
+    # How correlated risks' bad years are joined (analysis.copula, degrees_of_freedom and tail_stress in
+    # the config; see domain/dependence.py). The Gaussian copula without stress is the default.
+    copula: copulas.Copula = copulas.GAUSSIAN
+
+    def set_copula(self, copula: Optional[str] = None, degrees_of_freedom: Optional[float] = None,
+                   tail_stress: Optional[float] = None) -> Dict[str, Any]:
+        """
+        Chooses the copula for the calculations of this service from now on (checked; ValidationError if
+        not allowed). Stored runs keep theirs: the copula is part of a run's settings when it is not the
+        default, so a run with another one is never reused for it.
+        """
+        self.copula = copulas.Copula.make(copula, degrees_of_freedom, tail_stress)
+        return self.copula_info()
+
+    def copula_info(self) -> Dict[str, Any]:
+        """The copula in use, in words too, and what can be chosen."""
+        return {**self.copula.as_dict(), "name": self.copula.name(), "default": self.copula.is_default,
+                "choices": list(copulas.COPULAS),
+                "degrees_of_freedom_range": [copulas.LEAST_DEGREES_OF_FREEDOM, copulas.MOST_DEGREES_OF_FREEDOM]}
+
+    def _copula_params(self) -> Dict[str, Any]:
+        """For a run's settings: the copula, only when it is not the default (earlier runs keep their fingerprints)."""
+        return {} if self.copula.is_default else {"copula": self.copula.as_dict()}
 
     def as_one_change(self, work: Callable[[], Any]) -> Any:
         """Runs work (calls of this service) as one write: all of it or nothing, stored once at the end."""
@@ -1174,7 +1198,8 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         return risk_model.run_simulation(engine, units, n_trials=n_trials, seed=seed,
                                          residual=residual,
                                          correlations=self.correlation_pairs([r.id for r in risks]),
-                                         policies=None if own else self.policy_specs(list(engine)))
+                                         policies=None if own else self.policy_specs(list(engine)),
+                                         copula=self.copula)
 
     def tail_contributions(self, n_trials: int = 100_000, seed: Optional[int] = 42, residual: bool = True,
                            unit_id: Optional[str] = None, level: float = 99, engine: str = "auto") -> Dict[str, Any]:
@@ -1217,7 +1242,7 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
             from ..domain.conditional import Joint
             specs = self._scoped_engine(risks, unit_id)
             try:
-                joint = Joint(specs, residual, self.correlation_pairs(list(specs)))
+                joint = Joint(specs, residual, self.correlation_pairs(list(specs)), self.copula)
                 alloc = joint.tail_contributions(specs, level)
             except analytic.AccuracyError as e:
                 if engine == "analytic":
@@ -1282,7 +1307,8 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
             "kind": kind, "params": params, "unit_id": unit_id, "inputs": self._analysis_inputs(unit_id),
             "objectives": self.objective_specs(), "categories": {rid: d.get("category") for rid, d in engine.items()},
             "versions": [analytic.ENGINE_VERSION, analytic.DEFAULT_POINTS, risk_model.ENGINE_VERSION, risk_model.SAMPLING,
-                         risk_model.STATISTICS, conditional.VERSION, _package_version()]})
+                         risk_model.STATISTICS, conditional.VERSION, _package_version()],
+            "copula": self.copula.as_dict()})
         return MEMO.get(key, calculate)
 
     def prepare_figures(self) -> List[str]:
@@ -1418,6 +1444,8 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         if not risks:
             raise ValidationError("There are no risks to describe.")
         why = self.dependence(unit_id)
+        # the copula the figures were made with: a run's own (its settings), otherwise the one in use
+        copula = copulas.Copula.from_dict(run.params.get("copula")) if run_info is not None else self.copula
         if run_info is not None and run_info["engine"] != "closing":
             p = run.params
             engine, vary = p["engine"], bool(p.get("vary_drivers"))
@@ -1519,7 +1547,9 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
                       "audit_seq": seq, "audit_hash": head},
             "run": run_info,
             "method": {"engine": engine, "engine_name": engine_name, "description": description, "dependence": why,
-                       "dependence_included": included},
+                       "dependence_included": included,
+                       "copula": {**copula.as_dict(), "name": copula.name(),
+                                  "applies": bool(self.correlation_pairs([r.id for r in risks]))}},
             "inputs": {"risks": len(risks), "by_source": by_source,
                        "share_of_expected_loss": share,
                        "share_by_source": dict(share),
@@ -1569,12 +1599,13 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         if dependent:
             try:
                 exact = analytic.analyse(engine, units, residual=residual, vary_drivers=True,
-                                         correlations=pairs)["total"]
+                                         correlations=pairs, copula=self.copula)["total"]
             except (analytic.AccuracyError, ValueError) as e:  # the simulation stands in for it
                 why = str(e).replace(" Use Monte Carlo instead.", "")
         simulated = [(seed, self.simulate(n_trials, seed, residual, unit_id).report()["total"]) for seed in seeds]
         report = bounds.summarise(independent["total"], independent["risks"], exact, simulated, n_trials,
-                                  dependent, any(rho < 0 for _, _, rho in pairs))
+                                  dependent, any(rho < 0 for _, _, rho in pairs),
+                                  copula=self.copula if pairs else None)
         report["residual"] = residual
         if exact is None and dependent:
             report["notes"].append("The modelled figures are the average of the seeds, because the dependence "
@@ -1607,6 +1638,10 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
             return "analytic", f"Exact, as if the risks were independent: {why}, and that is left out here.", False
         if self._dependence_exactly(unit_id):
             return "analytic", self._exact_note(self._scoped_risks(unit_id), unit_id, why), True
+        if not self.copula.is_default and self.correlation_pairs([r.id for r in self._scoped_risks(unit_id)]):
+            reason = self._why_not_exactly(unit_id) or ""
+            return "monte_carlo", (f"Simulated, because {why}, joined by a {self.copula.name()}, which the analytic "
+                                   f"engine cannot integrate out here ({reason})."), False
         return "monte_carlo", f"Simulated, because {why}.", False
 
     def _dependence_exactly(self, unit_id: Optional[str] = None) -> bool:
@@ -1616,10 +1651,22 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         if not risks:
             return False
         try:
-            Joint(self._scoped_engine(risks, unit_id), True, self.correlation_pairs([r.id for r in risks]))
+            Joint(self._scoped_engine(risks, unit_id), True, self.correlation_pairs([r.id for r in risks]), self.copula)
         except analytic.AccuracyError:
             return False
         return True
+
+    def _why_not_exactly(self, unit_id: Optional[str] = None) -> Optional[str]:
+        """Why the analytic engine cannot include the dependence here (None if it can, or nothing depends)."""
+        from ..domain.conditional import Joint
+        risks = self._scoped_risks(unit_id)
+        if not risks:
+            return None
+        try:
+            Joint(self._scoped_engine(risks, unit_id), True, self.correlation_pairs([r.id for r in risks]), self.copula)
+        except analytic.AccuracyError as e:
+            return str(e)
+        return None
 
     def _exact_note(self, risks: List[Risk], unit_id: Optional[str], why: str) -> str:
         """The note on a result that includes the dependence without simulation."""
@@ -1628,7 +1675,7 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         if any(float(link.get("sigma") or 0) > 0 for d in engine.values() for link in d.get("drivers") or []):
             what.append("the drivers' variation from year to year")
         if self.correlation_pairs([r.id for r in risks]):
-            what.append("the correlations")
+            what.append("the correlations" if self.copula.is_default else f"the correlations ({self.copula.name()})")
         return f"Exact, with {' and '.join(what)} ({why})."
 
     def _needs_simulation(self, risks: List[Risk], unit_id: Optional[str]) -> Optional[str]:
@@ -1777,7 +1824,7 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
                                             objectives=self.objective_specs([r.id for r in risks]),
                                             vary_drivers=vary_drivers,
                                             correlations=self.correlation_pairs([r.id for r in risks])
-                                            if vary_drivers else None)
+                                            if vary_drivers else None, copula=self.copula)
                 except analytic.AccuracyError:
                     raise
                 except ValueError as e:
@@ -1877,11 +1924,14 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
 
     @staticmethod
     def _run_params(mode: str, engine: str, n_trials: int, seed: Optional[int], residual: bool,
-                    unit_id: Optional[str], vary_drivers: bool = False) -> Dict[str, Any]:
+                    unit_id: Optional[str], vary_drivers: bool = False,
+                    copula: Optional[copulas.Copula] = None) -> Dict[str, Any]:
         params: Dict[str, Any] = {"mode": mode, "engine": engine, "unit_id": unit_id}
         if vary_drivers and engine == "analytic":   # only then, so earlier runs keep their fingerprints
             from ..domain import conditional
             params.update(vary_drivers=True, conditional_version=conditional.VERSION)
+        if copula is not None and not copula.is_default and (engine == "monte_carlo" or vary_drivers):
+            params["copula"] = copula.as_dict()   # only then, so earlier runs keep their fingerprints
         if mode == "single":
             params["residual"] = residual
         if engine == "monte_carlo":
@@ -1910,7 +1960,7 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         if engine not in ("analytic", "monte_carlo"):
             raise ValidationError("engine must be 'analytic' or 'monte_carlo'.")
         vary_drivers = vary_drivers and engine == "analytic"
-        params = self._run_params(mode, engine, n_trials, seed, residual, unit_id, vary_drivers)
+        params = self._run_params(mode, engine, n_trials, seed, residual, unit_id, vary_drivers, self.copula)
         fingerprint = self.analysis_fingerprint(params)
         repeatable = not (engine == "monte_carlo" and seed is None)
 
@@ -2008,12 +2058,16 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
                     "message": "The data has changed since this run, so it cannot be recalculated from the "
                                "current data. The stored report is still what was reported at the time."}
         p = run.params
-        if p["mode"] == "compare":
-            fresh = self.compare_inherent_residual(p.get("n_trials", 10_000), p.get("seed") or 42,
-                                                   p.get("unit_id"), p["engine"], bool(p.get("vary_drivers")))
-        else:
-            fresh = self.simulation_report(p.get("n_trials", 10_000), p.get("seed"), p.get("residual", True),
-                                           p.get("unit_id"), p["engine"], bool(p.get("vary_drivers")))
+        chosen, self.copula = self.copula, copulas.Copula.from_dict(p.get("copula"))  # the run's own copula
+        try:
+            if p["mode"] == "compare":
+                fresh = self.compare_inherent_residual(p.get("n_trials", 10_000), p.get("seed") or 42,
+                                                       p.get("unit_id"), p["engine"], bool(p.get("vary_drivers")))
+            else:
+                fresh = self.simulation_report(p.get("n_trials", 10_000), p.get("seed"), p.get("residual", True),
+                                               p.get("unit_id"), p["engine"], bool(p.get("vary_drivers")))
+        finally:
+            self.copula = chosen
         same = audit.sha256(fresh) == audit.sha256(run.report)
         return {"run": meta, "reproducible": same,
                 "message": "Recalculation gives exactly the stored result." if same else

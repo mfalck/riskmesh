@@ -67,6 +67,7 @@ class Closing(ServiceCore):
     """Mixin for RiskService."""
 
     if TYPE_CHECKING:  # members of other service areas this one uses
+        copula: Any   # dependence.Copula, see RiskService.copula
         def _scoped_risks(self, unit_id: Optional[str]) -> List[Risk]: ...
         def _scoped_engine(self, risks: List[Risk], unit_id: Optional[str]) -> Dict[str, Dict[str, Any]]: ...
         def _open_units(self) -> List[Any]: ...
@@ -77,10 +78,12 @@ class Closing(ServiceCore):
 
     # -- the run ------------------------------------------------------------------------------
 
-    @staticmethod
-    def closing_params() -> Dict[str, Any]:
+    def closing_params(self) -> Dict[str, Any]:
         """Everything the figures depend on besides the data: a change of any of it needs a new run."""
-        return {"mode": "compare", "engine": "closing", "unit_id": None, "method": closing.METHOD,
+        copula = getattr(self, "copula", None)
+        # the copula only when it is not the default, so earlier runs keep their fingerprints
+        extra = {} if copula is None or copula.is_default else {"copula": copula.as_dict()}
+        return {**extra, "mode": "compare", "engine": "closing", "unit_id": None, "method": closing.METHOD,
                 "block_years": closing.BLOCK_YEARS, "stages": list(closing.STAGES), "target": closing.TARGET,
                 "control_blocks": closing.CONTROL_BLOCKS, "control_level": closing.CONTROL_LEVEL,
                 "tvar_target": closing.TVAR_TARGET, "tvar_largest": closing.TVAR_LARGEST,
@@ -104,7 +107,7 @@ class Closing(ServiceCore):
             raise ValidationError("There are no risks to analyse.")
         units = {u.id: u.to_dict() for u in self._open_units()}
         return closing.calculate(self._scoped_engine(risks, None), units,
-                                 self.correlation_pairs([r.id for r in risks]), progress)
+                                 self.correlation_pairs([r.id for r in risks]), progress, self.copula)
 
     def prepare_closing(self, stop: Optional[Callable[[], bool]] = None,
                         report_progress: Optional[Callable[[int, str], None]] = None) -> AnalysisRun:

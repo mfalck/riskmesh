@@ -45,6 +45,20 @@ which the quadrature gives each risk's probability of being in its worst 10%, 1%
 PROBABILITY_TOLERANCE, and the probability that two risks are both in their worst 10% or 1% within
 JOINT_TOLERANCE of the exact one (bivariate normal); correlations too strong for that, or needing
 too many factors, raise AccuracyError (use Monte Carlo).
+
+Tail dependence (dependence.Copula). With the t-copula, a group of correlated risks' scores are
+normal scores divided by one common S = sqrt(W / nu), W chi-squared with nu degrees of freedom.
+Given the factors and S, the risks are again independent, and a risk's distribution function G
+becomes Phi((T^-1(G) S - b.F) / sqrt(1 - |b|^2)), T the t distribution with nu degrees of freedom.
+So S is one more dimension to integrate: Gauss-Legendre quadrature over log W between the
+chi-squared's SCALE_RANGE and 1 - SCALE_RANGE quantiles, each point weighted by the density (the
+small values of W, which make the tail, need points of their own; Gauss-Laguerre over W misses
+them). With tail stress, the stressed years have their own loadings (from
+the stressed correlations), so a group's levels are those of the ordinary years with weight
+1 - STRESSED_YEARS and those of the stressed years with weight STRESSED_YEARS. The points are
+checked as above, against the exact tail probabilities of the t-copula (one integral over W of the
+bivariate normal's, written with Owen's T) and of the mixture; if no number of points within
+MOST_POINTS does, AccuracyError is raised and the figures are simulated.
 """
 
 import math
@@ -52,15 +66,18 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 from numpy.polynomial.hermite_e import hermegauss
+from numpy.polynomial.legendre import leggauss
 from scipy import integrate
-from scipy.special import ndtr, ndtri
+from scipy.special import ndtr, ndtri, owens_t, stdtrit
+from scipy.stats import chi2
 
 from . import analytic
 from .compound import CHECK_AT, YEAR_EPS, AccuracyError, LossDistribution, _merge, add_up
 from .compound import TOLERANCE as COMPOUND_TOLERANCE
 from .decisions import scale_frequency
 
-VERSION = "conditional-3"        # bump when results change, so stored runs are not reused
+VERSION = "conditional-4"        # bump when results change, so stored runs are not reused
+                                 # (4: the t-copula and tail stress; the Gaussian copula is as in 3)
 STEPS = (6, 8, 12, 16, 24, 32)   # points per driver tried, fewest first
 MOST_POINTS = 300                # points (combinations of shock levels) for a group of drivers; more: simulate
 TOLERANCE = 1e-4                 # the quadrature's moments are this close to the exact ones (share)
@@ -77,6 +94,9 @@ MOST_SPLIT = 256                 # sub-cells of one cell in one direction at mos
 MOST_LEVELS = 2000               # levels (sub-cells) of a group at most; more: the sub-cells get wider
 FAR = 6.0                        # shocks this far out count for the width of a cell in the tail
 RARE = 1e-7                      # levels of the factors less likely than this are left out (see _factor_grid)
+SCALE_STEPS = (8, 12, 16, 20, 24)  # points for the t-copula's common scale, tried fewest first
+SCALE_RANGE = 1e-7                 # the scale's quadrature covers W between these quantiles
+MOST_TAIL_POINTS = 800             # levels of a group with tail dependence at most (factors x scale x regimes)
 
 Pair = Tuple[str, str, float]
 
@@ -426,13 +446,18 @@ def factor_points(b: np.ndarray) -> int:
     raise AccuracyError(f"{len(b)} risks are correlated too strongly to calculate without simulation")
 
 
-def given(d: LossDistribution, shift: float, own: float) -> LossDistribution:
+def given(d: LossDistribution, shift: float, own: float, scale: float = 1.0,
+          nu: Optional[float] = None) -> LossDistribution:
     """
     The annual loss given the common factors: its rank among the years moved by `shift` (in normal
     scores, with `own` the spread of the risk's own part), as the Gaussian copula of Monte Carlo.
+    With the t-copula (nu degrees of freedom), `scale` is the common S at this level (see the module).
     """
     c = np.clip(d.cdf, 0.0, 1.0)
-    cdf = ndtr((ndtri(c) - shift) / own)
+    if nu is None:
+        cdf = ndtr((ndtri(c) - shift) / own)
+    else:
+        cdf = ndtr((stdtrit(nu, c) * scale - shift) / own)
     x, pmf = d.x, np.diff(cdf, prepend=0.0)
     beyond_before, beyond = 1.0 - float(c[-1]), max(1.0 - float(cdf[-1]), 0.0)
     tail = d.tail_mean
@@ -448,6 +473,128 @@ def given(d: LossDistribution, shift: float, own: float) -> LossDistribution:
         # a loss at all is rarer than the points reach (low levels of the factors): only its mean is kept
         return LossDistribution(np.zeros(1), np.ones(1), mean, var, none, mean)
     return LossDistribution(x, pmf, mean, var, none, tail)
+
+
+def _both_beyond_t(r: float, c: float, nu: float) -> float:
+    """P(X > c and Y > c) for the bivariate t with correlation r and nu degrees of freedom (c >= 0)."""
+    a = math.sqrt(max(1 - r, 0.0) / (1 + r)) if r > -1 else math.inf
+
+    def given_w(w: float) -> float:
+        h = c * math.sqrt(w / nu)
+        both = float(ndtr(-h)) - 2 * float(owens_t(h, a))   # bivariate normal, both beyond h (h >= 0)
+        return both * float(chi2.pdf(w, nu))
+    value, _ = integrate.quad(given_w, 0, np.inf, epsabs=1e-14, epsrel=1e-10, limit=400)
+    return float(value)
+
+
+class Block:
+    """
+    The levels of one group of correlated risks under a copula other than the plain Gaussian one
+    (see the module): per level its weight, and each risk's shift and own spread, and the common scale.
+    """
+
+    def __init__(self, weights: np.ndarray, shift: np.ndarray, own: np.ndarray, scale: np.ndarray, factors: int = 0):
+        self.weights, self.shift, self.own, self.scale = weights, shift, own, scale
+        self.factors = factors
+
+
+def _scale_nodes(n: int, nu: Optional[float]) -> Tuple[np.ndarray, np.ndarray]:
+    """The common scale S = sqrt(W / nu) at n levels, and their weights (one level of 1 without the t-copula)."""
+    if nu is None:
+        return np.ones(1), np.ones(1)
+    lo, hi = math.log(float(chi2.ppf(SCALE_RANGE, nu))), math.log(float(chi2.isf(SCALE_RANGE, nu)))
+    x, w = leggauss(n)
+    x = (x + 1) / 2 * (hi - lo) + lo
+    big_w = np.exp(x)
+    w = w * chi2.pdf(big_w, nu) * big_w   # the density of log W
+    return np.sqrt(big_w / nu), w / w.sum()
+
+
+def _block(b: np.ndarray, nu: Optional[float], n: int, n_scale: int, p: float = 1.0) -> Block:
+    """
+    A group's levels for loadings b: the factors' levels (n per factor) times the scale's (n_scale),
+    without the rarest, with weights that add up to p.
+    """
+    k = b.shape[1]
+    f, wf = _grid([n] * k)
+    s, ws = _scale_nodes(n_scale, nu)
+    mine = np.sqrt(np.maximum(1.0 - (b * b).sum(axis=1), 1e-12))
+    weights = np.outer(wf, ws).ravel()
+    keep = weights >= RARE
+    rows = np.repeat(f @ b.T, len(ws), axis=0)[keep]
+    return Block(p * weights[keep] / weights[keep].sum(), rows, np.tile(mine, (len(rows), 1)),
+                 np.tile(s, len(wf))[keep], k)
+
+
+def _quantile(q: float, nu: Optional[float]) -> float:
+    return float(ndtri(q)) if nu is None else float(stdtrit(nu, q))
+
+
+def _regime_levels(b: np.ndarray, nu: Optional[float], room: int) -> Block:
+    """
+    The fewest levels (at most `room`) with which the tails of risks with loadings b come out right,
+    as in factor_points but against the exact tail probabilities of this copula (AccuracyError if none do).
+    """
+    k, count = b.shape[1], len(b)
+    implied = b @ b.T
+    both = [(i, j) for i in range(count) for j in range(i + 1, count)]
+    exact: Dict[Tuple[float, int, int], float] = {}
+    for q in JOINT_LEVELS:
+        c = _quantile(q, nu)
+        for i, j in both:
+            r = float(implied[i, j])
+            exact[(q, i, j)] = _both_beyond(r, c) if nu is None else _both_beyond_t(r, c, nu)
+    candidates = sorted((n ** k * m, n, m) for n in STEPS for m in (SCALE_STEPS if nu is not None else (1,)))
+    for total, n, m in candidates:
+        if total > room:
+            break
+        blk = _block(b, nu, n, m)
+        ok = True
+        for q in ALONE_LEVELS:
+            c = _quantile(q, nu)
+            beyond = ndtr((blk.shift - c * blk.scale[:, None]) / blk.own)
+            if np.abs(blk.weights @ beyond / (1 - q) - 1).max() > PROBABILITY_TOLERANCE:
+                ok = False
+                break
+            if q in JOINT_LEVELS and any(abs(float(blk.weights @ (beyond[:, i] * beyond[:, j])) - exact[(q, i, j)])
+                                         > JOINT_TOLERANCE * exact[(q, i, j)] for i, j in both):
+                ok = False
+                break
+        if ok:
+            return blk
+    raise AccuracyError(f"the tail dependence of {count} correlated risks is too strong to calculate without "
+                        "simulation")
+
+
+def block_levels(regimes: Sequence[Tuple[float, np.ndarray]], nu: Optional[float]) -> Block:
+    """
+    A group's levels: those of each regime (weight, loadings), each the fewest with which its tails
+    come out right, together (a mixture: the weights of a regime's levels add up to its weight).
+    """
+    parts: List[Block] = []
+    room = MOST_TAIL_POINTS
+    for p, b in regimes:
+        blk = _regime_levels(b, nu, room - (len(regimes) - 1 - len(parts)))
+        room -= len(blk.weights)
+        parts.append(Block(p * blk.weights, blk.shift, blk.own, blk.scale, blk.factors))
+    return Block(np.concatenate([x.weights for x in parts]), np.vstack([x.shift for x in parts]),
+                 np.vstack([x.own for x in parts]), np.concatenate([x.scale for x in parts]),
+                 max(x.factors for x in parts))
+
+
+def _product(blocks: Sequence[Block]) -> Block:
+    """The levels of independent groups together (every combination), without the rarest."""
+    out = blocks[0]
+    for b in blocks[1:]:
+        n, m = len(out.weights), len(b.weights)
+        out = Block(np.repeat(out.weights, m) * np.tile(b.weights, n),
+                    np.hstack([np.repeat(out.shift, m, axis=0), np.tile(b.shift, (n, 1))]),
+                    np.hstack([np.repeat(out.own, m, axis=0), np.tile(b.own, (n, 1))]),
+                    np.column_stack([np.repeat(out.scale.reshape(n, -1), m, axis=0),
+                                     np.tile(b.scale.reshape(m, -1), (n, 1))]), out.factors + b.factors)
+    keep = out.weights >= RARE
+    return Block(out.weights[keep] / out.weights[keep].sum(), out.shift[keep], out.own[keep],
+                 out.scale.reshape(len(out.weights), -1)[keep], out.factors)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -483,9 +630,11 @@ class Component:
     """
 
     def __init__(self, ids: List[str], groups: List[Group], loose: List[str], factors: int,
-                 shocks: np.ndarray, weights: np.ndarray):
+                 shocks: np.ndarray, weights: np.ndarray, levels: Optional[Dict[str, Tuple[np.ndarray, ...]]] = None):
         self.ids, self.groups, self.loose, self.factors = ids, groups, loose, factors
         self.shocks, self.weights = shocks, weights
+        # with a copula other than the plain Gaussian one: per risk, its shift, own spread and scale per level
+        self.levels = levels
 
 
 class Joint:
@@ -497,7 +646,9 @@ class Joint:
     """
 
     def __init__(self, risks: Dict[str, Dict[str, Any]], residual: bool = True,
-                 correlations: Iterable[Pair] = ()):
+                 correlations: Iterable[Pair] = (), copula: Any = None):
+        from .dependence import GAUSSIAN
+        self.copula = copula or GAUSSIAN
         self.risks, self.residual = risks, residual
         self.pairs = [(a, b, float(r)) for a, b, r in correlations or ()
                       if a in risks and b in risks and a != b and float(r) != 0]
@@ -555,6 +706,9 @@ class Joint:
         from .dependence import correlation_matrix
         groups_of_pairs = correlation_groups(self.pairs)
         self.adjusted = any(correlation_matrix(ids, pairs)[1] for ids, pairs in groups_of_pairs)
+        if not self.copula.is_default:
+            self._tail_factors(groups_of_pairs)
+            return
         blocks = [(ids, loadings(ids, pairs)) for ids, pairs in groups_of_pairs]
         if not blocks:
             return
@@ -594,6 +748,61 @@ class Joint:
             ids = sorted(set(loose) | {rid for g in groups for rid in g.ids})
             self.components.append(Component(ids, groups, loose, k, *_factor_grid(counts)))
 
+    def _components_of(self, blocks: Sequence[Tuple[List[str], Any]]) -> List[List[int]]:
+        """Which blocks of correlated risks act together through their drivers (positions in blocks)."""
+        parent: Dict[str, str] = {}
+
+        def find(r: str) -> str:
+            parent.setdefault(r, r)
+            while parent[r] != r:
+                parent[r] = parent[parent[r]]
+                r = parent[r]
+            return r
+        for g in self.groups:
+            for rid in g.ids[1:]:
+                parent[find(rid)] = find(g.ids[0])
+        for ids, _ in blocks:
+            for rid in ids[1:]:
+                parent[find(rid)] = find(ids[0])
+        out: Dict[str, List[int]] = {}
+        for i, (ids, _) in enumerate(blocks):
+            out.setdefault(find(ids[0]), []).append(i)
+        return [out[root] for root in sorted(out)]
+
+    def _tail_factors(self, groups_of_pairs: Sequence[Tuple[List[str], List[Pair]]]) -> None:
+        """As _factors, with the t-copula's scale and the stressed years (see the module)."""
+        from .dependence import STRESSED_YEARS, correlation_matrix
+        cop = self.copula
+        nu = cop.nu
+        blocks: List[Tuple[List[str], Block]] = []
+        for ids, pairs in groups_of_pairs:
+            base = loadings(ids, pairs)
+            regimes = [(1.0, base)]
+            if cop.tail_stress:
+                stressed_pairs = cop.stressed(pairs)
+                self.adjusted = self.adjusted or correlation_matrix(ids, stressed_pairs)[1]
+                regimes = [(1.0 - STRESSED_YEARS, base), (STRESSED_YEARS, loadings(ids, stressed_pairs))]
+            for r, rid in enumerate(ids):
+                self.loading[rid] = base[r]
+            blocks.append((ids, block_levels(regimes, nu)))
+        for members in self._components_of(blocks):
+            mine = [blocks[i] for i in members]
+            if math.prod(len(b.weights) for _, b in mine) > MOST_TAIL_POINTS:
+                raise AccuracyError(f"{len(mine)} groups of correlated risks act together through their drivers, "
+                                    "with too many levels of their tail dependence to calculate without simulation")
+            together = _product([b for _, b in mine])
+            levels: Dict[str, Tuple[np.ndarray, ...]] = {}
+            col = 0
+            for g, (ids, _) in enumerate(mine):
+                for rid in ids:
+                    levels[rid] = (together.shift[:, col], together.own[:, col], together.scale[:, g])
+                    col += 1
+            groups = [g for g in self.groups if any(rid in g.ids for ids, _ in mine for rid in ids)]
+            loose = sorted(rid for ids, _ in mine for rid in ids if rid not in self.group_of)
+            ids_all = sorted(set(loose) | {rid for g in groups for rid in g.ids})
+            self.components.append(Component(ids_all, groups, loose, together.factors,
+                                             np.zeros((len(together.weights), 0)), together.weights, levels))
+
     @property
     def dependent(self) -> bool:
         """Whether anything makes these risks depend on each other."""
@@ -618,6 +827,9 @@ class Joint:
         d = self.at(rid, j) if j is not None else self.plain(rid)
         if comp is None or m is None or rid not in self.loading:
             return d
+        if comp.levels is not None:
+            shift, own, scale = comp.levels[rid]
+            return given(d, float(shift[m]), float(own[m]), float(scale[m]), self.copula.nu)
         b = self.loading[rid]
         return given(d, float(b @ comp.shocks[m]), math.sqrt(max(1.0 - float(b @ b), 1e-12)))
 
@@ -766,3 +978,10 @@ class Joint:
         """For the report: each group of correlated risks, its common factors and their levels."""
         return [{"risk_count": sum(rid in self.loading for rid in c.ids), "factors": c.factors,
                  "points": len(c.weights)} for c in self.components]
+
+    def copula_note(self) -> Optional[str]:
+        """A sentence on the copula when it is not the plain Gaussian one (None otherwise)."""
+        if self.copula.is_default or not self.components:
+            return None
+        return (f"The correlated risks are joined by a {self.copula.name()}; it is integrated over too "
+                "(one more dimension per group of correlated risks).")
