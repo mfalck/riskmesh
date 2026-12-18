@@ -386,7 +386,9 @@ The quantitative views, drawn from the analytic engine (no simulation needed):
   list the gaps, and double-click a risk to name its owner. Below, the risks
   that may count twice (from their scenarios and the scenario overlap
   reference data).
-- The risk dialog edits the **events** under a risk and their consequences, its
+- The risk dialog edits the **events** under a risk and their consequences (each
+  in all the events or in a share of them, e.g. a data leak in 30% of the
+  ransomware attacks), its
   **owner in each accountable structure** (or none, to take it from its place
   there) and its **consequences that are not money** (scale, level, share of
   events); the

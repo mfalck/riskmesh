@@ -33,8 +33,8 @@ def _consequences(name: str, raw: Any) -> List[Dict[str, Any]]:
         raise ValueError(f"event '{name}': consequences must be a list of 1 to {MAX_CONSEQUENCES}")
     out, seen = [], set()
     for i, c in enumerate(raw, 1):
-        if not isinstance(c, dict) or set(c) - {"name", "impact"}:
-            raise ValueError(f"event '{name}': consequence {i} has a name and an impact")
+        if not isinstance(c, dict) or set(c) - {"name", "impact", "probability"}:
+            raise ValueError(f"event '{name}': consequence {i} has a name, an impact and a probability")
         label = str(c.get("name") or "").strip()[:200]
         if not label or label.lower() in seen:
             raise ValueError(f"event '{name}': each consequence needs its own name")
@@ -43,15 +43,21 @@ def _consequences(name: str, raw: Any) -> List[Dict[str, Any]]:
         if not isinstance(spec, dict) or spec.get("dist") in ("mixture", "sum"):
             raise ValueError(f"event '{name}': consequence '{label}' needs an ordinary loss distribution")
         risk_model.check_impact(spec)
-        out.append({"name": label, "impact": spec})
+        p = c.get("probability", 1)
+        if isinstance(p, bool) or not isinstance(p, (int, float)) or not 0 < float(p) <= 1:
+            raise ValueError(f"event '{name}': the chance of consequence '{label}' must be above 0 and at most 1 "
+                             "(the share of the events where it happens)")
+        out.append({"name": label, "impact": spec, **({"probability": float(p)} if float(p) < 1 else {})})
     return out
 
 
 def consequence_sum(consequences: List[Dict[str, Any]]) -> Dict[str, Any]:
     """The loss of one event with these consequences: their sum (independent amounts that are added)."""
-    if len(consequences) == 1:
+    if len(consequences) == 1 and consequences[0].get("probability", 1) >= 1:
         return consequences[0]["impact"]
-    return {"dist": "sum", "parts": [{"name": c["name"], "impact": c["impact"]} for c in consequences]}
+    return {"dist": "sum", "parts": [{"name": c["name"], "impact": c["impact"],
+                                      **({"probability": c["probability"]} if c.get("probability", 1) < 1 else {})}
+                                     for c in consequences]}
 
 
 def _rate(freq: Dict[str, Any]) -> float:

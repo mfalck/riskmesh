@@ -607,12 +607,23 @@ class ConsequenceDialog(BaseDialog):
         self.impact = ImpactEditor(caption="Loss")
         if consequence:
             self.impact.set_spec(consequence["impact"])
+        self.share = QDoubleSpinBox()
+        self.share.setRange(1, 100)
+        self.share.setDecimals(0)
+        self.share.setSuffix(" %")
+        self.share.setValue(round(100 * float((consequence or {}).get("probability", 1))))
+        self.share.setToolTip("The share of the events where this consequence happens too, e.g. 30% of the "
+                              "ransomware attacks also leak data. 100% when it always happens.")
         self.form.addRow("Name", self.name)
+        self.form.addRow("Happens in", self.share)
         self.layout_.addWidget(self.impact)
         self.finish()
 
     def values(self) -> Dict[str, Any]:
-        return {"name": self.name.text().strip(), "impact": self.impact.spec()}
+        out = {"name": self.name.text().strip(), "impact": self.impact.spec()}
+        if self.share.value() < 100:
+            out["probability"] = self.share.value() / 100
+        return out
 
 
 class EventDialog(BaseDialog):
@@ -675,10 +686,13 @@ class EventDialog(BaseDialog):
         self.finish()
 
     def _show_consequences(self) -> None:
+        from .i18n import tr
         from .widgets import describe_impact
         self.consequence_list.clear()
         for c in self.consequences:
-            self.consequence_list.addItem(f"{c['name']}: {describe_impact(c['impact'])}")
+            share = f" ({tr('in {}% of the events'.format(round(100 * c['probability'])))})" \
+                if c.get("probability", 1) < 1 else ""
+            self.consequence_list.addItem(f"{c['name']}: {describe_impact(c['impact'])}{share}")
         self.impact.setEnabled(not self.consequences)
 
     def add_consequence(self) -> None:

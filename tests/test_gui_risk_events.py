@@ -139,3 +139,18 @@ def test_a_viewer_cannot_change_risk_events(window, page, monkeypatch):
     before = len(window.svc.list_risk_events())
     page.add()
     assert len(window.svc.list_risk_events()) == before
+
+
+
+def test_a_consequence_in_a_share_of_the_events(window):
+    from riskmesh.gui.dialogs import ConsequenceDialog, EventDialog
+    leak = {"name": "Data leak", "impact": {"dist": "fixed", "value": 1_000_000}, "probability": 0.3}
+    d = ConsequenceDialog(window.svc, leak)
+    assert d.share.value() == 30 and d.values() == leak
+    d.share.setValue(100)
+    assert "probability" not in d.values()      # always: nothing stored
+    e = EventDialog(window.svc, {"name": "Ransomware", "frequency": {"type": "poisson", "rate": 0.4},
+                                 "consequences": [{"name": "Recovery", "impact": {"dist": "fixed", "value": 50_000}},
+                                                  leak]})
+    assert "in 30% of the events" in e.consequence_list.item(1).text()
+    assert e.values()["consequences"][1]["probability"] == 0.3

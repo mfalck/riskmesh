@@ -4,6 +4,15 @@
 
 ### Added
 
+- **One event, several outcomes.** A consequence of an event can happen in a
+  share of the events only (`probability` on the consequence, *Happens in* in
+  the consequence dialog): ransomware where every attack costs recovery and
+  30% also leak data, or a compromised supplier that leaks your data in 40% of
+  the cases on top of the outage. The frequency is counted once and the
+  outcomes come in the same events, instead of separate risks that count the
+  attacks twice. Both engines calculate it exactly (a new known-answer test),
+  and the cyber guide (English and Danish) shows how.
+
 - **Calibration in the workflow.** A risk whose observed events disagree with
   its estimate says so: the estimate outside the calibrated 90% interval of
   the frequency, or a fitted loss tail heavier than its own. The calibrated

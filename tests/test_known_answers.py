@@ -397,3 +397,33 @@ def test_an_annual_deductible_and_limit_on_whole_numbers_of_events(engine):
         order = np.argsort(paid, kind="stable")
         at = order[np.searchsorted(np.cumsum(pmf[order]), q / 100 - 1e-12)]
         assert recovered[f"p{q}"] == pytest.approx(float(paid[at]), abs=1e-6), q
+
+
+# -- Several outcomes of one event: a consequence in a share of the events only --------------------------------
+@pytest.mark.parametrize("engine", ["analytic", "monte_carlo"])
+def test_a_consequence_in_a_share_of_the_events(engine):
+    """
+    Ransomware a Poisson number of times a year (rate 2): every attack costs 100 to recover, 30% of them also
+    leak data for 1000. Thinning splits the attacks into K ~ Poisson(0.6) with a leak and M ~ Poisson(1.4)
+    without, independent, so the annual loss is exactly 1100 K + 100 M. As two separate risks (recovery and
+    leak) the leaks would be counted as attacks of their own; here the frequency is counted once.
+    """
+    rate, share = 2.0, 0.3
+    svc, _ = portfolio({"name": "Ransomware", "events": [{
+        "name": "Attack", "frequency": {"type": "poisson", "rate": rate},
+        "consequences": [{"name": "Recovery", "impact": {"dist": "fixed", "value": 100}},
+                         {"name": "Data leak", "impact": {"dist": "fixed", "value": 1000}, "probability": share}]}]})
+    total = analytic(svc) if engine == "analytic" else monte_carlo(svc)
+    k, m = np.meshgrid(np.arange(40), np.arange(40), indexing="ij")
+    pmf = (stats.poisson(rate * share).pmf(k) * stats.poisson(rate * (1 - share)).pmf(m)).ravel()
+    loss = (1100 * k + 100 * m).ravel()
+    mean = float(loss @ pmf)
+    assert mean == pytest.approx(rate * (100 + share * 1000))
+    sampled = engine == "monte_carlo"
+    assert total["mean"] == pytest.approx(mean, rel=0.01 if sampled else 1e-9)
+    assert total["std"] == pytest.approx(math.sqrt(float((loss - mean) ** 2 @ pmf)), rel=0.01 if sampled else 1e-6)
+    order = np.argsort(loss, kind="stable")
+    cumulative = np.cumsum(pmf[order])
+    for q in PERCENTILES:
+        exact = float(loss[order][np.searchsorted(cumulative, q / 100 - 1e-12)])
+        assert total[f"p{q}"] == pytest.approx(exact, abs=1e-6 if not sampled else 101), q

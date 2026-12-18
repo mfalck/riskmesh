@@ -95,6 +95,14 @@ event: it says neither how often events happen nor what one costs.
 - **Several consequences per event** (`consequences`) happen together: the
   event's loss is their sum (`sum`), never separate events. The expected loss
   is the same either way, but the bad years are worse.
+- **A consequence in a share of the events only** (`probability`, above 0 and
+  at most 1): e.g. ransomware where 30% of the attacks also leak data. In each
+  event the consequence happens with that probability, independently of the
+  other consequences; its amount is then 0 or its loss. The analytic engine
+  thins its points (`Part.thinned`), Monte Carlo draws it, so both are exact
+  for the same model. With a Poisson rate the events with the consequence are
+  again a Poisson number (rate times probability), which is what the
+  known-answer test checks.
 
 ### Assessment methods
 
