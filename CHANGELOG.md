@@ -4,6 +4,10 @@
 
 ### Added
 
+- **Insurance in the demo company.** The `demo` dataset has a cyber policy in
+  force on the ransomware and data breach risks and a proposed property policy
+  on the fire at headquarters, so the analysis shows gross and net and
+  Decisions has an insurance alternative to compare with the controls.
 - **Risk transfer: insurance.** A policy (`InsurancePolicy`) covers one or
   more risks with a deductible and limit per event, an annual aggregate
   deductible and limit, and a premium; it is in force or proposed. Every
