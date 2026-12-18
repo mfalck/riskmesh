@@ -53,6 +53,7 @@ from ..domain.models import (
 )
 from .accountability import ACCOUNTABILITY_WRITE_METHODS, Accountability
 from .anchors import ANCHOR_WRITE_METHODS, AnchorAdmin
+from .assurance import ASSURANCE_WRITE_METHODS, AssuranceReports
 from .branding import Branding
 from .closing import CLOSING_WRITE_METHODS, Closing
 from .core import ScoringScale, _is_optional, _now, _package_version  # noqa: F401
@@ -65,6 +66,7 @@ from .evidence import EVIDENCE_WRITE_METHODS, Evidence
 from .excel import ExcelExchange
 from .frameworks import FRAMEWORK_WRITE_METHODS, ControlFrameworks
 from .incidents import INCIDENT_WRITE_METHODS, Incidents
+from .insurance import INSURANCE_WRITE_METHODS, Insurance
 from .kris import KRI_WRITE_METHODS, KrisFindings
 from .management_report import ManagementReport
 from .objectives import OBJECTIVE_WRITE_METHODS, Objectives
@@ -105,10 +107,10 @@ def _finite(e: Entity) -> None:
 
 
 class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfolio, Incidents, DoraExtract, Evidence,
-                  Objectives, Threats, Decisions, Drivers,
+                  Objectives, Threats, Decisions, Insurance, Drivers,
                   Scenarios, CustomerReport, RoleDashboard, ManagementReport, Significance, ExcelExchange, KrisFindings,
                   ReferenceData, Organisation, Accountability, Tour, Sandboxes, Promotion, Branding, SheetImport,
-                  ControlFrameworks, Horizon):
+                  ControlFrameworks, AssuranceReports, Horizon):
 
     # How much to calculate (analysis.interactive / analysis.reports in the config): "exact" adds the
     # risks up exactly with the analytic engine and leaves their dependence out (said in a note);
@@ -528,10 +530,10 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
                 raise ValidationError(f"A result ({e.status}) cannot be dated in the future ({e.date}); a test that "
                                       "is planned is IN_PROGRESS.")
         elif not (self._validate_portfolio(e) or self._validate_incident(e) or self._validate_evidence(e)
-                     or self._validate_objective(e) or self._validate_threat(e) or self._validate_driver(e)
+                     or self._validate_objective(e) or self._validate_insurance(e) or self._validate_threat(e) or self._validate_driver(e)
                      or self._validate_scenario(e) or self._validate_kri(e)
                      or self._validate_organisation(e) or self._validate_accountability(e)
-                     or self._validate_frameworks(e)):
+                     or self._validate_frameworks(e) or self._validate_assurance(e)):
             self._validate_third_party(e)
         # Unit name uniqueness and hierarchy cycles need the repository:
         # see _check_unit_rules and import_data.
@@ -1168,9 +1170,12 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         if not risks:
             raise ValidationError("There are no risks to simulate.")
         units = {u.id: u.to_dict() for u in self._open_units()}
-        return risk_model.run_simulation(self._scoped_engine(risks, unit_id), units, n_trials=n_trials, seed=seed,
+        engine = self._scoped_engine(risks, unit_id)
+        own = unit_id and unit_id.startswith("customer-own:")   # the customer's own loss: not our insurance
+        return risk_model.run_simulation(engine, units, n_trials=n_trials, seed=seed,
                                          residual=residual,
-                                         correlations=self.correlation_pairs([r.id for r in risks]))
+                                         correlations=self.correlation_pairs([r.id for r in risks]),
+                                         policies=None if own else self.policy_specs(list(engine)))
 
     def tail_contributions(self, n_trials: int = 100_000, seed: Optional[int] = 42, residual: bool = True,
                            unit_id: Optional[str] = None, level: float = 99, engine: str = "auto") -> Dict[str, Any]:
@@ -1767,7 +1772,7 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
 
             def calculate_exactly() -> Dict[str, Any]:
                 try:
-                    return analytic.analyse(self._scoped_engine(risks, unit_id), units, residual=residual,
+                    out = analytic.analyse(self._scoped_engine(risks, unit_id), units, residual=residual,
                                             appetites=self.appetites_for(unit_id),
                                             correlated=len(self.correlation_pairs([r.id for r in risks])),
                                             objectives=self.objective_specs([r.id for r in risks]),
@@ -1778,6 +1783,12 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
                     raise
                 except ValueError as e:
                     raise ValidationError(f"{e} (try engine='monte_carlo')") from e
+                dependent = bool((out.get("drivers") or {}).get("varying")
+                                 or (out.get("correlation") or {}).get("applied"))
+                block = self.insurance_block(out, unit_id, residual, dependent)
+                if block:   # gross, net and premium (services/insurance.py)
+                    out["insurance"] = block
+                return out
             report = self._remembered("analytic", {"residual": residual, "vary_drivers": vary_drivers}, unit_id,
                                       calculate_exactly)
         elif engine == "monte_carlo":
@@ -1860,6 +1871,9 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         non_monetary = self._non_monetary_inputs(risks)
         if non_monetary:
             out["non_monetary"] = non_monetary
+        cover = None if (unit_id or "").startswith("customer-own:") else self._insurance_inputs([r.id for r in risks])
+        if cover:
+            out["insurance"] = cover
         return out
 
     @staticmethod
@@ -2301,10 +2315,10 @@ WRITE_METHODS = (
      + THIRD_PARTY_WRITE_METHODS
      + PORTFOLIO_WRITE_METHODS + INCIDENT_WRITE_METHODS
      + EVIDENCE_WRITE_METHODS + OBJECTIVE_WRITE_METHODS + THREAT_WRITE_METHODS
-     + DECISION_WRITE_METHODS + DRIVER_WRITE_METHODS
+     + DECISION_WRITE_METHODS + INSURANCE_WRITE_METHODS + DRIVER_WRITE_METHODS
      + SCENARIO_WRITE_METHODS + KRI_WRITE_METHODS + REFERENCE_WRITE_METHODS
      + ORGANISATION_WRITE_METHODS + ACCOUNTABILITY_WRITE_METHODS + SANDBOX_WRITE_METHODS
-     + SHEET_IMPORT_WRITE_METHODS + FRAMEWORK_WRITE_METHODS)
+     + SHEET_IMPORT_WRITE_METHODS + FRAMEWORK_WRITE_METHODS + ASSURANCE_WRITE_METHODS)
 
 
 def _write(method):

@@ -254,7 +254,9 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
                        changed=preparer.soon if preparer else None)
     app.add_middleware(BodyLimitMiddleware, larger={
         "/api/import": MAX_IMPORT_BYTES, "/api/import.xlsx": MAX_UPLOAD_BYTES,
-        "/api/findings/import": MAX_UPLOAD_BYTES, "/api/vulnerabilities/import": MAX_UPLOAD_BYTES,
+        "/api/findings/import": MAX_UPLOAD_BYTES, "/api/findings/preview": MAX_UPLOAD_BYTES,
+        "/api/assurance-reports/extract": MAX_UPLOAD_BYTES, "/api/assurance-reports/preview": MAX_UPLOAD_BYTES,
+        "/api/assurance-reports/import": MAX_UPLOAD_BYTES * 2, "/api/vulnerabilities/import": MAX_UPLOAD_BYTES,
         "/api/reference-data/preview": reference.MAX_BYTES, "/api/reference-data/import": reference.MAX_BYTES})
     # load_settings has checked them; settings made in code are checked here, never "*" or a path
     cors_origins = [check_origin(o) for o in settings.cors_origins]
@@ -507,6 +509,7 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
             "regulations": m.REGULATIONS,
             "incident_statuses": m.INCIDENT_STATUSES,
             "objective_criticalities": m.OBJECTIVE_CRITICALITIES,
+            "policy_statuses": m.POLICY_STATUSES,
             "threat_actor_types": m.THREAT_ACTOR_TYPES,
             "weakness_types": m.WEAKNESS_TYPES,
             "control_types": m.CONTROL_TYPES,
@@ -1367,6 +1370,34 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         """Which planned controls to fund within the budget (first-year cost), and what that changes."""
         return svc.investment_plan(budget, include_in_progress)
 
+    @api.get("/decisions/insurance", tags=["decisions"])
+    @analysis
+    def insurance_values():
+        """Each policy as an alternative to a control: expected recovery vs premium, and its effect on the tail."""
+        return svc.insurance_values()
+
+    @api.get("/policies", response_model=List[s.PolicyOut], tags=["insurance"])
+    async def list_policies(risk_id: Optional[str] = None, status: Optional[str] = None):
+        return [x.to_dict() for x in svc.list_policies(risk_id, status)]
+
+    @api.get("/policies/{policy_id}", response_model=s.PolicyOut, tags=["insurance"])
+    async def get_policy(policy_id: str):
+        return svc.get_policy(policy_id).to_dict()
+
+    @api.post("/policies", response_model=s.PolicyOut, status_code=201, tags=["insurance"])
+    async def create_policy(body: s.PolicyCreate):
+        """An insurance policy on some risks; in force, it is in the net figures of every analysis."""
+        d = body.model_dump(exclude_unset=True)
+        return svc.create_policy(d.pop("name"), d.pop("risk_ids"), **d).to_dict()
+
+    @api.patch("/policies/{policy_id}", response_model=s.PolicyOut, tags=["insurance"])
+    async def update_policy(policy_id: str, body: s.PolicyUpdate):
+        return svc.update_policy(policy_id, **_changes(body)).to_dict()
+
+    @api.delete("/policies/{policy_id}", status_code=204, tags=["insurance"])
+    async def delete_policy(policy_id: str):
+        svc.delete_policy(policy_id)
+
     @api.post("/controls/{control_id}/implement", response_model=s.ControlOut, tags=["decisions"])
     async def implement_control(control_id: str):
         """Marks the control implemented and builds its effect into its risks' residual estimates."""
@@ -2005,11 +2036,93 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     async def delete_finding(finding_id: str):
         svc.delete_finding(finding_id)
 
+    # -- suppliers' assurance reports (ISAE 3402, SOC 2) --------------------------------
+
+    @api.post("/assurance-reports/extract", tags=["third parties"])
+    async def extract_assurance_report(request: Request, filename: str = "report.pdf"):
+        """
+        Reads an assurance report (the PDF as the request body) into a draft to review: nothing is stored.
+        Every field says the page it came from and whether the reading is sure.
+        """
+        return svc.extract_assurance_report(await _upload(request), filename)
+
+    @api.post("/assurance-reports/preview", tags=["third parties"])
+    async def preview_assurance_report(request: Request):
+        """What a reviewed draft (the JSON body) gives and what is wrong with it. Nothing is stored."""
+        return svc.preview_assurance_report(await _upload(request))
+
+    @api.post("/assurance-reports/import", status_code=201, tags=["third parties"])
+    async def import_assurance_report(request: Request, sha256: Optional[str] = None,
+                                      pdf_filename: str = "report.pdf"):
+        """
+        Stores a reviewed draft. Body: {"draft": {...}, "pdf_b64": "..." (optional: the PDF it was read
+        from, archived)}. sha256 (required): from the preview of the same draft.
+        """
+        import base64
+        import json as json_module
+        if not (sha256 or "").strip():
+            raise ValidationError("Check the draft first (POST /api/assurance-reports/preview) and send its sha256.")
+        try:
+            body = json_module.loads(await _upload(request))
+            draft = json_module.dumps(body["draft"]).encode() if isinstance(body.get("draft"), dict) else None
+            pdf = base64.b64decode(body["pdf_b64"], validate=True) if body.get("pdf_b64") else None
+        except (ValueError, TypeError, AttributeError, KeyError) as e:
+            raise ValidationError(f"The body must be {{\"draft\": {{...}}, \"pdf_b64\": \"...\"}}: {e}") from e
+        if draft is None:
+            raise ValidationError("The body has no draft.")
+        return svc.import_assurance_report(draft, pdf, pdf_filename, sha256).to_dict()
+
+    @api.get("/assurance-reports/overview", tags=["third parties"])
+    def assurance_overview():
+        """Per report: coverage, opinion, deviation rate and what a review would ask; suppliers without one."""
+        return svc.assurance_overview()
+
+    @api.get("/assurance-reports", tags=["third parties"])
+    def list_assurance_reports(supplier_id: Optional[str] = None):
+        return [r.to_dict() for r in svc.list_assurance_reports(supplier_id)]
+
+    @api.get("/assurance-reports/{report_id}", tags=["third parties"])
+    def get_assurance_report(report_id: str):
+        return svc.get_assurance_report(report_id).to_dict()
+
+    @api.patch("/assurance-reports/{report_id}", tags=["third parties"])
+    async def update_assurance_report(report_id: str, request: Request):
+        """Change the status, the bridge letter, the CUECs' controls ... (a JSON object of the fields)."""
+        import json as json_module
+        try:
+            changes = json_module.loads(await _upload(request))
+        except ValueError as e:
+            raise ValidationError(f"The body must be a JSON object: {e}") from e
+        if not isinstance(changes, dict) or set(changes) & {"id", "created_at", "updated_at", "import_file_id"}:
+            raise ValidationError("The body must be a JSON object of the fields to change.")
+        return svc.update_assurance_report(report_id, **changes).to_dict()
+
+    @api.delete("/assurance-reports/{report_id}", status_code=204, tags=["third parties"])
+    async def delete_assurance_report(report_id: str):
+        svc.delete_assurance_report(report_id)
+
+    @api.post("/findings/preview", tags=["kris"])
+    async def preview_findings(request: Request, filename: str = "findings.csv", source_type: str = "AUDIT",
+                               report_date: Optional[str] = None, closed_fill: Optional[str] = None):
+        """
+        What a findings list (the request body) gives, nothing stored: its rows, the report it is from as the
+        title above the headers says (name, year, solution, customer), rows closed by their grey background,
+        and warnings.
+        """
+        return svc.preview_findings(await _upload(request), filename, source_type, report_date, closed_fill)
+
     @api.post("/findings/import", tags=["kris"])
     async def import_findings(request: Request, filename: str = "findings.csv", source: Optional[str] = None,
-                              source_type: str = "AUDIT", report_date: Optional[str] = None):
-        """Upload a findings list (CSV or .xlsx as the request body). It is archived as received."""
-        return svc.import_findings(await _upload(request), filename, source, source_type, report_date)
+                              source_type: str = "AUDIT", report_date: Optional[str] = None,
+                              report_name: Optional[str] = None, report_year: Optional[int] = None,
+                              service_id: Optional[str] = None, customer_id: Optional[str] = None,
+                              default_status: Optional[str] = None, closed_fill: Optional[str] = None):
+        """
+        Upload a findings list (CSV or .xlsx as the request body). It is archived as received. The report's
+        name, year, solution and customer: as given, else as the title above the column headers says.
+        """
+        return svc.import_findings(await _upload(request), filename, source, source_type, report_date, report_name,
+                                   report_year, service_id, customer_id, default_status, closed_fill)
 
     # -- an organisation's own assessment sheet (docs/SHEET_IMPORT.md) -------------------------
 

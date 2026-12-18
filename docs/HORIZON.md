@@ -158,6 +158,7 @@ then, so it has no events before the arrival.
      as they change today's frequency.
    - Within a year the risks are independent once the arrival is given (correlations and drivers are
      left out, and the notes say so). Risks that follow different threats are independent.
+   - The losses are before insurance (risk transfer is not in the projection yet).
 3. The results, the cost of waiting, the CLI and the API.
 4. A *Horizon* page in the desktop application with the curves.
 5. The PQC example in the demo data, the README, docs/MODEL.md and the CHANGELOG.

@@ -35,8 +35,9 @@ sql = ["sqlalchemy>=2.0"]
 postgres = ["sqlalchemy>=2.0", "psycopg[binary]>=3.1"]
 neo4j = ["neo4j>=5.0"]
 gui = ["PySide6>=6.6"]
-all = ["riskmesh[api,sql,postgres,neo4j,gui]"]
-dev = ["riskmesh[api,sql,neo4j]", "pytest>=8.0", "httpx>=0.27", "ruff>=0.6", "mypy>=1.10"]
+pdf = ["pdfplumber>=0.11"]       # reading assurance reports (ISAE 3402, SOC 2) from PDF; MIT licence
+all = ["riskmesh[api,sql,postgres,neo4j,gui,pdf]"]
+dev = ["riskmesh[api,sql,neo4j,pdf]", "pytest>=8.0", "httpx>=0.27", "ruff>=0.6", "mypy>=1.10"]
 
 [project.scripts]
 riskmesh = "riskmesh.presentation.cli:main"

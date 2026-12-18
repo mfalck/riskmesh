@@ -114,7 +114,7 @@ def _notes(out: Dict[str, Any], inputs: Dict[str, Any]) -> List[str]:
         notes.append(f"The years of loss follow the estimated arrival of {names}: an estimate with its source, "
                      "not a forecast. Change it to see how much the result rests on it.")
     notes.append("Risks are added up as independent within each year once the arrival is given; correlations "
-                 "and drivers between them are left out. Amounts are in today's prices.")
+                 "and drivers between them are left out. Amounts are in today's prices, before insurance.")
     if out["rate"]:
         notes.append(f"Present value at a real discount rate of {out['rate']:.1%}; the first year counts in full.")
     return notes

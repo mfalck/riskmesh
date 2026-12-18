@@ -7,6 +7,7 @@ without a parent then lives until Python shuts down, where deleting it can crash
 """
 
 import html
+import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from PySide6.QtCore import Qt
@@ -70,6 +71,7 @@ from ..domain.models import (
     DriverEffect,
     Finding,
     Incident,
+    InsurancePolicy,
     Kri,
     KriReading,
     Objective,
@@ -1262,6 +1264,66 @@ def _number_edit(value: Optional[float], hint: str) -> QLineEdit:
     return w
 
 
+class FindingsImportDialog(BaseDialog):
+    """
+    Importing a findings list: what it gives (read from the title above its column headers: the report, its
+    year, the solution and the customer), to correct before anything is stored.
+    """
+
+    def __init__(self, svc: RiskService, content: Optional[bytes] = None, filename: str = "",
+                 parent: Optional[QWidget] = None):
+        super().__init__("Import a findings list", False, parent)
+        from datetime import date
+        self.svc, self.content, self.filename = svc, content, filename
+        self.source = _enum_combo(FINDING_SOURCES, "AUDIT")
+        self.date = QLineEdit(date.today().isoformat())
+        self.date.setPlaceholderText("YYYY-MM-DD")
+        self.date.setToolTip("The report's date: for rows without a date, and the closing date of grey rows")
+        self.report = QLineEdit()
+        self.year = QLineEdit()
+        self.year.setPlaceholderText("e.g. 2025")
+        self.service = QComboBox()
+        self.service.addItem("(none)", None)
+        for x in svc.list_services():
+            self.service.addItem(x.name, x.id)
+        self.customer = QComboBox()
+        self.customer.addItem("(none)", None)
+        for x in svc.list_customers():
+            self.customer.addItem(x.name, x.id)
+        self.status = QComboBox()
+        self.status.addItem("(open)", None)
+        for v in FINDING_STATUSES:
+            self.status.addItem(title(v), v)
+        self.summary = QLabel()
+        self.summary.setWordWrap(True)
+        for label, w in (("File", QLabel(filename)), ("Where they come from", self.source), ("Report date", self.date),
+                         ("Report", self.report), ("Year", self.year), ("Solution", self.service),
+                         ("Customer", self.customer), ("Rows without a status", self.status), ("", self.summary)):
+            self.form.addRow(label, w)
+        self.finish()
+        if content is None:          # no list chosen yet: nothing to show
+            self.preview = {}
+            return
+        self.preview = svc.preview_findings(content, filename, "AUDIT", self.date.text())
+        p = self.preview
+        self.report.setText(p["report_name"] or "")
+        self.year.setText(str(p["report_year"] or ""))
+        self.service.setCurrentIndex(max(0, self.service.findData(p["service_id"])))
+        self.customer.setCurrentIndex(max(0, self.customer.findData(p["customer_id"])))
+        lines = [f"{p['rows']} findings, {p['closed']} of them closed"
+                 + (f" ({p['closed_by_colour']} by their grey background)." if p["closed_by_colour"] else ".")]
+        lines += p["warnings"][:15] + ([f"... and {len(p['warnings']) - 15} more"] if len(p["warnings"]) > 15 else [])
+        self.summary.setText("\n".join(lines))
+
+    def values(self) -> Dict[str, Any]:
+        year = self.year.text().strip()
+        return {"source_type": self.source.currentData(), "report_date": self.date.text().strip() or None,
+                "report_name": self.report.text().strip() or None,
+                "report_year": int(year) if year.isdigit() else None,
+                "service_id": self.service.currentData(), "customer_id": self.customer.currentData(),
+                "default_status": self.status.currentData(), "from_title": False}
+
+
 class FindingDialog(BaseDialog):
     """A finding from an audit, an ISAE 3402 report, a penetration test or a supplier review."""
 
@@ -1906,6 +1968,73 @@ class ObjectiveDialog(BaseDialog):
                 "service_ids": _checked(self.services), "kpi": self.kpi.text().strip() or None,
                 "target_date": self.target.text().strip() or None, "tolerance_loss": _float(self.tol_loss),
                 "tolerance_probability": None if prob is None else prob / 100,
+                "description": self.description.toPlainText().strip() or None}
+
+
+def _amount_edit(value: Optional[float], hint: str) -> QLineEdit:
+    """An amount in whole currency units, written in full (not 1e+06)."""
+    w = QLineEdit("" if value is None else f"{value:.0f}" if float(value).is_integer() else f"{value}")
+    w.setPlaceholderText(hint)
+    return w
+
+
+def _amount(w: QLineEdit) -> Optional[float]:
+    """An amount as typed: 1000000, 1 000 000, 1.000.000 or 1,000,000 (thousands), or 2500,50."""
+    text = w.text().strip().replace(" ", "").replace("\u00a0", "").replace("'", "")
+    if not text:
+        return None
+    if re.fullmatch(r"\d{1,3}([.,]\d{3})+", text) and len(set(re.findall(r"[.,]", text))) == 1:
+        text = re.sub(r"[.,]", "", text)
+    try:
+        return float(text.replace(",", "."))
+    except ValueError:
+        raise ValueError(f"'{w.text()}' is not an amount") from None
+
+
+class PolicyDialog(BaseDialog):
+    """An insurance policy: the risks it covers, its terms per event and per year, and its premium."""
+
+    def __init__(self, svc: RiskService, policy: Optional[InsurancePolicy] = None, parent: Optional[QWidget] = None):
+        super().__init__("Edit policy" if policy else "New policy", policy is not None, parent)
+        p = policy
+        self.name = QLineEdit(p.name if p else "")
+        self.status = QComboBox()
+        self.status.addItem("In force (in the net figures)", "IN_FORCE")
+        self.status.addItem("Proposed (an alternative, see Decisions)", "PROPOSED")
+        self.status.setCurrentIndex(max(0, self.status.findData(p.status if p else "IN_FORCE")))
+        self.insurer = QLineEdit((p.insurer or "") if p else "")
+        self.number = QLineEdit((p.policy_number or "") if p else "")
+        self.owner = _person_combo(svc, p.owner_id if p else None)
+        self.risks = _check_list(svc.list_risks(), set(p.risk_ids) if p else set(), height=120)
+        self.deductible = _amount_edit(p.deductible if p and p.deductible else None, "per event; empty: none")
+        self.limit = _amount_edit(p.limit if p else None, "per event; empty: no limit")
+        self.agg_deductible = _amount_edit(p.aggregate_deductible if p and p.aggregate_deductible else None,
+                                           "per year; empty: none")
+        self.agg_limit = _amount_edit(p.aggregate_limit if p else None, "per year; empty: no limit")
+        self.premium = _amount_edit(p.premium if p and p.premium else None, "per year")
+        self.renewal = _date_edit(p.renewal_date if p else None, "YYYY-MM-DD")
+        hint = QLabel("Of each event the insurer pays the loss above the deductible, up to the limit. Of a year it "
+                      "pays at most the annual limit, once what it would pay is above the annual deductible.")
+        hint.setWordWrap(True)
+        role(hint, "muted")
+        self.description = QPlainTextEdit((p.description or "") if p else "")
+        self.description.setFixedHeight(50)
+        for label, w in (("Name", self.name), ("Status", self.status), ("Insurer", self.insurer),
+                         ("Policy number", self.number), ("Owner", self.owner), ("Risks covered", self.risks),
+                         ("Deductible per event", self.deductible), ("Limit per event", self.limit),
+                         ("Annual aggregate deductible", self.agg_deductible),
+                         ("Annual aggregate limit", self.agg_limit), ("Premium per year", self.premium),
+                         ("", hint), ("Renewal date", self.renewal), ("Description", self.description)):
+            self.form.addRow(label, w)
+        self.finish()
+
+    def values(self) -> Dict[str, Any]:
+        return {"name": self.name.text(), "status": self.status.currentData(),
+                "insurer": self.insurer.text().strip() or None, "policy_number": self.number.text().strip() or None,
+                "owner_id": self.owner.currentData(), "risk_ids": _checked(self.risks),
+                "deductible": _amount(self.deductible) or 0.0, "limit": _amount(self.limit),
+                "aggregate_deductible": _amount(self.agg_deductible) or 0.0, "aggregate_limit": _amount(self.agg_limit),
+                "premium": _amount(self.premium) or 0.0, "renewal_date": self.renewal.text().strip() or None,
                 "description": self.description.toPlainText().strip() or None}
 
 
@@ -2752,3 +2881,146 @@ class ExploitableDialog(QDialog):
         buttons = QDialogButtonBox(QDialogButtonBox.Close)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+
+
+class AssuranceReportsDialog(QDialog):
+    """
+    Suppliers' assurance reports (ISAE 3402, SOC 2): read a PDF into a draft to review, import a reviewed
+    draft, and what a review of the suppliers would ask about.
+    """
+
+    def __init__(self, svc: RiskService, parent: Optional[QWidget] = None, can_edit: bool = True):
+        super().__init__(parent)
+        from .widgets import Table
+        self.svc = svc
+        self.setWindowTitle("Assurance reports")
+        self.resize(980, 640)
+        layout = QVBoxLayout(self)
+        intro = QLabel("Read a report's PDF into a draft (JSON). Check and correct the draft: the supplier, the "
+                       "opinion, the deviations, and which of our controls do each CUEC. Then import it; the PDF "
+                       "is archived with it, and each tested control with deviations becomes a finding on the "
+                       "supplier.")
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+        bar = QHBoxLayout()
+        self.read = QPushButton("Read a PDF…")
+        self.read.setToolTip("Reads the report on this computer into a draft to review; nothing is stored")
+        self.read.clicked.connect(self.read_pdf)
+        self.load = QPushButton("Import a reviewed draft…")
+        self.load.setProperty("primary", True)
+        self.load.clicked.connect(self.import_draft)
+        self.remove = QPushButton("Delete")
+        self.remove.clicked.connect(self.delete)
+        for w in (self.read, self.load, self.remove):
+            w.setEnabled(can_edit)
+            bar.addWidget(w)
+        bar.addStretch(1)
+        layout.addLayout(bar)
+        self.table = Table(["Supplier", "Report", "Standard", "Period end", "Opinion", "Deviations", "To look at"])
+        self.table.itemSelectionChanged.connect(self.show_detail)
+        layout.addWidget(self.table, 2)
+        self.detail = QPlainTextEdit()
+        self.detail.setReadOnly(True)
+        layout.addWidget(self.detail, 1)
+        close = QDialogButtonBox(QDialogButtonBox.Close)
+        close.rejected.connect(self.reject)
+        layout.addWidget(close)
+        self.refresh()
+
+    def refresh(self) -> None:
+        self.overview = self.svc.assurance_overview()
+        rows = self.overview["reports"]
+        self.table.fill([[r["supplier"] or "", r["name"], f"{r['standard'] or '?'} type {r['type'] or '?'}",
+                          r["period_end"] or "", r["opinion"] or "",
+                          f"{r['with_deviations']} of {r['tested']}", len(r["issues"])] for r in rows],
+                        keys=[r["id"] for r in rows])
+        missing = self.overview["suppliers_without_current_report"]
+        self.detail.setPlainText("Critical and important suppliers without a current report: "
+                                 + (", ".join(s["name"] for s in missing) if missing else "none."))
+
+    def show_detail(self) -> None:
+        key = self.table.selected_key()
+        row = next((r for r in self.overview["reports"] if r["id"] == key), None)
+        if row is None:
+            return
+        rate = row["deviation_rate"]
+        lines = [f"{row['name']} ({row['supplier']})",
+                 f"{row['standard'] or '?'} type {row['type'] or '?'}, {row['period_start'] or '?'} to "
+                 f"{row['period_end'] or '?'}, auditor {row['auditor'] or '?'}, opinion {row['opinion'] or '?'}, "
+                 f"status {row['status']}",
+                 f"Bridge letter until: {row['bridge_letter_until'] or '-'}",
+                 f"{row['with_deviations']} of {row['tested']} tested controls had deviations"
+                 + (f" ({rate:.1%} of the items tested)" if rate is not None else ""), ""]
+        lines += [f"To look at: {i}" for i in row["issues"]] + [""]
+        lines += [f"CUEC: {c['text']}\n    our controls: {', '.join(c['controls']) or 'none'}" for c in row["cuecs"]]
+        self.detail.setPlainText("\n".join(lines))
+
+    def read_pdf(self) -> None:
+        from PySide6.QtWidgets import QFileDialog
+
+        from ..domain import files
+        from ..services.assurance import draft_text
+        from .widgets import guarded
+        path, _ = QFileDialog.getOpenFileName(self, "Read an assurance report", "", "PDF (*.pdf)")
+        if not path:
+            return
+        import os
+        content = guarded(self, lambda: files.read_at_most(path, files.MAX_UPLOAD_BYTES))
+        draft = guarded(self, lambda: self.svc.extract_assurance_report(content, os.path.basename(path))) \
+            if content is not None else None
+        if not draft:
+            return
+        out, _ = QFileDialog.getSaveFileName(self, "Save the draft to review", os.path.splitext(path)[0] + ".json",
+                                             "Draft (*.json)")
+        if not out:
+            return
+        with open(out, "w", encoding="utf-8", newline="\n") as f:
+            f.write(draft_text(draft))
+        unsure = [k for k, v in draft["found"].items() if not v["sure"]]
+        QMessageBox.information(
+            self, "Read an assurance report",
+            f"{len(draft['controls'])} tested controls and {len(draft['cuecs'])} CUECs were read.\n\n"
+            + "\n".join(f"To check: {n}" for n in draft["notes"])
+            + (f"\nNot sure of: {', '.join(unsure)}." if unsure else "")
+            + f"\n\nReview and correct {os.path.basename(out)}, then import it.")
+
+    def import_draft(self) -> None:
+        import os
+
+        from PySide6.QtWidgets import QFileDialog
+
+        from ..domain import files
+        from .widgets import guarded
+        path, _ = QFileDialog.getOpenFileName(self, "Import a reviewed draft", "", "Draft (*.json)")
+        if not path:
+            return
+        text = guarded(self, lambda: files.read_at_most(path, files.MAX_UPLOAD_BYTES))
+        shown = guarded(self, lambda: self.svc.preview_assurance_report(text)) if text is not None else None
+        if not shown:
+            return
+        if shown["errors"]:
+            QMessageBox.warning(self, "Import a reviewed draft", "The draft cannot be stored yet:\n\n"
+                                + "\n".join(shown["errors"][:15]))
+            return
+        r = shown["report"]
+        question = (f"{r['name']}: {shown['tested']} tested controls, {shown['with_deviations']} with deviations "
+                    f"(they become findings on the supplier)."
+                    + ("\nIt replaces the stored report of the same name and period." if shown["replaces"] else "")
+                    + ("\n\n" + "\n".join(shown["warnings"]) if shown["warnings"] else "")
+                    + "\n\nStore it?")
+        if QMessageBox.question(self, "Import a reviewed draft", question) != QMessageBox.Yes:
+            return
+        pdf_path, _ = QFileDialog.getOpenFileName(self, "The PDF it was read from (to archive; Cancel to skip)", "",
+                                                  "PDF (*.pdf)")
+        pdf = guarded(self, lambda: files.read_at_most(pdf_path, files.MAX_UPLOAD_BYTES)) if pdf_path else None
+        if guarded(self, lambda: self.svc.import_assurance_report(text, pdf, os.path.basename(pdf_path or "report.pdf"),
+                                                                  shown["sha256"])):
+            self.refresh()
+
+    def delete(self) -> None:
+        from .widgets import guarded
+        key = self.table.selected_key()
+        if key and QMessageBox.question(self, "Delete", "Delete this assurance report? Its findings and the "
+                                        "archived PDF stay.") == QMessageBox.Yes:
+            if guarded(self, lambda: self.svc.delete_assurance_report(key)) is not None:
+                self.refresh()

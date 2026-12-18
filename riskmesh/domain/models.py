@@ -27,9 +27,10 @@ ORG_EVENT_TYPES = ("REGISTERED", "CREATED", "RENAMED", "MOVED", "CHANGED", "SPLI
 SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")  # most severe first
 FINDING_SOURCES = ("AUDIT", "ISAE3402", "PENTEST", "INTERNAL", "SUPPLIER", "OTHER")
 FINDING_STATUSES = ("OPEN", "IN_PROGRESS", "CLOSED", "ACCEPTED")
-IMPORT_KINDS = ("vulnerability_scan", "findings", "reference_data", "assessment_sheet")
+IMPORT_KINDS = ("vulnerability_scan", "findings", "reference_data", "assessment_sheet", "assurance_report")
 THREAT_ACTOR_TYPES = ("CRIMINAL", "STATE", "INSIDER", "HACKTIVIST", "COMPETITOR", "ACCIDENTAL", "OTHER")
 WEAKNESS_TYPES = ("TECHNICAL", "PROCESS", "PEOPLE", "SUPPLIER", "PHYSICAL")
+POLICY_STATUSES = ("IN_FORCE", "PROPOSED")     # insurance: in the net figures, or an alternative
 KRI_METRICS = ("patched_within_days", "open_vulnerability_age", "open_vulnerabilities", "open_findings",
                "overdue_findings", "finding_recurrence", "manual", "known_exploited_open", "expected_exploited")
 
@@ -594,6 +595,31 @@ class Control(Entity):
 
 
 @dataclass
+class InsurancePolicy(Entity):
+    """
+    Insurance that transfers part of some risks' losses: of an event that costs X the insurer pays
+    min(max(X - deductible, 0), limit), and of a year at most the aggregate limit, once what it would
+    pay is above the aggregate deductible (domain/insurance.py). A risk is covered by one policy in
+    force at most; a proposed policy is an alternative to a control, valued in the decisions.
+    """
+    kind: ClassVar[str] = "insurance_policy"
+    collection: ClassVar[str] = "insurance_policies"
+    name: str
+    status: str = "IN_FORCE"                     # POLICY_STATUSES
+    insurer: Optional[str] = None
+    policy_number: Optional[str] = None
+    description: Optional[str] = None
+    owner_id: Optional[str] = None
+    risk_ids: List[str] = field(default_factory=list)
+    deductible: float = 0.0                      # per event
+    limit: Optional[float] = None                # per event; None: no limit
+    aggregate_deductible: float = 0.0            # per year
+    aggregate_limit: Optional[float] = None      # per year; None: no limit
+    premium: float = 0.0                         # per year
+    renewal_date: Optional[str] = None
+
+
+@dataclass
 class RiskEvent(Entity):
     """Something that happened: an incident, near miss or audit finding."""
     kind: ClassVar[str] = "risk_event"
@@ -882,6 +908,12 @@ class Finding(Entity):
     owner_id: Optional[str] = None
     description: Optional[str] = None
     import_file_id: Optional[str] = None
+    # the report it was found in: e.g. our own ISAE 3402 report for a solution (a service) and a customer
+    report_name: Optional[str] = None
+    report_year: Optional[int] = None
+    service_id: Optional[str] = None
+    customer_id: Optional[str] = None
+    auditor_contact: Optional[str] = None     # who at the audit firm to ask about it
 
 
 @dataclass
@@ -999,6 +1031,36 @@ class SandboxInfo(Entity):
     promotions: List[Dict[str, Any]] = field(default_factory=list)  # results moved to the main analysis
 
 
+@dataclass
+class AssuranceReport(Entity):
+    """
+    A supplier's assurance report (ISAE 3402, ISAE 3000, SOC 1 / SOC 2) as reviewed: what it covers, its
+    opinion, the controls the auditor tested with their deviations, and the controls it expects of us
+    (complementary user entity controls, CUECs), each linked to the controls of ours that do it. Read
+    from the PDF with domain/assurance.py, reviewed by a person, then stored; the PDF is archived.
+    """
+    kind: ClassVar[str] = "assurance_report"
+    name: str
+    supplier_id: str
+    service_ids: List[str] = field(default_factory=list)
+    standard: Optional[str] = None              # ISAE 3402 | ISAE 3000 | SOC 1 | SOC 2 | SOC 3 | OTHER
+    report_type: Optional[str] = None           # "1" (design, at a date) | "2" (operating, over a period)
+    criteria: List[str] = field(default_factory=list)   # SOC 2: the trust services criteria covered
+    period_start: Optional[str] = None
+    period_end: Optional[str] = None
+    issued_on: Optional[str] = None
+    bridge_letter_until: Optional[str] = None   # a bridge letter covers the time after the period until this date
+    auditor: Optional[str] = None
+    opinion: Optional[str] = None               # unqualified | qualified | adverse | disclaimer
+    subservice_method: Optional[str] = None     # carve-out | inclusive
+    subservice_supplier_ids: List[str] = field(default_factory=list)
+    subservice_organisations: List[str] = field(default_factory=list)   # named, not (yet) suppliers here
+    status: str = "final"                       # draft | final | issued
+    controls: List[Dict[str, Any]] = field(default_factory=list)   # tested: reference, control, sample, deviations
+    cuecs: List[Dict[str, Any]] = field(default_factory=list)      # text, control_ids
+    import_file_id: Optional[str] = None        # the PDF, archived
+
+
 # Data entities in dependency order (referenced types first)
 @dataclass
 class ApplicabilityDecision(Entity):
@@ -1020,9 +1082,10 @@ class ApplicabilityDecision(Entity):
 
 DATA_TYPES = (Person, ConsequenceScale, OrgDimension, OrgNode, BusinessUnit, Asset, Supplier, Service, Customer, Objective,
               ThreatActor, Threat, Weakness, Risk, Driver, DriverEffect,
-              Scenario, Correlation, Appetite, Control,
+              Scenario, Correlation, Appetite, Control, InsurancePolicy,
               RiskEvent, ControlEvent, Incident, Observation, Benchmark, ImportFile, Finding, Kri, KriReading,
-              OrgEvent, DatasetInfo, SandboxRecord, SandboxInfo, CurrencySetting, ApplicabilityDecision)
+              OrgEvent, DatasetInfo, SandboxRecord, SandboxInfo, CurrencySetting, ApplicabilityDecision,
+              AssuranceReport)
 # Vulnerability is derived from the archived scans (ImportFile), so it is not a data type of its own
 ENTITY_TYPES = DATA_TYPES + (AuditEntry, AnalysisRun, User, ApiToken, AuditAnchor, ReportingPeriod, PeriodFact,
                              Vulnerability, NumberSeries, ClosingJob)
@@ -1050,6 +1113,8 @@ REFERENCES = [
     (ApplicabilityDecision, "decided_by_id", Person, False, "DECIDED_BY"),
     (ApplicabilityDecision, "risk_ids", Risk, True, "JUSTIFIED_BY"),
     (Control, "risk_ids", Risk, True, "MITIGATES"),
+    (InsurancePolicy, "risk_ids", Risk, True, "COVERS"),
+    (InsurancePolicy, "owner_id", Person, False, "OWNED_BY"),
     (RiskEvent, "risk_id", Risk, False, "RELATED_TO"),
     (ControlEvent, "control_id", Control, False, "TESTS"),
     (Risk, "service_ids", Service, True, "DISRUPTS"),
@@ -1090,6 +1155,12 @@ REFERENCES = [
     (Finding, "supplier_id", Supplier, False, "FOUND_AT"),
     (Finding, "owner_id", Person, False, "OWNED_BY"),
     (Finding, "import_file_id", ImportFile, False, "IMPORTED_FROM"),
+    (Finding, "service_id", Service, False, "FOUND_IN"),
+    (AssuranceReport, "supplier_id", Supplier, False, "ASSURES"),
+    (AssuranceReport, "service_ids", Service, True, "COVERS"),
+    (AssuranceReport, "subservice_supplier_ids", Supplier, True, "CARVES_OUT"),
+    (AssuranceReport, "import_file_id", ImportFile, False, "IMPORTED_FROM"),
+    (Finding, "customer_id", Customer, False, "REPORTED_TO"),
     (Kri, "driver_id", Driver, False, "INDICATES"),
     (Kri, "business_unit_id", BusinessUnit, False, "MEASURED_AT"),
     (Kri, "owner_id", Person, False, "OWNED_BY"),

@@ -10,7 +10,7 @@ and stops at the first limit. openpyxl only gets workbooks that are within all o
 import io
 import posixpath
 import zipfile
-from typing import Any, Dict, Iterator, Set, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 from xml.parsers import expat
 
 MAX_UNPACKED = 100_000_000      # bytes, all parts together
@@ -128,6 +128,45 @@ def open_workbook(content: bytes) -> Any:
         raise
     except Exception as e:  # BadZipFile, KeyError, InvalidFileException, XML errors ...
         raise ValueError(f"not a readable Excel workbook: {e}") from e
+
+
+def is_grey(fill: Any, wanted: Optional[str] = None) -> bool:
+    """
+    Whether a cell's fill is grey (or the colour `wanted`, "D9D9D9"): a solid fill whose red, green and blue
+    are about equal and neither white nor black, a theme colour that is white or black shaded towards grey,
+    or one of the old palette's greys.
+    """
+    if fill is None or getattr(fill, "patternType", None) != "solid":
+        return False
+    colour: Any = getattr(fill, "fgColor", None)
+    kind = getattr(colour, "type", None)
+    if kind == "rgb" and isinstance(colour.rgb, str) and len(colour.rgb) >= 6:
+        r, g, b = (int(colour.rgb[-6:][i:i + 2], 16) for i in (0, 2, 4))
+        if wanted:
+            w = wanted.strip().lstrip("#")[-6:]
+            return all(abs(x - int(w[i:i + 2], 16)) <= 8 for x, i in zip((r, g, b), (0, 2, 4)))
+        return max(r, g, b) - min(r, g, b) <= 12 and 0x60 <= r <= 0xF2
+    if wanted:
+        return False
+    if kind == "theme":
+        tint = getattr(colour, "tint", 0) or 0
+        return (colour.theme in (0, 2) and tint < 0) or (colour.theme in (1, 3) and tint > 0)
+    if kind == "indexed":
+        return colour.indexed in (22, 23, 55)
+    return False
+
+
+def grey_rows(sheet: Any, wanted: Optional[str] = None) -> List[bool]:
+    """Per row of the sheet (as rows() reads it): whether most of its filled-in cells have a grey background."""
+    out: List[bool] = []
+    try:
+        for row in sheet.iter_rows(max_col=MAX_COLUMNS, max_row=MAX_ROWS):
+            filled = [c for c in row if getattr(c, "value", None) not in (None, "")]
+            grey = sum(1 for c in filled if is_grey(getattr(c, "fill", None), wanted))
+            out.append(bool(filled) and grey * 2 > len(filled))
+    except Exception as e:
+        raise ValueError(f"the sheet '{sheet.title}' cannot be read: {e}") from e
+    return out
 
 
 def rows(sheet: Any) -> Iterator[Tuple[Any, ...]]:

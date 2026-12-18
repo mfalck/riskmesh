@@ -45,6 +45,7 @@ from .pages import (
     FindingsPage,
     ForecastChecksPage,
     IncidentsPage,
+    InsurancePage,
     KrisPage,
     MatrixPage,
     ObjectivesPage,
@@ -68,7 +69,8 @@ from .widgets import DependenceBox, NavTree, guarded
 class MainWindow(QMainWindow):
     # the pages in the sidebar, in groups that fold; PAGES is the same pages in one list
     GROUPS = [("Status", ["Overview", "Heat map", "Matrix", "Owners"]),
-              ("Risk register", ["Risks", "Objectives", "Controls", "Threats", "Third parties", "Drivers", "KRIs"]),
+              ("Risk register", ["Risks", "Objectives", "Controls", "Insurance", "Threats", "Third parties", "Drivers",
+                                 "KRIs"]),
               ("Events and data", ["Incidents", "Risk events", "Findings", "Data", "Reference data"]),
               ("Calculations", ["Analysis", "Aggregation", "Sensitivity", "Non-monetary", "Scenarios", "Appetite",
                                 "Forecast checks", "Sandboxes"]),
@@ -109,7 +111,8 @@ class MainWindow(QMainWindow):
                 "Sensitivity": SensitivityPage(self.svc, self.refresh_all),
                 "Non-monetary": ConsequencesPage(self.svc, self.refresh_all),
                 "Owners": OwnersPage(self.svc, self.refresh_all),
-                "Controls": ControlsPage(self.svc, self.refresh_all), "Threats": ThreatsPage(self.svc, self.refresh_all),
+                "Controls": ControlsPage(self.svc, self.refresh_all),
+                "Insurance": InsurancePage(self.svc, self.refresh_all), "Threats": ThreatsPage(self.svc, self.refresh_all),
                 "Incidents": IncidentsPage(self.svc, self.refresh_all),
                 "Risk events": RiskEventsPage(self.svc, self.refresh_all),
                 "Findings": FindingsPage(self.svc, self.refresh_all),
