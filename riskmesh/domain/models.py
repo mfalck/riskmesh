@@ -240,6 +240,10 @@ class Risk(Entity):
     # consequences that are not money (safety, environment, reputation ...), see nonmonetary.py:
     # [{"scale_id", "level", "probability": chance per event}], at most one per scale
     non_monetary: List[Dict[str, Any]] = field(default_factory=list)
+    # the last decision on what its observed events say about the estimate (services/evidence.py):
+    # {"decision": "kept" | "applied", "reason", "date", "by", "events", "last_event", "current_rate",
+    # "interval"}. It keeps the risk off the review list until new events are recorded. Not an input.
+    calibration_review: Optional[Dict[str, Any]] = None
 
 
 @dataclass

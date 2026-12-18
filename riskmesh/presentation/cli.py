@@ -1642,6 +1642,12 @@ def build_parser() -> argparse.ArgumentParser:
     calp.add_argument("--apply", action="store_true", help="replace the risk's estimate with the suggestion")
     calp.add_argument("--tail", action="store_true", help="with --apply: the loss gets the fitted GPD tail "
                                                          "(needs at least 50 observed losses)")
+    calp.add_argument("--reason", help="with --apply: why (recorded in the audit log)")
+    calp.add_argument("--keep", metavar="REASON",
+                      help="seen, kept: the estimate stays for this reason, off the review list until new events")
+    calp.add_argument("--review", action="store_true",
+                      help="the review list: risks whose observed events disagree with their estimate")
+    calp.add_argument("--all", action="store_true", help="with --review: also those decided since their last event")
     sub.add_parser("risks", help="list risks with analytical expected annual loss")
 
     sim = sub.add_parser("simulate", help="run a Monte Carlo simulation")
@@ -2850,6 +2856,24 @@ def run(args, svc: RiskService) -> int:
                   "(riskmesh reference attack enterprise-attack.json --import).")
         print("\nATT&CK is a trademark of The MITRE Corporation.")
     elif args.command == "calibrate":
+        if args.review:
+            rows = svc.calibration_reviews(args.expert_years, include_kept=args.all)
+            if not rows:
+                print("No estimate waits for review: the observed events fit them, or a decision has been made "
+                      "since the last event.")
+                return 0
+            print(f"{'Risk':<30}{'Events':>7}{'Years':>7}{'Estimate':>10}{'Calibrated':>12}  90% interval    Status")
+            for row in rows:
+                lo, hi = row["interval"]
+                status = ("to review" if row["needs_review"]
+                          else f"{row['review']['decision']} {row['review']['date']}")
+                print(f"{row['risk'][:29]:<30}{row['events']:>7}{row['years']:>7.1f}{row['current_rate']:>10.3f}"
+                      f"{row['calibrated_rate']:>12.3f}  {lo:.3f} - {hi:.3f}  {status}")
+                for reason in row["reasons"]:
+                    print(f"    {reason['text']}")
+            print("\nEvents per year. Decide: riskmesh calibrate \"<risk>\" --apply --reason \"...\"  or  "
+                  "--keep \"<reason>\"")
+            return 0
         if not args.risk:
             print(f"{'Risk':<26}{'Events':>7}{'Years':>7}{'Estimate':>10}{'Data':>9}{'Suggested':>11}  Loss")
             for cal in svc.calibration_overview(args.expert_years):
@@ -2877,9 +2901,23 @@ def run(args, svc: RiskService) -> int:
         else:
             print(c["impact_note"])
         _print_tail_fit(c["tail"])
+        check = svc.calibration_check(risk.id, args.expert_years, _calibration=c)
+        for reason in check["reasons"]:
+            print(f"Disagrees: {reason['text']}")
+        if check["status"] == "kept":
+            rv = check["review"]
+            print(f"Decided on {rv['date']} ({rv['decision']}): {rv.get('reason') or '-'}; no new events since.")
+        if check["incidents_note"]:
+            print(check["incidents_note"])
+        if args.apply and args.keep:
+            print("Error: --apply or --keep, not both", file=sys.stderr)
+            return 1
         if args.apply:
-            svc.apply_calibration(risk.id, expert_years=args.expert_years, tail=args.tail)
+            svc.apply_calibration(risk.id, expert_years=args.expert_years, tail=args.tail, reason=args.reason)
             print("Applied (recorded in the audit log).")
+        elif args.keep:
+            svc.keep_estimate(risk.id, args.keep, expert_years=args.expert_years)
+            print("Kept (recorded in the audit log); off the review list until new events are recorded.")
     elif args.command == "significance":
         report = svc.significance_report(loss=args.loss, hours=args.hours)
         t = report["threshold"]

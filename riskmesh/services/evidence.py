@@ -15,15 +15,22 @@ entry in the sources those observations come from (or of those categories
 when no source is given) - to today, unless `since` is given. A benchmark is
 evidence when its category matches. See domain/calibration.py for the maths;
 nothing changes until apply_calibration is called.
+
+The review list (calibration_check, calibration_reviews): a risk whose observed events disagree with
+its estimate says so - its estimate outside the calibrated 90% interval of the frequency, or a fitted
+loss tail heavier than its own. Someone then decides: apply the calibrated value, or keep the estimate
+("seen, kept"), each with a reason in the audit log. Either keeps the risk off the list until new events
+are recorded for it.
 """
 
+import math
 from datetime import date
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence
 
 from ..domain import calibration as cal
 from ..domain.errors import ValidationError
 from ..domain.methods import QUANTITATIVE
-from ..domain.models import Benchmark, BusinessUnit, Observation, Risk, Supplier
+from ..domain.models import Benchmark, BusinessUnit, Incident, Observation, Risk, RiskEvent, Supplier
 from .core import ServiceCore
 
 MAX_POINTS_PER_ROW = 1000
@@ -260,11 +267,14 @@ class Evidence(ServiceCore):
 
     def apply_calibration(self, risk_id: str, frequency: bool = True, impact: bool = True,
                           expert_years: float = 2.0, expert_events: float = 5.0, uncertain: bool = False,
-                          tail: bool = False) -> Risk:
+                          tail: bool = False, reason: Optional[str] = None) -> Risk:
         """
-        Replaces the risk's (residual) frequency and/or loss with the suggestion; recorded with its basis.
-        tail: the loss becomes the spliced one (calibrated lognormal body, GPD tail) instead.
+        Replaces the risk's (residual) frequency and/or loss with the suggestion; recorded with its basis
+        and the reason given (or the reason of the context). tail: the loss becomes the spliced one
+        (calibrated lognormal body, GPD tail) instead. The decision is kept with the risk
+        (calibration_review), so it leaves the review list until new events are recorded.
         """
+        reason = (reason or "").strip() or self.reason
         c = self.calibrate_risk(risk_id, expert_years, expert_events)
         if c["apply_blocked"]:
             raise ValidationError(c["apply_blocked"])
@@ -282,6 +292,7 @@ class Evidence(ServiceCore):
             changes[c["impact_field"]] = c["impact"]["suggested"]
         if not changes:
             raise ValidationError("Nothing to apply.")
+        changes["calibration_review"] = self._review_record("applied", reason, c)
         f = c["frequency"]
         basis = (f"calibrated from {f['events']} observed events over {c['years']:g} years and "
                  f"{len(c['benchmarks'])} benchmarks (expert weight {f['weights']['expert_years']:g} years / "
@@ -293,9 +304,112 @@ class Evidence(ServiceCore):
             t = c["tail"]
             basis += (f"; loss tail: GPD xi {t['xi']:.2f} over {t['threshold']:,.0f} fitted to the largest "
                       f"{t['exceedances']} of {t['count']} observed losses")
-        with self.context(reason=f"{self.reason} - {basis}" if self.reason else basis):
+        with self.context(reason=f"{reason} - {basis}" if reason else basis):
             return self.update_risk(risk_id, **changes)
+
+    # -- the review list: where the data disagrees with the estimate ------------------------------
+
+    def _review_record(self, decision: str, reason: Optional[str], c: Dict[str, Any]) -> Dict[str, Any]:
+        f = c["frequency"]
+        return {"decision": decision, "reason": reason or None, "date": date.today().isoformat(),
+                "by": self.actor, "events": f["events"],
+                "last_event": max((o["date"] for o in c["observations"]), default=None),
+                "current_rate": round(f["current_rate"], 6), "interval": [round(x, 6) for x in f["interval"]]}
+
+    def calibration_check(self, risk_id: str, expert_years: float = 2.0, expert_events: float = 5.0,
+                          today: Optional[date] = None, _calibration: Optional[Dict[str, Any]] = None
+                          ) -> Dict[str, Any]:
+        """
+        Whether the risk's observed events disagree with its estimate (domain/calibration.disagreement),
+        with the calibrated value and its interval. `needs_review`: it disagrees and no decision has been
+        made since the last event was recorded. Only reads.
+
+        status: no_data (no events of our own over a period), fits, disagrees (to review) or kept (it
+        disagrees, but a decision was made and no events have been recorded since).
+        """
+        risk = self.get_risk(risk_id)
+        c = _calibration or self.calibrate_risk(risk_id, expert_years, expert_events, today=today)
+        f = c["frequency"]
+        reasons = cal.disagreement(f, c["tail"]) if c["years"] > 0 else []
+        last_event = max((o["date"] for o in c["observations"]), default=None)
+        review = risk.calibration_review
+        new_events = review is not None and (
+            f["events"] > int(review.get("events") or 0)
+            or (last_event or "") > (review.get("last_event") or ""))
+        if not c["years"]:
+            status = "no_data"
+        elif not reasons:
+            status = "fits"
+        elif review and not new_events:
+            status = "kept"
+        else:
+            status = "disagrees"
+        # incidents recorded elsewhere for this risk: calibration counts the observations
+        since = c["since"] or ""
+        register = sum(1 for i in self.repo.list(Incident) if i.risk_id == risk.id and i.detected_at[:10] >= since)
+        logged = sum(1 for e in self.repo.list(RiskEvent)
+                     if e.risk_id == risk.id and e.event_type == "INCIDENT" and e.date[:10] >= since)
+        note = None
+        if register or logged:
+            note = (f"Since {since or 'the start'} the incident register has {register} and the risk events "
+                    f"{logged} incident(s) for this risk. Calibration counts only the observations "
+                    f"({f['events']}): an incident that is not also recorded as an observation is not counted.")
+        impact = c["impact"]
+        return {
+            "risk_id": risk.id, "risk": risk.name, "business_unit_id": risk.business_unit_id,
+            "owner_id": risk.owner_id, "status": status, "needs_review": status == "disagrees",
+            "reasons": reasons, "since": c["since"], "years": c["years"], "events": f["events"],
+            "last_event": last_event, "frequency_field": c["frequency_field"],
+            "current_rate": f["current_rate"], "observed_rate": f["observed_rate"],
+            "calibrated_rate": f["calibrated_rate"], "interval": f["interval"],
+            "suggested_frequency": f["suggested"],
+            "impact_field": c["impact_field"],
+            "suggested_impact": impact["suggested"] if impact else None,
+            "current_impact": impact["current"] if impact else None,
+            "tail_verdict": c["tail"].get("verdict"),
+            "apply_blocked": c["apply_blocked"], "window_note": c["window_note"], "incidents_note": note,
+            "review": review, "new_events_since_review": bool(new_events),
+            "settings": c["settings"],
+        }
+
+    def calibration_reviews(self, expert_years: float = 2.0, expert_events: float = 5.0,
+                            include_kept: bool = False, today: Optional[date] = None) -> List[Dict[str, Any]]:
+        """
+        The risks whose observed events disagree with their estimate and that wait for a decision (with
+        include_kept also those kept or applied since their last event), the largest gap first.
+        """
+        rows = []
+        for risk in self.repo.list(Risk):
+            check = self.calibration_check(risk.id, expert_years, expert_events, today)
+            if check["needs_review"] or (include_kept and check["status"] == "kept"):
+                rows.append(check)
+
+        def gap(r: Dict[str, Any]) -> float:
+            """How many times the estimate is beyond the nearer end of the interval."""
+            low, high = r["interval"]
+            rate = r["current_rate"]
+            if rate > high > 0:
+                return rate / high
+            if rate < low:
+                return low / rate if rate > 0 else math.inf
+            return 1.0
+        rows.sort(key=lambda r: (not r["needs_review"], -gap(r), r["risk"].lower()))
+        return rows
+
+    def keep_estimate(self, risk_id: str, reason: str, expert_years: float = 2.0,
+                      expert_events: float = 5.0) -> Risk:
+        """
+        Seen, kept: the estimate stays as it is, for the reason given (required, in the audit log). The
+        risk leaves the review list until new events are recorded for it. Nothing else changes.
+        """
+        reason = (reason or "").strip()
+        if not reason:
+            raise ValidationError("Give a reason for keeping the estimate: it is recorded in the audit log.")
+        c = self.calibrate_risk(risk_id, expert_years, expert_events)
+        record = self._review_record("kept", reason, c)
+        with self.context(reason=f"Estimate kept against the calibration: {reason}"):
+            return self._update(Risk, risk_id, {"calibration_review": record})
 
 
 EVIDENCE_WRITE_METHODS = ("create_observation", "update_observation", "delete_observation", "create_benchmark",
-                          "update_benchmark", "delete_benchmark", "apply_calibration")
+                          "update_benchmark", "delete_benchmark", "apply_calibration", "keep_estimate")

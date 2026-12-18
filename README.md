@@ -1758,6 +1758,39 @@ riskmesh calibrate "Database outage"     # the details; --apply to accept, --exp
 riskmesh calibrate "Claims" --apply --tail   # the loss gets the fitted GPD tail (50+ observed losses)
 ```
 
+**Calibration in the workflow.** A risk says when its observed events
+disagree with its estimate: when the estimate lies outside the calibrated 90%
+interval of the frequency, or when the tail fitted to its largest losses is
+heavier than its own. The interval includes the estimate itself (worth
+`expert_years`, or its own negative binomial), so a few years of data never
+flag it, and only events of our own count: benchmarks alone flag nothing. The
+calibrated value and its interval are one click away (*Calibration…* on the
+risk's profile in the desktop application), and *Data > To review* lists the
+risks that wait for a decision; the risk manager's overview counts them, and
+a risk owner's shows their own. Nothing changes by itself. Someone decides,
+with a reason that goes to the audit log:
+
+- *apply the calibrated value* (`apply_calibration` with `reason`), or
+- *keep the estimate*, seen and kept (`keep_estimate`).
+
+Either decision is kept with the risk (`calibration_review`: the decision,
+reason, who, when and the events it was based on), and the risk stays off the
+list until new events are recorded for it. Calibration counts the
+observations: when the incident register or the risk events have incidents
+for the risk, the review says how many, since an incident that is not also an
+observation is not counted.
+
+```bash
+riskmesh calibrate --review              # the risks whose observed events disagree with the estimate
+riskmesh calibrate --review --all        # also those decided since their last event
+riskmesh calibrate "Phishing" --apply --reason "Five years of the incident log"
+riskmesh calibrate "Phishing" --keep "The filter catches most; the estimate is of those that get through"
+```
+
+API: `GET /api/calibration/review` (`include_kept=true`),
+`GET /api/risks/{id}/calibration/check`, `POST /api/risks/{id}/calibration/keep`
+(`{"reason": ...}`), and `reason` in `POST /api/risks/{id}/calibration/apply`.
+
 Load many rows through the Excel workbook: the sheets *Observations* and
 *Benchmarks* (a workbook with only those sheets leaves everything else as it
 is). API: `/api/observations`, `/api/benchmarks`, `/api/calibration`,

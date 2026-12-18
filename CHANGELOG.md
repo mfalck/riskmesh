@@ -4,6 +4,21 @@
 
 ### Added
 
+- **Calibration in the workflow.** A risk whose observed events disagree with
+  its estimate says so: the estimate outside the calibrated 90% interval of
+  the frequency, or a fitted loss tail heavier than its own. The calibrated
+  value and its interval are one click away (*Calibration…* on the risk's
+  profile), *Data > To review* lists the risks waiting for a decision, and the
+  risk manager's and risk owner's overviews count them. Nothing changes by
+  itself: applying the calibrated value or keeping the estimate ("seen, kept")
+  is a decision with a reason in the audit log, kept with the risk
+  (`calibration_review`), and the risk stays off the list until new events are
+  recorded. `riskmesh calibrate --review`, `--keep REASON` and
+  `--apply --reason`; `GET /api/calibration/review`,
+  `GET /api/risks/{id}/calibration/check`, `POST /api/risks/{id}/calibration/keep`
+  and `reason` in `.../calibration/apply`. Danish texts in the desktop
+  application.
+
 - **Risk transfer: insurance.** A policy (`InsurancePolicy`) covers one or
   more risks with a deductible and limit per event, an annual aggregate
   deductible and limit, and a premium; it is in force or proposed. Every
