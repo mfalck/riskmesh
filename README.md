@@ -60,7 +60,7 @@ domains or vulnerabilities at a named organisation. Load it with
 desktop app. There are three sizes of the same demo company:
 
 - `demo` (default): the company as it is today - 7 risks, its suppliers,
-  customers, controls, a scan, findings and KRIs. Quick; the tests use it.
+  customers, controls, insurance, a scan, findings and KRIs. Quick; the tests use it.
 - `demo-history`: the company over 2-3 years. Sales and Marketing is split in
   two, IT and Software Development merge into Technology, customers and
   suppliers come along, controls are rolled out, and there are incidents, near
@@ -1628,14 +1628,18 @@ policy and a control can be compared on the tail. The investment plan shows
 the net figures before and after the plan, and the proposed policies valued on
 top of it.
 
+The demo company has a cyber policy in force on the ransomware and data breach
+risks (250,000 deductible and 2,500,000 limit per event, 125,000 a year) and a
+property policy its broker has offered for a fire at headquarters, proposed.
+
 ```bash
-riskmesh insurance add "Cyber" --risks "Ransomware attack" "Payment fraud" \
-    --deductible 250000 --limit 5000000 --aggregate-limit 10000000 --premium 180000
+riskmesh insurance add "Crime" --risks "Payment fraud" \
+    --deductible 50000 --limit 1000000 --aggregate-limit 2000000 --premium 40000
 riskmesh insurance add "Stop loss" --risks "Payment fraud" --aggregate-deductible 1000000 \
     --premium 60000 --status proposed
 riskmesh insurance list       # the policies, and gross, net and premium of the total
 riskmesh insurance values     # each policy as an alternative to a control
-riskmesh insurance update "Cyber" --limit 0     # 0: no limit
+riskmesh insurance update "Crime" --limit 0     # 0: no limit
 riskmesh insurance remove "Stop loss"
 ```
 
