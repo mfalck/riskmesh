@@ -1,6 +1,6 @@
 # Risks that grow over time: a multi-year horizon - design draft
 
-Status: **step 1 of 5 built** (section 5). The decisions below were approved on 14 December 2026.
+Status: **steps 1 and 2 of 5 built** (section 5). The decisions below were approved on 14 December 2026.
 
 Today a risk has one frequency, and the model gives the loss of one year (docs/MODEL.md, section 1).
 That fits risks that are much the same from year to year. It does not fit risks whose chance rises
@@ -145,8 +145,20 @@ then, so it has no events before the arrival.
 
 1. **Done.** The inputs on risks, threats and controls, with validation, audit, backup, the API and
    the Excel workbook.
-2. The projection in the analytic engine (mixture over arrival years) and Monte Carlo, checked
-   against each other and against the script behind the table above.
+2. **Done** (`riskmesh/domain/projection.py`, `RiskService.horizon_projection`). The projection in
+   the analytic engine (mixture over arrival years) and Monte Carlo, checked against each other and
+   against the table above, which it gives to the nearest thousand (with the arrival estimated in
+   2027, `as_of: 2027`). Choices made while building it:
+   - The present value counts the first year in full and discounts year k by (1 + rate)^-k.
+   - Exposure is collected from the first year of the horizon; an arrival before it counts in the
+     first year with nothing collected yet.
+   - A control that shortens the confidentiality life (retention) applies if it works in the
+     arrival year, to everything still kept.
+   - `frequency_after_arrival` is a frequency with today's controls; controls with a year change it
+     as they change today's frequency.
+   - Within a year the risks are independent once the arrival is given (correlations and drivers are
+     left out, and the notes say so). Risks that follow different threats are independent.
+   - The losses are before insurance (risk transfer is not in the projection yet).
 3. The results, the cost of waiting, the CLI and the API.
 4. A *Horizon* page in the desktop application with the curves.
 5. The PQC example in the demo data, the README, docs/MODEL.md and the CHANGELOG.

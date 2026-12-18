@@ -72,6 +72,7 @@ from .management_report import ManagementReport
 from .objectives import OBJECTIVE_WRITE_METHODS, Objectives
 from .organisation import ORGANISATION_WRITE_METHODS, Organisation
 from .portfolio import PORTFOLIO_WRITE_METHODS, Portfolio
+from .projection import Horizon
 from .reference import REFERENCE_WRITE_METHODS, ReferenceData
 from .reporting import REPORTING_WRITE_METHODS, Reporting
 from .role_dashboard import RoleDashboard
@@ -109,7 +110,7 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
                   Objectives, Threats, Decisions, Insurance, Drivers,
                   Scenarios, CustomerReport, RoleDashboard, ManagementReport, Significance, ExcelExchange, KrisFindings,
                   ReferenceData, Organisation, Accountability, Tour, Sandboxes, Promotion, Branding, SheetImport,
-                  ControlFrameworks, AssuranceReports):
+                  ControlFrameworks, AssuranceReports, Horizon):
 
     # How much to calculate (analysis.interactive / analysis.reports in the config): "exact" adds the
     # risks up exactly with the analytic engine and leaves their dependence out (said in a note);
