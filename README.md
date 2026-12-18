@@ -1615,9 +1615,10 @@ Every analysis then shows the total **gross**, **net** and **net plus
 premium** side by side (`insurance` in the report: per policy what it
 recovers, its expected loss ratio and cost of transfer, and whether the net
 total is within the appetite). Both engines calculate it: the analytic engine
-exactly, except a policy with terms per event *and* per year, which is
-simulated with a note; Monte Carlo from the same simulated years as the gross
-figures.
+exactly, also a policy with terms per event *and* per year (by counting the
+events in the layer and through it); only where too many events a year exceed
+the deductible to count is that simulated, with a note. Monte Carlo uses the
+same simulated years as the gross figures.
 
 `GET /api/decisions/insurance` values each policy as an alternative to a
 control: what it recovers on average against its premium, and what it takes

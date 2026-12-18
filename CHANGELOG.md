@@ -4,6 +4,15 @@
 
 ### Added
 
+- **Insurance terms per event and per year together, exact.** The analytic
+  engine no longer simulates a policy with a deductible or limit per event and
+  an annual aggregate deductible or limit: given how many events are in the
+  layer and how many go through it, what is kept and what is recovered are
+  independent, so the net is a mixture of exact sums (`insurance.joint_net`,
+  docs/MODEL.md). It is checked against a case that can be counted exactly and
+  against Monte Carlo for Poisson, Bernoulli and negative binomial risks.
+  Where too many events a year exceed the deductible to count, the figures are
+  still simulated, with a note. Version `insurance-2`.
 - **The multi-year projection, exact** ([docs/HORIZON.md](docs/HORIZON.md), step 2 of 5):
   `RiskService.horizon_projection` gives the loss of each year of a horizon of up to 30 years and of
   the horizon as a whole, undiscounted and as present value at a stated real rate: the expected loss
@@ -21,8 +30,7 @@
   report: per policy what it recovers, its expected loss ratio and cost of
   transfer, and the appetite on the net total). The analytic engine applies the
   per-event terms exactly to the loss of one event, and aggregate terms exactly
-  to the covered risks' annual loss; a policy with both is simulated, with a
-  note. Monte Carlo sums each event's recovery per year from the same random
+  to the covered risks' annual loss; a policy with both, see above. Monte Carlo sums each event's recovery per year from the same random
   numbers, so the gross figures are unchanged. The decisions value each policy
   as an alternative to a control (`GET /api/decisions/insurance`, *cost per
   P99* for controls and policies), and the investment plan shows the net

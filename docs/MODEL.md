@@ -290,10 +290,23 @@ are added up the same way.
   compounded like any loss; so the net and the recovered annual loss have the
   accuracy of the gross. Aggregate terms on a policy without per-event terms
   map the covered risks' annual loss (their exact sum) point by point. A
-  policy with terms per event *and* per year needs the joint distribution of
-  what is kept and what is recovered, which this engine does not have: that
-  report's insurance figures are simulated (100,000 years, seed 42) and say so,
-  as are they when the report includes the dependence between the risks.
+  policy with terms per event *and* per year needs what is kept and what is
+  recovered in the same year together. An event is below the deductible d, in
+  the layer, or through it (above d + L); given how many of each risk's events
+  are in the layer and how many go through it, what is kept and what is
+  recovered are independent sums, so the net is a mixture over those counts of
+  exact sums, with g(y) = y - min(max(y - D, 0), A) applied to the layer
+  amounts point by point. A Poisson number of events splits into independent
+  Poisson numbers of each kind; given its counts above d, a negative binomial
+  is a negative binomial below d (its gamma rate given the counts is gamma
+  again); one event at most has four states. Combinations less likely than
+  10^-10 together are left out, and the mean is exact (gross less what the
+  insurer pays, whose distribution is the annual terms applied to the exact
+  recovered loss). Where there are too many events above the deductible to
+  count in a few seconds (more than 200 sums of layer amounts or 60 states of
+  what is kept), that report's insurance figures are simulated (100,000 years,
+  seed 42) and say so, as are they when the report includes the dependence
+  between the risks.
 
 ### Analytic with dependence (`riskmesh/domain/conditional.py`)
 
@@ -431,8 +444,10 @@ in a known direction.
   weakens them slightly in a driver's most extreme years.
 - **Insurance is in the reports, not in a closing.** A closed period's figures
   are gross. A policy's terms are certain (no insurer default, no exclusions or
-  disputed claims), and terms per event and per year together are simulated
-  even by the analytic engine.
+  disputed claims). Terms per event and per year together are simulated even
+  by the analytic engine when many events a year exceed the deductible (in
+  practice a frequent risk with a low deductible, or a negative binomial risk
+  together with others).
 - **Figures closed with earlier versions keep what was reported.** Known
   errors in earlier versions, and which periods they affect, are listed in the
   README (`analytic-3`, `closing-3`, FAIR version 2, and the reference cases'
@@ -490,5 +505,6 @@ with another version is not reused.
 | `stratified-1` | stratified draws in Monte Carlo |
 | `worst-share-1` | Monte Carlo percentiles are losses that can occur (no interpolation) and TVaR is exactly the worst 1%; earlier, with many equal years, P99 could be an impossible amount and TVaR too high or too low |
 | `insurance-1` | gross, net and premium in the reports (risk transfer); runs with policies in force record it, runs without keep their fingerprints |
+| `insurance-2` | the analytic engine calculates terms per event and per year together exactly (they were simulated) |
 | `conditional-3` | the analytic engine splits the shocks of a driver that scales the loss as finely as the risk needs; earlier, with a narrow loss, P99 could be 15% too low |
 | FAIR version 2 | primary and secondary loss kept apart, and the frequency's uncertainty included; earlier the mean could be too high and the tail too low |

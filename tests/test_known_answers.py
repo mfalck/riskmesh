@@ -397,3 +397,37 @@ def test_an_annual_deductible_and_limit_on_whole_numbers_of_events(engine):
         order = np.argsort(paid, kind="stable")
         at = order[np.searchsorted(np.cumsum(pmf[order]), q / 100 - 1e-12)]
         assert recovered[f"p{q}"] == pytest.approx(float(paid[at]), abs=1e-6), q
+
+
+@pytest.mark.parametrize("engine", ["analytic", "monte_carlo"])
+def test_terms_per_event_and_per_year_together(engine):
+    """
+    Events of 40, 120 and 300 (probabilities 0.5, 0.3, 0.2), a Poisson number of them (rate 2), a
+    deductible of 50 and a limit of 100 per event, then an annual deductible of 150 and limit of 200. Of
+    each event the organisation keeps 40, 50 and 200 and the per-event terms recover 0, 70 and 100, so
+    with independent Poisson numbers A, B and C of each kind the net is 40 A + 50 B + 200 C + g(70 B +
+    100 C), where g(y) = y - min(max(y - 150, 0), 200): every year can be counted.
+    """
+    impact = {"dist": "mixture", "parts": [{"weight": w, "impact": {"dist": "fixed", "value": v}}
+                                           for v, w in ((40, 0.5), (120, 0.3), (300, 0.2))]}
+    svc, ids = portfolio(("R", {"type": "poisson", "rate": 2.0}, impact))
+    svc.create_policy("Layer", ids, deductible=50, limit=100, aggregate_deductible=150, aggregate_limit=200)
+    block = insured(svc, engine)
+    assert block["engine"] == engine
+    n = np.arange(0, 40)
+    a, b, c = (stats.poisson(2.0 * share).pmf(n) for share in (0.5, 0.3, 0.2))
+    A, B, C = np.meshgrid(n, n, n, indexing="ij")
+    pmf = (a[:, None, None] * b[None, :, None] * c[None, None, :]).ravel()
+    recovered = (70 * B + 100 * C).ravel()
+    paid = np.clip(recovered - 150, 0, 200)
+    net = (40 * A + 50 * B + 200 * C).ravel() + recovered - paid
+    sampled = engine == "monte_carlo"
+    kept, insurer = block["total"]["net"], block["policies"][0]["recovered"]
+    assert kept["mean"] == pytest.approx(float(net @ pmf), rel=0.01 if sampled else 1e-6)
+    assert insurer["mean"] == pytest.approx(float(paid @ pmf), rel=0.02 if sampled else 1e-6)
+    assert kept["std"] == pytest.approx(float(np.sqrt((net - net @ pmf) ** 2 @ pmf)), rel=0.01 if sampled else 1e-6)
+    order = np.argsort(net, kind="stable")
+    cdf = np.cumsum(pmf[order])
+    for q in PERCENTILES:
+        exact = float(net[order][np.searchsorted(cdf, q / 100 - 1e-12)])
+        assert kept[f"p{q}"] == pytest.approx(exact, abs=10 if sampled else 1e-6), q

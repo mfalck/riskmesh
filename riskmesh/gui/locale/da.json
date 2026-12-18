@@ -1174,7 +1174,7 @@
 "Cost per P99: what each krone off the total's P99 costs a year, net of what it saves or recovers on average": "Pris pr. P99: hvad hver krone af totalens P99 koster om året, fratrukket hvad den i gennemsnit sparer eller dækker",
 "With the insurance in force (premium {} a year): net expected loss {} -> {}   net P99 {} -> {}": "Med forsikringen i kraft (præmie {} om året): forventet nettotab {} -> {}   netto-P99 {} -> {}",
 "Alternative: {} for {} a year takes {} off the net P99": "Alternativ: {} for {} om året tager {} af netto-P99",
-"Net figures of the whole organisation, with the risks independent (exact) unless a policy has terms per event and per year (then simulated). The cost of transfer is the premium less the expected recovery: the price of the smaller tail.": "Nettotal for hele organisationen med uafhængige risici (eksakt), medmindre en police har vilkår både pr. hændelse og pr. år (så simuleret). Prisen for overførslen er præmien minus den forventede dækning: prisen for en mindre hale.",
+"Net figures of the whole organisation, with the risks independent (exact) unless too many events a year exceed a policy's deductible to count (then simulated). The cost of transfer is the premium less the expected recovery: the price of the smaller tail.": "Nettotal for hele organisationen med uafhængige risici (eksakt), medmindre for mange hændelser om året overstiger en polices selvrisiko til at tælle dem (så simuleret). Prisen for overførslen er præmien minus den forventede dækning: prisen for en mindre hale.",
 "Org. number": "Org.nr.",
 "Your own number, e.g. from SAP": "Jeres eget nummer, fx fra SAP",
 "Import a findings list": "Importér en liste over fund",

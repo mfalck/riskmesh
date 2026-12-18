@@ -87,8 +87,9 @@ def figures(block, *keys):
     {"deductible": 250_000, "limit": 3_000_000},
     {"aggregate_deductible": 1_000_000, "aggregate_limit": 5_000_000},
     {"deductible": 50_000},
+    {"deductible": 250_000, "limit": 3_000_000, "aggregate_deductible": 500_000, "aggregate_limit": 4_000_000},
     {},
-], ids=["per event", "per year", "deductible only", "everything"])
+], ids=["per event", "per year", "deductible only", "both", "everything"])
 def test_the_engines_agree(terms):
     """The analytic engine (exact) and Monte Carlo (within its sampling error) give the same net figures."""
     svc, _, (a, b, _c) = service()
@@ -111,14 +112,43 @@ def test_the_engines_agree(terms):
         150_000 - exact["policies"][0]["recovered"]["mean"])
 
 
-def test_terms_per_event_and_per_year_together_are_simulated():
-    svc, _, (a, b, _c) = service()
-    svc.create_policy("Cyber", [a, b], deductible=250_000, aggregate_limit=4_000_000, premium=150_000)
-    block = svc.simulation_report(engine="analytic")["insurance"]
-    assert block["engine"] == "monte_carlo" and "terms per event and per year" in block["note"]
+@pytest.mark.parametrize("risks", ["poisson and bernoulli", "negative binomial"])
+def test_terms_per_event_and_per_year_together_are_exact(risks):
+    """
+    Risks under one policy with both kinds of terms: the analytic engine counts the events in the layer
+    and through it (insurance.joint_net) and agrees with Monte Carlo.
+    """
+    svc, unit, (a, b, c) = service()
+    if risks == "negative binomial":
+        covered = [svc.create_risk(unit.id, "Supplier failure", frequency={"type": "negbin", "rate": 0.1, "shape": 2},
+                                   impact={"dist": "lognorm_p10_p90", "p10": 100_000, "p90": 2_000_000}).id]
+    else:
+        covered = [a, b, c]
+    svc.create_policy("Cyber", covered, deductible=250_000, limit=2_000_000, aggregate_deductible=300_000,
+                      aggregate_limit=3_000_000, premium=150_000)
+    exact = svc.simulation_report(engine="analytic")["insurance"]
+    assert exact["engine"] == "analytic", exact.get("note")
     simulated = svc.simulation_report(400_000, 7, engine="monte_carlo")["insurance"]
-    assert block["total"]["net"]["mean"] == pytest.approx(simulated["total"]["net"]["mean"], rel=0.02)
-    assert simulated["policies"][0]["recovered"]["max"] <= 4_000_000
+    errors = simulated["net_std_errors"]
+    for key in ("mean", "p50", "p90", "p99", "tvar99"):
+        x, y = exact["total"]["net"][key], simulated["total"]["net"][key]
+        assert abs(x - y) <= max(5 * (errors[key] or 0), 0.01 * x), key
+    paid, sampled = exact["policies"][0]["recovered"], simulated["policies"][0]["recovered"]
+    assert paid["mean"] == pytest.approx(sampled["mean"], rel=0.03)
+    assert paid["p99"] == pytest.approx(sampled["p99"], rel=0.03)
+    assert paid["max"] <= 3_000_000
+    # the mean is exact: gross less what the insurer pays
+    assert exact["total"]["net"]["mean"] == pytest.approx(exact["total"]["gross"]["mean"] - paid["mean"], rel=1e-9)
+
+
+def test_too_many_events_above_the_deductible_are_simulated():
+    svc, unit, (a, b, c) = service()
+    d = svc.create_risk(unit.id, "Supplier failure", frequency={"type": "negbin", "rate": 0.6, "shape": 1.5},
+                        impact={"dist": "lognorm_p10_p90", "p10": 200_000, "p90": 2_000_000}).id
+    svc.create_policy("Cyber", [a, b, c, d], deductible=250_000, limit=2_000_000, aggregate_deductible=300_000,
+                      aggregate_limit=3_000_000)
+    block = svc.simulation_report(engine="analytic")["insurance"]
+    assert block["engine"] == "monte_carlo" and "too many events above the deductible" in block["note"]
     with pytest.raises(insurance.NeedsSimulation):
         specs = {rid: analytic._specs(r, True) for rid, r in svc.engine_risks(svc.list_risks()).items()}
         insurance.analytic_policy(specs, svc.policy_specs()[0], analytic.annual_loss)

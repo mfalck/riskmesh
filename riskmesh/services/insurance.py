@@ -208,9 +208,9 @@ class Insurance(ServiceCore):
         rows.sort(key=lambda r: (r["status"] != "IN_FORCE", -(r["p99_reduction"] or 0)))
         return {"policies": rows, "gross": base["gross"], "net": base["net"],
                 "premium": sum(float(p["premium"] or 0.0) for p in in_force),
-                "note": "Net figures of the whole organisation, with the risks independent (exact) unless a policy "
-                        "has terms per event and per year (then simulated). The cost of transfer is the premium "
-                        "less the expected recovery: the price of the smaller tail."}
+                "note": "Net figures of the whole organisation, with the risks independent (exact) unless too many "
+                        "events a year exceed a policy's deductible to count (then simulated). The cost of transfer "
+                        "is the premium less the expected recovery: the price of the smaller tail."}
 
     def _programme(self, engine: Dict[str, Dict[str, Any]], policies: List[Dict[str, Any]],
                    residual: bool) -> Dict[str, Any]:
