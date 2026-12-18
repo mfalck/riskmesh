@@ -448,6 +448,11 @@ class Observation(Entity):
     risk_id: Optional[str] = None               # when it is known which risk it was
     description: Optional[str] = None
     source: Optional[str] = None                # e.g. "incident log", "insurance claims 2025"
+    # how long the outage lasted, in hours per event (the average when several): calibrates the risk's
+    # outage duration and backtests what the model says such an outage costs against `loss`
+    outage_hours: Optional[float] = None
+    # of the loss, what was paid to customers as penalties or service credits
+    penalties_paid: Optional[float] = None
 
 
 @dataclass

@@ -1232,6 +1232,35 @@ def _period_backtest(b: Dict[str, Any]) -> None:
     print("The tests assume independent risks; correlated risks make clusters of incidents more likely.")
 
 
+def _print_outage_backtest(o) -> None:
+    """The observed outages against what the model says an outage of that length costs."""
+    if not o:
+        return
+    bt = o["backtest"]
+    if o["duration"]:
+        d, cur = o["duration"], o["current"]
+        print(f"{o['field']}: P10-P90 {cur['p10']:g}-{cur['p90']:g} hours -> {d['suggested']['p10']:g}-"
+              f"{d['suggested']['p90']:g} ({d['observed']['count']} observed outages)")
+    elif o["duration_note"]:
+        print(o["duration_note"])
+    if not o["outages"]:
+        print("Outage backtest: no observations with outage hours yet (record the hours of each outage).")
+        return
+    print(f"\nOutage backtest (mean ordinary loss {o['ordinary_mean']:,.0f} plus {o['terms']} cost(s) per hour)")
+    print(f"{'Date':<12}{'Hours':>7}{'Model':>12}{'Actual':>12}{'Penalty, model':>16}{'Paid':>10}")
+    for r in o["outages"]:
+        actual = "-" if r["observed"] is None else f"{r['observed']:,.0f}"
+        paid = "-" if r["penalties_paid"] is None else f"{r['penalties_paid']:,.0f}"
+        print(f"{r['date']:<12}{r['hours']:>7g}{r['predicted']:>12,.0f}{actual:>12}"
+              f"{r['predicted_penalties']:>16,.0f}{paid:>10}")
+    if bt["count"]:
+        print(f"All {bt['count']}: model {bt['predicted']:,.0f}, actual {bt['observed']:,.0f} "
+              f"(model / actual {bt['ratio']:.2f})" if bt["ratio"] else "")
+    if bt["note"]:
+        print(bt["note"])
+    print(o["loss_note"])
+
+
 def _print_tail_fit(t: Dict[str, Any]) -> None:
     """The GPD fitted to the largest observed losses per event (domain/calibration.fit_tail)."""
     if t["status"] != "fitted":
@@ -1642,6 +1671,8 @@ def build_parser() -> argparse.ArgumentParser:
     calp.add_argument("--apply", action="store_true", help="replace the risk's estimate with the suggestion")
     calp.add_argument("--tail", action="store_true", help="with --apply: the loss gets the fitted GPD tail "
                                                          "(needs at least 50 observed losses)")
+    calp.add_argument("--outage", action="store_true",
+                      help="with --apply: also the outage duration calibrated from the observed outages' hours")
     calp.add_argument("--reason", help="with --apply: why (recorded in the audit log)")
     calp.add_argument("--keep", metavar="REASON",
                       help="seen, kept: the estimate stays for this reason, off the review list until new events")
@@ -2901,6 +2932,7 @@ def run(args, svc: RiskService) -> int:
         else:
             print(c["impact_note"])
         _print_tail_fit(c["tail"])
+        _print_outage_backtest(c.get("outage"))
         check = svc.calibration_check(risk.id, args.expert_years, _calibration=c)
         for reason in check["reasons"]:
             print(f"Disagrees: {reason['text']}")
@@ -2913,7 +2945,8 @@ def run(args, svc: RiskService) -> int:
             print("Error: --apply or --keep, not both", file=sys.stderr)
             return 1
         if args.apply:
-            svc.apply_calibration(risk.id, expert_years=args.expert_years, tail=args.tail, reason=args.reason)
+            svc.apply_calibration(risk.id, expert_years=args.expert_years, tail=args.tail, outage=args.outage,
+                                  reason=args.reason)
             print("Applied (recorded in the audit log).")
         elif args.keep:
             svc.keep_estimate(risk.id, args.keep, expert_years=args.expert_years)

@@ -1251,5 +1251,13 @@
 "My estimates the data disagrees with": "Mine estimater, som data ikke passer med",
 "Happens in": "Sker i",
 "in {}% of the events": "i {}% af hændelserne",
-"The share of the events where this consequence happens too, e.g. 30% of the ransomware attacks also leak data. 100% when it always happens.": "Andelen af hændelserne, hvor denne konsekvens også sker, fx lækker 30% af ransomwareangrebene også data. 100%, når den altid sker."
+"The share of the events where this consequence happens too, e.g. 30% of the ransomware attacks also leak data. 100% when it always happens.": "Andelen af hændelserne, hvor denne konsekvens også sker, fx lækker 30% af ransomwareangrebene også data. 100%, når den altid sker.",
+"hours down per event, for an outage": "timer nede pr. hændelse, ved et nedbrud",
+"Penalties paid": "Betalt bod",
+"of the loss, paid to customers as penalties": "af tabet, betalt til kunder som bod",
+"The model puts the observed outages at a cost far from what they cost.": "Modellens pris på de observerede nedbrud ligger langt fra, hvad de kostede.",
+"Observed outages: model – actual": "Observerede nedbrud: model – faktisk",
+"Penalties: model – paid": "Bod: model – betalt",
+"Outage hours P10 – P90": "Nedbrudstimer P10 – P90",
+"Also apply the calibrated outage duration": "Anvend også den kalibrerede nedbrudsvarighed"
 }

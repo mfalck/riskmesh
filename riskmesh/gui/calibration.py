@@ -33,6 +33,7 @@ REASONS = {
     "frequency_above": "The estimate is above the calibrated 90% interval: fewer events happened than it expects.",
     "frequency_below": "The estimate is below the calibrated 90% interval: more events happened than it expects.",
     "tail_heavier": "The largest observed losses have a heavier tail than the estimate.",
+    "outage_cost": "The model puts the observed outages at a cost far from what they cost.",
 }
 DECISIONS = {"kept": "kept", "applied": "applied"}
 FIELDS = {"frequency": "Events a year", "residual_frequency": "Events a year after controls"}
@@ -85,6 +86,18 @@ class CalibrationReviewDialog(QDialog):
             form.addRow("Loss per event P10 – P90", QLabel(
                 f"{money(now['p10']).strip()} – {money(now['p90']).strip()}  →  "
                 f"{money(new['p10']).strip()} – {money(new['p90']).strip()}"))
+        outage = c.get("outage") or {}
+        bt = outage.get("backtest") or {}
+        if bt.get("count"):
+            form.addRow("Observed outages: model – actual", QLabel(
+                f"{money(bt['predicted']).strip()} – {money(bt['observed']).strip()}  ({bt['count']})"))
+        if bt.get("penalties_count"):
+            form.addRow("Penalties: model – paid", QLabel(
+                f"{money(bt['predicted_penalties']).strip()} – {money(bt['penalties_paid']).strip()}"))
+        now, new = outage.get("current_duration") or {}, outage.get("suggested_duration")
+        if new and now.get("dist") == "lognorm_p10_p90":
+            form.addRow("Outage hours P10 – P90", QLabel(f"{now['p10']:g} – {now['p90']:g}  →  "
+                                                         f"{new['p10']:g} – {new['p90']:g}"))
         lay.addLayout(form)
         review = c.get("review")
         if review:
@@ -101,6 +114,9 @@ class CalibrationReviewDialog(QDialog):
         self.with_loss = QCheckBox("Also apply the calibrated loss per event")
         self.with_loss.setVisible(bool(c["suggested_impact"]))
         lay.addWidget(self.with_loss)
+        self.with_outage = QCheckBox("Also apply the calibrated outage duration")
+        self.with_outage.setVisible(bool(new))
+        lay.addWidget(self.with_outage)
         self.reason = QLineEdit()
         self.reason.setPlaceholderText("Why: recorded in the audit log (required)")
         lay.addWidget(self.reason)
@@ -127,7 +143,8 @@ class CalibrationReviewDialog(QDialog):
     def apply(self) -> None:
         reason = self._reason()
         if reason and guarded(self, lambda: self.svc.apply_calibration(
-                self.risk_id, impact=self.with_loss.isChecked(), expert_years=self.expert_years, reason=reason)):
+                self.risk_id, impact=self.with_loss.isChecked(), outage=self.with_outage.isChecked(),
+                expert_years=self.expert_years, reason=reason)):
             self.accept()
 
     def keep(self) -> None:

@@ -1456,6 +1456,22 @@ riskmesh third-party stress "Nordic Cloud A/S" 24
 Risks without `outage_hours` are calculated exactly as before, so stored runs
 of existing data stay valid.
 
+**Checked against observed outages.** An observation can say how long the
+outage lasted (`outage_hours`, per event) and what of its loss was paid to
+customers (`penalties_paid`), in the observation form, the Excel sheet and the
+API. Calibrating a risk with outage hours then backtests each observed outage:
+what the model says an outage of exactly that length costs (the mean ordinary
+loss plus every service's and customer's cost for those hours) against what it
+cost, and the penalties it predicts against those paid (`outage` in
+`riskmesh calibrate "<risk>"`, the calibration dialog and
+`GET /api/risks/{id}/calibration`). A model more than twice or less than half
+the observed cost over three or more outages puts the risk on the review list.
+The outage duration is calibrated from the observed hours like a loss (the
+estimate counts as five observations); `--apply --outage` (*Also apply the
+calibrated outage duration*) stores it. The loss per event is then calibrated
+on what is left of each observed loss after the modelled cost of its hours, so
+the outage is not counted twice; observations without hours are left out of it.
+
 ### Redundancy and what each supplier puts at stake
 
 A service can name the suppliers that back each other up

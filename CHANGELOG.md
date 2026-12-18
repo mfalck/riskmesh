@@ -4,6 +4,19 @@
 
 ### Added
 
+- **Outages checked against what they cost.** An observation can say how long
+  the outage lasted (`outage_hours`) and what was paid to customers
+  (`penalties_paid`). Calibrating a risk with outage hours backtests each
+  observed outage: the model's cost of an outage of exactly that length
+  against its actual cost, and the predicted penalties against those paid.
+  A model more than twice or less than half the cost puts the risk on the
+  review list. The outage duration is calibrated from the observed hours
+  (`riskmesh calibrate --apply --outage`, `outage` in the API, a check box in
+  the calibration dialog), and the loss per event is calibrated on what is
+  left after the outage's cost, so it is not counted twice. The demo's hosting
+  outages have their hours and penalties: the model puts them at 3.4 times
+  what they cost.
+
 - **One event, several outcomes.** A consequence of an event can happen in a
   share of the events only (`probability` on the consequence, *Happens in* in
   the consequence dialog): ransomware where every attack costs recovery and

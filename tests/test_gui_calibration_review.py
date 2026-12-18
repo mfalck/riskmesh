@@ -102,3 +102,30 @@ def test_in_danish(window):
         assert "De observerede hændelser passer ikke med estimatet." in " ".join(texts)
     finally:
         i18n.set_language("en")
+
+
+def test_the_dialog_shows_the_outage_backtest_and_applies_the_duration(window):
+    from riskmesh.gui.calibration import CalibrationReviewDialog
+    from riskmesh.gui.dialogs import ObservationDialog
+    svc = window.svc
+    it = svc.list_business_units()[0]
+    cloud = svc.create_supplier("Cloud")
+    portal = svc.create_service(it.id, "Portal", supplier_ids=[cloud.id], outage_cost_per_hour=1_000)
+    svc.create_customer("Customer", service_ids=[portal.id], penalty_per_hour=500)
+    risk = svc.create_risk(it.id, "Cloud down", {"type": "poisson", "rate": 2.0}, {"dist": "fixed", "value": 3_000},
+                           supplier_ids=[cloud.id], evidence_categories=["hosting outage"],
+                           outage_hours={"dist": "lognorm_p10_p90", "p10": 1, "p90": 24})
+    o = None
+    for days, hours in ((600, 1.0), (300, 2.0), (30, 3.0)):
+        o = svc.create_observation(ago(days), "hosting outage", supplier_id=cloud.id, loss=50_000,
+                                   outage_hours=hours, penalties_paid=500, source="log")
+    v = ObservationDialog(svc, o).values()
+    assert (v["outage_hours"], v["penalties_paid"]) == (3.0, 500)
+    d = CalibrationReviewDialog(svc, risk.id)
+    text = " ".join(w.text() for w in d.findChildren(QtWidgets.QLabel))
+    assert "Observed outages: model – actual" in text and "Penalties: model – paid" in text
+    assert "Outage hours P10 – P90" in text and d.with_outage.isVisibleTo(d)
+    d.with_outage.setChecked(True)
+    d.reason.setText("the observed hours")
+    d.apply()
+    assert svc.get_risk(risk.id).outage_hours["p90"] < 24
