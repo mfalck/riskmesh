@@ -27,6 +27,16 @@
   t) and the engines against each other (`tests/test_tail_dependence.py`,
   docs/MODEL.md section 6).
 
+- **The multi-year projection, exact** ([docs/HORIZON.md](docs/HORIZON.md), step 2 of 5):
+  `RiskService.horizon_projection` gives the loss of each year of a horizon of up to 30 years and of
+  the horizon as a whole, undiscounted and as present value at a stated real rate: the expected loss
+  with and without controls, P90 and P99, and the chance that each threat has arrived. Exact in the
+  analytic engine as a mixture over the arrival years, checked against Monte Carlo and against the
+  PQC example in the design. The CLI, API, cost of waiting and a desktop page are the next steps.
+- **Insurance in the demo company.** The `demo` dataset has a cyber policy in
+  force on the ransomware and data breach risks and a proposed property policy
+  on the fire at headquarters, so the analysis shows gross and net and
+  Decisions has an insurance alternative to compare with the controls.
 - **Risk transfer: insurance.** A policy (`InsurancePolicy`) covers one or
   more risks with a deductible and limit per event, an annual aggregate
   deductible and limit, and a premium; it is in force or proposed. Every

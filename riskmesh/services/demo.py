@@ -205,7 +205,7 @@ def seed_demo(svc: RiskService, today: Optional[date] = None) -> None:
         impact={"dist": "pert", "min": 200_000, "mode": 600_000, "max": 2_000_000},
         category="strategic", owner_id=robert.id, estimate_source="judgement",
     )
-    svc.create_risk(
+    fire = svc.create_risk(
         hq.id, "Fire at headquarters",
         frequency={"type": "bernoulli", "p": 0.01},
         impact={"dist": "lognorm_p10_p90", "p10": 1_000_000, "p90": 20_000_000},
@@ -342,6 +342,16 @@ def seed_demo(svc: RiskService, today: Optional[date] = None) -> None:
     svc.create_control(hq.id, "Phishing awareness training", control_type="DIRECTIVE", owner_id=mike.id,
                        risk_ids=[ransomware.id, breach.id], implementation_cost=10_000, annual_cost=30_000,
                        frequency_reduction=0.25, attack_mitigation_ids=["M1017"], technique_ids=["T1566"])
+
+    # Risk transfer (README, "Insurance"): a cyber policy in force, so the analysis shows gross and net,
+    # and a property policy offered by a broker, as an alternative to a control in Decisions
+    svc.create_policy("Cyber insurance", [ransomware.id, breach.id], status="IN_FORCE",
+                      insurer="Nordic Mutual Insurance", policy_number="CY-2026-0417", owner_id=john.id,
+                      deductible=250_000, limit=2_500_000, premium=125_000, renewal_date=D("2027-03-31"),
+                      description="Incident response, restoration and liability; the first 250,000 of each event is ours")
+    svc.create_policy("Property insurance", [fire.id], status="PROPOSED", insurer="Nordic Mutual Insurance",
+                      owner_id=john.id, deductible=500_000, limit=15_000_000, premium=85_000,
+                      description="Offered by our broker: buildings and contents, with business interruption")
 
     svc.create_control_event(edr.id, D("2026-09-15"), event_type="TEST", status="PASSED",
                              description="Quarterly EDR coverage check: 99.6% of endpoints")
