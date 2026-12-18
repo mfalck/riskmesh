@@ -506,8 +506,8 @@ def _scale_nodes(n: int, nu: Optional[float]) -> Tuple[np.ndarray, np.ndarray]:
     x, w = leggauss(n)
     x = (x + 1) / 2 * (hi - lo) + lo
     big_w = np.exp(x)
-    w = w * chi2.pdf(big_w, nu) * big_w   # the density of log W
-    return np.sqrt(big_w / nu), w / w.sum()
+    density = np.asarray(w * chi2.pdf(big_w, nu) * big_w, dtype=float)   # the density of log W
+    return np.sqrt(big_w / nu), density / density.sum()
 
 
 def _block(b: np.ndarray, nu: Optional[float], n: int, n_scale: int, p: float = 1.0) -> Block:
