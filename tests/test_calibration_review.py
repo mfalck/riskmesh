@@ -144,8 +144,10 @@ def test_api():
     assert svc.list_audit(entity_type="risk")[0].reason.startswith("The log is right - calibrated")
 
 
-def test_command_line(svc, capsys, monkeypatch):
+def test_command_line(capsys, monkeypatch):
+    # one service for several commands: in memory (a database backend's connection closes after each command)
     from riskmesh.presentation import cli
+    svc = RiskService(MemoryRepository())
     monkeypatch.setattr(cli, "make_service", lambda *a, **k: svc, raising=False)
     _, risk, _ = build(svc)
     assert cli.main(["calibrate", "--review"]) == 0
