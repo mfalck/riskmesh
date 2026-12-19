@@ -429,8 +429,13 @@ def test_terms_per_event_and_per_year_together(engine):
     order = np.argsort(net, kind="stable")
     cdf = np.cumsum(pmf[order])
     for q in PERCENTILES:
+        if sampled:  # the losses are 10 apart: a sampled percentile is right where the exact cdf crosses q
+            value, slack = kept[f"p{q}"], 5 * math.sqrt(q / 100 * (1 - q / 100) / TRIALS)
+            assert float(pmf[net < value].sum()) <= q / 100 + slack, q
+            assert float(pmf[net <= value].sum()) >= q / 100 - slack, q
+            continue
         exact = float(net[order][np.searchsorted(cdf, q / 100 - 1e-12)])
-        assert kept[f"p{q}"] == pytest.approx(exact, abs=10 if sampled else 1e-6), q
+        assert kept[f"p{q}"] == pytest.approx(exact, abs=1e-6), q
 
 
 # -- Several outcomes of one event: a consequence in a share of the events only --------------------------------
