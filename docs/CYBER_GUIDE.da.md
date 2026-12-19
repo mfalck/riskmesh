@@ -126,6 +126,14 @@ flere udfald, se ovenfor. Det er også,
 hvad en DORA-kundes informationsregister skal bruge (`riskmesh third-party
 dora`).
 
+**Hvor længe må den være nede?** Giv hver kritisk service dens
+*Nedbrudstolerance* i timer (den maksimalt acceptable afbrydelse) og den
+*Accepteret sandsynlighed om året ud over den*. *Tredjeparter >
+Nedbrudstolerance…* (`riskmesh third-party tolerance`) viser så pr. service
+sandsynligheden om året for et nedbrud, der varer længere, cirka hvor ofte,
+sandsynligheden for et nedbrud ud over RTO, og hvilke risici det kommer fra.
+En backupleverandør begrænser nedbruddet til failover-tiden.
+
 ## 2. Mangler der noget? Dækningsvisningen (ATT&CK)
 
 *Trusler > Dækning* viser de ATT&CK-teknikker, jeres trusler bruger, og om en

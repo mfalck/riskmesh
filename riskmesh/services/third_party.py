@@ -11,6 +11,7 @@ review would ask about: overdue reviews, contracts running out, critical
 suppliers without an exit plan, and so on.
 """
 
+import math
 from collections import defaultdict
 from datetime import date, timedelta
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Union
@@ -78,6 +79,16 @@ class ThirdParty(ServiceCore):
                 raise ValidationError(f"Service '{e.name}': a supplier can only be backed up by another one; give "
                                       "at least two that back each other up.")
             self._non_negative(e.failover_hours, "failover_hours")
+            if e.tolerance_hours is not None and (isinstance(e.tolerance_hours, bool) or not isinstance(
+                    e.tolerance_hours, (int, float)) or not 0 < float(e.tolerance_hours) < 1e6):
+                raise ValidationError(f"Service '{e.name}': the tolerance is the hours it may be down, above 0.")
+            if e.tolerance_probability is not None:
+                if isinstance(e.tolerance_probability, bool) or not isinstance(e.tolerance_probability, (int, float)) \
+                        or not 0 < float(e.tolerance_probability) < 1:
+                    raise ValidationError(f"Service '{e.name}': the accepted chance of an outage beyond the "
+                                          "tolerance is between 0 and 1 a year.")
+                if e.tolerance_hours is None:
+                    raise ValidationError(f"Service '{e.name}': an accepted chance needs the tolerance in hours.")
             e.data_locations = [str(x).strip() for x in e.data_locations or [] if str(x).strip()]
         elif isinstance(e, Customer):
             self._name(e, "Customer")
@@ -531,6 +542,58 @@ class ThirdParty(ServiceCore):
         """The loss of one event incl. consequences (a spec, or a Severity when there are consequences)."""
         sev = consequences.Severity.from_risk(self.engine_risk(risk, g), residual)
         return sev if sev.has_consequences else sev.impact
+
+    def impact_tolerance(self, residual: bool = True, service_id: Optional[str] = None) -> Dict[str, Any]:
+        """
+        Per service with a tolerance in hours: the risks that take it down, and how likely an outage beyond
+        the tolerance (and beyond its RTO) is in a year (domain/tolerance.py). Risks are independent here
+        and the stored estimates are used (drivers and correlations are not), so it is a first view.
+        """
+        from ..domain import tolerance as tol
+        g = self._graph()
+        services = [s for s in g["services"].values() if s.tolerance_hours and (not service_id or s.id == service_id)]
+        if service_id and not services:
+            raise ValidationError("The service has no tolerance in hours.")
+        rows = []
+        for s in sorted(services, key=lambda x: x.name):
+            risks = []
+            for r in g["risks"]:
+                spec = (residual and r.residual_outage_hours) or r.outage_hours
+                if not spec:
+                    continue
+                freq = (residual and r.residual_frequency) or r.frequency
+                cap = None
+                if s.id not in self._services_disrupted(r, g):
+                    saved = {sid for sup in r.supplier_ids for sid in self._saved_by_redundancy(sup, g)}
+                    if s.id not in saved or not s.failover_hours:
+                        continue
+                    cap = float(s.failover_hours)
+                q = tol.exceed(spec, s.tolerance_hours, cap)
+                q_rto = tol.exceed(spec, s.rto_hours, cap) if s.rto_hours else None
+                n = tol.events_a_year(freq)
+                risks.append({"id": r.id, "name": r.name, "events_a_year": n, "failover_hours": cap,
+                              "share_beyond": q, "breaches_a_year": n * q,
+                              "no_breach": tol.no_breach(freq, q),
+                              "share_beyond_rto": q_rto,
+                              "no_breach_rto": tol.no_breach(freq, q_rto) if q_rto is not None else None,
+                              "excess_hours_a_year": n * tol.excess_hours(spec, s.tolerance_hours, cap)})
+            risks.sort(key=lambda x: -x["breaches_a_year"])
+            p = 1.0 - math.prod(x["no_breach"] for x in risks)
+            rto = (1.0 - math.prod(x["no_breach_rto"] for x in risks)) if s.rto_hours else None
+            breaches = sum(x["breaches_a_year"] for x in risks)
+            accepted = s.tolerance_probability
+            rows.append({"id": s.id, "name": s.name, "criticality": s.criticality,
+                         "tolerance_hours": s.tolerance_hours, "rto_hours": s.rto_hours,
+                         "accepted": accepted, "probability": p, "breaches_a_year": breaches,
+                         "once_in_years": 1 / breaches if breaches > 0 else None,
+                         "excess_hours_a_year": sum(x["excess_hours_a_year"] for x in risks),
+                         "probability_beyond_rto": rto,
+                         "status": None if accepted is None else ("breached" if p > accepted else "within"),
+                         "customers": len(g["customers_of"].get(s.id, ())), "risks": risks})
+        return {"residual": residual, "services": rows,
+                "without_tolerance": sorted(x.name for x in g["services"].values() if not x.tolerance_hours),
+                "note": "Risks are taken as independent and their stored estimates are used: drivers and "
+                        "correlations are not included."}
 
     def stress_test(self, hours: float, supplier_id: Optional[str] = None,
                     service_id: Optional[str] = None) -> Dict[str, Any]:

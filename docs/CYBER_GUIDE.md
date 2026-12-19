@@ -100,6 +100,13 @@ payment), how long an outage costs, and their findings. A supplier that is
 compromised rather than only down is a risk with several outcomes, see above. This is also what a
 DORA customer's register of information needs (`riskmesh third-party dora`).
 
+**How long may it be down?** Give each critical service its *Impact tolerance*
+in hours (the maximum tolerable disruption) and the *Accepted chance a year
+beyond it*. *Third parties > Impact tolerance…* (`riskmesh third-party
+tolerance`) then shows, per service, the chance a year of an outage that lasts
+longer, about how often, the chance of an outage beyond its RTO, and which
+risks it comes from. A backup supplier caps the outage at the failover time.
+
 ## 2. Is something missing? The coverage view
 
 *Threats > Coverage* lists the ATT&CK techniques your threats use and whether

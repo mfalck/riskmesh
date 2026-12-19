@@ -708,6 +708,12 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         """Concentration (who depends on which supplier and service) and review findings."""
         return svc.third_party_overview()
 
+    @api.get("/third-parties/tolerance", tags=["third parties"])
+    @figures
+    def impact_tolerance(residual: bool = True, service_id: Optional[str] = None):
+        """Per service with a tolerance in hours: how likely an outage beyond it is in a year, and from which risks."""
+        return svc.impact_tolerance(residual=residual, service_id=service_id)
+
     @api.get("/third-parties/stress-test", tags=["third parties"])
     @figures
     def stress_test(hours: float, supplier_id: Optional[str] = None, service_id: Optional[str] = None):

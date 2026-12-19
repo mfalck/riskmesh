@@ -304,6 +304,10 @@ class Service(Entity):
     failover_hours: Optional[float] = None       # the outage while it switches to the other supplier
     rto_hours: Optional[float] = None            # recovery time objective
     rpo_hours: Optional[float] = None            # recovery point objective
+    # how long it may be down (the maximum tolerable disruption; DORA's impact tolerance), and the chance a
+    # year of an outage beyond it that is accepted. See domain/tolerance.py
+    tolerance_hours: Optional[float] = None
+    tolerance_probability: Optional[float] = None
     outage_cost_per_hour: Optional[float] = None  # our own cost while it is down (staff, recovery, lost sales)
     ict_service_type: Optional[str] = None       # e.g. "Cloud hosting (IaaS)", as customers' DORA registers ask
     data_locations: List[str] = field(default_factory=list)   # where its data is stored and processed

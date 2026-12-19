@@ -1259,5 +1259,19 @@
 "Observed outages: model – actual": "Observerede nedbrud: model – faktisk",
 "Penalties: model – paid": "Bod: model – betalt",
 "Outage hours P10 – P90": "Nedbrudstimer P10 – P90",
-"Also apply the calibrated outage duration": "Anvend også den kalibrerede nedbrudsvarighed"
+"Also apply the calibrated outage duration": "Anvend også den kalibrerede nedbrudsvarighed",
+"How long it may be down: the maximum tolerable disruption (DORA's impact tolerance). Impact tolerance on the Third parties page shows how likely an outage beyond it is.": "Hvor længe den må være nede: den maksimalt acceptable afbrydelse (DORA's impact tolerance). Nedbrudstolerance på siden Tredjeparter viser, hvor sandsynligt et længere nedbrud er.",
+"not set": "ikke angivet",
+"The chance a year of an outage beyond the tolerance that is accepted": "Den sandsynlighed om året for et nedbrud ud over tolerancen, der accepteres",
+"Impact tolerance": "Nedbrudstolerance",
+"Accepted chance a year beyond it": "Accepteret sandsynlighed om året ud over den",
+"Impact tolerance…": "Nedbrudstolerance…",
+"Per service: how long it may be down, and the chance a year of an outage beyond it": "Pr. service: hvor længe den må være nede, og sandsynligheden om året for et længere nedbrud",
+"How long each service may be down, and the chance a year of an outage that lasts longer, from the risks that take it down and their outage durations. Set the tolerance on the service.": "Hvor længe hver service må være nede, og sandsynligheden om året for et nedbrud, der varer længere, ud fra de risici, der tager den ned, og deres nedbrudsvarighed. Tolerancen angives på servicen.",
+"Tolerance (hours)": "Tolerance (timer)",
+"Chance a year": "Sandsynlighed om året",
+"About once in": "Cirka én gang på",
+"Beyond the RTO": "Ud over RTO",
+"beyond the accepted": "over det accepterede",
+"Service": "Service"
 }

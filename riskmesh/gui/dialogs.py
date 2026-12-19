@@ -976,6 +976,17 @@ class ServiceDialog(BaseDialog):
                                 "running when one of them fails, after the failover time. A subcontractor they share "
                                 "takes them all down.")
         self.failover = _hours(s.failover_hours if s else None)
+        self.tolerance = _hours(s.tolerance_hours if s else None)
+        self.tolerance.setToolTip("How long it may be down: the maximum tolerable disruption (DORA's impact "
+                                  "tolerance). Impact tolerance on the Third parties page shows how likely an "
+                                  "outage beyond it is.")
+        self.accepted = QDoubleSpinBox()
+        self.accepted.setRange(0, 99)
+        self.accepted.setDecimals(1)
+        self.accepted.setSuffix(" %")
+        self.accepted.setSpecialValueText("not set")
+        self.accepted.setValue(100 * (s.tolerance_probability or 0) if s else 0)
+        self.accepted.setToolTip("The chance a year of an outage beyond the tolerance that is accepted")
         self.assets = _check_list(svc.list_assets(), set(s.asset_ids) if s else set(), height=90)
         self.description = QPlainTextEdit((s.description or "") if s else "")
         self.description.setFixedHeight(50)
@@ -989,6 +1000,7 @@ class ServiceDialog(BaseDialog):
                          ("Recovery point (RPO)", self.rpo), ("Outage cost per hour", self.cost),
                          ("Depends on suppliers", self.suppliers),
                          ("Of these, back each other up", self.backups), ("Failover time", self.failover),
+                         ("Impact tolerance", self.tolerance), ("Accepted chance a year beyond it", self.accepted),
                          ("Runs on assets", self.assets), ("Description", self.description)):
             self.form.addRow(label, w)
         self.finish()
@@ -1000,6 +1012,9 @@ class ServiceDialog(BaseDialog):
                 "outage_cost_per_hour": _float(self.cost),
                 "supplier_ids": _checked(self.suppliers), "asset_ids": _checked(self.assets),
                 "redundant_supplier_ids": _checked(self.backups), "failover_hours": _float(self.failover),
+                "tolerance_hours": _float(self.tolerance),
+                "tolerance_probability": (self.accepted.value() / 100 if self.accepted.value() > 0
+                                          and _float(self.tolerance) else None),
                 "ict_service_type": self.ict_type.text().strip() or None,
                 "data_locations": _split(self.locations.text()),
                 "description": self.description.toPlainText().strip() or None}
@@ -2901,6 +2916,68 @@ class ExploitableDialog(QDialog):
         buttons = QDialogButtonBox(QDialogButtonBox.Close)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+
+
+class ImpactToleranceDialog(QDialog):
+    """Per service with a tolerance in hours: how likely an outage beyond it is in a year, and from which risks."""
+
+    def __init__(self, svc: RiskService, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        from .widgets import Table
+        self.svc = svc
+        self.setWindowTitle("Impact tolerance")
+        self.resize(900, 560)
+        layout = QVBoxLayout(self)
+        intro = QLabel("How long each service may be down, and the chance a year of an outage that lasts longer, "
+                       "from the risks that take it down and their outage durations. Set the tolerance on the "
+                       "service.")
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+        self.inherent = QCheckBox("Before controls")
+        self.inherent.toggled.connect(self.refresh)
+        layout.addWidget(self.inherent)
+        self.table = Table(["Service", "Tolerance (hours)", "Chance a year", "Accepted", "About once in",
+                            "Beyond the RTO", "Status"], numeric=(1, 2, 3, 5))
+        self.table.itemSelectionChanged.connect(self.show_detail)
+        layout.addWidget(self.table, 2)
+        self.detail = QPlainTextEdit()
+        self.detail.setReadOnly(True)
+        layout.addWidget(self.detail, 1)
+        close = QDialogButtonBox(QDialogButtonBox.Close)
+        close.rejected.connect(self.reject)
+        layout.addWidget(close)
+        self.refresh()
+
+    def refresh(self) -> None:
+        self.result = self.svc.impact_tolerance(residual=not self.inherent.isChecked())
+        rows = self.result["services"]
+        status = {"breached": "beyond the accepted", "within": "within", None: "-"}
+        self.table.fill([[r["name"], f"{r['tolerance_hours']:g}", f"{r['probability']:.1%}",
+                          "-" if r["accepted"] is None else f"{r['accepted']:.1%}",
+                          "-" if r["once_in_years"] is None else f"{r['once_in_years']:.0f} years",
+                          "-" if r["probability_beyond_rto"] is None else f"{r['probability_beyond_rto']:.1%}",
+                          status[r["status"]]] for r in rows],
+                        keys=[r["id"] for r in rows],
+                        colors={(i, 6): "#c0392b" for i, r in enumerate(rows) if r["status"] == "breached"})
+        missing = self.result["without_tolerance"]
+        self.detail.setPlainText(("Services without a tolerance: " + ", ".join(missing) + "\n\n" if missing else "")
+                                 + self.result["note"])
+
+    def show_detail(self) -> None:
+        key = self.table.selected_key()
+        row = next((r for r in self.result["services"] if r["id"] == key), None)
+        if row is None:
+            return
+        lines = [f"{row['name']}: down at most {row['tolerance_hours']:g} hours, {row['customers']} customer(s)",
+                 f"Outages beyond it: {row['breaches_a_year']:.2f} a year expected, "
+                 f"{row['excess_hours_a_year']:.1f} hours beyond it a year", ""]
+        for r in row["risks"]:
+            fo = f", fails over in {r['failover_hours']:g} hours" if r["failover_hours"] else ""
+            lines.append(f"{r['name']}: {r['events_a_year']:.2f} outages a year, {r['share_beyond']:.0%} of them "
+                         f"beyond the tolerance{fo}")
+        if not row["risks"]:
+            lines.append("No risk with an outage duration takes this service down.")
+        self.detail.setPlainText("\n".join(lines))
 
 
 class AssuranceReportsDialog(QDialog):

@@ -974,6 +974,8 @@ class ServiceCreate(_In):
     redundant_supplier_ids: List[str] = Field([], description="of supplier_ids, those that back each other up")
     failover_hours: Optional[float] = Field(None, ge=0)
     rto_hours: Optional[float] = Field(None, ge=0)
+    tolerance_hours: Optional[float] = Field(None, gt=0, lt=1e6)        # how long it may be down
+    tolerance_probability: Optional[float] = Field(None, gt=0, lt=1)    # accepted chance a year beyond it
     rpo_hours: Optional[float] = Field(None, ge=0)
     outage_cost_per_hour: Optional[float] = Field(None, ge=0)
     ict_service_type: Optional[str] = None
@@ -991,6 +993,8 @@ class ServiceUpdate(_In):
     redundant_supplier_ids: Optional[List[str]] = None
     failover_hours: Optional[float] = Field(None, ge=0)
     rto_hours: Optional[float] = Field(None, ge=0)
+    tolerance_hours: Optional[float] = Field(None, gt=0, lt=1e6)        # how long it may be down
+    tolerance_probability: Optional[float] = Field(None, gt=0, lt=1)    # accepted chance a year beyond it
     rpo_hours: Optional[float] = Field(None, ge=0)
     outage_cost_per_hour: Optional[float] = Field(None, ge=0)
     ict_service_type: Optional[str] = None
@@ -1008,6 +1012,8 @@ class ServiceOut(_Out):
     redundant_supplier_ids: List[str] = []
     failover_hours: Optional[float] = None
     rto_hours: Optional[float] = None
+    tolerance_hours: Optional[float] = None
+    tolerance_probability: Optional[float] = None
     rpo_hours: Optional[float] = None
     outage_cost_per_hour: Optional[float] = None
     ict_service_type: Optional[str] = None

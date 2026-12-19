@@ -336,6 +336,29 @@ def _assurance(svc: Any, args: Any) -> int:
     return 0
 
 
+def print_impact_tolerance(t) -> None:
+    """Per service with a tolerance: how likely an outage beyond it is in a year."""
+    if not t["services"]:
+        print("No service has a tolerance in hours yet (tolerance_hours on the service).")
+        return
+    print(f"Impact tolerance ({'after' if t['residual'] else 'before'} controls)")
+    print(f"{'Service':<32}{'Tolerance':>10}{'Chance/yr':>11}{'Accepted':>10}{'Once in':>10}  Status")
+    for s in t["services"]:
+        accepted = "-" if s["accepted"] is None else f"{s['accepted']:.1%}"
+        once = "-" if s["once_in_years"] is None else f"{s['once_in_years']:.0f} yrs"
+        status = {"breached": "BEYOND", "within": "within"}.get(s["status"] or "", "-")
+        print(f"{s['name'][:31]:<32}{s['tolerance_hours']:>8g} h{s['probability']:>11.1%}{accepted:>10}{once:>10}  {status}")
+        if s["probability_beyond_rto"] is not None:
+            print(f"  beyond its RTO of {s['rto_hours']:g} h: {s['probability_beyond_rto']:.1%} a year")
+        for r in s["risks"][:5]:
+            fo = f", fails over in {r['failover_hours']:g} h" if r["failover_hours"] else ""
+            print(f"  {r['name'][:40]:<41}{r['events_a_year']:.2f} events/yr, {r['share_beyond']:.0%} of them "
+                  f"beyond{fo}")
+    if t["without_tolerance"]:
+        print("Without a tolerance: " + ", ".join(t["without_tolerance"]))
+    print(t["note"])
+
+
 def print_supplier_concentration(r: Dict[str, Any]) -> None:
     """What each supplier puts at stake."""
     print(f"What each supplier puts at stake (an outage of {r['hours']:g} hours)")
@@ -1010,6 +1033,8 @@ def _third_party(args, svc: RiskService) -> int:
             print("  No penalty terms registered for: " + ", ".join(st["customers_without_penalty_terms"]))
     elif cmd == "concentration":
         print_supplier_concentration(svc.supplier_concentration(args.hours))
+    elif cmd == "tolerance":
+        print_impact_tolerance(svc.impact_tolerance(residual=not args.inherent))
     elif cmd == "customer":
         c = _find(svc.list_customers(), args.name)
         if not c:
@@ -1460,6 +1485,8 @@ def build_parser() -> argparse.ArgumentParser:
     tpk = tp_sub.add_parser("concentration", help="what each supplier puts at stake, with redundancy, and the "
                                                   "single points of failure")
     tpk.add_argument("--hours", type=float, default=24.0, help="the outage to cost (default 24)")
+    tpt = tp_sub.add_parser("tolerance", help="per service: the chance a year of an outage beyond its tolerance")
+    tpt.add_argument("--inherent", action="store_true", help="before controls (default: after)")
     tps = tp_sub.add_parser("stress", help="what an outage of N hours costs (own cost and penalties)")
     tps.add_argument("name", help="supplier or service name (or id)")
     tps.add_argument("hours", type=float)

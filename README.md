@@ -1472,6 +1472,23 @@ calibrated outage duration*) stores it. The loss per event is then calibrated
 on what is left of each observed loss after the modelled cost of its hours, so
 the outage is not counted twice; observations without hours are left out of it.
 
+### Impact tolerance: how long a service may be down
+
+A service can state how long it may be down (`tolerance_hours`, *Impact
+tolerance*: the maximum tolerable disruption, DORA's impact tolerance) and the
+chance a year of an outage beyond it that is accepted (`tolerance_probability`).
+`riskmesh third-party tolerance`, `GET /api/third-parties/tolerance` and
+*Third parties > Impact tolerance…* give per service the chance a year of an
+outage beyond the tolerance, the expected number and hours beyond it, the
+chance of an outage beyond its RTO, the status against the accepted chance,
+and the risks it comes from (`riskmesh/domain/tolerance.py`). An event of a
+risk breaches it when its outage duration D exceeds the tolerance, so the
+breaches are the risk's events thinned with q = P(D > T): Poisson with rate
+λq, a negative binomial with no breach with probability (1 + mq/k)^-k, a
+Bernoulli with pq. Risks are independent and their stored estimates are used
+(drivers and correlations are not included). A service that fails over to a
+backup is down min(D, failover hours). Closed-form tests check each case.
+
 ### Redundancy and what each supplier puts at stake
 
 A service can name the suppliers that back each other up

@@ -117,10 +117,12 @@ def seed_demo(svc: RiskService, today: Optional[date] = None) -> None:
     portal = svc.create_service(dev.id, "Citizen self-service portal", criticality="CRITICAL",
                                 owner_id=david.id, asset_ids=[webapp.id, db.id],
                                 supplier_ids=[hosting.id, mail.id], rto_hours=4, rpo_hours=1, outage_cost_per_hour=3_000,
+                                tolerance_hours=8, tolerance_probability=0.1,
                                 description="SaaS portal our customers offer to their citizens",
                                 ict_service_type="Software as a service (SaaS)", data_locations=["DK", "DE"])
     metering = svc.create_service(it.id, "Meter data hub", criticality="HIGH", owner_id=jane.id,
                                   asset_ids=[db.id], supplier_ids=[hosting.id], rto_hours=8, rpo_hours=0.25,
+                                  tolerance_hours=24, tolerance_probability=0.05,
                                   outage_cost_per_hour=2_000, ict_service_type="Data management and hosting",
                                   data_locations=["DK", "DE"])
     payroll = svc.create_service(finance.id, "Payroll processing", criticality="MEDIUM", owner_id=john.id)

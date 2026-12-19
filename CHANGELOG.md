@@ -4,6 +4,17 @@
 
 ### Added
 
+- **Impact tolerance per service.** A service can state how long it may be
+  down (`tolerance_hours`) and the chance a year of an outage beyond it that
+  is accepted (`tolerance_probability`). `riskmesh third-party tolerance`,
+  `GET /api/third-parties/tolerance` and *Third parties > Impact tolerance…*
+  show per service the chance a year of an outage beyond it, about how often,
+  the hours beyond it, the chance of an outage beyond its RTO, whether that is
+  within the accepted chance, and the risks it comes from. Exact for Poisson,
+  negative binomial and Bernoulli frequencies (thinning), with failover to a
+  backup supplier capping the outage. The demo's portal and meter data hub
+  have a tolerance. Danish texts and guide.
+
 - **Insurance terms per event and per year together, exact.** The analytic
   engine no longer simulates a policy with a deductible or limit per event and
   an annual aggregate deductible or limit: given how many events are in the

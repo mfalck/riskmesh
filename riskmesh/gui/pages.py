@@ -54,6 +54,7 @@ from .dialogs import (
     DriverEffectDialog,
     FindingDialog,
     FindingsImportDialog,
+    ImpactToleranceDialog,
     IncidentDialog,
     KriDialog,
     KriReadingDialog,
@@ -1557,6 +1558,10 @@ class ThirdPartyPage(Page):
                                  "single points of failure")
         concentration.clicked.connect(self.run_concentration)
         bar.addWidget(concentration)
+        tolerance = QPushButton("Impact tolerance…")
+        tolerance.setToolTip("Per service: how long it may be down, and the chance a year of an outage beyond it")
+        tolerance.clicked.connect(lambda: ImpactToleranceDialog(self.svc, self).exec())
+        bar.addWidget(tolerance)
         reports = QPushButton("Assurance reports…")
         reports.setToolTip("Suppliers' ISAE 3402 and SOC 2 reports: read the PDF, review, import; and what a review "
                            "would ask about")
