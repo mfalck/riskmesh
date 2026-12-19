@@ -192,6 +192,9 @@ class Risk(Entity):
     # all driven by the same duration (common shock, see consequences.py).
     outage_hours: Optional[Dict[str, Any]] = None
     residual_outage_hours: Optional[Dict[str, Any]] = None
+    # the share of the events that take the services down (the others cost only their ordinary loss), e.g. a
+    # compromised supplier that is also down in half of the cases. 1: every event
+    outage_share: float = 1.0
     # which categories of observed events and public benchmarks are evidence for this risk
     # (e.g. ["data breach", "phishing"]); the risk's own category always counts too
     evidence_categories: List[str] = field(default_factory=list)
@@ -281,6 +284,12 @@ class Supplier(Entity):
     data_locations: List[str] = field(default_factory=list)   # e.g. ["DK", "EU"]
     certifications: List[str] = field(default_factory=list)   # e.g. ["ISO 27001", "ISAE 3402"]
     exit_plan: bool = False
+    # the exit plan as data (DORA art. 28(8)): how long leaving takes, what it costs, to what, and when it was
+    # last tested
+    exit_weeks: Optional[float] = None
+    exit_cost: Optional[float] = None
+    exit_alternative: Optional[str] = None
+    exit_tested: Optional[str] = None            # ISO date
     subcontractor_ids: List[str] = field(default_factory=list)
     lei: Optional[str] = None                    # Legal Entity Identifier (DORA register of information)
     company_number: Optional[str] = None         # national registration number, e.g. CVR
@@ -337,6 +346,8 @@ class Customer(Entity):
     penalty_per_hour: Optional[float] = None
     penalty_grace_hours: Optional[float] = None
     penalty_cap: Optional[float] = None          # per event
+    # the most it can get in penalties in a year, over all outages (e.g. a share of the contract value)
+    penalty_annual_cap: Optional[float] = None
     # what an outage costs the customer itself per hour (for the customer's own perspective)
     own_loss_per_outage_hour: Optional[float] = None
 
@@ -584,6 +595,11 @@ class Control(Entity):
     driver_reduction: Optional[float] = None     # share it lowers that driver's level by, 0-0.9
     iso_refs: List[str] = field(default_factory=list)  # ISO/IEC 27001:2022 Annex A controls, e.g. ["A.8.8"]
     failure_rate: Optional[float] = None         # share of the time it does not work (from tests and findings)
+    # FAIR-CAM's loss event controls: how soon it detects an incident (a detective control) and how soon it
+    # contains it and restores the service once detected (a corrective one), in hours, when it works. Together
+    # they limit how long an outage of its risks lasts (services/significance.py, response_times)
+    detection_hours: Optional[float] = None
+    response_hours: Optional[float] = None
     # the events of its risks it acts on (ids from Risk.events); a risk none of whose events are named gets
     # the effect on all its events. Empty: all events, as for a risk without events.
     event_ids: List[str] = field(default_factory=list)

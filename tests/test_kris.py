@@ -250,6 +250,24 @@ def test_failure_rate_from_tests_and_findings_weakens_the_control(svc):
     assert after == pytest.approx(before * 0.71, rel=0.02)
 
 
+def test_a_finding_counts_for_its_own_control_and_a_shared_reference_is_split(svc):
+    """Two controls share A.8.8: a finding named to one counts only there; one with only the reference is split."""
+    unit = svc.list_business_units()[0]
+    patch = svc.create_control(unit.id, "Patch management", effectiveness_rating=4, iso_refs=["A.8.8"])
+    pentest = svc.create_control(unit.id, "Yearly pentest", effectiveness_rating=4, iso_refs=["A.8.8"])
+    svc.create_finding("Patching too slow", d(50), iso_control="A.8.8", control_id=patch.id)
+    svc.create_finding("Patching too slow again", d(40), iso_control="A.8.8", control_id=patch.id)
+    rows = {r["id"]: r for r in svc.control_failure_rates()}
+    # 2 findings in 2 checks, prior 8% weighing 4: (2 + 0.32) / 6; the pentest has only its prior
+    assert rows[patch.id]["failure_rate"] == pytest.approx(2.32 / 6, abs=1e-4)
+    assert rows[pentest.id]["findings"] == 0 and rows[pentest.id]["failure_rate"] == pytest.approx(0.08)
+    svc.create_finding("Old servers", d(30), iso_control="A.8.8")      # no control named: shared
+    rows = {r["id"]: r for r in svc.control_failure_rates()}
+    assert rows[pentest.id]["findings_by_reference"] == 1 and rows[pentest.id]["finding_weight"] == 0.5
+    assert rows[pentest.id]["failure_rate"] == pytest.approx((0.5 + 0.32) / 4.5, abs=1e-4)
+    assert rows[patch.id]["finding_weight"] == 2.5 and "ISO reference only" in rows[patch.id]["reference_note"]
+
+
 # -- API ----------------------------------------------------------------------------------
 
 def test_api_uploads_overview_and_archive(svc):

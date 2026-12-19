@@ -50,6 +50,7 @@ from .dialogs import (
     CorrelationDialog,
     CustomerDialog,
     DimensionDialog,
+    DoraMajorIncidentsDialog,
     DriverDialog,
     DriverEffectDialog,
     FindingDialog,
@@ -67,6 +68,7 @@ from .dialogs import (
     PolicyDialog,
     PromoteDialog,
     ReferencePreviewDialog,
+    ResponseTimesDialog,
     RiskDialog,
     RiskEventDialog,
     SandboxDialog,
@@ -627,6 +629,10 @@ class ControlsPage(Page):
         coverage.setToolTip("How your controls cover ISO 27001 Annex A or your own catalogue of controls")
         coverage.clicked.connect(self.framework_coverage)
         bar.addWidget(coverage)
+        times = QPushButton("Detection and response…")
+        times.setToolTip("The outage hours the controls' times to detect and respond imply, per risk")
+        times.clicked.connect(lambda: ResponseTimesDialog(self.svc, self).exec())
+        bar.addWidget(times)
         for text, slot in (("New control", self.add), ("Edit", self.edit), ("Delete", self.delete)):
             b = QPushButton(text)
             b.setProperty("primary", slot == self.add)  # the main action, in the accent colour
@@ -706,7 +712,8 @@ class ControlsPage(Page):
             findings = f"{row['findings']} finding" + ("" if row["findings"] == 1 else "s")
             self.failure.setText(f"Last 3 years: {tests} ({row['failed_tests']:g} failed) and {findings}. "
                                  f"Estimated failure rate {row['failure_rate']:.0%} (the share of the time it does "
-                                 f"not work); the control's own failure rate: {current}.")
+                                 f"not work); the control's own failure rate: {current}."
+                                 + (f" {row['reference_note']}" if row["reference_note"] else ""))
 
     def add_test(self):
         cid = self.table.selected_key()
@@ -1562,6 +1569,10 @@ class ThirdPartyPage(Page):
         tolerance.setToolTip("Per service: how long it may be down, and the chance a year of an outage beyond it")
         tolerance.clicked.connect(lambda: ImpactToleranceDialog(self.svc, self).exec())
         bar.addWidget(tolerance)
+        major = QPushButton("DORA major incidents…")
+        major.setToolTip("Per risk: how often one incident would be a major ICT-related incident under DORA")
+        major.clicked.connect(lambda: DoraMajorIncidentsDialog(self.svc, self).exec())
+        bar.addWidget(major)
         reports = QPushButton("Assurance reports…")
         reports.setToolTip("Suppliers' ISAE 3402 and SOC 2 reports: read the PDF, review, import; and what a review "
                            "would ask about")
@@ -1723,6 +1734,7 @@ class ThirdPartyPage(Page):
                 lines.append(f"    saved by a backup: {', '.join(x['saved_by_redundancy'])}")
         lines += [f"Single point of failure: {p['name']}: {'; '.join(p['why'])}"
                   for p in r["single_points_of_failure"]]
+        lines += [f"Tier: {m['name']} is {m['note']}" for m in r["tier_mismatches"]]
         lines += [f"Shared subcontractor: {s['service']} is backed up by {' and '.join(s['backups'])}, but all "
                   f"depend on {s['subcontractor']}" for s in r["shared_subcontractors"]]
         lines += [f"Note: {n}" for n in r["notes"]]

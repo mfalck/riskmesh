@@ -27,14 +27,14 @@ def test_iso_levels_land_in_the_band_they_were_rated(lk, c):
 
 def test_fair_keeps_the_expected_values(svc):
     it = svc.create_business_unit("IT")
-    r = svc.create_risk(it.id, "Ransomware", method="fair", method_inputs=FAIR_INPUTS)
+    r = svc.create_risk(it.id, "Ransomware", method="fair", method_inputs={**FAIR_INPUTS, "loss_tail": "pert"})
     lef = (2 + 4 * 6 + 20) / 6 * (0.01 + 4 * 0.03 + 0.1) / 6
     assert r.frequency["rate"] == pytest.approx(lef, rel=1e-4)
     mean_loss = (100_000 + 4 * 500_000 + 3_000_000) / 6 + 0.3 * (50_000 + 4 * 300_000 + 2_000_000) / 6
     eal = svc.risk_scores(r)["inherent"]["expected_annual_loss"]
     assert eal == pytest.approx(lef * mean_loss, rel=0.01)
     assert r.residual_frequency["rate"] == pytest.approx(lef / 0.03 * 0.01 * 0.03 / ((0.01 + 0.12 + 0.1) / 6), rel=1e-3)
-    assert r.method_inputs["method_version"] == "2"
+    assert r.method_inputs["method_version"] == "3"
     assert "LEF" in methods.get("fair").summary(r.method_inputs)
 
 

@@ -27,6 +27,8 @@ import json
 from functools import lru_cache
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
+import numpy as np
+
 from .compound import POINTS, TOLERANCE, AccuracyError, LossDistribution, add_up, compound
 from .consequences import Severity
 from .risk_model import DEFAULT_PERCENTILES, consequence_report, term_index
@@ -47,14 +49,15 @@ def _specs(risk: Dict[str, Any], residual: bool) -> Spec:
 
 @lru_cache(maxsize=256)
 def _annual_loss(key: str) -> LossDistribution:
-    freq, impact, duration, terms = json.loads(key)
-    return compound(freq, Severity(impact, duration, terms).parts())
+    freq, impact, duration, terms, share = json.loads(key)
+    return compound(freq, Severity(impact, duration, terms, share).parts())
 
 
 def annual_loss(spec: Spec) -> LossDistribution:
     """The annual loss of one risk. The latest ones are remembered: the same risk is in many sums."""
     freq, impact = spec
-    parts = [impact.impact, impact.duration, impact.terms] if isinstance(impact, Severity) else [impact, None, []]
+    parts = ([impact.impact, impact.duration, impact.terms, impact.share] if isinstance(impact, Severity)
+             else [impact, None, [], 1.0])
     return _annual_loss(json.dumps([freq, *parts], sort_keys=True))
 
 
@@ -180,7 +183,15 @@ def analyse(risks: Dict[str, Dict[str, Any]], business_units: Dict[str, Dict[str
         for key in info:
             parts = [(specs[rid][0], sev.only([key])) for rid, sev in severities.items()
                      if any(t["key"] == key for t in sev.terms)]
-            stats_by_key[key] = aggregate(parts).statistics(percentiles)
+            dist = aggregate(parts)
+            stats_by_key[key] = dist.statistics(percentiles)
+            cap = info[key].get("annual_cap")
+            if cap is not None:   # the customer's penalties in a year, at most the cap: exact on the points
+                from .insurance import _mapped
+                leftover = max(1.0 - float(dist.pmf.sum()), 0.0)
+                def at_most(x: np.ndarray, c: float = float(cap)) -> np.ndarray:
+                    return np.minimum(x, c)
+                stats_by_key[key]["capped"] = _mapped(dist, at_most, leftover * cap).statistics(percentiles)
         report["consequences"] = consequence_report(stats_by_key, info)
     if joint and joint.components:
         report["correlation"] = {"applied": True, "pair_count": len(joint.pairs), "groups": joint.describe_correlations(),

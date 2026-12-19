@@ -1238,8 +1238,13 @@ class SimulationResult:
             "business_units": per_unit,
         }
         if self.term_losses:
-            report["consequences"] = consequence_report(
-                {k: loss_statistics(v, percentiles) for k, v in self.term_losses.items()}, self.term_info)
+            stats: Dict[str, Dict[str, Any]] = {}
+            for k, v in self.term_losses.items():
+                stats[k] = loss_statistics(v, percentiles)
+                cap = self.term_info.get(k, {}).get("annual_cap")
+                if cap is not None:
+                    stats[k]["capped"] = loss_statistics(np.minimum(v, cap), percentiles)
+            report["consequences"] = consequence_report(stats, self.term_info)
         if self.correlation:
             report["correlation"] = self.correlation
         if self.policies:
@@ -1266,15 +1271,24 @@ class SimulationResult:
 
 
 def consequence_report(stats_by_key: Dict[str, Dict[str, float]],
-                       info: Dict[str, Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
+                       info: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
     """Annual consequence losses per customer and per service, largest expected loss first."""
-    out: Dict[str, List[Dict[str, Any]]] = {"customers": [], "services": []}
+    out: Dict[str, Any] = {"customers": [], "services": []}
     for key, s in stats_by_key.items():
         i = info[key]
         out["customers" if i["kind"] == "customer" else "services"].append(
-            {"id": i["id"], "name": i["name"], "risk_count": i["risk_count"], **s})
-    for rows in out.values():
-        rows.sort(key=lambda r: r["mean"], reverse=True)
+            {"id": i["id"], "name": i["name"], "risk_count": i["risk_count"],
+             **({"annual_cap": i["annual_cap"]} if "annual_cap" in i else {}), **s})
+    capped = [r for r in out["customers"] if "capped" in r]
+    if capped:
+        # each customer's penalties are capped exactly; the totals above are not reduced (an upper bound)
+        out["annual_caps"] = {
+            "expected_reduction": sum(r["mean"] - r["capped"]["mean"] for r in capped),
+            "note": "Penalties to a customer with an annual cap are shown capped per customer. The totals of the "
+                    "risks and the organisation do not take the caps off, so in years with many outages they are "
+                    "somewhat too high (an upper bound); expected_reduction is how much on average."}
+    for side in ("customers", "services"):
+        out[side].sort(key=lambda r: r["mean"], reverse=True)
     return out
 
 
@@ -1287,6 +1301,8 @@ def term_index(risks: Dict[str, Dict[str, Any]], residual: bool):
         for t in sev.terms:
             entry = info.setdefault(t["key"], {"kind": t["kind"], "id": t["id"], "name": t["name"], "risk_count": 0})
             entry["risk_count"] += 1
+            if t.get("annual_cap") is not None:
+                entry["annual_cap"] = float(t["annual_cap"])
     return severities, info
 
 

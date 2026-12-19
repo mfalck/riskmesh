@@ -66,6 +66,10 @@ class Decisions(ServiceCore):
         v = c.failure_rate
         if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 1):
             raise ValidationError("failure_rate must be a share from 0 to 1 (e.g. 0.1 for 10%).")
+        for f in ("detection_hours", "response_hours"):
+            v = getattr(c, f)
+            if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 8760):
+                raise ValidationError(f"{f} must be from 0 to 8,760 hours.")
         v = c.in_place
         if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 1):
             raise ValidationError("in_place must be a share from 0 to 1 (e.g. 0.5 when half of it is in place).")
@@ -571,8 +575,15 @@ class Decisions(ServiceCore):
         """The method or its inputs changed (not just the version of the method)."""
         if "method" in changes:
             return True
-        before, after = changes.get("method_inputs") or ({}, {})
-        return {**(before or {}), "method_version": None} != {**(after or {}), "method_version": None}
+        pair: Any = changes.get("method_inputs") or ({}, {})
+        before: Dict[str, Any] = dict(pair[0] or {})
+        after: Dict[str, Any] = dict(pair[1] or {})
+        if before and after and (before.get("method_version") or "") != (after.get("method_version") or ""):
+            # an update to the current version: compared as that version takes the earlier inputs
+            from ..domain import methods
+            if any(m.upgraded(before) == m.upgraded(after) for m in methods.all_methods()):
+                return False
+        return {**before, "method_version": None} != {**after, "method_version": None}
 
     def resolve_lost_effect(self, control_id: str, risk_id: str, apply: bool) -> Risk:
         """

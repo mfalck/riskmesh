@@ -275,7 +275,7 @@ def test_fair():
     primary, secondary, p_sec = {"min": 1e4, "mode": 5e4, "max": 4e5}, {"min": 1e5, "mode": 2e5, "max": 1e6}, 0.25
     svc, _ = portfolio({"name": "R", "method": "fair", "method_inputs": {
         "tef": tef, "vulnerability": vuln, "primary_loss": primary,
-        "secondary_probability": p_sec, "secondary_loss": secondary}})
+        "secondary_probability": p_sec, "secondary_loss": secondary, "loss_tail": "pert"}})
     (t1, t2), (v1, v2) = _pert_moments(tef), _pert_moments(vuln)
     (x1, x2), (s1, s2) = _pert_moments(primary), _pert_moments(secondary)
     rate, rate_var = t1 * v1, t2 * v2 - (t1 * v1) ** 2           # TEF and vulnerability independent
@@ -466,3 +466,61 @@ def test_a_consequence_in_a_share_of_the_events(engine):
     for q in PERCENTILES:
         exact = float(loss[order][np.searchsorted(cumulative, q / 100 - 1e-12)])
         assert total[f"p{q}"] == pytest.approx(exact, abs=1e-6 if not sampled else 101), q
+
+
+@pytest.mark.parametrize("engine", ["analytic", "monte_carlo"])
+def test_an_outage_in_a_share_of_the_events(engine):
+    """
+    A compromised supplier, a Poisson number of times a year (rate 2): every case costs 100, 40% of them also
+    take the portal down for 3 hours at 1000 an hour. The cases with an outage are Poisson(0.8) and the others
+    Poisson(1.2), independent, so the annual loss is exactly 3100 K + 100 M.
+    """
+    svc = RiskService(MemoryRepository())
+    unit = svc.create_business_unit(name="Unit")
+    supplier = svc.create_supplier("SaaS")
+    svc.create_service(unit.id, "Portal", supplier_ids=[supplier.id], outage_cost_per_hour=1_000)
+    svc.create_risk(unit.id, "Supplier compromised", {"type": "poisson", "rate": 2.0}, {"dist": "fixed", "value": 100},
+                    supplier_ids=[supplier.id], outage_hours={"dist": "fixed", "value": 3}, outage_share=0.4)
+    total = analytic(svc) if engine == "analytic" else monte_carlo(svc)
+    k, m = np.meshgrid(np.arange(40), np.arange(40), indexing="ij")
+    pmf = (stats.poisson(0.8).pmf(k) * stats.poisson(1.2).pmf(m)).ravel()
+    loss = (3100 * k + 100 * m).ravel()
+    mean = float(loss @ pmf)
+    assert mean == pytest.approx(2 * (100 + 0.4 * 3000))
+    sampled = engine == "monte_carlo"
+    assert total["mean"] == pytest.approx(mean, rel=0.01 if sampled else 1e-9)
+    assert total["std"] == pytest.approx(math.sqrt(float((loss - mean) ** 2 @ pmf)), rel=0.01 if sampled else 1e-6)
+    order = np.argsort(loss, kind="stable")
+    cumulative = np.cumsum(pmf[order])
+    for q in PERCENTILES:
+        exact = float(loss[order][np.searchsorted(cumulative, q / 100 - 1e-12)])
+        assert total[f"p{q}"] == pytest.approx(exact, abs=1e-6 if not sampled else 101), q
+
+
+@pytest.mark.parametrize("engine", ["analytic", "monte_carlo"])
+def test_a_customer_s_annual_penalty_cap_over_two_risks(engine):
+    """
+    Two risks, each a Poisson number of outages a year (rate 1), each 4 hours long, take the customer's service
+    down; the penalty is 100 an hour, at most 1000 a year. The outages are Poisson(2), the penalties 400 N, so the
+    capped penalties are min(400 N, 1000): 0, 400, 800, then 1000.
+    """
+    svc = RiskService(MemoryRepository())
+    unit = svc.create_business_unit(name="Unit")
+    portal = svc.create_service(unit.id, "Portal")
+    svc.create_customer("Customer", service_ids=[portal.id], penalty_per_hour=100, penalty_annual_cap=1_000)
+    for name in ("A", "B"):
+        svc.create_risk(unit.id, name, {"type": "poisson", "rate": 1.0}, {"dist": "fixed", "value": 0},
+                        service_ids=[portal.id], outage_hours={"dist": "fixed", "value": 4})
+    report = (svc.simulation_report(engine="analytic") if engine == "analytic"
+              else svc.simulation_report(TRIALS, SEED, engine="monte_carlo"))
+    row = report["consequences"]["customers"][0]
+    n = np.arange(60)
+    pmf = POISSON.pmf(n)
+    gross, capped = 400 * n, np.minimum(400 * n, 1_000)
+    sampled = engine == "monte_carlo"
+    assert row["annual_cap"] == 1_000
+    assert row["mean"] == pytest.approx(float(gross @ pmf), rel=0.01 if sampled else 1e-9)
+    assert row["capped"]["mean"] == pytest.approx(float(capped @ pmf), rel=0.01 if sampled else 1e-8)
+    assert row["capped"]["p99"] == pytest.approx(1_000) and row["p99"] > 1_000
+    reduction = report["consequences"]["annual_caps"]["expected_reduction"]
+    assert reduction == pytest.approx(float((gross - capped) @ pmf), rel=0.02 if sampled else 1e-8)

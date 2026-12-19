@@ -15,7 +15,8 @@ The loss of one event is then
     X + sum over terms of term(D)
 
 with X the risk's ordinary impact and D ONE duration drawn for the event and
-shared by every term. That shared D is the point: an outage of a supplier
+shared by every term. With an outage share s below 1 only that share of the
+events takes anything down: D is 0 in the others. That shared D is the point: an outage of a supplier
 behind three customers hits all three in the same event, so their penalties
 add up in the tail instead of averaging out as independent risks would.
 Different events (and different risks) are still independent.
@@ -48,10 +49,11 @@ class Severity:
     """The loss of one event: an ordinary impact plus consequences of a shared outage duration."""
 
     def __init__(self, impact: Optional[Dict[str, Any]], duration: Optional[Dict[str, Any]] = None,
-                 terms: Iterable[Dict[str, Any]] = ()):
+                 terms: Iterable[Dict[str, Any]] = (), share: float = 1.0):
         self.impact = impact                      # None = no ordinary loss (only consequences)
         self.terms = list(terms) if duration else []
         self.duration = duration if self.terms else None
+        self.share = float(share) if share is not None else 1.0   # of the events, those with an outage
         self._points: Optional[Tuple[np.ndarray, np.ndarray]] = None
 
     @classmethod
@@ -59,12 +61,12 @@ class Severity:
         impact = (residual and risk.get("residual_impact")) or risk["impact"]
         duration = (residual and risk.get("residual_outage_hours")) or risk.get("outage_hours")
         terms = (risk.get("consequences") or {}).get("terms", [])
-        return cls(impact, duration, terms)
+        return cls(impact, duration, terms, risk.get("outage_share", 1.0))
 
     def only(self, keys: Iterable[str]) -> "Severity":
         """The consequences for some terms only (e.g. one customer), without the ordinary impact."""
         keys = set(keys)
-        return Severity(None, self.duration, [t for t in self.terms if t["key"] in keys])
+        return Severity(None, self.duration, [t for t in self.terms if t["key"] in keys], self.share)
 
     @property
     def has_consequences(self) -> bool:
@@ -87,7 +89,10 @@ class Severity:
             else:
                 both = compound(ONE_EVENT, parts)
                 hours, prob = both.x, both.pmf
-            self._points = (np.maximum(hours, 0.0), prob)
+            hours = np.maximum(hours, 0.0)
+            if self.share < 1:   # no outage in the other events: a duration of 0 costs nothing
+                hours, prob = np.concatenate([[0.0], hours]), np.concatenate([[1.0 - self.share], self.share * prob])
+            self._points = (hours, prob)
         return self._points
 
     def consequence_points(self, terms: Optional[List[Dict[str, Any]]] = None) -> Tuple[np.ndarray, np.ndarray]:
@@ -120,7 +125,7 @@ class Severity:
         if not self.terms:
             dist = self._impact_dist()
             return float((self.impact or {}).get("value", 0.0)) if dist is None else float(dist.median())
-        return _median(json.dumps([self.impact, self.duration, self.terms], sort_keys=True))
+        return _median(json.dumps([self.impact, self.duration, self.terms, self.share], sort_keys=True))
 
     # -- as points (analytic engine) -------------------------------------------------------------
 
@@ -147,6 +152,8 @@ class Severity:
         if not self.terms or n == 0:
             return x, {}
         hours = np.maximum(sample_impact(self._duration_spec(), n, rng), 0.0)
+        if self.share < 1:
+            hours = np.where(rng.random(n) < self.share, hours, 0.0)
         parts = {t["key"]: term_value(t, hours) for t in self.terms}
         return x + sum(parts.values()), parts
 

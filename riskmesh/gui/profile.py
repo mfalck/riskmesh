@@ -220,7 +220,8 @@ class RiskProfile(QWidget):
         try:
             freq, impact = self.inputs()
             stored = self.stored[1]
-            spec: Any = Severity(impact, stored.duration, stored.terms) if isinstance(stored, Severity) else impact
+            spec: Any = (Severity(impact, stored.duration, stored.terms, stored.share)
+                         if isinstance(stored, Severity) else impact)
             figures = curves.risk_curves(freq, spec)
         except Exception as e:
             self.note.setText(f"<span style='color:#b91c1c'>{html.escape(str(e))}</span>")

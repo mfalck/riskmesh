@@ -4,6 +4,44 @@
 
 ### Added
 
+- **Outages in a share of the events.** A risk can say that only a share of
+  its events take its services down (`outage_share`, *Takes them down in*), e.g.
+  a compromised supplier that only goes down in half of the compromises. Both
+  engines, the impact tolerance and the NIS2 significance use it.
+- **An annual cap on a customer's penalties** (`penalty_annual_cap`, *Penalty
+  cap a year*), over all outages and risks. Each customer's consequences are
+  shown with and without the cap, exactly in both engines; the risks' and the
+  organisation's totals are not reduced (an upper bound, said in the report).
+  The customer report uses the capped figures.
+- **Findings count for their own control first.** A finding named to a control
+  counts only there. One with only an ISO reference is shared by the controls
+  with that reference (each gets 1/n), and the control's row says so.
+- **The exit plan as data** for a supplier: how long leaving takes, what it
+  costs, to what, and when it was last tested (DORA art. 28(8)). The supplier
+  review asks about untested exit plans, a contract that ends before an exit
+  could be completed, and a plan without an alternative. The supplier
+  concentration now gives the tier each supplier's exposure calls for, and
+  lists the suppliers tiered too low.
+- **A tail beyond the maximum for FAIR losses (FAIR version 3).** By default a
+  FAIR loss is a lognormal with the minimum and maximum as a 90% interval, so
+  losses beyond the maximum are possible, as cyber losses are. `loss_tail:
+  "pert"` keeps the bounded PERT, and so does an assessment with a PERT shape.
+  Version 2 assessments keep their figures; updating one from version 1 keeps
+  its PERT.
+- **DORA major incidents.** `riskmesh significance --dora`, `GET
+  /api/significance/dora` and *Third parties > DORA major incidents…* show per
+  risk how often one incident would be a major ICT-related incident: it affects
+  a critical service and meets at least two of the modelled criteria (clients
+  affected, duration, economic impact). The thresholds are configurable in
+  `[dora]` and must be confirmed legally; data losses, reputational impact and
+  geographical spread are not modelled, so the figures are a lower bound.
+- **Detection and response times (FAIR-CAM).** A control can say how soon it
+  detects an incident and how soon it is contained and restored
+  (`detection_hours`, `response_hours`). `riskmesh response-times`, `GET
+  /api/controls/response-times` and *Controls > Detection and response…* show
+  the outage hours and their cost those times imply, and whether the risk's
+  outage hours after controls agree.
+
 - **Impact tolerance per service.** A service can state how long it may be
   down (`tolerance_hours`) and the chance a year of an outage beyond it that
   is accepted (`tolerance_probability`). `riskmesh third-party tolerance`,

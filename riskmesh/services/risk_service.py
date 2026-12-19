@@ -501,6 +501,11 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
                         low = float(spec["value"]) if dist is None else float(dist.ppf(0.001))
                         if low < 0:
                             raise ValueError(f"{label} cannot be negative")
+                share = e.outage_share
+                if isinstance(share, bool) or not isinstance(share, (int, float)) or not 0 < float(share) <= 1:
+                    raise ValueError("outage_share is the share of the events that take services down: above 0 "
+                                     "and at most 1")
+                e.outage_share = float(share)
             except (ValueError, TypeError, AttributeError, KeyError, ArithmeticError) as ex:
                 raise ValidationError(f"Risk '{e.name}': {ex}") from ex
         elif isinstance(e, Control):
@@ -888,7 +893,7 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
                 why = m.outdated(risk.method_inputs)
                 if not why:
                     continue
-                inputs = m.validate({k: v for k, v in risk.method_inputs.items() if k != "method_version"})
+                inputs = m.validate(m.upgraded(risk.method_inputs))
                 new = decisions.adjust_specs(m.to_specs(inputs, self.scoring), risk.method_adjustments)
             except ValueError:  # e.g. a plugin that is not installed
                 continue
@@ -920,7 +925,8 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         basis = (f"{row['method']} method version {row['version']} -> {row['current_version']}: expected annual loss "
                  f"{part['now']['mean']:,.0f} -> {part['updated']['mean']:,.0f}, "
                  f"P99 {part['now']['p99']:,.0f} -> {part['updated']['p99']:,.0f}")
-        inputs = {k: v for k, v in self.get_risk(risk_id).method_inputs.items() if k != "method_version"}
+        risk = self.get_risk(risk_id)
+        inputs = methods.get(risk.method).upgraded(risk.method_inputs)
         with self.context(reason=f"{self.reason} - {basis}" if self.reason else basis):
             return self._update(Risk, risk_id, {"method_inputs": inputs})
 

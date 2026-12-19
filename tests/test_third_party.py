@@ -133,3 +133,32 @@ def test_api():
         assert r["service_ids"] == [ser["id"]]
         assert "DORA" in c.get("/api/meta").json()["regulations"]
         assert c.delete(f"/api/suppliers/{sup.json()['id']}").status_code == 204
+
+
+def test_exit_plan_as_data_and_the_tier_the_exposure_calls_for():
+    svc = RiskService(MemoryRepository())
+    svc.create_business_unit(name="Unit")
+    from datetime import date, timedelta
+    unit = svc.list_business_units()[0]
+    soon = (date.today() + timedelta(weeks=8)).isoformat()
+    old = (date.today() - timedelta(days=500)).isoformat()
+    cloud = svc.create_supplier("Cloud host", tier="CRITICAL", contract_end=soon, next_review=soon,
+                                certifications=["ISO 27001"], exit_weeks=26, exit_cost=2_000_000, exit_tested=old)
+    assert cloud.exit_plan is True       # its details say there is one
+    portal = svc.create_service(unit.id, "Portal", criticality="CRITICAL", supplier_ids=[cloud.id], rto_hours=4)
+    mailer = svc.create_supplier("Mailer", tier="STANDARD")
+    svc.update_service(portal.id, supplier_ids=[cloud.id, mailer.id])
+    findings = {f["finding"] for f in svc.third_party_findings() if f["entity_id"] == cloud.id}
+    assert f"The exit plan was last tested {old}" in findings
+    assert f"The contract ends {soon}, before an exit taking 26 weeks could be completed" in findings
+    assert "The exit plan names no alternative" in findings
+    r = svc.supplier_concentration()
+    rows = {x["name"]: x for x in r["suppliers"]}
+    assert rows["Cloud host"]["exit"] == {"plan": True, "weeks": 26, "cost": 2_000_000, "alternative": None,
+                                          "tested": old}
+    assert rows["Cloud host"]["suggested_tier"] == "CRITICAL" and rows["Cloud host"]["tier_note"] is None
+    # the mailer takes down a critical service too, but is tiered standard
+    assert rows["Mailer"]["suggested_tier"] == "CRITICAL"
+    assert [m["name"] for m in r["tier_mismatches"]] == ["Mailer"]
+    with pytest.raises(ValidationError):
+        svc.create_supplier("Bad", exit_weeks=-1)

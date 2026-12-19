@@ -293,6 +293,14 @@ class RiskDialog(BaseDialog):
         lay3.addWidget(self.outage)
         lay3.addWidget(self.res_outage)
         tp = QFormLayout()
+        self.outage_share = QDoubleSpinBox()
+        self.outage_share.setRange(1, 100)
+        self.outage_share.setDecimals(0)
+        self.outage_share.setSuffix(" %")
+        self.outage_share.setValue(round(100 * (risk.outage_share if risk else 1.0)))
+        self.outage_share.setToolTip("The share of the events that take the services down, e.g. 50% when a "
+                                     "compromised supplier is also down in half of the cases")
+        tp.addRow("Takes them down in", self.outage_share)
         self.services = _check_list(svc.list_services(), set(risk.service_ids) if risk else set(), height=80)
         self.suppliers = _check_list(svc.list_suppliers(), set(risk.supplier_ids) if risk else set(), height=80)
         tp.addRow("Disrupts services", self.services)
@@ -562,6 +570,7 @@ class RiskDialog(BaseDialog):
             "outage_hours": self.outage.spec() if self.has_outage.isChecked() else None,
             "residual_outage_hours": (self.res_outage.spec() if self.has_outage.isChecked()
                                       and self.res_outage.spec() != self.outage.spec() else None),
+            "outage_share": self.outage_share.value() / 100 if self.has_outage.isChecked() else 1.0,
         }
 
 
@@ -782,6 +791,12 @@ class ControlDialog(BaseDialog):
         self.impact_red.setSuffix(" %")
         self.impact_red.setValue(round((c.impact_reduction or 0) * 100) if c else 0)
         self.impact_red.setToolTip("Share of the loss per event it removes (also shortens outages)")
+        self.detection = _hours(c.detection_hours if c else None)
+        self.detection.setToolTip("A detective control: how soon it detects an incident, when it works")
+        self.response = _hours(c.response_hours if c else None)
+        self.response.setToolTip("A corrective control: how soon the incident is contained and the service restored "
+                                 "once detected. With a time to detect, it limits how long the outages of its risks "
+                                 "last (Controls > Detection and response)")
         self.in_place = QSpinBox()
         self.in_place.setRange(0, 100)
         self.in_place.setSuffix(" %")
@@ -821,6 +836,7 @@ class ControlDialog(BaseDialog):
                          ("Implementation cost", self.impl_cost),
                          ("Annual cost", self.annual_cost), ("Lifetime", self.lifetime),
                          ("Prevents events", self.freq_red), ("Reduces loss per event", self.impact_red),
+                         ("Detects within", self.detection), ("Responds within", self.response),
                          ("In place today", self.in_place), ("Today vs fully in place", self.today),
                          ("Framework references", self.refs),
                          ("ATT&CK mitigations", self.mitigations), ("ATT&CK techniques", self.techniques)):
@@ -855,6 +871,7 @@ class ControlDialog(BaseDialog):
                 "impact_reduction": self.impact_red.value() / 100 or None,
                 "in_place": (self.in_place.value() / 100 or None)
                 if self.status.currentData() != "IMPLEMENTED" else None,
+                "detection_hours": _float(self.detection), "response_hours": _float(self.response),
                 "event_ids": _checked(self.events),
                 "iso_refs": _split(self.refs.text()),
                 "attack_mitigation_ids": _split(self.mitigations.text()),
@@ -922,6 +939,14 @@ class SupplierDialog(BaseDialog):
         self.personal.setChecked(bool(s and s.processes_personal_data))
         self.exit_plan = QCheckBox("Exit plan in place")
         self.exit_plan.setChecked(bool(s and s.exit_plan))
+        self.exit_weeks = QLineEdit("" if not s or s.exit_weeks is None else f"{s.exit_weeks:g}")
+        self.exit_weeks.setPlaceholderText("weeks it takes to leave")
+        self.exit_cost = QLineEdit("" if not s or s.exit_cost is None else f"{s.exit_cost:g}")
+        self.exit_cost.setPlaceholderText("what leaving costs")
+        self.exit_alternative = QLineEdit((s.exit_alternative or "") if s else "")
+        self.exit_alternative.setPlaceholderText("where to, e.g. another provider or in-house")
+        self.exit_tested = QLineEdit((s.exit_tested or "") if s else "")
+        self.exit_tested.setPlaceholderText("YYYY-MM-DD, when it was last tested")
         self.locations = QLineEdit(_csv(s.data_locations) if s else "")
         self.locations.setPlaceholderText("e.g. DK, EU")
         self.certs = QLineEdit(_csv(s.certifications) if s else "")
@@ -939,6 +964,8 @@ class SupplierDialog(BaseDialog):
                          ("Contract end", self.contract_end), ("Next review", self.next_review),
                          ("", self.personal), ("Data locations", self.locations),
                          ("Certifications / reports", self.certs), ("", self.exit_plan),
+                         ("Exit time", self.exit_weeks), ("Exit cost", self.exit_cost),
+                         ("Exit to", self.exit_alternative), ("Exit plan tested", self.exit_tested),
                          ("Its subcontractors", self.subs), ("LEI", self.lei), ("Company number", self.company_number),
                          ("Ultimate parent", self.parent_company), ("Description", self.description)):
             self.form.addRow(label, w)
@@ -951,6 +978,9 @@ class SupplierDialog(BaseDialog):
                 "contract_end": self.contract_end.text().strip() or None,
                 "next_review": self.next_review.text().strip() or None,
                 "processes_personal_data": self.personal.isChecked(), "exit_plan": self.exit_plan.isChecked(),
+                "exit_weeks": _float(self.exit_weeks), "exit_cost": _float(self.exit_cost),
+                "exit_alternative": self.exit_alternative.text().strip() or None,
+                "exit_tested": self.exit_tested.text().strip() or None,
                 "data_locations": _split(self.locations.text()), "certifications": _split(self.certs.text()),
                 "subcontractor_ids": _checked(self.subs), "lei": self.lei.text().strip() or None,
                 "company_number": self.company_number.text().strip() or None,
@@ -1052,12 +1082,14 @@ class CustomerDialog(BaseDialog):
         self.grace.setPlaceholderText("hours before the penalty starts")
         self.cap = QLineEdit("" if not c or c.penalty_cap is None else f"{c.penalty_cap:g}")
         self.cap.setPlaceholderText("maximum per outage (empty = no cap)")
+        self.annual_cap = QLineEdit("" if not c or c.penalty_annual_cap is None else f"{c.penalty_annual_cap:g}")
+        self.annual_cap.setPlaceholderText("maximum a year, over all outages (empty = no cap)")
         for label, w in (("Name", self.name), ("Sector", self.sector), ("Regulation", self.regulations),
                          ("", self.critical), ("Uses services", self.services), ("Account owner", self.owner),
                          ("Contract value", self.value), ("Contract end", self.contract_end),
                          ("Notify incidents within", self.notify), ("Contract grants", self.audit),
                          ("", self.exit), ("Penalty", self.penalty), ("Penalty after", self.grace),
-                         ("Penalty cap", self.cap), ("Notes", self.notes)):
+                         ("Penalty cap", self.cap), ("Penalty cap a year", self.annual_cap), ("Notes", self.notes)):
             self.form.addRow(label, w)
         self.finish()
 
@@ -1069,7 +1101,7 @@ class CustomerDialog(BaseDialog):
                 "notification_hours": _float(self.notify), "audit_rights": self.audit.isChecked(),
                 "exit_support": self.exit.isChecked(), "notes": self.notes.toPlainText().strip() or None,
                 "penalty_per_hour": _float(self.penalty), "penalty_grace_hours": _float(self.grace),
-                "penalty_cap": _float(self.cap)}
+                "penalty_cap": _float(self.cap), "penalty_annual_cap": _float(self.annual_cap)}
 
 
 def _risk_combo(svc: RiskService, selected: Optional[str]) -> QComboBox:
@@ -2978,6 +3010,107 @@ class ImpactToleranceDialog(QDialog):
         if not row["risks"]:
             lines.append("No risk with an outage duration takes this service down.")
         self.detail.setPlainText("\n".join(lines))
+
+
+class ResponseTimesDialog(QDialog):
+    """FAIR-CAM's detection and response: per risk, the outage hours its controls' times imply."""
+
+    def __init__(self, svc: RiskService, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        from .widgets import Table
+        self.setWindowTitle("Detection and response")
+        self.resize(900, 520)
+        layout = QVBoxLayout(self)
+        intro = QLabel("Implemented controls that detect and respond limit how long an outage lasts: at most the "
+                       "fastest detection plus the fastest response, when both work. Compared with the outage hours "
+                       "after controls the risk is estimated with.")
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+        self.rows = svc.response_times()
+        verdicts = {"agrees": "agrees", "no_estimate": "not in the estimate", "lower": "estimate lower",
+                    "higher": "estimate higher", "incomplete": "time missing"}
+
+        def hours(v):
+            return "-" if v is None else f"{v:.1f}"
+        table = Table(["Risk", "At most (hours)", "Works", "Before controls", "Implied", "Estimated", "Verdict"],
+                      numeric=(1, 2, 3, 4, 5))
+        table.fill([[r["risk"], hours(r.get("limit_hours")),
+                     "-" if r.get("works") is None else f"{r['works']:.0%}", hours(r.get("outage_hours_before")),
+                     hours(r.get("outage_hours_implied")), hours(r.get("outage_hours_stated")),
+                     verdicts[r["verdict"]]] for r in self.rows],
+                   keys=[r["risk_id"] for r in self.rows],
+                   colors={(i, 6): "#b45309" for i, r in enumerate(self.rows) if r["verdict"] != "agrees"})
+        layout.addWidget(table, 2)
+        self.table = table
+        self.detail = QPlainTextEdit()
+        self.detail.setReadOnly(True)
+        self.detail.setPlainText("No implemented control with a time to detect or respond acts on a risk with an "
+                                 "outage." if not self.rows else "Select a risk.")
+        layout.addWidget(self.detail, 1)
+        table.itemSelectionChanged.connect(self.show_detail)
+        close = QDialogButtonBox(QDialogButtonBox.Close)
+        close.rejected.connect(self.reject)
+        layout.addWidget(close)
+
+    def show_detail(self) -> None:
+        key = self.table.selected_key()
+        r = next((x for x in self.rows if x["risk_id"] == key), None)
+        if r is None:
+            return
+        lines = [r["explanation"], ""]
+        if r.get("limit_hours") is not None:
+            lines.append(f"Detected by {r['detected_by']}, responded to by {r['responded_by']}: an outage lasts at "
+                         f"most {r['limit_hours']:g} hours when both work ({r['works']:.0%} of the time).")
+            lines.append(f"Outage cost per event: {r['outage_cost_before']:,.0f} before controls, "
+                         f"{r['outage_cost_implied']:,.0f} with these times.")
+        for c in r["controls"]:
+            lines.append(f"  {c['name']}: detects within {c['detection_hours'] if c['detection_hours'] is not None else '-'}"
+                         f" h, responds within {c['response_hours'] if c['response_hours'] is not None else '-'} h")
+        self.detail.setPlainText("\n".join(lines))
+
+
+class DoraMajorIncidentsDialog(QDialog):
+    """Per risk that affects a critical service: how often one incident would be a major ICT-related incident."""
+
+    def __init__(self, svc: RiskService, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        from .widgets import Table
+        self.svc = svc
+        self.setWindowTitle("DORA major incidents")
+        self.resize(900, 520)
+        layout = QVBoxLayout(self)
+        intro = QLabel("How often a single incident of each risk would be a major ICT-related incident: it affects a "
+                       "critical service and meets at least two other criteria. Only the clients affected, the "
+                       "duration and the economic impact are modelled, so the figures are a lower bound.")
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+        self.inherent = QCheckBox("Before controls")
+        self.inherent.toggled.connect(self.refresh)
+        layout.addWidget(self.inherent)
+        self.table = Table(["Risk", "Critical services", "Clients affected", "Share of incidents", "A year",
+                            "Chance a year"], numeric=(2, 3, 4, 5))
+        layout.addWidget(self.table, 2)
+        self.detail = QPlainTextEdit()
+        self.detail.setReadOnly(True)
+        layout.addWidget(self.detail, 1)
+        close = QDialogButtonBox(QDialogButtonBox.Close)
+        close.rejected.connect(self.reject)
+        layout.addWidget(close)
+        self.refresh()
+
+    def refresh(self) -> None:
+        r = self.svc.dora_major_incidents(residual=not self.inherent.isChecked())
+        self.table.fill([[x["name"], ", ".join(x["critical_services"]), f"{x['client_share']:.0%}",
+                          f"{x['share_of_events']:.1%}", f"{x['expected_per_year']:.3f}",
+                          f"{x['prob_at_least_one']:.1%}"] for x in r["risks"]], keys=[x["id"] for x in r["risks"]])
+        t, tot = r["thresholds"], r["total"]
+        once = f", about once in {tot['once_in_years']:.0f} years" if tot["once_in_years"] else ""
+        self.detail.setPlainText(
+            f"Expected {tot['expected_per_year']:.3f} major incidents a year{once}; {tot['prob_at_least_one']:.1%} "
+            f"chance of at least one.\n\nThresholds: economic impact above {t['economic_loss']:,.0f}, more than "
+            f"{t['client_share']:.0%} of the clients, longer than {t['hours']:g} hours or a critical service down "
+            f"more than {t['critical_downtime_hours']:g} hours.\nNot modelled: {', '.join(r['not_modelled'])}.\n\n"
+            + r["note"])
 
 
 class AssuranceReportsDialog(QDialog):

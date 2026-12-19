@@ -30,6 +30,11 @@ These are invented examples. Use your own incidents, industry data or
 calibrated experts, and say which in *Source of the estimates*: it decides how
 uncertain the figures are.
 
+With the FAIR method, a loss per event has a tail beyond its maximum: the
+minimum and maximum are read as a 90% interval of a lognormal, so one loss in
+twenty is above the maximum. That is what cyber losses look like. Choose the
+bounded PERT (`loss_tail: "pert"`) only when the maximum really is a ceiling.
+
 ### One attack, several outcomes
 
 Ransomware with double extortion is one attack with more than one outcome:
@@ -51,8 +56,9 @@ of the leak, and the bad years have both. Both engines calculate it exactly.
 
 **A compromised supplier** works the same way: a risk that *Comes from
 suppliers* (the hosting or SaaS supplier) with an event *Supplier compromised*.
-If the supplier also goes down, tick *An event takes services down*: each
-compromise then costs its outage hours to you and your customers. The
+If the supplier also goes down, tick *An event takes services down*, and say
+in *Takes them down in* how big a share of the compromises take it down: each
+of those then costs its outage hours to you and your customers. The
 consequences add what the outage does not cover, such as your data leaked from
 the supplier in 40% of the compromises.
 
@@ -91,7 +97,15 @@ For each control in *Controls*:
 - **the effect**: the share of events it prevents or the share of the loss it
   removes (MFA on remote access might prevent 60-80% of the events that come in
   through stolen logins);
+- **how soon it detects and responds**, for detective and corrective controls
+  (*Detects within*, *Responds within*, in hours). With both, an outage lasts at
+  most the fastest detection plus the fastest response when they work;
+  *Controls > Detection and response…* (`riskmesh response-times`) shows the
+  outage hours that implies and whether the risk's hours after controls agree;
 - **an owner**, and its cost.
+
+Name the control on a finding where you can: a finding with only an ISO
+reference is shared between all the controls with that reference.
 
 ### Suppliers
 
@@ -106,6 +120,25 @@ beyond it*. *Third parties > Impact tolerance…* (`riskmesh third-party
 tolerance`) then shows, per service, the chance a year of an outage that lasts
 longer, about how often, the chance of an outage beyond its RTO, and which
 risks it comes from. A backup supplier caps the outage at the failover time.
+
+**What a customer can claim.** A customer's *Penalty cap* is per outage; its
+*Penalty cap a year* limits all its penalties in a year. The consequences per
+customer are shown with and without it.
+
+**Leaving a supplier.** For critical and important suppliers, record the exit
+plan as data: how many weeks leaving takes, what it costs, to what, and when
+it was last tested. The supplier review points out an untested plan and a
+contract that ends before an exit could be completed. *Supplier
+concentration* gives the tier each supplier's exposure calls for and lists
+those tiered too low.
+
+**Would it be a major incident?** *Third parties > DORA major incidents…*
+(`riskmesh significance --dora`) shows per risk how often one incident would
+be a major ICT-related incident: it affects a critical service and meets at
+least two other criteria. Only the clients affected, the duration and the
+economic impact are modelled, so it is a lower bound. The thresholds are our
+reading of Delegated Regulation (EU) 2024/1772, set in `[dora]` in the
+configuration: have them confirmed legally.
 
 ## 2. Is something missing? The coverage view
 

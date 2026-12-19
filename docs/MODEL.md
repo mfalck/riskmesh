@@ -521,3 +521,4 @@ with another version is not reused.
 | `insurance-2` | the analytic engine calculates terms per event and per year together exactly (they were simulated) |
 | `conditional-3` | the analytic engine splits the shocks of a driver that scales the loss as finely as the risk needs; earlier, with a narrow loss, P99 could be 15% too low |
 | FAIR version 2 | primary and secondary loss kept apart, and the frequency's uncertainty included; earlier the mean could be too high and the tail too low |
+| FAIR version 3 | a lognormal loss tail by default (the range as a 90% interval); version 2 assessments keep the bounded PERT |

@@ -137,3 +137,95 @@ def test_the_service_dialog_and_the_tolerance_window():
     assert "Cloud A down" in w.detail.toPlainText()
     w.inherent.setChecked(True)
     assert w.result["residual"] is False
+
+
+def test_an_outage_in_a_share_of_the_events_only():
+    svc, portal, risk, *_ = setup()
+    svc.update_risk(risk.id, outage_share=0.25)
+    row = svc.impact_tolerance()["services"][0]
+    q = 0.25 * beyond(4)
+    assert row["probability"] == pytest.approx(1 - math.exp(-2 * q), rel=1e-9)
+    with pytest.raises(ValidationError, match="outage_share"):
+        svc.update_risk(risk.id, outage_share=0)
+    # NIS2 significance by outage: a quarter of the events can be significant at most
+    svc.significant_outage_hours = 0.0001
+    share = next(r for r in svc.significance_report()["risks"] if r["id"] == risk.id)["share_of_events"]
+    assert share == pytest.approx(0.25, abs=0.01)
+
+
+def test_dora_major_incidents_by_the_modelled_criteria():
+    from riskmesh.services.significance import DoraThresholds
+    svc = RiskService(MemoryRepository())
+    unit = svc.create_business_unit(name="Unit")
+    portal = svc.create_service(unit.id, "Portal", criticality="CRITICAL")
+    intranet = svc.create_service(unit.id, "Intranet", criticality="LOW")
+    for i in range(10):   # 2 of 10 clients use the portal: 20%, above 10%
+        svc.create_customer(f"Client {i}", service_ids=[portal.id] if i < 2 else [intranet.id])
+    poisson = {"type": "poisson", "rate": 1.0}
+
+    def risk(name, hours, loss, service, share=1.0):
+        return svc.create_risk(unit.id, name, poisson, {"dist": "fixed", "value": loss}, service_ids=[service.id],
+                               outage_hours={"dist": "fixed", "value": hours}, outage_share=share)
+    long_ = risk("Long and costly", 30, 1_000_000, portal, share=0.5)   # three criteria, in half the events
+    risk("Short but critical", 3, 100, portal)         # clients and the critical downtime: two
+    risk("Brief", 1, 100, portal)                       # clients only: not major
+    risk("Intranet", 100, 5_000_000, intranet)          # no critical service: never major
+    r = svc.dora_major_incidents()
+    rows = {x["name"]: x for x in r["risks"]}
+    assert set(rows) == {"Long and costly", "Short but critical", "Brief"}
+    assert rows["Long and costly"]["critical_services"] == ["Portal"] and rows["Long and costly"]["client_share"] == 0.2
+    assert rows["Long and costly"]["share_of_events"] == pytest.approx(0.5, abs=0.02)
+    assert rows["Long and costly"]["expected_per_year"] == pytest.approx(0.5, abs=0.02)
+    assert rows["Short but critical"]["share_of_events"] == 1.0 and rows["Brief"]["share_of_events"] == 0.0
+    assert r["total"]["prob_at_least_one"] == pytest.approx(1 - math.exp(-1.5), abs=0.02)
+    assert r["risks"][0]["id"] in (long_.id, rows["Short but critical"]["id"])
+    # stricter thresholds: three criteria needed
+    strict = svc.dora_major_incidents(thresholds=DoraThresholds(minimum_criteria=3))
+    assert {x["name"]: x["share_of_events"] for x in strict["risks"]}["Short but critical"] == 0.0
+    assert "data losses" in r["not_modelled"]
+
+
+def test_dora_thresholds_come_from_the_configuration(tmp_path):
+    from riskmesh.bootstrap import make_service
+    from riskmesh.config import load_settings
+    cfg = tmp_path / "riskmesh.toml"
+    cfg.write_text('[storage]\nbackend = "memory"\n\n[dora]\neconomic_loss = 1000000\nminimum_criteria = 3\n',
+                   encoding="utf-8")
+    settings = load_settings(str(cfg))
+    assert settings.dora == {"economic_loss": 1_000_000, "minimum_criteria": 3}
+    svc = make_service(settings)
+    assert svc.dora_thresholds.economic_loss == 1_000_000 and svc.dora_thresholds.minimum_criteria == 3
+    assert svc.dora_thresholds.client_share == 0.10
+    cfg.write_text('[dora]\neconomic = 1\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="economic"):
+        load_settings(str(cfg))
+
+
+def test_detection_and_response_times_limit_the_outages():
+    """An outage of 10 hours; detected in 1 and restored in 2 hours when both controls work (90% and 80%)."""
+    svc = RiskService(MemoryRepository())
+    unit = svc.create_business_unit(name="Unit")
+    portal = svc.create_service(unit.id, "Portal", outage_cost_per_hour=1_000)
+    risk = svc.create_risk(unit.id, "Ransomware", {"type": "poisson", "rate": 1.0}, {"dist": "fixed", "value": 0},
+                           service_ids=[portal.id], outage_hours={"dist": "fixed", "value": 10},
+                           residual_outage_hours={"dist": "fixed", "value": 3.5})
+    detect = svc.create_control(unit.id, "EDR", control_type="DETECTIVE", risk_ids=[risk.id],
+                                implementation_status="IMPLEMENTED", detection_hours=1, failure_rate=0.1)
+    [row] = svc.response_times()
+    assert row["verdict"] == "incomplete" and "responds" in row["explanation"]
+    svc.create_control(unit.id, "Restore", control_type="CORRECTIVE", risk_ids=[risk.id],
+                       implementation_status="IMPLEMENTED", response_hours=2, failure_rate=0.2)
+    svc.create_control(unit.id, "Slow SOC", control_type="DETECTIVE", risk_ids=[risk.id],
+                       implementation_status="IMPLEMENTED", detection_hours=5)   # the fastest one counts
+    [row] = svc.response_times()
+    works = 0.9 * 0.8
+    implied = works * 3 + (1 - works) * 10        # 4.96 hours
+    assert row["limit_hours"] == 3 and row["works"] == pytest.approx(works) and row["detected_by"] == "EDR"
+    assert row["outage_hours_implied"] == pytest.approx(implied, rel=0.02)
+    assert row["outage_cost_implied"] == pytest.approx(1_000 * implied, rel=0.02)
+    assert row["outage_cost_before"] == pytest.approx(10_000)
+    assert row["verdict"] == "lower"      # 3.5 is more than 25% below 4.96
+    svc.update_risk(risk.id, residual_outage_hours={"dist": "fixed", "value": 5})
+    assert svc.response_times()[0]["verdict"] == "agrees"
+    with pytest.raises(ValidationError, match="detection_hours"):
+        svc.update_control(detect.id, detection_hours=-1)

@@ -54,9 +54,14 @@ class ThirdParty(ServiceCore):
         if isinstance(e, Supplier):
             self._name(e, "Supplier")
             self._enum(e.tier, SUPPLIER_TIERS, "tier")
-            for f in ("contract_start", "contract_end", "next_review"):
+            for f in ("contract_start", "contract_end", "next_review", "exit_tested"):
                 if getattr(e, f):
                     self._date(getattr(e, f), f)
+            self._non_negative(e.exit_weeks, "exit_weeks")
+            self._non_negative(e.exit_cost, "exit_cost")
+            e.exit_alternative = (str(e.exit_alternative).strip() or None) if e.exit_alternative else None
+            if (e.exit_weeks is not None or e.exit_alternative or e.exit_tested) and not e.exit_plan:
+                e.exit_plan = True   # its details say there is one
             e.subcontractor_ids = list(dict.fromkeys(e.subcontractor_ids or []))
             if e.id in e.subcontractor_ids:
                 raise ValidationError("A supplier cannot be its own subcontractor.")
@@ -100,7 +105,7 @@ class ThirdParty(ServiceCore):
                     self._date(getattr(e, f), f)
             self._non_negative(e.contract_value, "contract_value")
             self._non_negative(e.notification_hours, "notification_hours")
-            for f in ("penalty_per_hour", "penalty_grace_hours", "penalty_cap"):
+            for f in ("penalty_per_hour", "penalty_grace_hours", "penalty_cap", "penalty_annual_cap"):
                 self._non_negative(getattr(e, f), f)
             e.service_ids = list(dict.fromkeys(e.service_ids or []))
 
@@ -410,6 +415,19 @@ class ThirdParty(ServiceCore):
                 add("medium", s, "supplier", f"Contract ends {s.contract_end}")
             if s.tier == "CRITICAL" and not s.exit_plan:
                 add("high", s, "supplier", "Critical supplier without an exit plan")
+            if important and s.exit_plan:
+                if not s.exit_tested:
+                    add("medium", s, "supplier", "The exit plan has never been tested")
+                elif d(s.exit_tested) < today - timedelta(days=EXIT_TEST_DAYS):
+                    add("medium", s, "supplier", f"The exit plan was last tested {s.exit_tested}")
+                if s.exit_weeks is None:
+                    add("low", s, "supplier", "The exit plan does not say how long leaving takes")
+                elif d(s.contract_end) and d(s.contract_end) >= today and \
+                        d(s.contract_end) < today + timedelta(weeks=s.exit_weeks):
+                    add("high", s, "supplier", f"The contract ends {s.contract_end}, before an exit taking "
+                                               f"{s.exit_weeks:g} weeks could be completed")
+                if not s.exit_alternative:
+                    add("low", s, "supplier", "The exit plan names no alternative")
             if s.processes_personal_data and not s.data_locations:
                 add("medium", s, "supplier", "Processes personal data but the data location is unknown")
             if important and not s.certifications:
@@ -486,7 +504,8 @@ class ThirdParty(ServiceCore):
                 if limit == 0.0:
                     continue
                 terms.append({"key": f"customer:{cid}", "kind": "customer", "id": cid, "name": c.name,
-                              "per_hour": c.penalty_per_hour, "grace": grace, "cap": capped(c.penalty_cap, limit)})
+                              "per_hour": c.penalty_per_hour, "grace": grace, "cap": capped(c.penalty_cap, limit),
+                              **({"annual_cap": c.penalty_annual_cap} if c.penalty_annual_cap is not None else {})})
         return terms
 
     def consequence_terms(self, risk: Risk, g: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
@@ -568,15 +587,16 @@ class ThirdParty(ServiceCore):
                     if s.id not in saved or not s.failover_hours:
                         continue
                     cap = float(s.failover_hours)
-                q = tol.exceed(spec, s.tolerance_hours, cap)
-                q_rto = tol.exceed(spec, s.rto_hours, cap) if s.rto_hours else None
+                share = r.outage_share if r.outage_share is not None else 1.0
+                q = share * tol.exceed(spec, s.tolerance_hours, cap)
+                q_rto = share * tol.exceed(spec, s.rto_hours, cap) if s.rto_hours else None
                 n = tol.events_a_year(freq)
                 risks.append({"id": r.id, "name": r.name, "events_a_year": n, "failover_hours": cap,
                               "share_beyond": q, "breaches_a_year": n * q,
                               "no_breach": tol.no_breach(freq, q),
                               "share_beyond_rto": q_rto,
                               "no_breach_rto": tol.no_breach(freq, q_rto) if q_rto is not None else None,
-                              "excess_hours_a_year": n * tol.excess_hours(spec, s.tolerance_hours, cap)})
+                              "excess_hours_a_year": n * share * tol.excess_hours(spec, s.tolerance_hours, cap)})
             risks.sort(key=lambda x: -x["breaches_a_year"])
             p = 1.0 - math.prod(x["no_breach"] for x in risks)
             rto = (1.0 - math.prod(x["no_breach_rto"] for x in risks)) if s.rto_hours else None
@@ -681,6 +701,27 @@ class ThirdParty(ServiceCore):
                 "outage_cost": sum(r["loss"] for r in stress),
                 "of_which_failover": sum(r["loss"] for r in stress if r["kind"] == "service" and r["id"] in backed),
             })
+        rank = {"STANDARD": 0, "IMPORTANT": 1, "CRITICAL": 2}
+        for r in rows:
+            # the tier its exposure calls for: critical when it takes down a critical service, carries a large share
+            # of the contract value or supports customers' critical functions; important when it takes anything down
+            if r["critical_services_hit"] or (r["share_of_contract_value"] or 0) >= SINGLE_POINT_SHARE \
+                    or r["critical_function_customers"]:
+                suggested = "CRITICAL"
+            elif r["services_hit"] or r["own_expected_loss"] > 0:
+                suggested = "IMPORTANT"
+            else:
+                suggested = "STANDARD"
+            r["suggested_tier"] = suggested
+            r["tier_note"] = None
+            if rank[suggested] > rank.get(r["tier"], 0):
+                r["tier_note"] = (f"tiered {r['tier'].lower()}, but its exposure calls for {suggested.lower()}: the "
+                                  "reviews, exit plan and assurance it gets may be too light")
+            elif rank[suggested] < rank.get(r["tier"], 0):
+                r["tier_note"] = f"tiered {r['tier'].lower()}, though its exposure would only call for {suggested.lower()}"
+            sup = g["suppliers"][r["id"]]
+            r["exit"] = {"plan": sup.exit_plan, "weeks": sup.exit_weeks, "cost": sup.exit_cost,
+                         "alternative": sup.exit_alternative, "tested": sup.exit_tested}
         rows.sort(key=lambda r: (-r["outage_cost"], -r["contract_value"], r["name"]))
         single = [{"id": r["id"], "name": r["name"], "direct": r["direct"],
                    "why": ([f"takes down the critical service(s) {', '.join(r['critical_services_hit'])}"]
@@ -707,12 +748,16 @@ class ThirdParty(ServiceCore):
             notes.append("No customer has a contract value, so the shares of contract value cannot be shown.")
         notes.append("The expected losses of the services hit are of risks that can also happen for other reasons; "
                      "they overlap between suppliers and cannot be added up.")
-        return {"hours": hours, "suppliers": rows, "single_points_of_failure": single,
+        mismatches = [{"id": r["id"], "name": r["name"], "tier": r["tier"], "suggested_tier": r["suggested_tier"],
+                       "note": r["tier_note"]} for r in rows
+                      if rank[r["suggested_tier"]] > rank.get(r["tier"], 0)]
+        return {"hours": hours, "suppliers": rows, "single_points_of_failure": single, "tier_mismatches": mismatches,
                 "shared_subcontractors": shared, "largest_share_of_contract_value": largest if total_value else None,
                 "contract_value": total_value, "notes": notes}
 
 
 SINGLE_POINT_SHARE = 0.25   # a supplier carrying this share of the contract value is a single point of failure
+EXIT_TEST_DAYS = 365        # an exit plan of an important supplier is tested at least this often
 
 THIRD_PARTY_WRITE_METHODS = (
     "create_supplier", "update_supplier", "delete_supplier", "create_service", "update_service",

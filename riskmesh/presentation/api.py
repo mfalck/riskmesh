@@ -1275,6 +1275,14 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
             raise HTTPException(422, "tolerance must be above 0.")
         return svc.residual_consistency(tolerance)
 
+    @api.get("/controls/response-times", tags=["decisions"])
+    @figures
+    def response_times(tolerance: float = 0.25):
+        """FAIR-CAM detection and response: the outage hours the controls' times imply, per risk (only reads)."""
+        if not 0 < tolerance <= 10:
+            raise HTTPException(422, "tolerance must be above 0.")
+        return svc.response_times(tolerance)
+
     @api.get("/lost-control-effects", tags=["decisions"])
     @figures
     def lost_control_effects():
@@ -1296,6 +1304,12 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     def significance(residual: bool = True, loss: Optional[float] = None, hours: Optional[float] = None):
         """NIS2: expected significant incidents per year (a single incident above the threshold), per risk."""
         return svc.significance_report(residual, loss, hours)
+
+    @api.get("/significance/dora", tags=["analysis"])
+    @figures
+    def dora_major_incidents(residual: bool = True):
+        """DORA: expected major ICT-related incidents per year, per risk, by the criteria that can be modelled."""
+        return svc.dora_major_incidents(residual)
 
     @api.get("/scenarios/overview", tags=["scenarios"])
     @analysis

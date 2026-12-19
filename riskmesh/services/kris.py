@@ -701,23 +701,39 @@ class KrisFindings(ServiceCore):
             if ev.date[:10] >= since and ev.status in ("PASSED", "FAILED", "PARTIAL"):
                 tests.setdefault(ev.control_id, []).append(ev)
         findings = [f for f in self.repo.list(Finding) if f.found_at >= since]
+        controls = sorted(self.repo.list(Control), key=lambda c: c.name.lower())
+        refs_of = {c.id: {k.iso_control(r) for r in c.iso_refs if r} for c in controls}
+        # a finding named to a control counts for that control only. Without one, its ISO reference is a fallback:
+        # it is shared by the controls with that reference (each gets 1/n of it), and the row says so, since a
+        # finding about patching should not make a pentest control with the same reference look weaker
+        sharing: Dict[str, int] = {}
+        for f in findings:
+            if not f.control_id and f.iso_control:
+                sharing[f.id] = sum(1 for c in controls if f.iso_control in refs_of[c.id])
         out = []
-        for c in sorted(self.repo.list(Control), key=lambda c: c.name.lower()):
-            refs = {k.iso_control(r) for r in c.iso_refs if r}
-            mine = [f for f in findings if f.control_id == c.id or (f.iso_control and f.iso_control in refs)]
+        for c in controls:
+            refs = refs_of[c.id]
+            named = [f for f in findings if f.control_id == c.id]
+            by_ref = [f for f in findings if not f.control_id and f.iso_control and f.iso_control in refs]
+            mine = named + by_ref
+            weight = len(named) + sum(1.0 / sharing[f.id] for f in by_ref)
             t = tests.get(c.id, [])
             failed = sum(1 for e in t if e.status == "FAILED") + 0.5 * sum(1 for e in t if e.status == "PARTIAL")
-            estimate, prior = k.failure_rate(failed + len(mine), len(t) + len(mine), c.effectiveness_rating)
+            estimate, prior = k.failure_rate(failed + weight, len(t) + weight, c.effectiveness_rating)
             works = 1.0 - estimate
             out.append({
                 "id": c.id, "name": c.name, "iso_refs": c.iso_refs, "status": c.implementation_status,
                 "tests": len(t), "failed_tests": failed, "findings": len(mine),
+                "findings_by_reference": len(by_ref), "finding_weight": round(weight, 4),
+                "reference_note": (f"{len(by_ref)} finding(s) are matched by their ISO reference only, shared with "
+                                   "the other controls that have it. Name the control on the finding to count it "
+                                   "where it belongs.") if by_ref else None,
                 "finding_titles": [f.title for f in sorted(mine, key=lambda f: f.found_at, reverse=True)][:10],
                 "prior": prior, "failure_rate": round(estimate, 4), "current_failure_rate": c.failure_rate,
                 "frequency_reduction": c.frequency_reduction, "impact_reduction": c.impact_reduction,
                 "effective_frequency_reduction": (c.frequency_reduction or 0) * works
                 if c.frequency_reduction else None,
-                "evidence": len(t) + len(mine),
+                "evidence": round(len(t) + weight, 4),
             })
         return out
 

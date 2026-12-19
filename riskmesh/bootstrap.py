@@ -51,6 +51,12 @@ def make_service(settings: Settings, actor: Optional[str] = None, source: str = 
     svc.currency_defaults = CurrencyDefaults(code=settings.currency, impact_bands=tuple(settings.impact_bands),
                                              significant_loss=settings.significant_loss)
     svc.significant_outage_hours = settings.significant_outage_hours
+    if settings.dora:
+        from .services.significance import DoraThresholds
+        values = dict(settings.dora)
+        if "minimum_criteria" in values:
+            values["minimum_criteria"] = int(values["minimum_criteria"])
+        svc.dora_thresholds = DoraThresholds(**values)  # type: ignore[arg-type]
     if any(not u.number for u in repo.list(BusinessUnit)):  # data from before department numbers
         with svc.context(actor="system", source="upgrade"):
             svc.register_organisation()

@@ -87,6 +87,14 @@ currency = "DKK"
 significant_loss = 3750000
 # significant_outage_hours = 24      # optionally also an outage longer than this
 
+[dora]
+# A major ICT-related incident affects a critical service and meets at least two other criteria (DORA art. 18,
+# Delegated Regulation (EU) 2024/1772, as RiskMesh reads it; have it confirmed). The modelled ones:
+# economic_loss = 750000             # economic impact above this (~EUR 100,000), in the currency above
+# client_share = 0.10                # more than this share of the clients affected
+# hours = 24                         # longer than this, or a critical service down longer than:
+# critical_downtime_hours = 2
+
 [branding]
 logo = ""                           # PNG or JPEG (max 1 MB) shown on customer reports, Excel workbooks and the
                                     # web app's charts; relative to this file; "" = none
@@ -199,6 +207,7 @@ class Settings:
     # NIS2: a single incident above this loss (or longer outage) counts as significant; ~EUR 500,000 in DKK
     significant_loss: Optional[float] = 3_750_000
     significant_outage_hours: Optional[float] = None
+    dora: Dict[str, float] = field(default_factory=dict)   # [dora] thresholds of a major incident
     user_name: Optional[str] = None
     language: str = "en"               # [ui] language of the desktop application (en, da)
     logo: Optional[str] = None         # [branding] logo (or the workspace's): a PNG/JPEG file, see domain/branding.py
@@ -537,6 +546,12 @@ def load_settings(path: Optional[str] = None) -> Settings:
         nis2 = data.get("nis2", {})
         s.significant_loss = nis2.get("significant_loss", s.significant_loss)
         s.significant_outage_hours = nis2.get("significant_outage_hours", s.significant_outage_hours)
+        dora = data.get("dora", {})
+        known = ("economic_loss", "client_share", "hours", "critical_downtime_hours", "minimum_criteria")
+        unknown = sorted(set(dora) - set(known))
+        if unknown:
+            raise ValueError(f"[dora] does not know {', '.join(unknown)}; it knows {', '.join(known)}.")
+        s.dora = {k: float(v) for k, v in dora.items()}
         s.user_name = data.get("user", {}).get("name") or None
         s.language = str(data.get("ui", {}).get("language") or s.language)
         if data.get("branding", {}).get("logo"):

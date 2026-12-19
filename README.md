@@ -548,6 +548,14 @@ assessment can be read back in its own terms.
   tests compare them with an independent FAIR simulation. Residual:
   vulnerability and/or TEF (and primary loss) after controls.
 
+**FAIR version 3: a tail beyond the maximum.** A loss per event is by default
+a lognormal with the minimum and maximum as its 5th and 95th percentile, so a
+loss beyond the maximum is possible (cyber losses have long tails). With a
+minimum of 0, the most likely value is taken as the median. `loss_tail: "pert"`
+keeps the bounded PERT, as does an assessment with a PERT shape; version 2
+assessments keep their figures, and updating a version 1 assessment keeps its
+PERT.
+
 **FAIR version 2.** Version 1 combined the two losses into one PERT. With a
 secondary loss, that often made the expected loss too high: by 21% in one test
 case, and 8 times in another with a rare but large secondary loss. It also

@@ -79,8 +79,9 @@ def independent(i, n=2_000_000, seed=11):
 
 
 def specs(i, version=None):
+    """The specs with the bounded PERT these answers are for (version 3 defaults to a lognormal tail)."""
     m = methods.get("fair")
-    s = m.to_specs(m.validate({**i, **({"method_version": version} if version else {})}), None)
+    s = m.to_specs(m.validate({**i, **({"method_version": version} if version else {"loss_tail": "pert"})}), None)
     return s["frequency"], s["impact"]
 
 
@@ -250,10 +251,10 @@ def test_stored_figures_only_change_when_someone_decides_it(svc):
     assert figures(svc.get_risk(risk.id)) == before  # looking changes nothing
 
     updated = svc.update_assessment_method(risk.id)
-    assert updated.method_inputs["method_version"] == "2" and updated.impact["dist"] == "primary_secondary"
+    assert updated.method_inputs["method_version"] == "3" and updated.impact["dist"] == "primary_secondary"
     assert updated.frequency["type"] == updated.residual_frequency["type"] == "negbin"
     entry = next(e for e in svc.list_audit() if e.entity_id == risk.id and e.action == "UPDATE")
-    assert "version 1 -> 2" in entry.reason and "P99" in entry.reason and "impact" in entry.changes
+    assert "version 1 -> 3" in entry.reason and "P99" in entry.reason and "impact" in entry.changes
     assert svc.outdated_assessments() == [] and svc.risk_view(updated)["method_outdated"] is None
     with pytest.raises(ValidationError, match="already"):
         svc.update_assessment_method(risk.id)
@@ -267,10 +268,10 @@ def test_stored_figures_only_change_when_someone_decides_it(svc):
 def test_new_and_changed_assessments_use_the_current_version(svc):
     it = svc.create_business_unit("IT")
     new = svc.create_risk(it.id, "New", method="fair", method_inputs={**RARE, "method_version": "1"})
-    assert new.method_inputs["method_version"] == "2"  # nobody starts on the old one
+    assert new.method_inputs["method_version"] == "3"  # nobody starts on the old one
     risk = old_risk(svc)
     changed = svc.update_risk(risk.id, method_inputs={**risk.method_inputs, "secondary_probability": 0.1})
-    assert changed.method_inputs["method_version"] == "2" and changed.impact["probability"] == 0.1
+    assert changed.method_inputs["method_version"] == "3" and changed.impact["probability"] == 0.1
     with pytest.raises(ValidationError, match="version 9"):
         svc.create_risk(it.id, "From the future", method="fair", method_inputs={**RARE, "method_version": "9"})
     with pytest.raises(ValidationError, match="vulnerability"):
@@ -311,3 +312,26 @@ def test_api_and_cli(tmp_path, capsys):
     capsys.readouterr()
     assert main(["--config", str(cfg), "methods"]) == 0
     assert "corrected since" not in capsys.readouterr().out.split("Risks by method")[1]
+
+
+def test_version_3_has_a_tail_beyond_the_maximum():
+    """By default the loss is a lognormal with the minimum and maximum as its 5th and 95th percentile."""
+    i = {"tef": 1, "vulnerability": 1, "primary_loss": r3(100_000, 300_000, 2_000_000)}
+    m = methods.get("fair")
+    impact = m.to_specs(m.validate(i), None)["impact"]
+    sigma = np.log(2_000_000 / 100_000) / (2 * stats.norm.ppf(0.95))
+    mu = np.log(100_000) + stats.norm.ppf(0.95) * sigma
+    dist = build_impact_distribution(impact)
+    assert dist.ppf(0.05) == pytest.approx(100_000, rel=1e-6) and dist.ppf(0.95) == pytest.approx(2_000_000, rel=1e-6)
+    assert dist.mean() == pytest.approx(np.exp(mu + sigma ** 2 / 2), rel=1e-6)
+    assert dist.sf(2_000_000) == pytest.approx(0.05) and dist.sf(10_000_000) > 0.0003   # beyond the maximum
+    # from 0: the most likely value is the median
+    zero = m.to_specs(m.validate({**i, "primary_loss": r3(0, 300_000, 2_000_000)}), None)["impact"]
+    assert build_impact_distribution(zero).median() == pytest.approx(300_000, rel=1e-6)
+    # the bounded PERT on request, with a PERT shape, and for version 2 assessments
+    for extra in ({"loss_tail": "pert"}, {"pert_shape": 3}, {"method_version": "2"}):
+        assert m.to_specs(m.validate({**i, **extra}), None)["impact"]["dist"] == "pert"
+    with pytest.raises(ValueError, match="loss_tail"):
+        m.validate({**i, "loss_tail": "gpd"})
+    with pytest.raises(ValueError, match="version 3"):
+        m.validate({**i, "loss_tail": "pert", "method_version": "2"})

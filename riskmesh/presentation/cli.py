@@ -371,6 +371,8 @@ def print_supplier_concentration(r: Dict[str, Any]) -> None:
               + (f"  saved by backup: {', '.join(x['saved_by_redundancy'])}" if x["saved_by_redundancy"] else ""))
     for p in r["single_points_of_failure"]:
         print(f"Single point of failure: {p['name']}: {'; '.join(p['why'])}")
+    for m in r["tier_mismatches"]:
+        print(f"Tier: {m['name']} is {m['note']}")
     for s in r["shared_subcontractors"]:
         print(f"Shared subcontractor: {s['service']} is backed up by {' and '.join(s['backups'])}, but all depend "
               f"on {s['subcontractor']}")
@@ -485,6 +487,12 @@ def print_report(report: Dict[str, Any], title: str) -> None:
         for kind, label in (("customers", "penalty"), ("services", "own cost")):
             for c in cons[kind]:
                 print(f"{(label + ' ' + c['name'])[:31]:<32}{money(c['mean'])}{money(c['p90'])}{money(c['p99'])}")
+                if c.get("capped"):
+                    k = c["capped"]
+                    print(f"{'  capped at ' + format(c['annual_cap'], ',.0f') + ' a year':<32}{money(k['mean'])}"
+                          f"{money(k['p90'])}{money(k['p99'])}")
+        if cons.get("annual_caps"):
+            print(cons["annual_caps"]["note"])
 
     corr = report.get("correlation")
     if corr and not corr["applied"]:
@@ -1520,6 +1528,8 @@ def build_parser() -> argparse.ArgumentParser:
     sigp = sub.add_parser("significance", help="NIS2: how often a single incident would be significant")
     sigp.add_argument("--loss", type=float, help="threshold per incident (default: from the configuration)")
     sigp.add_argument("--hours", type=float, help="also count outages longer than this")
+    sigp.add_argument("--dora", action="store_true", help="DORA: how often an incident would be a major one")
+    sub.add_parser("response-times", help="the outage hours the controls' times to detect and respond imply")
     rcp = sub.add_parser("residual-check", help="risks whose estimate after controls their controls do not explain")
     rcp.add_argument("--tolerance", type=float, default=0.25, help="how far off before it is listed (default 0.25)")
     lep = sub.add_parser("lost-effects", help="implemented controls whose effect on an ISO 27005 or FAIR risk was lost")
@@ -2741,8 +2751,11 @@ def run(args, svc: RiskService) -> int:
         for row in svc.control_failure_rates(args.years):
             eff = "" if row["frequency_reduction"] is None else \
                 f"-{row['frequency_reduction']:.0%} -> -{row['effective_frequency_reduction']:.0%}"
-            print(f"{row['name'][:33]:<34}{row['tests']:>6}{row['failed_tests']:>7g}{row['findings']:>9}"
+            shared = "*" if row["findings_by_reference"] else " "
+            print(f"{row['name'][:33]:<34}{row['tests']:>6}{row['failed_tests']:>7g}{row['findings']:>8}{shared}"
                   f"{row['failure_rate']:>8.0%}  {eff}")
+        print("* some findings are matched by their ISO reference only and shared with the other controls that "
+              "have it: name the control on the finding.")
     elif args.command == "drivers":
         o = svc.driver_overview()
         print(f"{'Driver':<32}{'Level':>7}{'Drives EAL':>14}{'EAL +-20%':>13}{'P99 +-20%':>13}")
@@ -2978,6 +2991,17 @@ def run(args, svc: RiskService) -> int:
         elif args.keep:
             svc.keep_estimate(risk.id, args.keep, expert_years=args.expert_years)
             print("Kept (recorded in the audit log); off the review list until new events are recorded.")
+    elif args.command == "significance" and args.dora:
+        major = svc.dora_major_incidents()
+        print(f"{'Risk':<32}{'Clients':>8}{'Share of incidents':>20}{'Per year':>10}{'P(>=1)':>9}  Critical services")
+        for x in major["risks"]:
+            print(f"{x['name'][:31]:<32}{x['client_share']:>8.0%}{x['share_of_events']:>20.1%}"
+                  f"{x['expected_per_year']:>10.3f}{x['prob_at_least_one']:>9.1%}  {', '.join(x['critical_services'])}")
+        tot = major["total"]
+        once = f", about once in {tot['once_in_years']:.0f} years" if tot["once_in_years"] else ""
+        print(f"\nExpected {tot['expected_per_year']:.3f} major incidents a year{once}; "
+              f"{tot['prob_at_least_one']:.1%} chance of at least one.")
+        print(f"Not modelled: {', '.join(major['not_modelled'])}.\n{major['note']}")
     elif args.command == "significance":
         report = svc.significance_report(loss=args.loss, hours=args.hours)
         t = report["threshold"]
@@ -2996,6 +3020,21 @@ def run(args, svc: RiskService) -> int:
               f"{tot['prob_at_least_one']:.1%} chance of at least one.")
     elif args.command == "lost-effects":
         return _lost_effects(args, svc)
+    elif args.command == "response-times":
+        rows = svc.response_times()
+        if not rows:
+            print("No implemented control with a time to detect or respond acts on a risk with an outage.")
+            return 0
+
+        def hours(v):
+            return "-" if v is None else f"{v:.1f}"
+        print(f"{'Risk':<30}{'At most':>9}{'Works':>7}{'Before':>9}{'Implied':>9}{'Estimated':>11}  Verdict")
+        for line in rows:
+            works = "-" if line.get("works") is None else f"{line['works']:.0%}"
+            print(f"{line['risk'][:29]:<30}{hours(line.get('limit_hours')):>9}{works:>7}"
+                  f"{hours(line.get('outage_hours_before')):>9}{hours(line.get('outage_hours_implied')):>9}"
+                  f"{hours(line.get('outage_hours_stated')):>11}  {line['verdict']}")
+        print("Hours of outage per event. " + "; ".join(sorted({x["explanation"] for x in rows if x["verdict"] != "agrees"})))
     elif args.command == "residual-check":
         return _residual_check(args, svc)
     elif args.command == "methods":
