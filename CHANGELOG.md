@@ -10,37 +10,60 @@
   engines, the impact tolerance and the NIS2 significance use it.
 - **An annual cap on a customer's penalties** (`penalty_annual_cap`, *Penalty
   cap a year*), over all outages and risks. Each customer's consequences are
-  shown with and without the cap, exactly in both engines; the risks' and the
-  organisation's totals are not reduced (an upper bound, said in the report).
-  The customer report uses the capped figures.
-- **Findings count for their own control first.** A finding named to a control
-  counts only there. One with only an ISO reference is shared by the controls
-  with that reference (each gets 1/n), and the control's row says so.
+  shown with and without the cap, exactly in both engines. The simulation
+  (reports, period closing) also takes the cap off the totals, the units and
+  the appetite: a year's excess is shared among the risks by their penalties
+  to that customer. The exact engine (pages, decisions) says that its totals
+  are an upper bound, and by how much on average. The customer report uses the
+  capped figures.
+- **Findings count for their own control.** A finding named to a control
+  counts only there. One with only an ISO reference counts for no control
+  unless you choose it (`--by-reference`, `by_reference`): then it is shared by
+  the controls with that reference (each gets 1/n), never against a detective
+  control, whose job is to find things. The control's row says how many such
+  findings there are. A finding on a supplier (a deviation in its assurance
+  report) never counts against our own controls.
 - **The exit plan as data** for a supplier: how long leaving takes, what it
   costs, to what, and when it was last tested (DORA art. 28(8)). The supplier
   review asks about untested exit plans, a contract that ends before an exit
   could be completed, and a plan without an alternative. The supplier
-  concentration now gives the tier each supplier's exposure calls for, and
-  lists the suppliers tiered too low.
+  concentration now gives the tier each supplier's exposure calls for, before
+  redundancy (a redundant supplier of a critical service is still critical to
+  it), and lists the suppliers tiered too low.
 - **A tail beyond the maximum for FAIR losses (FAIR version 3).** By default a
-  FAIR loss is a lognormal with the minimum and maximum as a 90% interval, so
-  losses beyond the maximum are possible, as cyber losses are. `loss_tail:
-  "pert"` keeps the bounded PERT, and so does an assessment with a PERT shape.
-  Version 2 assessments keep their figures; updating one from version 1 keeps
-  its PERT.
+  FAIR loss is a lognormal fitted to all three points (from the minimum,
+  peaking at the most likely value, the maximum as its 95th percentile), so
+  losses beyond the maximum are possible, as cyber losses are, while the mean
+  stays below the maximum. A range too wide for a sensible tail is refused.
+  `loss_tail: "pert"` keeps the bounded PERT, and so does an assessment with a
+  PERT shape. Version 2 assessments keep their figures, also when their inputs
+  are corrected; updating one from version 1 keeps its PERT. The model card
+  counts assessments by method version.
 - **DORA major incidents.** `riskmesh significance --dora`, `GET
-  /api/significance/dora` and *Third parties > DORA major incidents…* show per
-  risk how often one incident would be a major ICT-related incident: it affects
-  a critical service and meets at least two of the modelled criteria (clients
-  affected, duration, economic impact). The thresholds are configurable in
-  `[dora]` and must be confirmed legally; data losses, reputational impact and
-  geographical spread are not modelled, so the figures are a lower bound.
+  /api/significance/dora` and *Third parties > DORA major incidents…* show how
+  often one incident would be a major ICT-related incident: it affects a
+  critical service and meets at least two of the modelled criteria (clients
+  affected, duration, economic impact). Two perspectives (`--perspective`,
+  `[dora] perspective`): as the financial entity, per risk; or as an ICT
+  provider, per customer under DORA, how often an incident takes its services
+  down (each one it must classify), longer than the duration threshold, and
+  major by its own loss per outage hour. A risk without outage hours is listed
+  as not assessable, never counted as 0. The economic threshold follows the
+  workspace's currency (EUR 100,000 or DKK 750,000 unless configured; other
+  currencies must set it). The thresholds must be confirmed legally; data
+  losses, reputational impact and geographical spread are not modelled.
+- **NIS2 significance counts only incidents of network and information
+  systems**: cyber risks and risks linked to a service, a supplier, a threat or
+  a non-physical asset. The others (e.g. customer churn, key personnel) are
+  listed as left out.
 - **Detection and response times (FAIR-CAM).** A control can say how soon it
   detects an incident and how soon it is contained and restored
   (`detection_hours`, `response_hours`). `riskmesh response-times`, `GET
   /api/controls/response-times` and *Controls > Detection and response…* show
   the outage hours and their cost those times imply, and whether the risk's
-  outage hours after controls agree.
+  outage hours after controls agree. Each control works or fails on its own
+  by its failure rate, so a fast control that often fails is backed by a
+  slower, reliable one.
 
 - **Impact tolerance per service.** A service can state how long it may be
   down (`tolerance_hours`) and the chance a year of an outage beyond it that

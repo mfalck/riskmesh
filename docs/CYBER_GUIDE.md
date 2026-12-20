@@ -31,8 +31,9 @@ calibrated experts, and say which in *Source of the estimates*: it decides how
 uncertain the figures are.
 
 With the FAIR method, a loss per event has a tail beyond its maximum: the
-minimum and maximum are read as a 90% interval of a lognormal, so one loss in
-twenty is above the maximum. That is what cyber losses look like. Choose the
+loss is a lognormal that starts at the minimum, peaks at the most likely value
+and has the maximum as its 95th percentile, so one loss in twenty is above the
+maximum. That is what cyber losses look like. Choose the
 bounded PERT (`loss_tail: "pert"`) only when the maximum really is a ceiling.
 
 ### One attack, several outcomes
@@ -99,13 +100,15 @@ For each control in *Controls*:
   through stolen logins);
 - **how soon it detects and responds**, for detective and corrective controls
   (*Detects within*, *Responds within*, in hours). With both, an outage lasts at
-  most the fastest detection plus the fastest response when they work;
+  most the fastest detection plus the fastest response of the controls that
+  work in that incident (each fails by its failure rate);
   *Controls > Detection and response…* (`riskmesh response-times`) shows the
   outage hours that implies and whether the risk's hours after controls agree;
 - **an owner**, and its cost.
 
-Name the control on a finding where you can: a finding with only an ISO
-reference is shared between all the controls with that reference.
+Name the control on a finding: a finding with only an ISO reference counts for
+no control unless you choose to count findings by reference, and a supplier's
+findings never count against your own controls.
 
 ### Suppliers
 
@@ -123,7 +126,8 @@ risks it comes from. A backup supplier caps the outage at the failover time.
 
 **What a customer can claim.** A customer's *Penalty cap* is per outage; its
 *Penalty cap a year* limits all its penalties in a year. The consequences per
-customer are shown with and without it.
+customer are shown with and without it, and the reports' totals and appetite
+take it off.
 
 **Leaving a supplier.** For critical and important suppliers, record the exit
 plan as data: how many weeks leaving takes, what it costs, to what, and when
@@ -133,10 +137,16 @@ concentration* gives the tier each supplier's exposure calls for and lists
 those tiered too low.
 
 **Would it be a major incident?** *Third parties > DORA major incidents…*
-(`riskmesh significance --dora`) shows per risk how often one incident would
-be a major ICT-related incident: it affects a critical service and meets at
-least two other criteria. Only the clients affected, the duration and the
-economic impact are modelled, so it is a lower bound. The thresholds are our
+(`riskmesh significance --dora`) shows how often one incident would be a
+major ICT-related incident: it affects a critical service and meets at least
+two other criteria. Choose the perspective: as the financial entity it is per
+risk; as an ICT provider to financial entities it is per customer under DORA,
+since each of them classifies an incident with its own clients and costs: how
+often an incident takes its services down, longer than the duration
+threshold, and major by its own loss per outage hour if you know it. Three of
+the six criteria are modelled (clients affected, duration, economic impact),
+and a risk without outage hours is shown as not assessable rather than 0. The
+economic threshold follows the workspace's currency. The thresholds are our
 reading of Delegated Regulation (EU) 2024/1772, set in `[dora]` in the
 configuration: have them confirmed legally.
 

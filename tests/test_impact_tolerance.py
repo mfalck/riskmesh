@@ -185,6 +185,56 @@ def test_dora_major_incidents_by_the_modelled_criteria():
     assert "data losses" in r["not_modelled"]
 
 
+def test_dora_a_risk_without_outage_hours_is_not_assessable_and_the_threshold_follows_the_currency():
+    svc = RiskService(MemoryRepository())
+    unit = svc.create_business_unit(name="Unit")
+    portal = svc.create_service(unit.id, "Portal", criticality="CRITICAL")
+    svc.create_customer("Client", service_ids=[portal.id])
+    svc.create_risk(unit.id, "Ransomware", {"type": "poisson", "rate": 0.5}, {"dist": "fixed", "value": 2_000_000},
+                    service_ids=[portal.id])   # no outage hours
+    r = svc.dora_major_incidents()
+    assert r["risks"] == [] and r["total"]["expected_per_year"] == 0
+    [x] = r["not_assessable"]
+    assert x["name"] == "Ransomware" and "outage hours" in x["reason"] and x["economic_share"] == 1.0
+    assert r["thresholds"]["economic_loss"] == 750_000 and r["currency"] == "DKK"
+    svc.currency_defaults = svc.currency_defaults.__class__(code="EUR")
+    assert svc.dora_major_incidents()["thresholds"]["economic_loss"] == 100_000
+    svc.currency_defaults = svc.currency_defaults.__class__(code="SEK")   # unknown: must be configured
+    unknown = svc.dora_major_incidents()
+    assert unknown["thresholds"]["economic_loss"] is None and "SEK" in unknown["not_modelled"][0]
+    assert unknown["not_assessable"][0]["economic_share"] is None
+    with pytest.raises(ValidationError, match="perspective"):
+        svc.dora_major_incidents(perspective="regulator")
+
+
+def test_dora_as_the_ict_provider_per_customer():
+    """Two outages a year of 3 hours on the portal; the bank has a critical function and loses 300,000 an hour."""
+    svc = RiskService(MemoryRepository())
+    unit = svc.create_business_unit(name="Unit")
+    portal = svc.create_service(unit.id, "Portal")
+    svc.create_customer("Bank", service_ids=[portal.id], regulations=["DORA"], critical_function=True,
+                               own_loss_per_outage_hour=300_000)
+    svc.create_customer("Insurer", service_ids=[portal.id], regulations=["DORA", "NIS2_IMPORTANT"])  # no own loss, not critical
+    svc.create_customer("Municipality", service_ids=[portal.id], regulations=["NIS2_ESSENTIAL"])
+    svc.create_risk(unit.id, "Hosting down", {"type": "poisson", "rate": 2.0}, {"dist": "fixed", "value": 10},
+                    service_ids=[portal.id], outage_hours={"dist": "fixed", "value": 3})
+    svc.create_risk(unit.id, "Breach", {"type": "poisson", "rate": 1.0}, {"dist": "fixed", "value": 10},
+                    service_ids=[portal.id])
+    r = svc.dora_major_incidents(perspective="provider")
+    rows = {c["name"]: c for c in r["customers"]}
+    assert set(rows) == {"Bank", "Insurer"}   # only the customers under DORA
+    b = rows["Bank"]
+    assert b["incidents_per_year"] == pytest.approx(2.0) and b["long_per_year"] == pytest.approx(2.0)  # 3 h > 2 h
+    assert b["major_assessable"] and b["major_per_year"] == pytest.approx(2.0)   # 900,000 > 750,000
+    assert b["incidents_prob_at_least_one"] == pytest.approx(1 - math.exp(-2))
+    assert b["not_assessable"] == ["Breach"] and b["duration_threshold_hours"] == 2
+    i = rows["Insurer"]   # no critical function: 24 hours, and major is not assessed
+    assert i["incidents_per_year"] == pytest.approx(2.0) and i["long_per_year"] == 0
+    assert not i["major_assessable"] and i["major_per_year"] == 0
+    svc.dora_perspective = "provider"
+    assert svc.dora_major_incidents()["perspective"] == "provider"
+
+
 def test_dora_thresholds_come_from_the_configuration(tmp_path):
     from riskmesh.bootstrap import make_service
     from riskmesh.config import load_settings
@@ -196,6 +246,12 @@ def test_dora_thresholds_come_from_the_configuration(tmp_path):
     svc = make_service(settings)
     assert svc.dora_thresholds.economic_loss == 1_000_000 and svc.dora_thresholds.minimum_criteria == 3
     assert svc.dora_thresholds.client_share == 0.10
+    assert settings.dora_perspective == "entity"
+    cfg.write_text('[dora]\nperspective = "provider"\n', encoding="utf-8")
+    assert make_service(load_settings(str(cfg))).dora_perspective == "provider"
+    cfg.write_text('[dora]\nperspective = "bank"\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="perspective"):
+        load_settings(str(cfg))
     cfg.write_text('[dora]\neconomic = 1\n', encoding="utf-8")
     with pytest.raises(ValueError, match="economic"):
         load_settings(str(cfg))
@@ -216,11 +272,12 @@ def test_detection_and_response_times_limit_the_outages():
     svc.create_control(unit.id, "Restore", control_type="CORRECTIVE", risk_ids=[risk.id],
                        implementation_status="IMPLEMENTED", response_hours=2, failure_rate=0.2)
     svc.create_control(unit.id, "Slow SOC", control_type="DETECTIVE", risk_ids=[risk.id],
-                       implementation_status="IMPLEMENTED", detection_hours=5)   # the fastest one counts
+                       implementation_status="IMPLEMENTED", detection_hours=5)   # never fails: backs up the EDR
     [row] = svc.response_times()
-    works = 0.9 * 0.8
-    implied = works * 3 + (1 - works) * 10        # 4.96 hours
-    assert row["limit_hours"] == 3 and row["works"] == pytest.approx(works) and row["detected_by"] == "EDR"
+    # the restore works in 80% of the events; then the EDR detects in 1 hour (90%), otherwise the SOC in 5
+    implied = 0.8 * (0.9 * 3 + 0.1 * 7) + 0.2 * 10        # 4.72 hours
+    assert row["limit_hours"] == 3 and row["works"] == pytest.approx(0.8, abs=0.01) and row["detected_by"] == "EDR"
+    assert row["limit_hours_typical"] == 3
     assert row["outage_hours_implied"] == pytest.approx(implied, rel=0.02)
     assert row["outage_cost_implied"] == pytest.approx(1_000 * implied, rel=0.02)
     assert row["outage_cost_before"] == pytest.approx(10_000)

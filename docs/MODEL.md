@@ -119,7 +119,10 @@ A method translates its own inputs into the same frequency and loss
   each other. The number of loss events is a Poisson with the uncertain rate
   TEF x vulnerability, represented as a negative binomial with its exact mean
   and variance. Each event has the primary loss and, with probability
-  P(secondary), also the secondary loss, each a PERT.
+  P(secondary), also the secondary loss. In version 3 each loss is a lognormal
+  that starts at the minimum, peaks at the most likely value and has the
+  maximum as its 95th percentile (a PERT when the most likely value is at an
+  end of the range, or on request); in version 2 each is a PERT.
 
 ## 3. Controls: before and after
 
@@ -521,4 +524,4 @@ with another version is not reused.
 | `insurance-2` | the analytic engine calculates terms per event and per year together exactly (they were simulated) |
 | `conditional-3` | the analytic engine splits the shocks of a driver that scales the loss as finely as the risk needs; earlier, with a narrow loss, P99 could be 15% too low |
 | FAIR version 2 | primary and secondary loss kept apart, and the frequency's uncertainty included; earlier the mean could be too high and the tail too low |
-| FAIR version 3 | a lognormal loss tail by default (the range as a 90% interval); version 2 assessments keep the bounded PERT |
+| FAIR version 3 | a lognormal loss tail by default (from the minimum, peaking at the most likely value, the maximum as its 95th percentile); version 2 assessments keep the bounded PERT, also when corrected |

@@ -51,6 +51,7 @@ def make_service(settings: Settings, actor: Optional[str] = None, source: str = 
     svc.currency_defaults = CurrencyDefaults(code=settings.currency, impact_bands=tuple(settings.impact_bands),
                                              significant_loss=settings.significant_loss)
     svc.significant_outage_hours = settings.significant_outage_hours
+    svc.dora_perspective = settings.dora_perspective
     if settings.dora:
         from .services.significance import DoraThresholds
         values = dict(settings.dora)

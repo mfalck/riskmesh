@@ -687,6 +687,9 @@ class ThirdParty(ServiceCore):
             backed = self._failover_of(saved, g)
             stress = consequences.stress(self._terms_for_services(set(hit), g, backed), hours) if hit or backed \
                 else []
+            # what it supports with the redundancy taken away: the tier is about what it carries, not what saves it
+            supports = set(hit) | set(saved)
+            gross = self._impact_summary(supports, g)
             rows.append({
                 "id": sup.id, "name": sup.name, "tier": sup.tier, "country": sup.country,
                 "direct": any(sup.id in svc.supplier_ids for svc in g["services"].values()),
@@ -700,15 +703,19 @@ class ThirdParty(ServiceCore):
                 "expected_loss_of_services_hit": sum(eal_of(r) for r in at_stake),
                 "outage_cost": sum(r["loss"] for r in stress),
                 "of_which_failover": sum(r["loss"] for r in stress if r["kind"] == "service" and r["id"] in backed),
+                "_supports": {"critical": any(x in critical for x in supports), "any": bool(supports),
+                              "share": gross["contract_value"] / total_value if total_value else None,
+                              "critical_function": gross["critical_function_customers"]},
             })
         rank = {"STANDARD": 0, "IMPORTANT": 1, "CRITICAL": 2}
         for r in rows:
-            # the tier its exposure calls for: critical when it takes down a critical service, carries a large share
-            # of the contract value or supports customers' critical functions; important when it takes anything down
-            if r["critical_services_hit"] or (r["share_of_contract_value"] or 0) >= SINGLE_POINT_SHARE \
-                    or r["critical_function_customers"]:
+            # the tier its exposure calls for, before redundancy (a redundant supplier of a critical service is
+            # still critical to it): critical when it supports a critical service, a large share of the contract
+            # value or customers' critical functions; important when it supports anything
+            s = r.pop("_supports")
+            if s["critical"] or (s["share"] or 0) >= SINGLE_POINT_SHARE or s["critical_function"]:
                 suggested = "CRITICAL"
-            elif r["services_hit"] or r["own_expected_loss"] > 0:
+            elif s["any"] or r["own_expected_loss"] > 0:
                 suggested = "IMPORTANT"
             else:
                 suggested = "STANDARD"

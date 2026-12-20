@@ -132,6 +132,9 @@ def _range(inputs: Dict[str, Any], name: str, lo: float, hi: float, required: bo
     return r
 
 
+Z95 = 1.6448536269514722  # the 95th percentile of the standard normal
+Z90 = 1.2815515655446004  # the 90th
+MAX_TAIL_SIGMA = 2.5  # beyond this the lognormal tail of a FAIR loss outweighs the range it was fitted to
 CLASSIC_SHAPE = 4.0  # the classic PERT; a lower shape is flatter (less confident), a higher one more peaked
 
 
@@ -291,7 +294,8 @@ class FAIR(RiskMethod):
         {"name": "pert_shape", "label": "PERT shape (4 = classic; lower = flatter, for less confident estimates)",
          "kind": "number", "required": False},
         {"name": "loss_tail", "label": "Losses beyond the maximum", "kind": "choice", "required": False,
-         "choices": [["lognormal", "possible (lognormal; min and max are a 90% interval)"],
+         "choices": [["lognormal", "possible (lognormal from the minimum, peaking at the most likely value; "
+                                   "the maximum is the 95th percentile)"],
                      ["pert", "never (bounded PERT)"]]},
     ]
 
@@ -330,6 +334,14 @@ class FAIR(RiskMethod):
             if version != self.version:
                 raise ValueError(f"loss_tail needs version {self.version} of the FAIR method.")
             out["loss_tail"] = tail
+        if self._tail(out) == "lognormal":
+            for f in ("primary_loss", "secondary_loss", "residual_primary_loss"):
+                if out.get(f) and self._sigma(out[f]) > MAX_TAIL_SIGMA:
+                    r = out[f]
+                    raise ValueError(
+                        f"{f}: the maximum ({r['max']:,.0f}) is so far above the most likely value "
+                        f"({r['mode']:,.0f}) that the tail beyond it would dominate the loss. Narrow the "
+                        "range, raise the most likely value, or choose loss_tail 'pert' (never beyond the maximum).")
         return out
 
     def upgraded(self, inputs):
@@ -353,16 +365,30 @@ class FAIR(RiskMethod):
                 "and understate the tail.")
 
     @staticmethod
-    def _loss(r: Dict[str, float], shape: float, tail: str) -> Dict[str, Any]:
-        """The loss of one event from a three-point range."""
+    def _sigma(r: Dict[str, float]) -> float:
+        """
+        The spread of the lognormal tail of a range: X = min + exp(N(mu, s)) with its mode at the
+        most likely value and the maximum as its 95th percentile, so all three points are kept.
+        Then ln((max - min) / (mode - min)) = z95 s + s^2. 0 when there is no tail to fit.
+        """
         lo, mode, hi = r["min"], r["mode"], r["max"]
-        if tail == "lognormal" and hi > lo:
-            if lo > 0:   # the range as a 90% interval
-                return {"dist": "lognorm_percentiles", "min": 0, "p_low": 5, "low": round(lo, 2),
-                        "p_high": 95, "high": round(hi, 2)}
-            if 0 < mode < hi:   # from 0: the most likely value as the median
-                return {"dist": "lognorm_percentiles", "min": 0, "p_low": 50, "low": round(mode, 2),
-                        "p_high": 95, "high": round(hi, 2)}
+        if not lo < mode < hi:
+            return 0.0
+        return (-Z95 + math.sqrt(Z95 * Z95 + 4 * math.log((hi - lo) / (mode - lo)))) / 2
+
+    @staticmethod
+    def _loss(r: Dict[str, float], shape: float, tail: str) -> Dict[str, Any]:
+        """
+        The loss of one event from a three-point range. The lognormal tail starts at the minimum,
+        peaks at the most likely value and has the maximum as its 95th percentile; without a most
+        likely value strictly inside the range there is nothing to fit it to, and the PERT is used.
+        """
+        lo, mode, hi = r["min"], r["mode"], r["max"]
+        s = FAIR._sigma(r) if tail == "lognormal" else 0.0
+        if s > 0:
+            mu = math.log(mode - lo) + s * s
+            return {"dist": "lognorm_min_p50_p90", "min": round(lo, 2), "p50": round(lo + math.exp(mu), 2),
+                    "p90": round(lo + math.exp(mu + Z90 * s), 2)}
         return _pert(lo, mode, hi, shape)
 
     @staticmethod

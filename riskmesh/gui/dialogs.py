@@ -3070,23 +3070,36 @@ class ResponseTimesDialog(QDialog):
 
 
 class DoraMajorIncidentsDialog(QDialog):
-    """Per risk that affects a critical service: how often one incident would be a major ICT-related incident."""
+    """
+    How often an incident would be a major ICT-related incident: per risk that affects a critical service
+    (as the financial entity), or per customer under DORA (as their ICT provider).
+    """
 
     def __init__(self, svc: RiskService, parent: Optional[QWidget] = None):
         super().__init__(parent)
         from .widgets import Table
         self.svc = svc
         self.setWindowTitle("DORA major incidents")
-        self.resize(900, 520)
+        self.resize(940, 560)
         layout = QVBoxLayout(self)
-        intro = QLabel("How often a single incident of each risk would be a major ICT-related incident: it affects a "
-                       "critical service and meets at least two other criteria. Only the clients affected, the "
-                       "duration and the economic impact are modelled, so the figures are a lower bound.")
+        intro = QLabel("How often a single incident would be a major ICT-related incident: it affects a critical "
+                       "service and meets at least two other criteria. Three of the six criteria are modelled "
+                       "(clients affected, duration, economic impact).")
         intro.setWordWrap(True)
         layout.addWidget(intro)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Perspective"))
+        self.perspective = QComboBox()
+        self.perspective.addItem("We are the financial entity", "entity")
+        self.perspective.addItem("We are an ICT provider to financial entities", "provider")
+        self.perspective.setCurrentIndex(1 if svc.dora_perspective == "provider" else 0)
+        self.perspective.currentIndexChanged.connect(self.refresh)
+        row.addWidget(self.perspective)
         self.inherent = QCheckBox("Before controls")
         self.inherent.toggled.connect(self.refresh)
-        layout.addWidget(self.inherent)
+        row.addWidget(self.inherent)
+        row.addStretch(1)
+        layout.addLayout(row)
         self.table = Table(["Risk", "Critical services", "Clients affected", "Share of incidents", "A year",
                             "Chance a year"], numeric=(2, 3, 4, 5))
         layout.addWidget(self.table, 2)
@@ -3099,18 +3112,40 @@ class DoraMajorIncidentsDialog(QDialog):
         self.refresh()
 
     def refresh(self) -> None:
-        r = self.svc.dora_major_incidents(residual=not self.inherent.isChecked())
-        self.table.fill([[x["name"], ", ".join(x["critical_services"]), f"{x['client_share']:.0%}",
-                          f"{x['share_of_events']:.1%}", f"{x['expected_per_year']:.3f}",
-                          f"{x['prob_at_least_one']:.1%}"] for x in r["risks"]], keys=[x["id"] for x in r["risks"]])
-        t, tot = r["thresholds"], r["total"]
-        once = f", about once in {tot['once_in_years']:.0f} years" if tot["once_in_years"] else ""
-        self.detail.setPlainText(
-            f"Expected {tot['expected_per_year']:.3f} major incidents a year{once}; {tot['prob_at_least_one']:.1%} "
-            f"chance of at least one.\n\nThresholds: economic impact above {t['economic_loss']:,.0f}, more than "
-            f"{t['client_share']:.0%} of the clients, longer than {t['hours']:g} hours or a critical service down "
-            f"more than {t['critical_downtime_hours']:g} hours.\nNot modelled: {', '.join(r['not_modelled'])}.\n\n"
-            + r["note"])
+        r = self.svc.dora_major_incidents(residual=not self.inherent.isChecked(),
+                                          perspective=self.perspective.currentData())
+        t = r["thresholds"]
+        economic = f"{t['economic_loss']:,.0f} {r['currency']}" if t["economic_loss"] is not None else "not set"
+        lines = [f"Thresholds: economic impact above {economic}, more than {t['client_share']:.0%} of the clients, "
+                 f"longer than {t['hours']:g} hours or a critical service down more than "
+                 f"{t['critical_downtime_hours']:g} hours.", f"Not modelled: {', '.join(r['not_modelled'])}."]
+        if r["perspective"] == "provider":
+            self.table.set_headers(["Customer under DORA", "Critical function", "Incidents a year", "Long a year",
+                                    "Major a year", "Duration threshold"], numeric=(2, 3, 4, 5))
+            self.table.fill([[c["name"], "yes" if c["critical_function"] else "no",
+                              f"{c['incidents_per_year']:.3f}", f"{c['long_per_year']:.3f}",
+                              f"{c['major_per_year']:.3f}" if c["major_assessable"] else "-",
+                              f"{c['duration_threshold_hours']:g} h"] for c in r["customers"]],
+                            keys=[c["id"] for c in r["customers"]])
+            for c in r["customers"]:
+                if c["not_assessable"]:
+                    lines.append(f"{c['name']}: not assessable (no outage hours): {', '.join(c['not_assessable'])}.")
+        else:
+            self.table.set_headers(["Risk", "Critical services", "Clients affected", "Share of incidents", "A year",
+                                    "Chance a year"], numeric=(2, 3, 4, 5))
+            self.table.fill([[x["name"], ", ".join(x["critical_services"]), f"{x['client_share']:.0%}",
+                              f"{x['share_of_events']:.1%}", f"{x['expected_per_year']:.3f}",
+                              f"{x['prob_at_least_one']:.1%}"] for x in r["risks"]] +
+                            [[x["name"], ", ".join(x["critical_services"]), f"{x['client_share']:.0%}",
+                              "not assessable", "-", "-"] for x in r["not_assessable"]],
+                            keys=[x["id"] for x in r["risks"]] + [x["id"] for x in r["not_assessable"]])
+            tot = r["total"]
+            once = f", about once in {tot['once_in_years']:.0f} years" if tot["once_in_years"] else ""
+            lines.insert(0, f"Expected {tot['expected_per_year']:.3f} major incidents a year{once}; "
+                            f"{tot['prob_at_least_one']:.1%} chance of at least one.\n")
+            for x in r["not_assessable"]:
+                lines.append(f"{x['name']}: not assessable, {x['reason']}.")
+        self.detail.setPlainText("\n".join(lines) + "\n\n" + r["note"])
 
 
 class AssuranceReportsDialog(QDialog):

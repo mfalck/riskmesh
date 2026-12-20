@@ -1313,5 +1313,15 @@
 "estimate higher": "estimat højere",
 "time missing": "tid mangler",
 "Select a risk.": "Vælg en risiko.",
-"No implemented control with a time to detect or respond acts on a risk with an outage.": "Ingen implementeret kontrol med en tid til at opdage eller reagere virker på en risiko med nedbrud."
+"No implemented control with a time to detect or respond acts on a risk with an outage.": "Ingen implementeret kontrol med en tid til at opdage eller reagere virker på en risiko med nedbrud.",
+"Perspective": "Perspektiv",
+"We are an ICT provider to financial entities": "Vi er IKT-leverandør til finansielle enheder",
+"We are the financial entity": "Vi er den finansielle enhed",
+"How often a single incident would be a major ICT-related incident: it affects a critical service and meets at least two other criteria. Three of the six criteria are modelled (clients affected, duration, economic impact).": "Hvor ofte én hændelse ville være en større IKT-relateret hændelse: den rammer en kritisk service og opfylder mindst to andre kriterier. Tre af de seks kriterier er modelleret (berørte kunder, varighed og økonomisk konsekvens).",
+"Customer under DORA": "Kunde under DORA",
+"Incidents a year": "Hændelser om året",
+"Long a year": "Lange om året",
+"Major a year": "Større om året",
+"Duration threshold": "Tærskel for varighed",
+"not assessable": "kan ikke vurderes"
 }

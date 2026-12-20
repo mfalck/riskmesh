@@ -124,7 +124,9 @@ def test_fair_inputs_with_and_without_tef_and_vulnerability():
 
 def test_the_analysis(tmp_path):
     out = tmp_path / "a.json"
-    result = assess.assess(workbook(), "risks.xlsx", str(out), n_trials=20_000, seed=3, level=95)
+    # the classic PERT, so the means below are the PERT means (without a shape a FAIR loss has a tail)
+    result = assess.assess(workbook(), "risks.xlsx", str(out), n_trials=20_000, seed=3, level=95,
+                           shapes=[4, 4, 4, 4, 4])
     assert result["source"]["sheet"] == "Input" and len(result["source"]["sha256"]) == 64
     rows = {r["id"]: r for r in result["risks"]}
     assert set(rows) == {"T-01", "T-02", "T-03"} and len(result["skipped"]) == 2

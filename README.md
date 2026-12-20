@@ -549,12 +549,17 @@ assessment can be read back in its own terms.
   vulnerability and/or TEF (and primary loss) after controls.
 
 **FAIR version 3: a tail beyond the maximum.** A loss per event is by default
-a lognormal with the minimum and maximum as its 5th and 95th percentile, so a
-loss beyond the maximum is possible (cyber losses have long tails). With a
-minimum of 0, the most likely value is taken as the median. `loss_tail: "pert"`
-keeps the bounded PERT, as does an assessment with a PERT shape; version 2
-assessments keep their figures, and updating a version 1 assessment keeps its
-PERT.
+a lognormal fitted to all three points: it starts at the minimum, peaks at the
+most likely value and has the maximum as its 95th percentile, so one loss in
+twenty is above the maximum (cyber losses have long tails). Its mean stays
+below the maximum. A range so wide that the tail would outweigh it (a maximum
+tens of thousands of times the most likely value) is refused; without a most
+likely value strictly inside the range there is no tail to fit, and the PERT is
+used. `loss_tail: "pert"` keeps the bounded PERT, as does an assessment with a
+PERT shape. An assessment keeps the version it was made with when its inputs
+are corrected (only version 1, whose figures were wrong, moves on); updating
+the method is a separate, logged step, and the model card counts the
+assessments by method version.
 
 **FAIR version 2.** Version 1 combined the two losses into one PERT. With a
 secondary loss, that often made the expected loss too high: by 21% in one test

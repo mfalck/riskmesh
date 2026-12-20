@@ -160,5 +160,12 @@ def test_exit_plan_as_data_and_the_tier_the_exposure_calls_for():
     # the mailer takes down a critical service too, but is tiered standard
     assert rows["Mailer"]["suggested_tier"] == "CRITICAL"
     assert [m["name"] for m in r["tier_mismatches"]] == ["Mailer"]
+    # two redundant clouds for a critical service: each is still critical to it, though neither takes it down
+    a, b = svc.create_supplier("Cloud A", tier="STANDARD"), svc.create_supplier("Cloud B", tier="STANDARD")
+    svc.create_service(unit.id, "Ledger", criticality="CRITICAL", supplier_ids=[a.id, b.id],
+                       redundant_supplier_ids=[a.id, b.id])
+    rows = {x["name"]: x for x in svc.supplier_concentration()["suppliers"]}
+    assert rows["Cloud A"]["services_hit"] == [] and rows["Cloud A"]["saved_by_redundancy"] == ["Ledger"]
+    assert rows["Cloud A"]["suggested_tier"] == rows["Cloud B"]["suggested_tier"] == "CRITICAL"
     with pytest.raises(ValidationError):
         svc.create_supplier("Bad", exit_weeks=-1)

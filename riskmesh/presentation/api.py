@@ -1307,9 +1307,12 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
 
     @api.get("/significance/dora", tags=["analysis"])
     @figures
-    def dora_major_incidents(residual: bool = True):
-        """DORA: expected major ICT-related incidents per year, per risk, by the criteria that can be modelled."""
-        return svc.dora_major_incidents(residual)
+    def dora_major_incidents(residual: bool = True, perspective: Optional[str] = None):
+        """
+        DORA: expected major ICT-related incidents per year by the criteria that can be modelled: per risk as
+        the financial entity (perspective=entity), or per customer under DORA as their ICT provider (provider).
+        """
+        return svc.dora_major_incidents(residual, perspective=perspective)
 
     @api.get("/scenarios/overview", tags=["scenarios"])
     @analysis
@@ -2284,9 +2287,12 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         return svc.get_reference_data(file_id)
 
     @api.get("/control-failure-rates", tags=["kris"])  # not under /controls/{id}, which is matched first
-    async def control_failure_rates(years: float = 3.0):
-        """Per control: tests and findings, and the share of the time it fails."""
-        return svc.control_failure_rates(years)
+    async def control_failure_rates(years: float = 3.0, by_reference: bool = False):
+        """
+        Per control: tests and findings, and the share of the time it fails. by_reference: findings without a
+        control also count by their ISO reference (not for detective controls).
+        """
+        return svc.control_failure_rates(years, by_reference)
 
     @api.post("/controls/{control_id}/apply-failure-rate", tags=["kris"])
     async def apply_failure_rate(control_id: str, years: float = 3.0):

@@ -272,15 +272,27 @@ class Simulation:
     def add_block(self, tick: Callable[[], None]) -> None:
         sums = _Sums(self.risks, self.units)
         terms = {key: np.zeros(BLOCK_YEARS) for key in self.term_info}
+        capped = {key for key, i in self.term_info.items() if i.get("annual_cap") is not None}
+        by_unit: Dict[str, Dict[Any, np.ndarray]] = {key: {} for key in capped}  # penalties per capped customer
 
         def use(risk_id: str, losses: np.ndarray, parts: Dict[str, np.ndarray]) -> None:
             sums.add(risk_id, losses)
+            unit = self.risks[risk_id].get("business_unit_id")
             for key, values in parts.items():
                 terms[key] += values
-            self.by_risk[risk_id].add(losses)
+                if key in capped:
+                    by_unit[key][unit] = by_unit[key].get(unit, 0) + values
+            self.by_risk[risk_id].add(losses)  # a risk's own figures are before the customers' annual caps
 
         correlation = risk_model.simulate_each(self.risks, BLOCK_YEARS, self.blocks + 1, self.residual,
                                                self.correlations, use, split=True, tick=tick)
+        # the customers' annual penalty caps come off the units and the total, as in run_simulation
+        for key, excess in risk_model.cap_excess(terms, self.term_info).items():
+            safe = np.where(terms[key] > 0, terms[key], 1.0)
+            for unit, values in by_unit[key].items():
+                if unit in sums.own:
+                    sums.own[unit] -= excess * values / safe
+            sums.total -= excess
         for uid, losses in sums.rolled_up(self.below):
             self.rolled_up[uid].add(losses)
             self.own[uid].add(sums.own[uid])

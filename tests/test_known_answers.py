@@ -294,6 +294,8 @@ def test_nis2_significant_incidents():
     rate, p10, p90, threshold = 3.0, 1e4, 1e6, 5e5
     mu, sigma = lognormal(p10, p90)
     svc, _ = portfolio(("R", {"type": "poisson", "rate": rate}, {"dist": "lognorm_p10_p90", "p10": p10, "p90": p90}))
+    for r in svc.list_risks():
+        svc.update_risk(r.id, category="cyber")   # NIS2 counts incidents of network and information systems
     share = stats.norm.sf((math.log(threshold) - mu) / sigma)    # an event's chance to cost more
     report = svc.significance_report(loss=threshold)["total"]
     error = 4 * math.sqrt(share * (1 - share) / 20_000)           # its share is from 20,000 drawn events
@@ -524,3 +526,12 @@ def test_a_customer_s_annual_penalty_cap_over_two_risks(engine):
     assert row["capped"]["p99"] == pytest.approx(1_000) and row["p99"] > 1_000
     reduction = report["consequences"]["annual_caps"]["expected_reduction"]
     assert reduction == pytest.approx(float((gross - capped) @ pmf), rel=0.02 if sampled else 1e-8)
+    total = report["total"]
+    if sampled:   # the simulation takes the cap off the totals: they are the capped penalties
+        assert report["consequences"]["annual_caps"]["totals_capped"]
+        assert total["mean"] == pytest.approx(float(capped @ pmf), rel=0.01)
+        assert total["p99"] == pytest.approx(1_000) and total["max"] <= 1_000 + 1e-6
+        assert sum(r["mean"] for r in report["risks"]) == pytest.approx(total["mean"])
+    else:   # the exact engine says its totals are an upper bound
+        assert not report["consequences"]["annual_caps"]["totals_capped"]
+        assert total["mean"] == pytest.approx(float(gross @ pmf), rel=1e-6)

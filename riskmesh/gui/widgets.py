@@ -249,6 +249,13 @@ class Table(QTableWidget):
         self.horizontalHeader().setStretchLastSection(False)
         self.numeric = set(numeric)
 
+    def set_headers(self, headers: Sequence[str], numeric: Iterable[int] = ()) -> None:
+        """New columns (for a table that shows different things in different views)."""
+        self.setRowCount(0)
+        self.setColumnCount(len(headers))
+        self.setHorizontalHeaderLabels(list(headers))
+        self.numeric = set(numeric)
+
     def fill(self, rows: List[Sequence[Any]], keys: Optional[List[Any]] = None,
              colors: Optional[Dict[tuple, str]] = None) -> None:
         self.setSortingEnabled(False)

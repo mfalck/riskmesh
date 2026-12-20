@@ -272,6 +272,12 @@ def test_new_and_changed_assessments_use_the_current_version(svc):
     risk = old_risk(svc)
     changed = svc.update_risk(risk.id, method_inputs={**risk.method_inputs, "secondary_probability": 0.1})
     assert changed.method_inputs["method_version"] == "3" and changed.impact["probability"] == 0.1
+    # a version that was not wrong is kept when the inputs are corrected: the model does not change with them
+    v2 = svc.create_risk(it.id, "Bounded", method="fair", method_inputs={**RARE, "method_version": "2"})
+    assert v2.method_inputs["method_version"] == "2"
+    kept = svc.update_risk(v2.id, method_inputs={**RARE, "secondary_probability": 0.1})
+    assert kept.method_inputs["method_version"] == "2" and kept.impact["primary"]["dist"] == "pert"
+    assert svc.model_card()["inputs"]["methods"].get("fair v2") == 1
     with pytest.raises(ValidationError, match="version 9"):
         svc.create_risk(it.id, "From the future", method="fair", method_inputs={**RARE, "method_version": "9"})
     with pytest.raises(ValidationError, match="vulnerability"):
@@ -315,22 +321,35 @@ def test_api_and_cli(tmp_path, capsys):
 
 
 def test_version_3_has_a_tail_beyond_the_maximum():
-    """By default the loss is a lognormal with the minimum and maximum as its 5th and 95th percentile."""
-    i = {"tef": 1, "vulnerability": 1, "primary_loss": r3(100_000, 300_000, 2_000_000)}
+    """
+    By default the loss is a lognormal from the minimum that peaks at the most likely value and
+    has the maximum as its 95th percentile: all three points of the estimate are kept.
+    """
     m = methods.get("fair")
-    impact = m.to_specs(m.validate(i), None)["impact"]
-    sigma = np.log(2_000_000 / 100_000) / (2 * stats.norm.ppf(0.95))
-    mu = np.log(100_000) + stats.norm.ppf(0.95) * sigma
-    dist = build_impact_distribution(impact)
-    assert dist.ppf(0.05) == pytest.approx(100_000, rel=1e-6) and dist.ppf(0.95) == pytest.approx(2_000_000, rel=1e-6)
-    assert dist.mean() == pytest.approx(np.exp(mu + sigma ** 2 / 2), rel=1e-6)
-    assert dist.sf(2_000_000) == pytest.approx(0.05) and dist.sf(10_000_000) > 0.0003   # beyond the maximum
-    # from 0: the most likely value is the median
-    zero = m.to_specs(m.validate({**i, "primary_loss": r3(0, 300_000, 2_000_000)}), None)["impact"]
-    assert build_impact_distribution(zero).median() == pytest.approx(300_000, rel=1e-6)
+
+    def loss(lo, mode, hi, **extra):
+        i = {"tef": 1, "vulnerability": 1, "primary_loss": r3(lo, mode, hi), **extra}
+        return m.to_specs(m.validate(i), None)["impact"]
+
+    for lo, mode, hi in ((100_000, 300_000, 2_000_000), (0, 20_000, 5_000_000), (50_000, 2_000_000, 3_000_000)):
+        dist = build_impact_distribution(loss(lo, mode, hi))
+        s = dist.kwds["s"]
+        assert dist.ppf(0.95) == pytest.approx(hi, rel=1e-6) and dist.support()[0] == pytest.approx(lo)
+        assert lo + dist.kwds["scale"] * np.exp(-s ** 2) == pytest.approx(mode, rel=1e-6)  # the mode
+        assert dist.sf(hi * 2) > 0 and dist.mean() < hi   # beyond the maximum, but its mean is below it
+    # a most likely value near the maximum moves the mean up, as it does with the PERT
+    assert build_impact_distribution(loss(50_000, 2_000_000, 3_000_000)).mean() > 2_000_000
+    # nothing to fit the tail to: the PERT
+    for lo, mode, hi in ((0, 0, 1_000_000), (10_000, 1_000_000, 1_000_000)):
+        assert loss(lo, mode, hi)["dist"] == "pert"
+    # a range so wide that the tail would outweigh it
+    with pytest.raises(ValueError, match="dominate"):
+        loss(1_000, 2_000, 100_000_000)
+    assert loss(1_000, 2_000, 100_000_000, loss_tail="pert")["dist"] == "pert"
     # the bounded PERT on request, with a PERT shape, and for version 2 assessments
     for extra in ({"loss_tail": "pert"}, {"pert_shape": 3}, {"method_version": "2"}):
-        assert m.to_specs(m.validate({**i, **extra}), None)["impact"]["dist"] == "pert"
+        assert loss(100_000, 300_000, 2_000_000, **extra)["dist"] == "pert"
+    i = {"tef": 1, "vulnerability": 1, "primary_loss": r3(100_000, 300_000, 2_000_000)}
     with pytest.raises(ValueError, match="loss_tail"):
         m.validate({**i, "loss_tail": "gpd"})
     with pytest.raises(ValueError, match="version 3"):

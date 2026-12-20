@@ -1529,6 +1529,9 @@ def build_parser() -> argparse.ArgumentParser:
     sigp.add_argument("--loss", type=float, help="threshold per incident (default: from the configuration)")
     sigp.add_argument("--hours", type=float, help="also count outages longer than this")
     sigp.add_argument("--dora", action="store_true", help="DORA: how often an incident would be a major one")
+    sigp.add_argument("--perspective", choices=["entity", "provider"],
+                      help="with --dora: as the financial entity, or per DORA customer as their ICT provider "
+                           "(default: from the configuration)")
     sub.add_parser("response-times", help="the outage hours the controls' times to detect and respond imply")
     rcp = sub.add_parser("residual-check", help="risks whose estimate after controls their controls do not explain")
     rcp.add_argument("--tolerance", type=float, default=0.25, help="how far off before it is listed (default 0.25)")
@@ -1679,6 +1682,8 @@ def build_parser() -> argparse.ArgumentParser:
     frp = sub.add_parser("failure-rates", help="how often each control fails, from tests and findings")
     frp.add_argument("--years", type=float, default=3.0)
     frp.add_argument("--apply", metavar="CONTROL", help="store this control's failure rate (weakens its effect)")
+    frp.add_argument("--by-reference", action="store_true",
+                     help="also count findings without a control by their ISO reference (not for detective controls)")
     drvp = sub.add_parser("drivers", help="common causes behind risks, and what changing them would do")
     drvp.add_argument("--what-if", nargs="+", metavar="NAME=LEVEL",
                       help='try driver levels, e.g. --what-if "Patch and access hygiene=0.6"')
@@ -2745,17 +2750,23 @@ def run(args, svc: RiskService) -> int:
             if ctl is None:
                 print(f"Error: no control called {args.apply!r}", file=sys.stderr)
                 return 1
-            print(f"{ctl.name}: failure rate {svc.apply_failure_rate(ctl.id, args.years).failure_rate:.1%}")
+            applied = svc.apply_failure_rate(ctl.id, args.years, args.by_reference)
+            print(f"{ctl.name}: failure rate {applied.failure_rate:.1%}")
             return 0
         print(f"{'Control':<34}{'Tests':>6}{'Failed':>7}{'Findings':>9}{'Fails':>8}  Effect (frequency)")
-        for row in svc.control_failure_rates(args.years):
+        rows = svc.control_failure_rates(args.years, args.by_reference)
+        for row in rows:
             eff = "" if row["frequency_reduction"] is None else \
                 f"-{row['frequency_reduction']:.0%} -> -{row['effective_frequency_reduction']:.0%}"
-            shared = "*" if row["findings_by_reference"] else " "
+            shared = "*" if row["findings_by_reference"] else ("+" if row["unnamed_with_reference"] else " ")
             print(f"{row['name'][:33]:<34}{row['tests']:>6}{row['failed_tests']:>7g}{row['findings']:>8}{shared}"
                   f"{row['failure_rate']:>8.0%}  {eff}")
-        print("* some findings are matched by their ISO reference only and shared with the other controls that "
-              "have it: name the control on the finding.")
+        if any(r["findings_by_reference"] for r in rows):
+            print("* some findings are matched by their ISO reference only and shared with the other controls that "
+                  "have it: name the control on the finding.")
+        if any(r["unnamed_with_reference"] for r in rows):
+            print("+ findings without a control have its ISO reference and are not counted: name the control on "
+                  "them" + ("" if args.by_reference else ", or use --by-reference") + ".")
     elif args.command == "drivers":
         o = svc.driver_overview()
         print(f"{'Driver':<32}{'Level':>7}{'Drives EAL':>14}{'EAL +-20%':>13}{'P99 +-20%':>13}")
@@ -2992,15 +3003,30 @@ def run(args, svc: RiskService) -> int:
             svc.keep_estimate(risk.id, args.keep, expert_years=args.expert_years)
             print("Kept (recorded in the audit log); off the review list until new events are recorded.")
     elif args.command == "significance" and args.dora:
-        major = svc.dora_major_incidents()
-        print(f"{'Risk':<32}{'Clients':>8}{'Share of incidents':>20}{'Per year':>10}{'P(>=1)':>9}  Critical services")
-        for x in major["risks"]:
-            print(f"{x['name'][:31]:<32}{x['client_share']:>8.0%}{x['share_of_events']:>20.1%}"
-                  f"{x['expected_per_year']:>10.3f}{x['prob_at_least_one']:>9.1%}  {', '.join(x['critical_services'])}")
-        tot = major["total"]
-        once = f", about once in {tot['once_in_years']:.0f} years" if tot["once_in_years"] else ""
-        print(f"\nExpected {tot['expected_per_year']:.3f} major incidents a year{once}; "
-              f"{tot['prob_at_least_one']:.1%} chance of at least one.")
+        major = svc.dora_major_incidents(perspective=args.perspective)
+        if major["perspective"] == "provider":
+            print(f"{'Customer under DORA':<32}{'Incidents/yr':>13}{'Long/yr':>9}{'Major/yr':>10}  Duration threshold")
+            for c in major["customers"]:
+                m = f"{c['major_per_year']:>10.3f}" if c["major_assessable"] else f"{'-':>10}"
+                print(f"{c['name'][:31]:<32}{c['incidents_per_year']:>13.3f}{c['long_per_year']:>9.3f}{m}"
+                      f"  {c['duration_threshold_hours']:g} h")
+                if c["not_assessable"]:
+                    print(f"{'':<4}not assessable (no outage hours): {', '.join(c['not_assessable'])}")
+        else:
+            print(f"{'Risk':<32}{'Clients':>8}{'Share of incidents':>20}{'Per year':>10}{'P(>=1)':>9}  "
+                  "Critical services")
+            for x in major["risks"]:
+                print(f"{x['name'][:31]:<32}{x['client_share']:>8.0%}{x['share_of_events']:>20.1%}"
+                      f"{x['expected_per_year']:>10.3f}{x['prob_at_least_one']:>9.1%}  "
+                      f"{', '.join(x['critical_services'])}")
+            for x in major["not_assessable"]:
+                econ = (f"; {x['economic_share']:.0%} of its incidents above the economic threshold"
+                        if x["economic_share"] is not None else "")
+                print(f"{x['name'][:31]:<32}not assessable: {x['reason']}{econ}")
+            tot = major["total"]
+            once = f", about once in {tot['once_in_years']:.0f} years" if tot["once_in_years"] else ""
+            print(f"\nExpected {tot['expected_per_year']:.3f} major incidents a year{once}; "
+                  f"{tot['prob_at_least_one']:.1%} chance of at least one.")
         print(f"Not modelled: {', '.join(major['not_modelled'])}.\n{major['note']}")
     elif args.command == "significance":
         report = svc.significance_report(loss=args.loss, hours=args.hours)
@@ -3018,6 +3044,9 @@ def run(args, svc: RiskService) -> int:
         once = f", about once in {tot['once_in_years']:.0f} years" if tot["once_in_years"] else ""
         print(f"\nExpected {tot['expected_per_year']:.3f} significant incidents a year{once}; "
               f"{tot['prob_at_least_one']:.1%} chance of at least one.")
+        if report["excluded"]:
+            print(f"Not about network and information systems (left out): {', '.join(report['excluded'])}.")
+        print(report["note"])
     elif args.command == "lost-effects":
         return _lost_effects(args, svc)
     elif args.command == "response-times":

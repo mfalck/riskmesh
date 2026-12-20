@@ -237,7 +237,7 @@ def test_failure_rate_from_tests_and_findings_weakens_the_control(svc):
     assert c.iso_refs == ["A.8.8"]
     for status in ("PASSED", "PASSED", "FAILED"):
         svc.create_control_event(c.id, d(100), event_type="TEST", status=status)
-    svc.create_finding("Patching too slow", d(50), iso_control="A.8.8", severity="HIGH")
+    svc.create_finding("Patching too slow", d(50), iso_control="A.8.8", severity="HIGH", control_id=c.id)
     svc.create_finding("Unrelated", d(50), iso_control="A.5.1")
     row = next(r for r in svc.control_failure_rates() if r["id"] == c.id)
     # 2 failures (1 test, 1 finding) in 4 checks, prior 8% weighing 4 checks: (2 + 0.32) / 8
@@ -261,11 +261,26 @@ def test_a_finding_counts_for_its_own_control_and_a_shared_reference_is_split(sv
     # 2 findings in 2 checks, prior 8% weighing 4: (2 + 0.32) / 6; the pentest has only its prior
     assert rows[patch.id]["failure_rate"] == pytest.approx(2.32 / 6, abs=1e-4)
     assert rows[pentest.id]["findings"] == 0 and rows[pentest.id]["failure_rate"] == pytest.approx(0.08)
-    svc.create_finding("Old servers", d(30), iso_control="A.8.8")      # no control named: shared
+    svc.create_finding("Old servers", d(30), iso_control="A.8.8")      # no control named
+    # by default it counts for neither: the row says so
     rows = {r["id"]: r for r in svc.control_failure_rates()}
+    assert rows[pentest.id]["failure_rate"] == pytest.approx(0.08) and rows[pentest.id]["unnamed_with_reference"] == 1
+    assert "not counted" in rows[pentest.id]["reference_note"]
+    # by reference: shared by the two
+    rows = {r["id"]: r for r in svc.control_failure_rates(by_reference=True)}
     assert rows[pentest.id]["findings_by_reference"] == 1 and rows[pentest.id]["finding_weight"] == 0.5
     assert rows[pentest.id]["failure_rate"] == pytest.approx((0.5 + 0.32) / 4.5, abs=1e-4)
     assert rows[patch.id]["finding_weight"] == 2.5 and "ISO reference only" in rows[patch.id]["reference_note"]
+    # a detective control is not counted against by reference: finding things is its job
+    svc.update_control(pentest.id, control_type="DETECTIVE")
+    rows = {r["id"]: r for r in svc.control_failure_rates(by_reference=True)}
+    assert rows[pentest.id]["finding_weight"] == 0 and "detective" in rows[pentest.id]["reference_note"]
+    assert rows[patch.id]["finding_weight"] == 3   # all of it
+    # a deviation in a supplier's assurance report is about its controls, not ours
+    supplier = svc.create_supplier("Hosting")
+    svc.create_finding("Supplier patching", d(20), iso_control="A.8.8", supplier_id=supplier.id)
+    assert {r["id"]: r for r in svc.control_failure_rates(by_reference=True)}[patch.id]["finding_weight"] == 3
+    assert svc.apply_failure_rate(patch.id, by_reference=True).failure_rate == pytest.approx((3 + 0.32) / 7, abs=1e-4)
 
 
 # -- API ----------------------------------------------------------------------------------

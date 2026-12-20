@@ -1244,7 +1244,7 @@ class SimulationResult:
                 cap = self.term_info.get(k, {}).get("annual_cap")
                 if cap is not None:
                     stats[k]["capped"] = loss_statistics(np.minimum(v, cap), percentiles)
-            report["consequences"] = consequence_report(stats, self.term_info)
+            report["consequences"] = consequence_report(stats, self.term_info, totals_capped=True)
         if self.correlation:
             report["correlation"] = self.correlation
         if self.policies:
@@ -1270,8 +1270,37 @@ class SimulationResult:
         return report
 
 
+def cap_excess(terms: Dict[str, np.ndarray], info: Dict[str, Dict[str, Any]]) -> Dict[str, np.ndarray]:
+    """
+    Per customer with an annual penalty cap: what its penalties are above the cap in each simulated year
+    (0 in most years). Taking this off the years' losses makes the totals respect the caps.
+    """
+    out = {}
+    for key, v in terms.items():
+        cap = info.get(key, {}).get("annual_cap")
+        if cap is not None and isinstance(v, np.ndarray):
+            excess = np.maximum(v - float(cap), 0.0)
+            if excess.any():
+                out[key] = excess
+    return out
+
+
+def take_off_caps(losses: Dict[str, np.ndarray], parts: Dict[str, Dict[str, np.ndarray]],
+                  terms: Dict[str, np.ndarray], info: Dict[str, Dict[str, Any]]) -> None:
+    """
+    Takes the penalties above each customer's annual cap off the risks' annual losses, in place: in a year
+    the excess is shared among the risks in proportion to their penalties to that customer that year.
+    """
+    for key, excess in cap_excess(terms, info).items():
+        total = terms[key]
+        safe = np.where(total > 0, total, 1.0)
+        for rid, p in parts.items():
+            if key in p:
+                losses[rid] = losses[rid] - excess * p[key] / safe
+
+
 def consequence_report(stats_by_key: Dict[str, Dict[str, float]],
-                       info: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+                       info: Dict[str, Dict[str, Any]], totals_capped: bool = False) -> Dict[str, Any]:
     """Annual consequence losses per customer and per service, largest expected loss first."""
     out: Dict[str, Any] = {"customers": [], "services": []}
     for key, s in stats_by_key.items():
@@ -1281,12 +1310,18 @@ def consequence_report(stats_by_key: Dict[str, Dict[str, float]],
              **({"annual_cap": i["annual_cap"]} if "annual_cap" in i else {}), **s})
     capped = [r for r in out["customers"] if "capped" in r]
     if capped:
-        # each customer's penalties are capped exactly; the totals above are not reduced (an upper bound)
+        # each customer's penalties are capped exactly
         out["annual_caps"] = {
             "expected_reduction": sum(r["mean"] - r["capped"]["mean"] for r in capped),
-            "note": "Penalties to a customer with an annual cap are shown capped per customer. The totals of the "
-                    "risks and the organisation do not take the caps off, so in years with many outages they are "
-                    "somewhat too high (an upper bound); expected_reduction is how much on average."}
+            "totals_capped": totals_capped,
+            "note": ("Penalties to a customer with an annual cap are shown before and after the cap. The totals "
+                     "of the organisation and its units take the caps off (each year's excess is shared among the "
+                     "risks by their penalties to that customer); expected_reduction is how much on average."
+                     if totals_capped else
+                     "Penalties to a customer with an annual cap are shown before and after the cap. This exact "
+                     "calculation does not take the caps off the totals of the risks and the organisation: they "
+                     "are an upper bound, by expected_reduction on average. The simulation (reports, closing) "
+                     "takes them off.")}
     for side in ("customers", "services"):
         out[side].sort(key=lambda r: r["mean"], reverse=True)
     return out
@@ -1492,7 +1527,7 @@ def run_simulation(risks: Dict[str, Dict[str, Any]],
     covers = {rid: p for p in policies if per_event(p) for rid in p["risk_ids"] if rid in risks}
     correlation = simulate_each(risks, n_trials, seed, residual, correlations, keep, stratify=stratify, covers=covers)
     losses = {risk_id: found[risk_id][0] for risk_id in risks}  # in the order of the risks, so sums are always the same
-    terms: Dict[str, np.ndarray] = {}
+    terms: Dict[str, Any] = {}
     recovered: Dict[str, np.ndarray] = {}
     for risk_id in risks:
         for key, v in found[risk_id][1].items():
@@ -1500,6 +1535,8 @@ def run_simulation(risks: Dict[str, Dict[str, Any]],
                 recovered[risk_id] = v
             else:
                 terms[key] = terms.get(key, 0) + v
+    # the customers' annual penalty caps: what is paid above them is taken off the risks' years
+    take_off_caps(losses, {rid: found[rid][1] for rid in risks}, terms, info)
     result = SimulationResult(n_trials, seed, losses, risks, business_units, terms, info, correlation, stratify)
     result.policies, result.recovered = policies, recovered
     return result

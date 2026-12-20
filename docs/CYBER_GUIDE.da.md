@@ -52,9 +52,9 @@ Det er opdigtede eksempler. Brug jeres egne incidents, branchedata eller
 kalibrerede eksperter, og angiv hvilke i *Estimaternes kilde*: den afgør, hvor
 usikre tallene er.
 
-Med FAIR-metoden har tabet per hændelse en hale ud over maksimum: minimum og
-maksimum læses som et 90 %-interval for en lognormal fordeling, så ét tab ud af
-tyve er større end maksimum. Sådan ser cybertab ud. Vælg kun den afgrænsede
+Med FAIR-metoden har tabet per hændelse en hale ud over maksimum: tabet er
+lognormalt, begynder ved minimum, topper ved den mest sandsynlige værdi og har
+maksimum som 95. percentil, så ét tab ud af tyve er større end maksimum. Sådan ser cybertab ud. Vælg kun den afgrænsede
 PERT (`loss_tail: "pert"`), når maksimum virkelig er et loft.
 
 ### Ét angreb, flere udfald
@@ -99,16 +99,18 @@ For hver kontrol i *Kontroller*:
   hændelser, der kommer ind via stjålne logins);
 - **hvor hurtigt den opdager og reagerer**, for opdagende og korrigerende
   kontroller (*Opdager inden for*, *Reagerer inden for*, i timer). Med begge
-  varer et nedbrud højst den hurtigste opdagelse plus den hurtigste reaktion,
-  når de virker. *Kontroller > Opdagelse og reaktion…* (`riskmesh
+  varer et nedbrud højst den hurtigste opdagelse plus den hurtigste reaktion
+  blandt de kontroller, der virker i den hændelse (hver fejler efter sin
+  fejlrate). *Kontroller > Opdagelse og reaktion…* (`riskmesh
   response-times`) viser de nedbrudstimer, det giver, og om risikoens timer
   efter kontroller stemmer;
 - **en ejer** og hvad den koster;
 - valgfrit: de **ATT&CK-mitigations**, den implementerer, fx M1032
   (multifaktorautentifikation).
 
-Angiv kontrollen på et fund, hvor I kan: et fund med kun en ISO-reference deles
-mellem alle de kontroller, der har den reference.
+Angiv kontrollen på et fund: et fund med kun en ISO-reference tæller ikke for
+nogen kontrol, medmindre I vælger at tælle fund efter reference, og en
+leverandørs fund tæller aldrig mod jeres egne kontroller.
 
 ### Hvem, hvordan og hvorfor: *Trusler*
 
@@ -151,7 +153,7 @@ En backupleverandør begrænser nedbruddet til failover-tiden.
 
 **Hvad kan en kunde kræve?** En kundes *Loft over bod* gælder pr. nedbrud, og
 *Loft over bod pr. år* begrænser al bod i et år. Konsekvenserne pr. kunde
-vises med og uden loftet.
+vises med og uden loftet, og rapporternes totaler og appetit trækker det fra.
 
 **At skifte en leverandør ud.** For kritiske og vigtige leverandører registreres
 exit-planen som data: hvor mange uger et skifte tager, hvad det koster, hvortil,
@@ -161,10 +163,16 @@ der ikke er testet, og en kontrakt, der udløber, før et skifte kan nås.
 og hvilke leverandører der har en for lav tier.
 
 **Ville det være en større hændelse?** *Tredjeparter > Større hændelser efter
-DORA…* (`riskmesh significance --dora`) viser pr. risiko, hvor ofte én hændelse
-ville være en større IKT-relateret hændelse: den rammer en kritisk service og
-opfylder mindst to andre kriterier. Kun berørte kunder, varighed og økonomisk
-konsekvens er modelleret, så det er en nedre grænse. Tærsklerne er vores
+DORA…* (`riskmesh significance --dora`) viser, hvor ofte én hændelse ville være
+en større IKT-relateret hændelse: den rammer en kritisk service og opfylder
+mindst to andre kriterier. Vælg perspektiv: som finansiel enhed er det pr.
+risiko; som IKT-leverandør til finansielle enheder er det pr. kunde under DORA,
+fordi hver kunde klassificerer med sine egne klienter og omkostninger: hvor
+ofte en hændelse tager dens services ned, længere end tærsklen for varighed, og
+større efter kundens eget tab pr. nedbrudstime, hvis I kender det. Tre af de
+seks kriterier er modelleret (berørte kunder, varighed og økonomisk
+konsekvens), og en risiko uden nedbrudstimer vises som "kan ikke vurderes" i
+stedet for 0. Den økonomiske tærskel følger arbejdsområdets valuta. Tærsklerne er vores
 læsning af Delegeret Forordning (EU) 2024/1772 og sættes i `[dora]` i
 konfigurationen. Få dem bekræftet juridisk.
 

@@ -858,8 +858,10 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
     @staticmethod
     def _use_current_method(method: Optional[str], data: Dict[str, Any], stored: Optional[Risk] = None) -> None:
         """
-        New assessments, and stored ones whose inputs are changed, use the current version of a
-        method. Saving anything else on a risk leaves the version (and so the figures) alone.
+        New assessments use the current version of a method. A stored assessment keeps the version
+        it was made with when its inputs are changed, so a small correction does not also change
+        the model under it; only a version whose figures were wrong (outdated) moves to the current
+        one. Upgrading on purpose is update_assessment_method.
         """
         key = method or (stored.method if stored else None)
         inputs = data.get("method_inputs")
@@ -867,6 +869,10 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
             return
         try:
             m = methods.get(key)
+            kept = stored.method_inputs.get("method_version") if stored is not None and stored.method == key else None
+            if kept and stored is not None and "method_version" not in inputs and not m.outdated(stored.method_inputs):
+                data["method_inputs"] = {**inputs, "method_version": kept}
+                return
             if not m.outdated(inputs) and not (stored and stored.method == key and m.outdated(stored.method_inputs)):
                 return
             if stored is not None and stored.method == key and m.outdated(stored.method_inputs):
@@ -1468,7 +1474,10 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         share["judgement"] = share.get("judgement", 0.0) + share.get("none", 0.0)
         methods: Dict[str, int] = {}
         for r in risks:
-            methods[r.method or "quantitative"] = methods.get(r.method or "quantitative", 0) + 1
+            label = r.method or "quantitative"
+            if r.method and (r.method_inputs or {}).get("method_version"):
+                label += f" v{r.method_inputs['method_version']}"
+            methods[label] = methods.get(label, 0) + 1
         cutoff = (datetime.now(timezone.utc) - timedelta(days=modelcard.OLD_ESTIMATE_DAYS)).isoformat()
         old = sum(1 for r in risks if (r.updated_at or r.created_at or cutoff) < cutoff)
 

@@ -24,7 +24,8 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set
 import numpy as np
 
 from ..domain.consequences import Severity, term_value
-from ..domain.models import Control, Risk
+from ..domain.errors import ValidationError
+from ..domain.models import Asset, Control, Risk
 from ..domain.risk_model import sample_impact
 from .core import ServiceCore
 
@@ -72,6 +73,11 @@ def per_year(freq: Dict[str, Any], share: float):
     return m, 1.0 - math.exp(-m)
 
 
+# The economic threshold of a major incident by currency, when it is not configured: EUR 100,000 as we read
+# Delegated Regulation (EU) 2024/1772 art. 7 (have it confirmed), and about the same in DKK.
+DORA_ECONOMIC_LOSS = {"EUR": 100_000.0, "DKK": 750_000.0}
+
+
 @dataclass
 class DoraThresholds:
     """
@@ -79,10 +85,12 @@ class DoraThresholds:
     Regulation (EU) 2024/1772, as we read them; confirm them legally): an incident is major when it affects
     critical services and meets the thresholds of at least two other criteria. Of those, three are modelled:
     the clients affected (a share of all customers), the duration (or a downtime of a critical service) and
-    the economic impact (in the currency of the figures, ~EUR 100,000 by default). Data losses, reputational
-    impact and geographical spread are not modelled, so an incident can be major for those reasons too.
+    the economic impact. The economic threshold is in the workspace's currency: None takes it from
+    DORA_ECONOMIC_LOSS for that currency (for another currency it must be configured). Data losses,
+    reputational impact and geographical spread are not modelled, so an incident can be major for those
+    reasons too.
     """
-    economic_loss: float = 750_000
+    economic_loss: Optional[float] = None
     client_share: float = 0.10
     hours: float = 24.0
     critical_downtime_hours: float = 2.0
@@ -96,15 +104,20 @@ class Significance(ServiceCore):
         def engine_risks(self, risks: List[Risk]) -> Dict[str, Dict[str, Any]]: ...
         def _graph(self) -> Dict[str, Any]: ...
         def _services_disrupted(self, risk: Risk, g: Dict[str, Any]) -> Set[str]: ...
+        @property
+        def currency_code(self) -> str: ...
 
     dora_thresholds: DoraThresholds = DoraThresholds()
+    dora_perspective: str = "entity"
 
     def response_times(self, tolerance: float = 0.25) -> List[Dict[str, Any]]:
         """
         FAIR-CAM's detection and response: per risk with an outage, the implemented controls that say how soon
-        they detect an incident and how soon it is contained and restored once detected. When both work (each
-        1 - its failure rate, the response depending on the detection), an outage lasts at most the fastest
-        detection plus the fastest response; otherwise as long as before controls. That gives the outage hours
+        they detect an incident and how soon it is contained and restored once detected. Per event each control
+        works or fails by its failure rate, on its own; an outage then lasts at most the fastest detection of the
+        detecting controls that work plus the fastest response of the responding ones that work, and as long as
+        before controls when no detector or no responder works. So a fast control that often fails is backed by a
+        slower one that does not. That gives the outage hours
         and their cost per event the controls imply, compared with the estimate after controls. Listed: every
         such risk, with a verdict when the estimate after controls is off by more than `tolerance`. Only reads.
         """
@@ -132,14 +145,23 @@ class Significance(ServiceCore):
             d_ctl = min(detect, key=lambda c: c.detection_hours or 0.0)
             r_ctl = min(respond, key=lambda c: c.response_hours or 0.0)
             limit = float(d_ctl.detection_hours or 0.0) + float(r_ctl.response_hours or 0.0)
-            works = (1.0 - (d_ctl.failure_rate or 0.0)) * (1.0 - (r_ctl.failure_rate or 0.0))
             rng = np.random.default_rng(_seed("response:" + rid))
             sev = Severity.from_risk(r, False)
             d = np.maximum(sample_impact(r["outage_hours"], SAMPLES, rng), 0.0)
             if sev.share < 1:
                 d = np.where(rng.random(SAMPLES) < sev.share, d, 0.0)
-            ok = rng.random(SAMPLES) < works
-            capped = np.where(ok, np.minimum(d, limit), d)
+
+            def fastest(group: List[Control], hours: str, rng: np.random.Generator = rng) -> np.ndarray:
+                """Per event: the fastest time of the controls in the group that work (inf when none does)."""
+                best = np.full(SAMPLES, np.inf)
+                for c in sorted(group, key=lambda c: c.id):
+                    working = rng.random(SAMPLES) >= (c.failure_rate or 0.0)
+                    best = np.where(working, np.minimum(best, float(getattr(c, hours) or 0.0)), best)
+                return best
+            limits = fastest(detect, "detection_hours") + fastest(respond, "response_hours")
+            ok = np.isfinite(limits)
+            works = float(ok.mean())
+            capped = np.where(ok, np.minimum(d, np.where(ok, limits, 0.0)), d)
             cost = sum((term_value(t, d) for t in sev.terms), np.zeros(SAMPLES))
             cost_capped = sum((term_value(t, capped) for t in sev.terms), np.zeros(SAMPLES))
             stated = r.get("residual_outage_hours")
@@ -160,6 +182,7 @@ class Significance(ServiceCore):
                     verdict = "higher"
             row.update(
                 verdict=verdict, limit_hours=limit, works=works,
+                limit_hours_typical=float(np.median(limits[ok])) if ok.any() else None,
                 detected_by=d_ctl.name, responded_by=r_ctl.name,
                 outage_hours_before=float(d.mean()), outage_hours_implied=implied,
                 outage_hours_stated=stated_mean,
@@ -176,20 +199,48 @@ class Significance(ServiceCore):
             out.append(row)
         return out
 
-    def dora_major_incidents(self, residual: bool = True,
-                             thresholds: Optional[DoraThresholds] = None) -> Dict[str, Any]:
+    def dora_major_incidents(self, residual: bool = True, thresholds: Optional[DoraThresholds] = None,
+                             perspective: Optional[str] = None) -> Dict[str, Any]:
         """
-        DORA: how often a single incident of each risk would be a major ICT-related incident, by the criteria
-        that can be modelled (see DoraThresholds). Per event: the services it takes down (and so the customers
-        and whether a service is critical) come from the risk's links; its loss and outage hours are sampled.
-        A working aid, not a classification: that is made on the facts of the incident.
+        DORA: how often a single incident would be a major ICT-related incident, by the criteria that can be
+        modelled (see DoraThresholds). A working aid, not a classification: that is made on the facts.
+
+        perspective "entity": we are the financial entity; our customers are the clients, our losses the
+        economic impact, and per risk that affects a critical service the share of its incidents that are
+        major. A risk without outage hours cannot be assessed (the clients and the duration need them): it is
+        listed as such, never counted as 0.
+
+        perspective "provider": we are an ICT provider to financial entities (customers under DORA). Each of
+        them classifies an incident with its own clients and costs; per customer this gives how often an
+        incident takes its services down (each one it has to classify), how often longer than the duration
+        threshold, and how often major by the duration and its own loss per outage hour when that is known.
         """
+        perspective = perspective or self.dora_perspective
+        if perspective not in ("entity", "provider"):
+            raise ValidationError("perspective must be 'entity' or 'provider'.")
         t = thresholds or self.dora_thresholds
+        economic = t.economic_loss if t.economic_loss is not None else DORA_ECONOMIC_LOSS.get(self.currency_code)
         g = self._graph()
-        all_customers = len(g["customers"])
         by_id = {r.id: r for r in self.repo.list(Risk)}
         risks = self.engine_risks(list(by_id.values()))
-        rows, p_none, expected_total = [], 1.0, 0.0
+        out: Dict[str, Any] = {
+            "perspective": perspective, "currency": self.currency_code,
+            "thresholds": {"economic_loss": economic, "client_share": t.client_share, "hours": t.hours,
+                           "critical_downtime_hours": t.critical_downtime_hours,
+                           "minimum_criteria": t.minimum_criteria},
+            "residual": residual,
+            "not_modelled": ["data losses", "reputational impact", "geographical spread (two or more member states)"],
+        }
+        if economic is None:
+            out["not_modelled"].insert(0, f"the economic impact (no threshold for {self.currency_code}: set "
+                                          "[dora] economic_loss)")
+        if perspective == "provider":
+            out.update(self._dora_provider(risks, by_id, g, t, economic, residual))
+            return out
+        all_customers = len(g["customers"])
+        rows: List[Dict[str, Any]] = []
+        not_assessable: List[Dict[str, Any]] = []
+        p_none, expected_total = 1.0, 0.0
         for rid, r in risks.items():
             hit = self._services_disrupted(by_id[rid], g)
             critical = sorted(g["services"][s].name for s in hit if g["services"][s].criticality == "CRITICAL")
@@ -200,13 +251,20 @@ class Significance(ServiceCore):
             if not critical:
                 continue   # the primary criterion: no critical service affected, never major
             total, d = sampled_events(r, residual)
+            econ = total > economic if economic is not None else np.zeros(SAMPLES, dtype=bool)
+            client_share = len(customers) / all_customers if all_customers else 0.0
+            if not ((residual and r.get("residual_outage_hours")) or r.get("outage_hours")):
+                not_assessable.append({
+                    "id": rid, "name": r["name"], "critical_services": critical, "client_share": client_share,
+                    "economic_share": float(econ.mean()) if economic is not None else None,
+                    "reason": "no outage hours: the clients affected and the duration cannot be assessed"})
+                continue
             down = d > 0
             met = np.zeros(SAMPLES, dtype=int)
-            client_share = len(customers) / all_customers if all_customers else 0.0
             if client_share > t.client_share:
                 met += down
             met += (d > t.hours) | (d > t.critical_downtime_hours)
-            met += total > t.economic_loss
+            met += econ
             major = down & (met >= t.minimum_criteria)
             share = float(major.mean())
             freq = (residual and r.get("residual_frequency")) or r["frequency"]
@@ -217,20 +275,68 @@ class Significance(ServiceCore):
                          "client_share": client_share, "share_of_events": share,
                          "expected_per_year": expected, "prob_at_least_one": p_any})
         rows.sort(key=lambda x: x["expected_per_year"], reverse=True)
-        return {
-            "thresholds": {"economic_loss": t.economic_loss, "client_share": t.client_share, "hours": t.hours,
-                           "critical_downtime_hours": t.critical_downtime_hours,
-                           "minimum_criteria": t.minimum_criteria},
-            "residual": residual, "risks": rows,
+        out.update({
+            "risks": rows, "not_assessable": not_assessable,
             "total": {"expected_per_year": expected_total, "prob_at_least_one": 1.0 - p_none,
                       "once_in_years": (1.0 / expected_total) if expected_total > 0 else None},
-            "not_modelled": ["data losses", "reputational impact", "geographical spread (two or more member states)"],
             "note": ("A major ICT-related incident (DORA art. 18, Delegated Regulation (EU) 2024/1772): it affects a "
-                     "critical service and meets at least two other criteria. Only the clients affected, the duration "
-                     "and the economic impact are modelled, so the figures are a lower bound. The thresholds are "
-                     "our reading and are configurable ([dora]); have them confirmed legally."),
-        }
+                     "critical service and meets at least two other criteria. Three of the six criteria are "
+                     "modelled (clients affected, duration, economic impact); an incident can also be major through "
+                     "the others. Risks without outage hours are listed as not assessable, not counted as 0. The "
+                     "thresholds are our reading and are configurable ([dora]); have them confirmed legally."),
+        })
+        return out
 
+    def _dora_provider(self, risks: Dict[str, Dict[str, Any]], by_id: Dict[str, Risk], g: Dict[str, Any],
+                       t: DoraThresholds, economic: Optional[float], residual: bool) -> Dict[str, Any]:
+        """The provider's perspective of dora_major_incidents: per customer under DORA."""
+        dora = [c for c in g["customers"].values() if "DORA" in c.regulations]
+        hits = {rid: self._services_disrupted(by_id[rid], g) for rid in risks}
+        rows = []
+        for c in sorted(dora, key=lambda c: c.name):
+            limit = t.critical_downtime_hours if c.critical_function else t.hours
+            sums = {"incidents": [0.0, 1.0], "long": [0.0, 1.0], "major": [0.0, 1.0]}
+            own_loss = c.own_loss_per_outage_hour
+            by_risk, unassessed = [], []
+            for rid, r in risks.items():
+                if not hits[rid] & set(c.service_ids):
+                    continue
+                if not ((residual and r.get("residual_outage_hours")) or r.get("outage_hours")):
+                    unassessed.append(r["name"])
+                    continue
+                _, d = sampled_events(r, residual)
+                down = d > 0
+                long = down & (d > limit)
+                met = long.astype(int)
+                if own_loss is not None and economic is not None:
+                    met += own_loss * d > economic
+                major = down & (met >= t.minimum_criteria) if c.critical_function else np.zeros(SAMPLES, bool)
+                freq = (residual and r.get("residual_frequency")) or r["frequency"]
+                row = {"name": r["name"]}
+                for key, mask in (("incidents", down), ("long", long), ("major", major)):
+                    e, p = per_year(freq, float(mask.mean()))
+                    sums[key][0] += e
+                    sums[key][1] *= 1.0 - p
+                    row[key] = e
+                by_risk.append(row)
+            by_risk.sort(key=lambda x: x["incidents"], reverse=True)
+            rows.append({
+                "id": c.id, "name": c.name, "critical_function": c.critical_function,
+                "duration_threshold_hours": limit, "own_loss_per_outage_hour": own_loss,
+                **{f"{k}_per_year": v[0] for k, v in sums.items()},
+                **{f"{k}_prob_at_least_one": 1.0 - v[1] for k, v in sums.items()},
+                "major_assessable": bool(c.critical_function and own_loss is not None and economic is not None),
+                "risks": by_risk, "not_assessable": unassessed})
+        return {
+            "customers": rows,
+            "note": ("We are an ICT provider: each financial entity classifies an incident with its own clients and "
+                     "costs. Per customer under DORA (regulations), 'incidents' is how often one of our incidents "
+                     "takes its services down (each one it has to classify), 'long' how often longer than the "
+                     "duration threshold (a critical function: the critical downtime), and 'major' how often it "
+                     "also meets the economic threshold with the customer's own loss per outage hour; without that "
+                     "figure, or for a customer without a critical function, major is not assessed. Risks without "
+                     "outage hours are listed as not assessable. Have the thresholds confirmed legally."),
+        }
 
     significant_loss: Optional[float] = None
     significant_outage_hours: Optional[float] = None
@@ -239,7 +345,15 @@ class Significance(ServiceCore):
                             hours: Optional[float] = None) -> Dict[str, Any]:
         loss = self.significant_loss if loss is None else loss
         hours = self.significant_outage_hours if hours is None else hours
-        risks = self.engine_risks(self.repo.list(Risk))
+        stored = self.repo.list(Risk)
+        physical = {a.id for a in self.repo.list(Asset) if (a.asset_type or "").lower() == "physical"}
+
+        def ict(r: Risk) -> bool:
+            """Whether the risk's incidents affect network and information systems (what NIS2 is about)."""
+            return (r.category or "").lower() == "cyber" or bool(r.service_ids or r.supplier_ids or r.threat_ids) \
+                or any(a not in physical for a in r.asset_ids)
+        excluded = sorted(r.name for r in stored if not ict(r))
+        risks = self.engine_risks([r for r in stored if ict(r)])
         rows = []
         p_none = 1.0
         expected_total = 0.0
@@ -258,8 +372,13 @@ class Significance(ServiceCore):
             "threshold": {"loss": loss, "outage_hours": hours},
             "residual": residual,
             "risks": rows,
+            "excluded": excluded,
             "total": {"expected_per_year": expected_total, "prob_at_least_one": 1.0 - p_none,
                       "once_in_years": (1.0 / expected_total) if expected_total > 0 else None},
             "note": ("A single incident is counted as significant above the threshold; NIS2 art. 23(3) and, for "
-                     "some providers, Implementing Regulation (EU) 2024/2690. Confirm the thresholds that apply."),
+                     "some providers, Implementing Regulation (EU) 2024/2690. Only risks whose incidents affect "
+                     "network and information systems count: cyber risks and risks linked to a service, a "
+                     "supplier, a threat or a non-physical asset; the others are listed as excluded (link a risk "
+                     "to what it takes down to include it). Recurring incidents with one cause are not combined. "
+                     "Confirm the thresholds that apply."),
         }
