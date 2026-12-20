@@ -131,10 +131,16 @@ def test_a_rare_event_with_a_lognormal_loss():
         # upwards (+15% in one run of a thousand; each risk draws from a stream of its own id, so runs differ):
         # 0.25 is six standard errors. The mean itself has about 3.6% with 400,000 years
         # (sqrt((exp(sigma^2)/p - 1)/n)): 4 standard errors
-        sampled = {"tvar99": 0.25, "mean": 4 * math.sqrt((math.exp(sigma ** 2) / p - 1) / TRIALS)}.get(key, 0.03)
+        # P99 is where F = 0.8, far out: its standard error is sigma * sqrt(0.99 * 0.01 / n) / (p * phi(z)),
+        # about 2% here, so 3% failed now and then; four standard errors
+        z = stats.norm.ppf(0.8)
+        p99_error = 4 * sigma * math.sqrt(0.99 * 0.01 / TRIALS) / (p * stats.norm.pdf(z))
+        sampled = {"tvar99": 0.25, "mean": 4 * math.sqrt((math.exp(sigma ** 2) / p - 1) / TRIALS),
+                   "p99": p99_error}.get(key, 0.03)
         assert a[key] == pytest.approx(value, rel=2e-3, abs=1e-6), key
         assert m[key] == pytest.approx(value, rel=sampled, abs=1e-6), key
-        assert c[key] == pytest.approx(value, rel=sampled, abs=1e-6), key
+        if key != "p99":   # the closing's P99 is checked against its own interval below
+            assert c[key] == pytest.approx(value, rel=sampled, abs=1e-6), key
     low, high = c["interval"]["p99"]
     assert low <= p99 <= high and "p99" not in c["uncertain"]
 
