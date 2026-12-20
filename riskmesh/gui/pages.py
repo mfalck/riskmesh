@@ -2259,8 +2259,12 @@ class DecisionsPage(Page):
         implement.setToolTip("Mark the planned control implemented and build its effect into its risks")
         implement.clicked.connect(self.implement)
         self.edit_buttons.append(implement)
+        self.for_appetite = QCheckBox("Also for the appetite")
+        self.for_appetite.setToolTip("When the controls that pay for themselves leave an appetite breached, spend the "
+                                     "rest of the budget on what brings the risks closest to it, even at a net cost")
         bar.addWidget(QLabel("First-year budget"))
         bar.addWidget(self.budget)
+        bar.addWidget(self.for_appetite)
         bar.addWidget(plan)
         bar.addStretch()
         bar.addWidget(implement)
@@ -2291,6 +2295,9 @@ class DecisionsPage(Page):
                          money(c["net_benefit"]), "" if c["rosi"] is None else f"{c['rosi']:+.0%}",
                          money(c.get("p99_without", 0) - c.get("p99_with", 0)), per_p99(c.get("cost_per_p99_reduction"))])
         self.table.fill(rows, keys=[c["id"] for c in v["controls"]], colors=colors)
+        limited = [c["name"] for c in v["controls"] if c.get("limit_note")]
+        self.table.setToolTip("Limited to what the estimate after controls removes: " + ", ".join(limited)
+                              if limited else "")
         policies = (v.get("insurance") or {}).get("policies", [])
         self.insurance.setVisible(bool(policies))
         self.insurance.fill([[p["name"], title(p["status"]), money(p["expected_recovery"]), money(p["premium"]),
@@ -2303,11 +2310,13 @@ class DecisionsPage(Page):
             self.plan.setPlaceholderText("Not quantified yet: " + "; ".join(missing))
 
     def run_plan(self) -> None:
-        p = guarded(self, lambda: self.svc.investment_plan(float(self.budget.value())))
+        p = guarded(self, lambda: self.svc.investment_plan(float(self.budget.value()),
+                                                           for_appetite=self.for_appetite.isChecked()))
         if not p:
             return
         lines = [f"Budget {money(p['budget']).strip()}, used {money(p['spent']).strip()} (first-year cost)"]
         lines += [f"  + {s['name']:<40}{money(s['first_year_cost'])}   saves {money(s['net_benefit']).strip()}/yr net"
+                  + ("   (for the appetite)" if s.get("reason") == "appetite" else "")
                   for s in p["chosen"]] or ["  (nothing within the budget saves more than it costs)"]
         if "before" in p:
             b, a = p["before"], p["after"]
@@ -2696,6 +2705,8 @@ class EvidencePage(Page):
                          f"{money(i['suggested']['p90']).strip()} ({i['observed']['count']} observed losses)")
         else:
             lines.append(c["impact_note"])
+        if c.get("pooled_note"):
+            lines.append(c["pooled_note"])
         lines += tail_fit_lines(c["tail"])
         self.tail_btn.setEnabled(bool(c["tail"].get("suggested")) and self.can_edit)
         lines += [""] + [f"  {o['date']}  {o['category']:<18} x{o['count']:<4} {money(o['loss']) if o['loss'] else '':>14}"
@@ -4003,7 +4014,7 @@ class ThreatsPage(Page):
         tactic_names = {t["tactic"]: t["name"] for t in cov["tactics"]}
         rows, colors = [], {}
         for n, r in enumerate(cov["techniques"]):
-            controls = ", ".join(c["name"] + ("" if c["in_place"] >= 1 else f" ({c['in_place']:.0%})")
+            controls = ", ".join(c["name"] + ("" if c["stops"] >= 1 else f" ({c['stops']:.0%})")
                                  for c in r["controls"])
             rows.append([r["id"], r["name"] or "", ", ".join(tactic_names.get(t, t) for t in r["tactics"]),
                          COVERAGE_TEXT[r["coverage"]], money(r["expected_loss"]), controls])

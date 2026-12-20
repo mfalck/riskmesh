@@ -58,7 +58,7 @@ def test_risk_dialog_round_trip(window):
     with svc.context(reason="test"):
         svc.update_risk(risk.id, **dialog.values())
     entry = svc.list_audit(limit=1)[0]
-    assert entry.source == "gui" and entry.user_id == "tester" and entry.reason == "test"
+    assert entry.source == "gui" and entry.user_id.startswith("tester (login ") and entry.reason == "test"
     assert entry.changes["frequency"][1]["rate"] == 0.25
 
 

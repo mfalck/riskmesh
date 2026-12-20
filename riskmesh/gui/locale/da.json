@@ -1323,5 +1323,13 @@
 "Long a year": "Lange om året",
 "Major a year": "Større om året",
 "Duration threshold": "Tærskel for varighed",
-"not assessable": "kan ikke vurderes"
+"not assessable": "kan ikke vurderes",
+  "Limited to what the estimate after controls removes: {}": "Begrænset til det, som estimatet efter kontroller fjerner: {}",
+  "More backup groups": "Flere backupgrupper",
+  "e.g. Net X, Net Y; Power A, Power B": "fx Net X, Net Y; Strøm A, Strøm B",
+  "More groups of suppliers that back each other up, by name: commas within a group, semicolons between groups. A supplier is only replaced by one of its own group.": "Flere grupper af leverandører, der dækker for hinanden, efter navn: komma inden for en gruppe, semikolon mellem grupper. En leverandør erstattes kun af en fra sin egen gruppe.",
+  "No supplier is called {}": "Ingen leverandør hedder {}",
+  "Also for the appetite": "Også for appetitten",
+  "When the controls that pay for themselves leave an appetite breached, spend the rest of the budget on what brings the risks closest to it, even at a net cost": "Når de kontroller, der tjener sig selv hjem, efterlader en appetit brudt, bruges resten af budgettet på det, der bringer risiciene tættest på den, også med et nettotab",
+  "   (for the appetite)": "   (for appetitten)"
 }

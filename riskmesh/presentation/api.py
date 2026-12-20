@@ -1409,9 +1409,12 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
 
     @api.get("/decisions/plan", tags=["decisions"])
     @analysis
-    def investment_plan(budget: float, include_in_progress: bool = True):
-        """Which planned controls to fund within the budget (first-year cost), and what that changes."""
-        return svc.investment_plan(budget, include_in_progress)
+    def investment_plan(budget: float, include_in_progress: bool = True, for_appetite: bool = False):
+        """
+        Which planned controls to fund within the budget (first-year cost), and what that changes. for_appetite:
+        what is left of the budget goes to bringing the risks within the appetite, even at a net cost.
+        """
+        return svc.investment_plan(budget, include_in_progress, for_appetite=for_appetite)
 
     @api.get("/decisions/insurance", tags=["decisions"])
     @analysis

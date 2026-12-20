@@ -20,11 +20,28 @@ from .services.sandboxes import slug_for
 from .storage import create_repository
 
 
-def default_user(settings: Settings) -> str:
+def login_name() -> str:
     try:
-        return settings.user_name or getpass.getuser()
+        return getpass.getuser()
     except Exception:  # no login name available (e.g. some services)
-        return settings.user_name or "unknown"
+        return "unknown"
+
+
+def default_user(settings: Settings) -> str:
+    return settings.user_name or login_name()
+
+
+def local_actor(name: Optional[str], settings: Settings) -> str:
+    """
+    The name the desktop app and the command line record in the audit log. A name can be stated (--user, or
+    [user] name), but the computer's login name is always kept with it when it is another, so the log shows who
+    was logged in: 'Anna (login abc123)'. Only the API, where users sign in, records a name alone.
+    """
+    login = login_name()
+    stated = name or settings.user_name or login
+    if stated == login or stated.endswith(f"(login {login})"):
+        return stated
+    return f"{stated} (login {login})"
 
 
 def make_service(settings: Settings, actor: Optional[str] = None, source: str = "system") -> RiskService:
@@ -38,6 +55,8 @@ def make_service(settings: Settings, actor: Optional[str] = None, source: str = 
     repo = create_repository(settings)
     scoring = ScoringScale(likelihood_bands=tuple(settings.likelihood_bands),
                            impact_bands=tuple(settings.impact_bands))
+    if source in ("cli", "gui"):
+        actor = local_actor(actor, settings)
     svc = RiskService(repo, scoring=scoring, actor=actor or default_user(settings), source=source)
     svc.anchor_key_path = settings.audit_signing_key
     svc.logo_path = settings.logo

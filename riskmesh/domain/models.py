@@ -310,6 +310,9 @@ class Service(Entity):
     # of supplier_ids, those that back each other up: the service survives the failure of one of them while
     # another works (after failover_hours). A subcontractor they share takes them all down
     redundant_supplier_ids: List[str] = field(default_factory=list)
+    # more groups of suppliers that back each other up, apart from redundant_supplier_ids (e.g. two clouds,
+    # and two network providers): a supplier is only replaced by another of its own group
+    redundancy_groups: List[List[str]] = field(default_factory=list)
     failover_hours: Optional[float] = None       # the outage while it switches to the other supplier
     rto_hours: Optional[float] = None            # recovery time objective
     rpo_hours: Optional[float] = None            # recovery point objective
@@ -723,6 +726,9 @@ class AnalysisRun(Entity):
     duration_ms: Optional[float] = None
     label: Optional[str] = None      # e.g. "Board meeting 2026-12-01"
     currency: Optional[str] = None   # the currency its amounts are in (None: made before it was recorded)
+    # a closing run: what it was calculated from (risks, units, correlations), so it can be recalculated after
+    # the data has changed; covered by the run's state hash in the audit log (None: made before they were kept)
+    inputs: Optional[Dict[str, Any]] = None
 
 
 ROLES = ("viewer", "editor", "admin")  # each role includes the rights of the ones before it
@@ -1209,6 +1215,7 @@ NESTED_REFERENCES = [
     (Risk, "structure_owner_ids", "key", OrgDimension),
     (Risk, "structure_owner_ids", "value", Person),
     (Risk, "non_monetary", "scale_id", ConsequenceScale),
+    (Service, "redundancy_groups", "groups", Supplier),
 ]
 
 
@@ -1217,6 +1224,8 @@ def nested_ids(value: Any, where: str) -> List[str]:
     if where in ("key", "value"):
         items = (value or {}).keys() if where == "key" else (value or {}).values()
         return [str(i) for i in items if i]
+    if where == "groups":     # a list of lists of ids
+        return [str(i) for g in value or [] for i in (g or []) if i]
     return [str(d[where]) for d in value or [] if isinstance(d, dict) and d.get(where)]
 
 
@@ -1226,4 +1235,7 @@ def without_nested(value: Any, where: str, target_id: str) -> Any:
         return {k: v for k, v in (value or {}).items() if k != target_id}
     if where == "value":
         return {k: v for k, v in (value or {}).items() if v != target_id}
+    if where == "groups":     # a group left with one member backs nothing up
+        groups = [[i for i in g if i != target_id] for g in value or []]
+        return [g for g in groups if len(g) >= 2]
     return [d for d in value or [] if not (isinstance(d, dict) and d.get(where) == target_id)]

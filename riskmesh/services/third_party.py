@@ -83,6 +83,19 @@ class ThirdParty(ServiceCore):
             if len(e.redundant_supplier_ids) == 1:
                 raise ValidationError(f"Service '{e.name}': a supplier can only be backed up by another one; give "
                                       "at least two that back each other up.")
+            e.redundancy_groups = [list(dict.fromkeys(g)) for g in (e.redundancy_groups or []) if g]
+            seen: Set[str] = set()
+            for group in self._redundancy_groups(e):
+                if len(group) < 2:
+                    raise ValidationError(f"Service '{e.name}': each group of suppliers that back each other up "
+                                          "needs at least two.")
+                if set(group) - set(e.supplier_ids):
+                    raise ValidationError(f"Service '{e.name}': the suppliers that back each other up must be "
+                                          "among its suppliers.")
+                if seen & set(group):
+                    raise ValidationError(f"Service '{e.name}': a supplier can be in only one group of suppliers "
+                                          "that back each other up.")
+                seen |= set(group)
             self._non_negative(e.failover_hours, "failover_hours")
             if e.tolerance_hours is not None and (isinstance(e.tolerance_hours, bool) or not isinstance(
                     e.tolerance_hours, (int, float)) or not 0 < float(e.tolerance_hours) < 1e6):
@@ -231,11 +244,27 @@ class ThirdParty(ServiceCore):
         return hit
 
     @staticmethod
-    def _survives(service: Service, failed: Dict[str, int]) -> bool:
-        """Whether the service keeps running: every failed supplier of it is backed up by one that works."""
-        down = [s for s in service.supplier_ids if s in failed]
-        backups = set(service.redundant_supplier_ids or [])
-        return bool(down) and set(down) <= backups and bool(backups - set(down))
+    def _redundancy_groups(service: Service) -> List[List[str]]:
+        """The groups of suppliers that back each other up (redundant_supplier_ids is the first)."""
+        first = [list(service.redundant_supplier_ids)] if service.redundant_supplier_ids else []
+        return first + [list(g) for g in service.redundancy_groups or []]
+
+    @classmethod
+    def _survives(cls, service: Service, failed: Dict[str, int]) -> bool:
+        """
+        Whether the service keeps running: every failed supplier of it is backed up by one of its own group that
+        works. A network provider does not replace a cloud, so two clouds down take the service down even when
+        its network providers work.
+        """
+        down = {s for s in service.supplier_ids if s in failed}
+        if not down:
+            return False
+        groups = cls._redundancy_groups(service)
+        for s in down:
+            group = next((g for g in groups if s in g), None)
+            if group is None or set(group) <= down:
+                return False
+        return True
 
     @staticmethod
     def _failover_of(service_ids, g: Dict[str, Any]) -> Dict[str, float]:
@@ -738,14 +767,15 @@ class ThirdParty(ServiceCore):
                   for r in rows if r["critical_services_hit"] or (r["share_of_contract_value"] or 0) >= SINGLE_POINT_SHARE]
         shared = []
         for svc in g["services"].values():
-            backups = [b for b in svc.redundant_supplier_ids or [] if b in g["suppliers"]]
-            if len(backups) < 2:
-                continue
-            behind = [set(self._chain([b], g["suppliers"])) - {b} for b in backups]
-            common = set.intersection(*behind)
-            for sub in sorted(common, key=lambda x: g["suppliers"][x].name):
-                shared.append({"service": svc.name, "subcontractor": g["suppliers"][sub].name,
-                               "backups": sorted(g["suppliers"][b].name for b in backups)})
+            for group in self._redundancy_groups(svc):
+                backups = [b for b in group if b in g["suppliers"]]
+                if len(backups) < 2:
+                    continue
+                behind = [set(self._chain([b], g["suppliers"])) - {b} for b in backups]
+                common = set.intersection(*behind)
+                for sub in sorted(common, key=lambda x: g["suppliers"][x].name):
+                    shared.append({"service": svc.name, "subcontractor": g["suppliers"][sub].name,
+                                   "backups": sorted(g["suppliers"][b].name for b in backups)})
         largest = max((r["share_of_contract_value"] or 0 for r in rows), default=0)
         notes = []
         if shared:

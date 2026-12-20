@@ -220,7 +220,14 @@ class Evidence(ServiceCore):
             [(b.events_per_year, b.weight) for b in benchmarks if b.events_per_year is not None], expert_years)
         outage = self._outage_backtest(risk, in_window, expert_events)
         losses: List[float] = []
+        pooled_rows = pooled_events = 0
         for o in in_window:
+            if o.loss is not None and o.count > 1:
+                # a row with several events gives their total only: n copies of the average would hide how
+                # much the events differ (the spread and the tail), so it counts for the rate, not the loss
+                pooled_rows += 1
+                pooled_events += o.count
+                continue
             if o.loss is not None and o.count > 0:
                 own = o.loss / o.count
                 if outage:
@@ -231,7 +238,7 @@ class Evidence(ServiceCore):
                     own -= outage["cost_at"](o.outage_hours)
                     if own <= 0:
                         continue
-                losses += [own] * min(o.count, MAX_POINTS_PER_ROW)
+                losses.append(own)
         if outage:
             outage.pop("cost_at")
         impact = cal.calibrate_impact(
@@ -263,6 +270,9 @@ class Evidence(ServiceCore):
             "impact_field": impact_field, "impact": impact, "tail": tail, "outage": outage,
             "impact_note": None if impact else "The loss is not a lognormal range (low P10 / high P90): "
                                                "compare it with the observed losses by hand.",
+            "pooled_note": (f"{pooled_rows} row(s) with {pooled_events} events give only a total loss: they count "
+                            "for the rate but not for the loss per event, whose spread they cannot show. Record "
+                            "events one per row to use their losses.") if pooled_rows else None,
             "observations": [{"id": o.id, "date": o.date, "category": o.category, "count": o.count, "loss": o.loss,
                               "level": self.observation_level(o), "source": o.source} for o in in_window],
             "benchmarks": [{"id": b.id, "name": b.name, "source": b.source, "year": b.year,

@@ -3,7 +3,7 @@
 import pytest
 
 from riskmesh.bootstrap import make_service
-from riskmesh.config import TEMPLATE, load_settings, write_template
+from riskmesh.config import TEMPLATE, Settings, load_settings, write_template
 
 
 @pytest.fixture(autouse=True)
@@ -85,7 +85,24 @@ def test_service_uses_scoring_and_user_from_config(tmp_path):
     p = write(tmp_path, '[storage]\nbackend = "memory"\n[scoring]\nimpact_bands = [1, 2, 3, 4]\n'
                         '[user]\nname = "Søren"\n')
     svc = make_service(load_settings(str(p)), source="gui")
-    assert svc.actor == "Søren" and svc.source == "gui"
+    # the stated name, with the computer's login name when it is another
+    from riskmesh.bootstrap import login_name
+    assert svc.actor == f"Søren (login {login_name()})" and svc.source == "gui"
     bu = svc.create_business_unit("A")
     r = svc.create_risk(bu.id, "r", {"type": "poisson", "rate": 1}, {"dist": "fixed", "value": 10})
     assert svc.risk_scores(r)["inherent"]["impact"] == 5  # 10 >= 4 with these bands
+
+
+def test_a_stated_name_keeps_the_login_name(monkeypatch):
+    """--user or [user] name cannot hide who was logged in: the login name is recorded with another name."""
+    from riskmesh import bootstrap
+    monkeypatch.setattr(bootstrap, "login_name", lambda: "abc123")
+    s = Settings(backend="memory")
+    assert bootstrap.local_actor(None, s) == "abc123"
+    assert bootstrap.local_actor("abc123", s) == "abc123"
+    assert bootstrap.local_actor("Anna", s) == "Anna (login abc123)"
+    assert bootstrap.local_actor("Anna (login abc123)", s) == "Anna (login abc123)"   # not twice
+    svc = bootstrap.make_service(Settings(backend="memory", user_name="Bo"), actor="Anna", source="cli")
+    assert svc.actor == "Anna (login abc123)"
+    api = bootstrap.make_service(Settings(backend="memory"), actor="anna", source="api")
+    assert api.actor == "anna"   # signed in: the name alone

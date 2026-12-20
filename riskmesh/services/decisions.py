@@ -41,6 +41,47 @@ def _total_p99(risks: Dict[str, Dict[str, Any]]) -> float:
     return dist.quantile(0.99)
 
 
+def _limit_to_residual(valued: List[Dict[str, Any]], risks: Dict[str, Dict[str, Any]]) -> None:
+    """
+    The implemented controls together cannot be worth more on a risk than the difference between its loss
+    before controls and its estimate after them: that estimate is what they are taken out of. When they add
+    up to more (the estimate after controls leaves some of them out, see residual_consistency), each one's
+    value on that risk is scaled down in proportion, and the control says so. Planned controls are valued
+    on top of the estimate and are not limited. A risk without an estimate after controls is not limited
+    either: its one estimate was made with the controls in place. In place.
+    """
+    on: Dict[str, float] = {}
+    # a control through a driver moves the driver's level, not the estimate after controls: not limited
+    direct = [v for v in valued if v["status"] == "IMPLEMENTED" and not v.get("driver")]
+    for v in direct:
+        for r in v["risks"]:
+            on[r["id"]] = on.get(r["id"], 0.0) + r["eal_without"] - r["eal_with"]
+    factor: Dict[str, float] = {}
+    for rid, total in on.items():
+        r = risks.get(rid)
+        # without an estimate after controls, the estimate was made with the controls in place: nothing to limit
+        if r is None or total <= 0 or not (r.get("residual_frequency") or r.get("residual_impact")):
+            continue
+        gap = max(risk_model.expected_annual_loss(r["frequency"], Severity.from_risk(r, False)) - _eal(r), 0.0)
+        if total > gap * (1 + 1e-9) + 1e-6:
+            factor[rid] = gap / total
+    for v in direct:
+        limited = [r for r in v["risks"] if r["id"] in factor]
+        if not limited:
+            continue
+        cut = sum((1 - factor[r["id"]]) * (r["eal_without"] - r["eal_with"]) for r in limited)
+        v["benefit_unlimited"] = v["benefit"]
+        v["benefit"] -= cut
+        v["net_benefit"] = v["benefit"] - v["annualised_cost"]
+        cost = v["annualised_cost"]
+        v["rosi"] = v["net_benefit"] / cost if cost > 0 else None
+        v["benefit_per_cost"] = v["benefit"] / cost if cost > 0 else None
+        v["limited_by_residual"] = [r["name"] for r in limited]
+        v["limit_note"] = ("Its value is limited to what the estimate after controls says the controls remove from "
+                           f"{', '.join(r['name'] for r in limited)}: their effects add up to more (see the residual "
+                           "check). The P99 figures are not limited.")
+
+
 class Decisions(ServiceCore):
     """Mixin for RiskService."""
 
@@ -190,6 +231,7 @@ class Decisions(ServiceCore):
                 v = self._value(c, ctx, tail, base)
                 v.pop("_other")
                 valued.append(v)
+        _limit_to_residual(valued, risks)
         valued.sort(key=lambda v: v["net_benefit"], reverse=True)
 
         def gaps(c: Control) -> List[str]:
@@ -212,14 +254,22 @@ class Decisions(ServiceCore):
             out["insurance"] = self.insurance_values(state=risks)
         return out
 
+    def _appetite_excess(self, risks: Dict[str, Dict[str, Any]], units: Dict[str, Dict[str, Any]]) -> float:
+        """How far the risks are outside the appetites: the sum of each appetite's worst ratio above 1."""
+        r = analytic.analyse(risks, units, residual=True, appetites=self.appetites_for(None))
+        return float(sum(max((a.get("worst_ratio") or 0.0) - 1.0, 0.0) for a in r.get("appetite", [])))
+
     def investment_plan(self, budget: float, include_in_progress: bool = True,
-                        allow_net_loss: bool = False) -> Dict[str, Any]:
+                        allow_net_loss: bool = False, for_appetite: bool = False) -> Dict[str, Any]:
         """
         Which planned controls to fund within `budget` (first-year cost), and what that changes. Each step
         takes the control that saves the most a year, net of its annualised cost, per krone of the budget it
         uses. A control that costs more a year than it saves is not chosen (unless allow_net_loss: it may
         still be wanted for the tail or the appetite, which is then the reason to choose it by hand). What
         is left out says why: over the budget (and what budget it would need) or a net loss.
+        for_appetite: when the controls that pay for themselves leave an appetite breached, the rest of the
+        budget goes to the controls that bring the risks closest to the appetite per krone, even at a net cost,
+        until it is kept or nothing helps; those steps say so (reason "appetite").
         """
         if budget is None or budget < 0:
             raise ValidationError("budget must be 0 or more.")
@@ -258,7 +308,44 @@ class Decisions(ServiceCore):
             steps.append({"id": c.id, "name": c.name, "first_year_cost": first_year,
                           "annualised_cost": v["annualised_cost"], "benefit": v["benefit"],
                           "net_benefit": v["net_benefit"], "benefit_per_cost": v["benefit_per_cost"],
-                          "cumulative_cost": spent, "via_driver": v["driver"]["name"] if v["driver"] else None})
+                          "cumulative_cost": spent, "via_driver": v["driver"]["name"] if v["driver"] else None,
+                          "reason": "net benefit"})
+        units_now = {u.id: u.to_dict() for u in self.repo.list(BusinessUnit) if not u.closed_on}
+        if for_appetite and before:
+            excess = self._appetite_excess(ctx["state"], units_now)
+            while excess > 1e-9:
+                pick: Optional[Tuple[float, Control, Dict[str, Any], float, float]] = None
+                for c in pool:
+                    first_year = (c.implementation_cost or 0) + (c.annual_cost or 0)
+                    if spent + first_year > budget + 1e-9:
+                        continue
+                    v = self._value(c, ctx, tail=False)
+                    if v["benefit"] <= 0:
+                        continue
+                    gain = excess - self._appetite_excess(v["_other"], units_now)
+                    if gain <= 1e-9:
+                        continue
+                    per_krone = gain / first_year if first_year > 0 else float("inf")
+                    if pick is None or per_krone > pick[0]:
+                        pick = (per_krone, c, v, first_year, excess - gain)
+                if pick is None:
+                    break
+                _, c, v, first_year, excess = pick
+                dp = self._driver_part(c, ctx["drivers"])
+                if dp:
+                    current = ctx["levels"].get(dp[0], ctx["drivers"][dp[0]].level)
+                    ctx["levels"][dp[0]] = min(max(current * dp[1], 0.05), 20.0)
+                if self._has_direct(c):
+                    ctx["added"].append(c)
+                ctx["state"] = v["_other"]
+                pool.remove(c)
+                spent += first_year
+                chosen.append(c)
+                steps.append({"id": c.id, "name": c.name, "first_year_cost": first_year,
+                              "annualised_cost": v["annualised_cost"], "benefit": v["benefit"],
+                              "net_benefit": v["net_benefit"], "benefit_per_cost": v["benefit_per_cost"],
+                              "cumulative_cost": spent, "via_driver": v["driver"]["name"] if v["driver"] else None,
+                              "reason": "appetite"})
         state = ctx["state"]
         left_out = []
         for c in pool:
@@ -277,7 +364,10 @@ class Decisions(ServiceCore):
         units = {u.id: u.to_dict() for u in self.repo.list(BusinessUnit) if not u.closed_on}
         out: Dict[str, Any] = {"budget": budget, "spent": spent, "chosen": steps, "left_out": left_out,
                "note": "Chosen by net benefit a year per krone of the budget; a control that costs more than it "
-                       "saves is left out. Tail figures from the analytic engine (risks independent)."}
+                       "saves is left out" + ("; then, while an appetite is breached, the rest of the budget "
+                                              "goes to what brings the risks closest to it per krone"
+                                              if for_appetite else "") +
+                       ". Tail figures from the analytic engine (risks independent)."}
         worth_more = [x for x in left_out if x["reason"] == "over the budget" and (x["net_benefit"] or 0) > 0]
         if worth_more:
             best_left = worth_more[0]

@@ -105,7 +105,7 @@ logo = ""                           # PNG or JPEG (max 1 MB) shown on customer r
 language = "en"                     # the desktop application: en | da (each user can choose another in Help)
 
 [user]
-name = ""                           # name recorded in the audit log by the GUI/CLI (default: login name)
+name = ""                           # name recorded in the audit log by the GUI/CLI, with the login name when it differs
                                     # and by the API without login (default: "anonymous")
 
 [reference]

@@ -993,6 +993,8 @@ class ServiceCreate(_In):
     asset_ids: List[str] = []
     supplier_ids: List[str] = []
     redundant_supplier_ids: List[str] = Field([], description="of supplier_ids, those that back each other up")
+    redundancy_groups: List[List[str]] = Field([], description="more groups of supplier_ids that back each other "
+                                                               "up; a supplier is replaced only by its own group")
     failover_hours: Optional[float] = Field(None, ge=0)
     rto_hours: Optional[float] = Field(None, ge=0)
     tolerance_hours: Optional[float] = Field(None, gt=0, lt=1e6)        # how long it may be down
@@ -1012,6 +1014,7 @@ class ServiceUpdate(_In):
     asset_ids: Optional[List[str]] = None
     supplier_ids: Optional[List[str]] = None
     redundant_supplier_ids: Optional[List[str]] = None
+    redundancy_groups: Optional[List[List[str]]] = None
     failover_hours: Optional[float] = Field(None, ge=0)
     rto_hours: Optional[float] = Field(None, ge=0)
     tolerance_hours: Optional[float] = Field(None, gt=0, lt=1e6)        # how long it may be down
@@ -1031,6 +1034,7 @@ class ServiceOut(_Out):
     asset_ids: List[str] = []
     supplier_ids: List[str] = []
     redundant_supplier_ids: List[str] = []
+    redundancy_groups: List[List[str]] = []
     failover_hours: Optional[float] = None
     rto_hours: Optional[float] = None
     tolerance_hours: Optional[float] = None

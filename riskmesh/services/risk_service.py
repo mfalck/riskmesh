@@ -1953,7 +1953,8 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         raise ConflictError("The data was changed while the analysis was running. Run it again.")
 
     def _store_run(self, fingerprint: str, mode: str, engine: str, params: Dict[str, Any],
-                   report: Dict[str, Any], duration_ms: float, label: Optional[str]) -> Optional[AnalysisRun]:
+                   report: Dict[str, Any], duration_ms: float, label: Optional[str],
+                   inputs: Optional[Dict[str, Any]] = None) -> Optional[AnalysisRun]:
         """
         Writes the run (under the write lock; the calculation itself ran outside it). Returns None if
         the data has changed since: the report would be stored, and reused, for data it does not fit.
@@ -1965,7 +1966,8 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         run = AnalysisRun(number=(last.number if last else 0) + 1, fingerprint=fingerprint,
                           mode=mode, engine=engine, params=params, report=report, created_by=self.actor,
                           package_version=_package_version(), audit_seq=head_seq, audit_hash=head_hash,
-                          duration_ms=duration_ms, label=label or None, currency=self.currency_code)
+                          duration_ms=duration_ms, label=label or None, currency=self.currency_code,
+                          inputs=inputs)
         run.created_at = run.updated_at = _now()
         self.repo.save(run)
         self._audit("RUN", run.kind, run.id,
@@ -1977,7 +1979,8 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
                   fingerprint: Optional[str] = None) -> Dict[str, Any]:
         """Run information without the (large) report."""
         current = fingerprint or self.analysis_fingerprint(run.params)
-        meta = {k: v for k, v in run.to_dict().items() if k != "report"}
+        meta = {k: v for k, v in run.to_dict().items() if k not in ("report", "inputs")}
+        meta["inputs_kept"] = run.inputs is not None
         meta["stale"] = current != run.fingerprint  # the data changed since this run
         if cached is not None:
             meta["cached"] = cached

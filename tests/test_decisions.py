@@ -274,3 +274,46 @@ def test_the_plan_ranks_by_net_saving_per_krone_and_says_what_a_larger_budget_bu
     p = svc.investment_plan(100_000)
     assert [c["name"] for c in p["chosen"]] == ["Small"]
     assert "Big saves" in p["over_budget_but_worth_it"] and "160,000" in p["over_budget_but_worth_it"]
+
+
+def test_implemented_controls_are_worth_no_more_than_the_estimate_after_controls_removes(svc):
+    """Two controls of 50% each on a risk whose estimate after controls is only 20% lower: together they are
+    worth the 20%, shared in proportion; a planned control and a risk without such an estimate are not limited."""
+    it = svc.create_business_unit("IT")
+    r = svc.create_risk(it.id, "R", {"type": "poisson", "rate": 1.0}, FIXED,
+                        residual_frequency={"type": "poisson", "rate": 0.8})           # 100k -> 80k
+    one = svc.create_control(it.id, "One", implementation_status="IMPLEMENTED", risk_ids=[r.id],
+                             annual_cost=1_000, frequency_reduction=0.5)
+    two = svc.create_control(it.id, "Two", implementation_status="IMPLEMENTED", risk_ids=[r.id],
+                             annual_cost=1_000, frequency_reduction=0.25)
+    plain = svc.create_risk(it.id, "Plain", {"type": "poisson", "rate": 1.0}, FIXED)
+    three = svc.create_control(it.id, "Three", implementation_status="IMPLEMENTED", risk_ids=[plain.id],
+                               frequency_reduction=0.5)
+    planned = svc.create_control(it.id, "Planned", risk_ids=[r.id], annual_cost=1_000, frequency_reduction=0.5)
+    v = {c["id"]: c for c in svc.control_values(tail=False)["controls"]}
+    assert v[one.id]["benefit"] + v[two.id]["benefit"] == pytest.approx(20_000)
+    assert v[one.id]["benefit"] / v[two.id]["benefit"] == pytest.approx(
+        v[one.id]["benefit_unlimited"] / v[two.id]["benefit_unlimited"])
+    assert v[one.id]["limited_by_residual"] == ["R"] and "residual check" in v[one.id]["limit_note"]
+    assert v[one.id]["net_benefit"] == pytest.approx(v[one.id]["benefit"] - v[one.id]["annualised_cost"])
+    assert "limited_by_residual" not in v[three.id] and "limited_by_residual" not in v[planned.id]
+
+
+def test_the_plan_can_spend_the_rest_of_the_budget_on_the_appetite():
+    """A control that costs more than it saves but keeps the appetite: chosen only when asked, and says why."""
+    svc = RiskService(MemoryRepository())
+    bu = svc.create_business_unit("IT")
+    a = svc.create_risk(bu.id, "A", {"type": "poisson", "rate": 1.0}, {"dist": "fixed", "value": 100_000})
+    svc.create_appetite("No more than 30% chance of a loss above 50k", [{"loss": 50_000, "probability": 0.3}])
+    svc.create_control(bu.id, "Costly", risk_ids=[a.id], annual_cost=90_000, frequency_reduction=0.8)  # 80k vs 90k
+    svc.create_control(bu.id, "Useless", risk_ids=[a.id], annual_cost=1_000, frequency_reduction=0.01)
+    p = svc.investment_plan(200_000)
+    assert "Costly" not in [c["name"] for c in p["chosen"]] and p["within_appetite_after"] is False
+    p = svc.investment_plan(200_000, for_appetite=True)
+    costly = next(c for c in p["chosen"] if c["name"] == "Costly")
+    assert costly["reason"] == "appetite" and costly["net_benefit"] < 0
+    assert p["within_appetite_after"] is True and "closest to it per krone" in p["note"]
+    # Costly is not within the budget: what is, brings it a little closer, and the appetite is still breached
+    p = svc.investment_plan(50_000, for_appetite=True)
+    assert [c["name"] for c in p["chosen"]] == ["Useless"] and p["chosen"][0]["reason"] == "appetite"
+    assert p["within_appetite_after"] is False

@@ -4,6 +4,17 @@
 
 ### Added
 
+- **Backup groups for a service.** A service can name more than one group of
+  suppliers that back each other up (`redundancy_groups`, *More backup groups*):
+  a supplier is replaced only by one of its own group.
+- **An investment plan for the appetite.** `for_appetite` (`--for-appetite`, *Also
+  for the appetite*) spends what is left of the budget on bringing the risks
+  within the appetite, even at a net cost, and says which steps are for it.
+- **Insurance in the management report**: premiums, the average recovery, and the
+  year in a hundred with and without it.
+- **A closed period can be recalculated after the data changed.** A closing's run
+  keeps its inputs (risks, units, correlations), covered by the audit log.
+
 - **Outages in a share of the events.** A risk can say that only a share of
   its events take its services down (`outage_share`, *Takes them down in*), e.g.
   a compromised supplier that only goes down in half of the compromises. Both
@@ -365,6 +376,21 @@
 
 ### Fixed
 
+- **The management report recommended controls that lose money.** It now lists
+  only planned controls that remove more than they cost a year.
+- **ATT&CK coverage counted a control as stopping all it names.** It now weighs
+  each control's frequency reduction and failure rate (the rate its tests and
+  findings suggest when none is stored); a control that only reduces the loss
+  does not stop a technique, and one with no stated effect is shown as such.
+- **A row of several events with their total loss** gave the calibration n copies
+  of the average, which hid the spread. Such rows now count for the rate only.
+- **Implemented controls could be worth more than the estimate after controls
+  removes.** Their values on a risk are now limited to that difference, shared in
+  proportion, and say so.
+- **`--user` and `[user] name` could hide who was logged in.** The desktop app and
+  the command line now record the login name with a name that differs from it.
+- **One list of backups for all of a service's suppliers** let a network provider
+  replace a cloud. A supplier is now replaced only by its own group.
 - **A long reason in the audit log no longer fails on PostgreSQL.** The reason was
   a column of 255 characters there; a calibration that quotes its basis could
   exceed it. The database is upgraded to schema version 3, which widens it.

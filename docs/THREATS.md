@@ -67,7 +67,10 @@ For the risks in scope (all, a unit, or a category such as cyber):
   loss, so a technique behind large risks comes first.
 - **Covered**: a technique is covered when the controls that stop it (directly or through one of
   their mitigations) do so at least 90% of the time: in place (implemented, or the share in place
-  of one in progress) times how often it works (1 - its failure rate from tests and findings).
+  of one in progress) times how often it works (1 - its failure rate; without one stored, the rate
+  its tests and findings suggest) times how much of it it stops (its frequency reduction). A control
+  that only reduces the loss does not stop a technique; one with no effect stated is taken to stop
+  all of it, and the view names it.
   Several controls on one technique count together: it gets through only when each fails. Below
   90%, partly.
 - **Gaps**: techniques in use that no control in place covers, ordered by the expected loss of
@@ -106,7 +109,8 @@ For the risks in scope (all, a unit, or a category such as cyber):
 4. **Done.** The *Threats* page and the links in the risk and control dialogs in the desktop application.
 5. **Done.** Demo data, README, ROADMAP (*Methods, part 2*) and CHANGELOG. The demo has three
    invented actors, three threats and three weaknesses on its cyber risks and payment fraud, and
-   ATT&CK mitigations on its controls, so the coverage shows gaps, partly and covered techniques.
+   ATT&CK mitigations on its controls, so the coverage shows gaps and partly covered techniques (its
+   EDR stops 60%, its backups only reduce the loss).
 
 Not included: a bow-tie view, the attack chain as a calculation, threat intelligence feeds, and
 EPSS. Each can come later on top of this.

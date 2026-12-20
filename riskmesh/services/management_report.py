@@ -67,6 +67,19 @@ TEXT: Dict[str, Dict[str, str]] = {
     "s_control": {"en": "The control most worth doing next is {}: it would remove {} a year for {} a year.",
                   "da": "Den kontrol, der er mest værd at gennemføre nu, er {}: den vil fjerne {} om året for {} "
                         "om året."},
+    "s_insurance": {"en": "Insurance costs {} a year in premiums and recovers {} in an average year; with it, the year "
+                          "in a hundred is {} instead of {} (premiums included).",
+                    "da": "Forsikring koster {} om året i præmie og dækker {} i et gennemsnitsår; med den er året ud af "
+                          "hundrede {} i stedet for {} (præmie medregnet)."},
+    "s_ins_appetite": {"en": "With insurance, {} is within appetite.",
+                       "da": "Med forsikring er {} inden for appetitten."},
+    "insurance": {"en": "Insurance", "da": "Forsikring"},
+    "i_head": {"en": "Policy|Premium a year|Recovers a year|Net cost a year",
+               "da": "Police|Præmie om året|Dækker om året|Nettoomkostning om året"},
+    "i_lines": {"en": "|Without insurance|With insurance (premiums included)",
+                "da": "|Uden forsikring|Med forsikring (præmie medregnet)"},
+    "i_note": {"en": "The appetite above is judged before insurance.",
+               "da": "Appetitten ovenfor er vurderet før forsikring."},
     "key": {"en": "Key figures", "da": "Nøgletal"},
     "k_expected": {"en": "Expected loss a year", "da": "Forventet tab om året"},
     "k_inherent": {"en": "Expected loss without controls", "da": "Forventet tab uden kontroller"},
@@ -94,8 +107,9 @@ TEXT: Dict[str, Dict[str, str]] = {
     "controls": {"en": "Controls worth doing next", "da": "Kontroller, der er værd at gennemføre"},
     "c_head": {"en": "Control|Status|Removes a year|Costs a year|Net a year",
                "da": "Kontrol|Status|Fjerner om året|Koster om året|Netto om året"},
-    "c_none": {"en": "No planned control has a cost and an effect yet.",
-               "da": "Ingen planlagt kontrol har endnu en omkostning og en effekt."},
+    "c_none": {"en": "No planned control removes more than it costs a year (or none has a cost and an effect yet).",
+               "da": "Ingen planlagt kontrol fjerner mere, end den koster om året (eller ingen har endnu en omkostning "
+                     "og en effekt)."},
     "change": {"en": "Since the last closed period", "da": "Siden sidste lukkede periode"},
     "ch_head": {"en": "|{}|Now|Change", "da": "|{}|Nu|Ændring"},
     "conditions": {"en": "How far the figures can be relied on", "da": "Hvor langt tallene kan bruges"},
@@ -251,8 +265,10 @@ class ManagementReport:
             tail_rows, half = [], None
         values = self.control_values(tail=False)
         in_scope = {r["id"] for r in residual["risks"]}
+        # only controls that pay for themselves: the expected loss they remove is more than they cost a year
+        # (what the investment plan would choose too); the rest are no recommendation
         next_controls = sorted((c for c in values.get("controls", []) if c.get("status") != "IMPLEMENTED"
-                                and c.get("net_benefit") is not None and any(x["id"] in in_scope for x in c["risks"])),
+                                and (c.get("net_benefit") or 0) > 0 and any(x["id"] in in_scope for x in c["risks"])),
                                key=lambda c: -(c.get("net_benefit") or 0))[:5]
         # the ranges from the uncertainty of the estimates: today's figure of the report moved by what the
         # draws give around today's figure of independent risks
@@ -288,6 +304,19 @@ class ManagementReport:
                 previous = {"period": last.key, "mean": fact.eal_residual, "p99": fact.p99,
                             "currency": last.currency or self.currency_code}
         card = self.model_card(unit_id=unit_id)
+        ins = residual.get("insurance") or {}
+        insurance = None
+        if ins.get("policies"):
+            it = ins["total"]
+            insurance = {
+                "premium": it["premium"], "recovered_mean": it["recovered_mean"],
+                "gross": {k: it["gross"].get(k) for k in ("mean", "p99", "tvar99")},
+                "net": {k: it["net"].get(k) for k in ("mean", "p99", "tvar99")},
+                "net_with_premium": {k: it["net_with_premium"].get(k) for k in ("mean", "p99")},
+                "policies": [{"name": p["name"], "premium": p.get("premium"), "recovered": p["recovered"]["mean"],
+                              "net_cost": p.get("cost_of_transfer")} for p in ins["policies"]],
+                "appetite_within": [a["name"] for a in ins.get("appetite") or [] if not a["breached"]],
+            }
         reduction = before["mean"] - total["mean"]
         summary = [f.t("s_expected", f.rough(total["mean"]), len(residual["risks"]), f.rough(reduction),
                        f.pct(reduction / before["mean"] if before["mean"] else None)),
@@ -309,6 +338,12 @@ class ManagementReport:
             delta = total["mean"] - previous["mean"]
             summary.append(f.t("s_change", previous["period"], f.t("up" if delta >= 0 else "down"),
                                f.money(abs(delta)), f.pct(delta / previous["mean"], 1)))
+        if insurance:
+            summary.append(f.t("s_insurance", f.money(insurance["premium"]), f.rough(insurance["recovered_mean"]),
+                               f.rough(insurance["net_with_premium"]["p99"]), f.rough(insurance["gross"]["p99"])))
+            for name in insurance["appetite_within"]:
+                if name in outside:
+                    summary.append(f.t("s_ins_appetite", name))
         if next_controls:
             c = next_controls[0]
             summary.append(f.t("s_control", c["name"], f.money(c.get("benefit")), f.money(c.get("annualised_cost"))))
@@ -323,7 +358,7 @@ class ManagementReport:
             "appetite": appetite, "top_risks": top, "units": by_unit, "tail": tail_rows, "tail_half": half,
             "controls": [{"name": c["name"], "status": c.get("status"), "benefit": c.get("benefit"),
                           "cost": c.get("annualised_cost"), "net": c.get("net_benefit")} for c in next_controls],
-            "previous": previous, "conditions": card["conditions"],
+            "insurance": insurance, "previous": previous, "conditions": card["conditions"],
             "fingerprint": card["scope"].get("fingerprint"), "audit_seq": card["scope"].get("audit_seq"),
             "version": card["scope"].get("version"),
         }
@@ -379,6 +414,16 @@ class ManagementReport:
                       right=[2, 3, 4])
         else:
             doc.paragraph(f.t("c_none"))
+        if d["insurance"]:
+            i = d["insurance"]
+            doc.heading(f.t("insurance"), 1)
+            doc.table([f.t("i_head").split("|")] + [[p["name"], f.money(p["premium"]), f.money(p["recovered"]),
+                                                     f.money(p["net_cost"])] for p in i["policies"]], right=[1, 2, 3])
+            doc.table([f.t("i_lines").split("|"),
+                       [f.t("k_expected"), f.money(i["gross"]["mean"]), f.money(i["net_with_premium"]["mean"])],
+                       [f.t("k_p99"), f.money(i["gross"]["p99"]), f.money(i["net_with_premium"]["p99"])]],
+                      right=[1, 2])
+            doc.paragraph(f.t("i_note"), italic=True, size=9, color="595959")
         if d["previous"]:
             p = d["previous"]
             doc.heading(f.t("change"), 1)
@@ -479,6 +524,15 @@ class ManagementReport:
                 for c in d["controls"]], right=[2, 3, 4])
         else:
             s.text(0.5, 1.6, 12.3, 1, [f.t("c_none")], size=16)
+        if d["insurance"]:
+            i = d["insurance"]
+            s = deck.slide(f.t("insurance"))
+            s.table(0.5, 1.5, [5.0, 2.4, 2.4, 2.5], [f.t("i_head").split("|")] + [
+                [p["name"], f.money(p["premium"]), f.money(p["recovered"]), f.money(p["net_cost"])]
+                for p in i["policies"]], right=[1, 2, 3])
+            s.table(0.5, 4.0, [5.0, 3.6, 3.7], [f.t("i_lines").split("|"),
+                    [f.t("k_expected"), f.money(i["gross"]["mean"]), f.money(i["net_with_premium"]["mean"])],
+                    [f.t("k_p99"), f.money(i["gross"]["p99"]), f.money(i["net_with_premium"]["p99"])]], right=[1, 2])
         s = deck.slide(f.t("conditions"))
         lines = []
         if d["conditions"].get("fit_for"):

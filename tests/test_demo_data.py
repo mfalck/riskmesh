@@ -235,5 +235,11 @@ def test_the_demo_has_threats_and_a_coverage_story():
     assert len(reg["actors"]) == len(reg["threats"]) == len(reg["weaknesses"]) == 3
     assert reg["unlinked_risks"] == []  # every cyber risk has a threat
     s = cov["summary"]
-    assert s["covered"] and s["partly"] and s["gaps"]  # something to see in each colour
+    assert s["partly"] and s["gaps"]
+    # covered means stopped most of the time, by the controls' effects: the demo's EDR stops 60%, the backups
+    # only reduce the loss, so nothing is covered
+    for row in cov["techniques"]:
+        assert (row["coverage"] == "covered") == (row["in_place"] >= 0.9)
+        for c in row["controls"]:
+            assert c["stops"] == pytest.approx(c["in_place"] * c["effect"])
     assert cov["notes"] and "No ATT&CK catalogue" in cov["notes"][0]

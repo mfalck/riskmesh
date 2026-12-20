@@ -36,7 +36,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..domain import risk_model
-from ..domain.errors import DomainError
+from ..domain.errors import DomainError, ValidationError
 from ..domain.kri import METRIC_INFO
 from ..domain.methods import QUANTITATIVE
 from ..domain.models import (
@@ -1005,6 +1005,12 @@ class ServiceDialog(BaseDialog):
         self.backups.setToolTip("Of the suppliers it depends on, those that back each other up: the service keeps "
                                 "running when one of them fails, after the failover time. A subcontractor they share "
                                 "takes them all down.")
+        self._supplier_names = {x.id: x.name for x in svc.list_suppliers()}
+        self.groups = QLineEdit("; ".join(", ".join(self._supplier_names.get(i, i) for i in g)
+                                          for g in (s.redundancy_groups if s else [])))
+        self.groups.setPlaceholderText("e.g. Net X, Net Y; Power A, Power B")
+        self.groups.setToolTip("More groups of suppliers that back each other up, by name: commas within a group, "
+                               "semicolons between groups. A supplier is only replaced by one of its own group.")
         self.failover = _hours(s.failover_hours if s else None)
         self.tolerance = _hours(s.tolerance_hours if s else None)
         self.tolerance.setToolTip("How long it may be down: the maximum tolerable disruption (DORA's impact "
@@ -1029,7 +1035,8 @@ class ServiceDialog(BaseDialog):
                          ("Owner", self.owner), ("Recovery time (RTO)", self.rto),
                          ("Recovery point (RPO)", self.rpo), ("Outage cost per hour", self.cost),
                          ("Depends on suppliers", self.suppliers),
-                         ("Of these, back each other up", self.backups), ("Failover time", self.failover),
+                         ("Of these, back each other up", self.backups), ("More backup groups", self.groups),
+                         ("Failover time", self.failover),
                          ("Impact tolerance", self.tolerance), ("Accepted chance a year beyond it", self.accepted),
                          ("Runs on assets", self.assets), ("Description", self.description)):
             self.form.addRow(label, w)
@@ -1041,13 +1048,27 @@ class ServiceDialog(BaseDialog):
                 "rto_hours": _float(self.rto), "rpo_hours": _float(self.rpo),
                 "outage_cost_per_hour": _float(self.cost),
                 "supplier_ids": _checked(self.suppliers), "asset_ids": _checked(self.assets),
-                "redundant_supplier_ids": _checked(self.backups), "failover_hours": _float(self.failover),
+                "redundant_supplier_ids": _checked(self.backups), "redundancy_groups": self._groups(),
+                "failover_hours": _float(self.failover),
                 "tolerance_hours": _float(self.tolerance),
                 "tolerance_probability": (self.accepted.value() / 100 if self.accepted.value() > 0
                                           and _float(self.tolerance) else None),
                 "ict_service_type": self.ict_type.text().strip() or None,
                 "data_locations": _split(self.locations.text()),
                 "description": self.description.toPlainText().strip() or None}
+
+    def _groups(self) -> List[List[str]]:
+        by_name = {n.strip().lower(): i for i, n in self._supplier_names.items()}
+        groups = []
+        for part in self.groups.text().split(";"):
+            names = _split(part)
+            if not names:
+                continue
+            unknown = [n for n in names if n.lower() not in by_name]
+            if unknown:
+                raise ValidationError("No supplier is called " + ", ".join(unknown))
+            groups.append([by_name[n.lower()] for n in names])
+        return groups
 
 
 class CustomerDialog(BaseDialog):

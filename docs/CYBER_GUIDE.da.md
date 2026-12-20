@@ -180,8 +180,10 @@ konfigurationen. Få dem bekræftet juridisk.
 
 *Trusler > Dækning* viser de ATT&CK-teknikker, jeres trusler bruger, og om en
 kontrol på plads stopper dem, med hullerne først og sorteret efter det
-forventede tab bag dem. En kontrol tæller kun som fuld dækning, når den er på
-plads og virker mindst 90 % af tiden (dens fejlrate fra testene). Beløbet ved
+forventede tab bag dem. En teknik tæller kun som dækket, når kontrollerne på
+den stopper den mindst 90 % af tiden: på plads, virkende (deres fejlrater) og
+med så meget, som de sænker hyppigheden (deres frekvensreduktion). En kontrol,
+der kun sænker tabet, som backup, stopper ikke en teknik. Beløbet ved
 hullerne er hele det forventede tab for de risici, der har et hul: hvor I skal
 kigge først, ikke hvad hullerne koster.
 

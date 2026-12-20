@@ -1418,7 +1418,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="overrides the configured backend")
     p.add_argument("-v", "--verbose", action="store_true")
     p.add_argument("--reason", help="why you make this change (recorded in the audit log)")
-    p.add_argument("--user", help="name recorded in the audit log (default: [user] name or login name)")
+    p.add_argument("--user", help="name recorded in the audit log (default: [user] name or login name); "
+                                  "the login name is always recorded with a name that differs from it")
     p.add_argument("-w", "--workspace", help="which workspace to work in, or <workspace>~<sandbox> "
                                              "(default: RISKMESH_WORKSPACE or default)")
     sub = p.add_subparsers(dest="command", required=True)
@@ -1689,6 +1690,8 @@ def build_parser() -> argparse.ArgumentParser:
                       help='try driver levels, e.g. --what-if "Patch and access hygiene=0.6"')
     decp = sub.add_parser("decisions", help="what each control is worth, and what to fund within a budget")
     decp.add_argument("--budget", type=float, help="show the investment plan for this first-year budget")
+    decp.add_argument("--for-appetite", action="store_true",
+                      help="spend what is left of the budget on keeping the appetite, even at a net cost")
     insp = sub.add_parser("insurance", help="insurance policies on the risks: gross, net and premium")
     ins_sub = insp.add_subparsers(dest="insurance_command", required=True)
     ins_sub.add_parser("list", help="the policies and what they do to the total")
@@ -2808,14 +2811,18 @@ def run(args, svc: RiskService) -> int:
                   f"{money(c['annualised_cost'])[-11:]:>11}{money(c['net_benefit'])[-12:]:>12}{money(p99)[-13:]:>13}")
         for m in v["not_quantified"]:
             print(f"  not quantified: {m['name']} (missing {', '.join(m['missing'])})")
+        for c in v["controls"]:
+            if c.get("limit_note"):
+                print(f"  {c['name']}: {c['limit_note']}")
         if v.get("insurance"):
             print_insurance_values(v["insurance"])
         if args.budget is not None:
-            p = svc.investment_plan(args.budget)
+            p = svc.investment_plan(args.budget, for_appetite=args.for_appetite)
             print(f"\nPlan for a budget of {money(args.budget).strip()} (first-year cost):")
             for s_ in p["chosen"]:
+                why = "  (for the appetite)" if s_.get("reason") == "appetite" else ""
                 print(f"  + {s_['name']:<40}{money(s_['first_year_cost'])}  saves {money(s_['net_benefit']).strip()}"
-                      "/yr net")
+                      f"/yr net{why}")
             if "before" in p:
                 b, a = p["before"], p["after"]
                 print(f"  expected loss {money(b['mean']).strip()} -> {money(a['mean']).strip()}, "
@@ -2878,7 +2885,7 @@ def run(args, svc: RiskService) -> int:
             for tid in tac["techniques"]:
                 row = next(r for r in cov["techniques"] if r["id"] == tid)
                 name = f" {row['name']}" if row["name"] else ""
-                ctl = ", ".join(c["name"] + ("" if c["in_place"] >= 1 else f" ({c['in_place']:.0%} in place)")
+                ctl = ", ".join(c["name"] + ("" if c["stops"] >= 1 else f" (stops {c['stops']:.0%})")
                                 for c in row["controls"]) or "no control"
                 print(f"  {cov_label[row['coverage']]:<8}{tid}{name[:40]:<41}{money(row['expected_loss'])[-14:]:>14}  {ctl}")
         if cov["idle_controls"]:
@@ -2982,6 +2989,8 @@ def run(args, svc: RiskService) -> int:
                   f"{i['suggested']['p10']:,.0f}-{i['suggested']['p90']:,.0f} ({i['observed']['count']} observed losses)")
         else:
             print(c["impact_note"])
+        if c.get("pooled_note"):
+            print(c["pooled_note"])
         _print_tail_fit(c["tail"])
         _print_outage_backtest(c.get("outage"))
         check = svc.calibration_check(risk.id, args.expert_years, _calibration=c)

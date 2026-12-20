@@ -154,8 +154,11 @@ configuration: have them confirmed legally.
 
 *Threats > Coverage* lists the ATT&CK techniques your threats use and whether
 a control in place stops them, with the gaps first and ordered by the expected
-loss behind them. A control counts as fully covering only when it is in place
-and works at least 90% of the time (its failure rate from tests). The amount
+loss behind them. A technique counts as covered only when the controls on it
+stop it at least 90% of the time: in place, working (their failure rates) and
+by how much they cut how often it happens (their frequency reduction). A
+control that only reduces the loss, like backups, does not stop a technique.
+The amount
 with the gaps is the whole expected loss of the risks that have a gap: where to
 look first, not what the gaps cost.
 

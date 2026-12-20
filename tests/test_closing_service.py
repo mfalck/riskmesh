@@ -334,10 +334,20 @@ def test_closing_runs_in_the_register(demo, monkeypatch):
     report = demo.get_run(run.id)
     assert report["closing"]["control"]["checks"] and report["residual"]["total"]["interval"]["p99"][1] > 0
     assert demo.reproduce_run(run.id)["reproducible"] is True
+    real = risk_model.ENGINE_VERSION
     monkeypatch.setattr(risk_model, "ENGINE_VERSION", "monte_carlo-test")
     result = demo.reproduce_run(run.id)
     assert result["reproducible"] is None and "monte_carlo_version" in result["message"]
+    monkeypatch.setattr(risk_model, "ENGINE_VERSION", real)
     change(demo)
+    # the run kept what it was calculated from: it is recalculated from that, whatever has changed since
+    result = demo.reproduce_run(run.id)
+    assert result["reproducible"] is True and "from the inputs the run kept" in result["message"]
+    assert demo.list_runs()[0]["inputs_kept"] is True
+    # a run made before the inputs were kept cannot be recalculated after a change
+    old = demo.repo.get(AnalysisRun, run.id)
+    old.inputs = None
+    demo.repo.save(old)
     assert "data has changed" in demo.reproduce_run(run.id)["message"]
 
 
@@ -874,10 +884,10 @@ def test_a_preparation_and_a_reproduction_exclude_each_other(demo, monkeypatch):
 def test_a_reproduction_that_cannot_finish_leaves_no_lock(demo, monkeypatch, how):
     run = demo.prepare_closing()
     before = demo.repo.get(AnalysisRun, run.id).to_dict()
-    if how == "changed":  # meanwhile: then the comparison would mean nothing
+    if how == "changed":  # meanwhile: recalculated from the inputs the run kept, so the change does not matter
         during(monkeypatch, lambda: change(demo))
         result = demo.reproduce_run(run.id)
-        assert result["reproducible"] is None and "data has changed" in result["message"]
+        assert result["reproducible"] is True and "from the inputs the run kept" in result["message"]
     else:
         stop = (lambda: True) if how == "stopped" else None
         if how == "failed":
@@ -978,6 +988,9 @@ def test_only_administrators_reproduce_closing_runs():
             time.sleep(0.05)
         assert status["reproducible"] is True and status["job"]["started_by"] == "admin"
         change(svc)
+        old = svc.repo.get(AnalysisRun, run.id)
+        old.inputs = None  # as a run made before the inputs were kept
+        svc.repo.save(old)
         r = c.post(f"/api/runs/{run.id}/reproduce", headers=headers["admin"])
         assert r.status_code == 200 and "data has changed" in r.json()["message"]
 

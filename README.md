@@ -989,7 +989,12 @@ py -m riskmesh runs reproduce 17
 API: `POST /api/simulations` and `/api/simulations/compare` (`cache`, `label`),
 `GET /api/runs`, `GET/PATCH /api/runs/{id}`, `POST /api/runs/{id}/reproduce`.
 Reports are stored in the configured backend; storing whole distributions per
-risk (to recalculate only what changed) is a later step.
+risk (to recalculate only what changed) is a later step. A closing's run keeps
+what it was calculated from (the risks as the engine reads them, the units and
+the correlations), covered by the run's state hash in the audit log, so a closed
+period can be recalculated after the data has changed; an ordinary run, or a
+closing's run made before the inputs were kept, can only be recalculated while
+the data is as it was.
 
 ### Who causes the bad years: tail contributions
 
@@ -1512,7 +1517,13 @@ the services it is not backed up for, and those that fail over are down for
 the failover time: their cost and the penalties of their customers are capped
 at what those hours cost, in the stress test and in a risk's outage
 consequences alike. A subcontractor the backups share takes them all down, so
-the redundancy does not hold against it.
+the redundancy does not hold against it. A service with more than one kind of
+backup (two clouds, and two network providers) names the others as groups
+(`redundancy_groups`, *More backup groups*: names, commas within a group,
+semicolons between groups): a supplier is replaced only by one of its own
+group, so both clouds down take the service down whatever the networks do.
+That a failover itself fails, or that one cause takes both sides down without
+a shared subcontractor, is not modelled yet.
 
 `riskmesh third-party concentration [--hours 24]`
 (`GET /api/third-parties/concentration`, *Concentration* on the *Third
@@ -1675,7 +1686,16 @@ the policy in force on the same risks. *Cost per P99* (premium less the
 expected recovery, per krone off the P99) is also given for each control, so a
 policy and a control can be compared on the tail. The investment plan shows
 the net figures before and after the plan, and the proposed policies valued on
-top of it.
+top of it. The management report has a section on the insurance in force: the
+premiums, what they recover in an average year, and the year in a hundred with
+and without it (premiums included).
+
+The investment plan chooses the controls that remove more than they cost a
+year. With `for_appetite` (`decisions --budget N --for-appetite`, *Also for the
+appetite*), what is left of the budget then goes to what brings the risks
+closest to the appetite per krone, even at a net cost, until it is kept or
+nothing helps; those steps say so. The management report recommends only
+controls that pay for themselves.
 
 The demo company has a cyber policy in force on the ransomware and data breach
 risks (250,000 deductible and 2,500,000 limit per event, 125,000 a year) and a
@@ -2356,7 +2376,7 @@ Every change made through RiskMesh appends one entry per affected entity:
 | Field | Meaning |
 |---|---|
 | `seq` | 1, 2, 3, ... without gaps |
-| `user_id` | the logged-in user (API with login); without login `[user] name` or `anonymous` (API), the login name or `--user` (CLI, GUI) |
+| `user_id` | the logged-in user (API with login); without login `[user] name` or `anonymous` (API), the login name or `--user` (CLI, GUI), with the login name added when it is another: `Anna (login abc123)` |
 | `source` | `api`, `cli`, or `import:<file>:sha256:<hash of the imported content>` |
 | `reason` | why: `X-Change-Reason` header (URL-encoded) or `--reason` |
 | `changes` | field-level `{field: [before, after]}` |
