@@ -153,7 +153,7 @@ class Significance(ServiceCore):
 
             def fastest(group: List[Control], hours: str, rng: np.random.Generator = rng) -> np.ndarray:
                 """Per event: the fastest time of the controls in the group that work (inf when none does)."""
-                best = np.full(SAMPLES, np.inf)
+                best: np.ndarray = np.full(SAMPLES, np.inf)
                 for c in sorted(group, key=lambda c: c.id):
                     working = rng.random(SAMPLES) >= (c.failure_rate or 0.0)
                     best = np.where(working, np.minimum(best, float(getattr(c, hours) or 0.0)), best)
