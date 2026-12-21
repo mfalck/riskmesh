@@ -996,6 +996,8 @@ class ServiceCreate(_In):
     redundancy_groups: List[List[str]] = Field([], description="more groups of supplier_ids that back each other "
                                                                "up; a supplier is replaced only by its own group")
     failover_hours: Optional[float] = Field(None, ge=0)
+    failover_failure: Optional[float] = Field(None, ge=0, le=1, description="the chance that the failover does "
+                                              "not work when it is needed; not set: taken to always work")
     rto_hours: Optional[float] = Field(None, ge=0)
     tolerance_hours: Optional[float] = Field(None, gt=0, lt=1e6)        # how long it may be down
     tolerance_probability: Optional[float] = Field(None, gt=0, lt=1)    # accepted chance a year beyond it
@@ -1016,6 +1018,8 @@ class ServiceUpdate(_In):
     redundant_supplier_ids: Optional[List[str]] = None
     redundancy_groups: Optional[List[List[str]]] = None
     failover_hours: Optional[float] = Field(None, ge=0)
+    failover_failure: Optional[float] = Field(None, ge=0, le=1, description="the chance that the failover does "
+                                              "not work when it is needed; not set: taken to always work")
     rto_hours: Optional[float] = Field(None, ge=0)
     tolerance_hours: Optional[float] = Field(None, gt=0, lt=1e6)        # how long it may be down
     tolerance_probability: Optional[float] = Field(None, gt=0, lt=1)    # accepted chance a year beyond it
@@ -1036,6 +1040,7 @@ class ServiceOut(_Out):
     redundant_supplier_ids: List[str] = []
     redundancy_groups: List[List[str]] = []
     failover_hours: Optional[float] = None
+    failover_failure: Optional[float] = None
     rto_hours: Optional[float] = None
     tolerance_hours: Optional[float] = None
     tolerance_probability: Optional[float] = None

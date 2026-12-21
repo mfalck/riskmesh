@@ -149,7 +149,10 @@ dora`).
 Nedbrudstolerance…* (`riskmesh third-party tolerance`) viser så pr. service
 sandsynligheden om året for et nedbrud, der varer længere, cirka hvor ofte,
 sandsynligheden for et nedbrud ud over RTO, og hvilke risici det kommer fra.
-En backupleverandør begrænser nedbruddet til failover-tiden.
+En backupleverandør begrænser nedbruddet til failover-tiden. Angiv i *Failover
+svigter i*, hvor ofte skiftet ikke virker, når der er brug for det: en utestet
+failover, eller en årsag, der rammer begge sider, giver hele nedbruddet. Er det
+ikke angivet, regnes failover for altid at virke.
 
 **Hvad kan en kunde kræve?** En kundes *Loft over bod* gælder pr. nedbrud, og
 *Loft over bod pr. år* begrænser al bod i et år. Konsekvenserne pr. kunde

@@ -1333,9 +1333,11 @@ def term_index(risks: Dict[str, Dict[str, Any]], residual: bool):
     severities = {rid: Severity.from_risk(r, residual) for rid, r in risks.items()}
     info: Dict[str, Dict[str, Any]] = {}
     for sev in severities.values():
+        seen = set()
         for t in sev.terms:
             entry = info.setdefault(t["key"], {"kind": t["kind"], "id": t["id"], "name": t["name"], "risk_count": 0})
-            entry["risk_count"] += 1
+            entry["risk_count"] += t["key"] not in seen   # a key can have a term per outcome of a failover
+            seen.add(t["key"])
             if t.get("annual_cap") is not None:
                 entry["annual_cap"] = float(t["annual_cap"])
     return severities, info

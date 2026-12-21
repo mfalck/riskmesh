@@ -123,6 +123,9 @@ beyond it*. *Third parties > Impact tolerance…* (`riskmesh third-party
 tolerance`) then shows, per service, the chance a year of an outage that lasts
 longer, about how often, the chance of an outage beyond its RTO, and which
 risks it comes from. A backup supplier caps the outage at the failover time.
+State in *Failover fails in* how often the switch does not work when it is
+needed: an untested failover, or a cause that hits both sides, gives the whole
+outage. Not set, it is taken to always work.
 
 **What a customer can claim.** A customer's *Penalty cap* is per outage; its
 *Penalty cap a year* limits all its penalties in a year. The consequences per

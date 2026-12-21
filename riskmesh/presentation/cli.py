@@ -352,6 +352,8 @@ def print_impact_tolerance(t) -> None:
             print(f"  beyond its RTO of {s['rto_hours']:g} h: {s['probability_beyond_rto']:.1%} a year")
         for r in s["risks"][:5]:
             fo = f", fails over in {r['failover_hours']:g} h" if r["failover_hours"] else ""
+            if r["failover_failure"]:
+                fo += f", the failover fails in {r['failover_failure']:.0%}"
             print(f"  {r['name'][:40]:<41}{r['events_a_year']:.2f} events/yr, {r['share_beyond']:.0%} of them "
                   f"beyond{fo}")
     if t["without_tolerance"]:
@@ -1035,6 +1037,8 @@ def _third_party(args, svc: RiskService) -> int:
             print(f"  {what:<9} {row['name'][:30]:<31}{money(row['loss'])}")
         for x in st.get("failing_over", []):
             print(f"  fails over {x['name']} (down {x['failover_hours']:g} hours while it switches)")
+        if st["total_if_failover_fails"] is not None:
+            print(f"  if no failover works:{money(st['total_if_failover_fails'])}")
         if st["notification_deadlines_missed"]:
             print("  Notification deadline shorter than the outage: " + ", ".join(st["notification_deadlines_missed"]))
         if st["customers_without_penalty_terms"]:

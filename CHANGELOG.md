@@ -4,6 +4,12 @@
 
 ### Added
 
+- **A failover can fail.** A service can state the chance that the switch to a
+  backup does not work when it is needed (`failover_failure`, *Failover fails
+  in*). In those events it is down for the whole outage, in every engine and
+  view. Not set, the failover always works, as before, and the concentration
+  view names those services. The stress test and the concentration view also
+  show the cost when no failover works.
 - **Backup groups for a service.** A service can name more than one group of
   suppliers that back each other up (`redundancy_groups`, *More backup groups*):
   a supplier is replaced only by one of its own group.
@@ -376,6 +382,12 @@
 
 ### Fixed
 
+- **A risk on both of two suppliers that back each other up** takes the service
+  down: a risk's suppliers now fail in the same event. Before, each was looked
+  at alone, so the service always kept running and the loss was too low. The
+  same goes for an incident at both suppliers.
+- **A customer's own loss** follows the failover: an outage that a backup takes
+  over costs the customer the failover's hours, not the whole outage.
 - **The management report recommended controls that lose money.** It now lists
   only planned controls that remove more than they cost a year.
 - **ATT&CK coverage counted a control as stopping all it names.** It now weighs

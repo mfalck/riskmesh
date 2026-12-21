@@ -1711,6 +1711,9 @@ class ThirdPartyPage(Page):
                  f"  own cost {money(st['own_cost']).strip()}, customer penalties {money(st['penalties']).strip()}"]
         lines += [f"  {'own cost' if r['kind'] == 'service' else 'penalty':<9} {r['name'][:32]:<33}"
                   f"{money(r['loss']).strip():>12}" for r in st["costs"]]
+        lines += [f"  {x['name']} fails over and is down {x['failover_hours']:g} hours" for x in st["failing_over"]]
+        if st["total_if_failover_fails"] is not None:
+            lines.append(f"If no failover works, it costs {money(st['total_if_failover_fails']).strip()}")
         if st["notification_deadlines_missed"]:
             lines.append("Notification deadline shorter than the outage: "
                          + ", ".join(st["notification_deadlines_missed"]))
@@ -1731,7 +1734,8 @@ class ThirdPartyPage(Page):
                          f"{x['customer_count']} customers{share}; own expected loss "
                          f"{money(x['own_expected_loss']).strip()}, outage {money(x['outage_cost']).strip()}")
             if x["saved_by_redundancy"]:
-                lines.append(f"    saved by a backup: {', '.join(x['saved_by_redundancy'])}")
+                lines.append(f"    saved by a backup: {', '.join(x['saved_by_redundancy'])}; "
+                             f"{money(x['outage_cost_if_failover_fails']).strip()} if the failover fails")
         lines += [f"Single point of failure: {p['name']}: {'; '.join(p['why'])}"
                   for p in r["single_points_of_failure"]]
         lines += [f"Tier: {m['name']} is {m['note']}" for m in r["tier_mismatches"]]

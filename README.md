@@ -1505,7 +1505,8 @@ breaches are the risk's events thinned with q = P(D > T): Poisson with rate
 λq, a negative binomial with no breach with probability (1 + mq/k)^-k, a
 Bernoulli with pq. Risks are independent and their stored estimates are used
 (drivers and correlations are not included). A service that fails over to a
-backup is down min(D, failover hours). Closed-form tests check each case.
+backup is down min(D, failover hours), or the whole of D in the share of the
+events where the failover fails. Closed-form tests check each case.
 
 ### Redundancy and what each supplier puts at stake
 
@@ -1522,8 +1523,20 @@ backup (two clouds, and two network providers) names the others as groups
 (`redundancy_groups`, *More backup groups*: names, commas within a group,
 semicolons between groups): a supplier is replaced only by one of its own
 group, so both clouds down take the service down whatever the networks do.
-That a failover itself fails, or that one cause takes both sides down without
-a shared subcontractor, is not modelled yet.
+
+A failover can also fail when it is needed: the same cause hits the backup, or
+the switch was never tested. `failover_failure` (*Failover fails in*) is the
+chance of that. In that share of the events the service is down for the whole
+outage, in the others for at most the failover time, in both engines, the
+period closing, the impact tolerance, the DORA and NIS2 estimates and the
+outage backtest. When several services fail over in the same event, one draw
+decides them all, so the failover most likely to fail is the first to: each
+service's own chance is exact, and the tail is not made thinner by treating the
+failures as independent. Not set means that the failover is taken to always
+work, and the concentration view names those services. The stress test shows
+the cost both ways. A risk that names several suppliers takes them all down in
+the same event, so a risk on both of two suppliers that back each other up takes
+the service down.
 
 `riskmesh third-party concentration [--hours 24]`
 (`GET /api/third-parties/concentration`, *Concentration* on the *Third

@@ -23,7 +23,7 @@ implementation of NIS2 and the customers' contracts.
 
 import calendar
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional
 
 from ..domain.errors import ValidationError
 from ..domain.models import INCIDENT_STATUSES, Customer, Incident
@@ -63,6 +63,7 @@ class Incidents(ServiceCore):
         def _customer_brief(self, c: Customer) -> Dict[str, Any]: ...
         def _graph(self) -> Dict[str, Any]: ...
         def _service_ids_hit_by_supplier(self, supplier_id: str, g: Dict[str, Any]) -> Dict[str, int]: ...
+        def _service_ids_hit_by(self, supplier_ids: Iterable[str], g: Dict[str, Any]) -> Dict[str, int]: ...
 
 
     # -- validation (called from RiskService._validate) --------------------------------
@@ -136,6 +137,9 @@ class Incidents(ServiceCore):
         for sup in incident.supplier_ids:
             for sid in self._service_ids_hit_by_supplier(sup, g):
                 services.setdefault(sid, f"via {g['suppliers'][sup].name}" if sup in g["suppliers"] else "via supplier")
+        # suppliers that back each other up, down in the same incident
+        for sid in self._service_ids_hit_by(incident.supplier_ids, g):
+            services.setdefault(sid, "via suppliers that are down together")
         customers: Dict[str, Customer] = {}
         for sid in services:
             for cid in g["customers_of"].get(sid, ()):

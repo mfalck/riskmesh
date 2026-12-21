@@ -19,11 +19,11 @@ guidance.
 import hashlib
 import math
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple
 
 import numpy as np
 
-from ..domain.consequences import Severity, term_value
+from ..domain.consequences import Severity, losses_by_term
 from ..domain.errors import ValidationError
 from ..domain.models import Asset, Control, Risk
 from ..domain.risk_model import sample_impact
@@ -37,7 +37,10 @@ def _seed(text: str) -> int:
 
 
 def sampled_events(risk: Dict[str, Any], residual: bool, n: int = SAMPLES):
-    """(loss, outage hours) of n sampled events of one risk, repeatable (a fixed seed per risk)."""
+    """
+    (loss, outage hours, u) of n sampled events of one risk, repeatable (a fixed seed per risk). u is the draw
+    in [0, 1) that decides whether the event's failovers work (domain/consequences.py).
+    """
     rng = np.random.default_rng(_seed("significance:" + str(risk.get("id"))))
     sev = Severity.from_risk(risk, residual)
     x = sample_impact(sev.impact, n, rng) if sev.impact else np.zeros(n)
@@ -45,13 +48,14 @@ def sampled_events(risk: Dict[str, Any], residual: bool, n: int = SAMPLES):
     d = np.maximum(sample_impact(duration, n, rng), 0.0) if duration else np.zeros(n)
     if duration and sev.share < 1:   # only that share of the events takes anything down
         d = np.where(rng.random(n) < sev.share, d, 0.0)
-    return x + sum((term_value(t, d) for t in sev.terms), np.zeros(n)), d
+    u = np.random.default_rng(_seed("failover:" + str(risk.get("id")))).random(n)
+    return x + sum(losses_by_term(sev.terms, d, u).values(), np.zeros(n)), d, u
 
 
 def significant_share(risk: Dict[str, Any], residual: bool, loss: Optional[float], hours: Optional[float],
                       n: int = SAMPLES) -> float:
     """The share of one risk's events that are significant (loss above `loss` or outage above `hours`)."""
-    total, d = sampled_events(risk, residual, n)
+    total, d, _ = sampled_events(risk, residual, n)
     duration = (residual and risk.get("residual_outage_hours")) or risk.get("outage_hours")
     hit = np.zeros(n, dtype=bool)
     if loss is not None:
@@ -103,7 +107,8 @@ class Significance(ServiceCore):
     if TYPE_CHECKING:  # members of other service areas this one uses
         def engine_risks(self, risks: List[Risk]) -> Dict[str, Dict[str, Any]]: ...
         def _graph(self) -> Dict[str, Any]: ...
-        def _services_disrupted(self, risk: Risk, g: Dict[str, Any]) -> Set[str]: ...
+        def _outage_outcomes(self, risk: Risk, g: Dict[str, Any]) -> List[Tuple[float, float, Set[str],
+                                                                                Dict[str, float]]]: ...
         @property
         def currency_code(self) -> str: ...
 
@@ -162,8 +167,9 @@ class Significance(ServiceCore):
             ok = np.isfinite(limits)
             works = float(ok.mean())
             capped = np.where(ok, np.minimum(d, np.where(ok, limits, 0.0)), d)
-            cost = sum((term_value(t, d) for t in sev.terms), np.zeros(SAMPLES))
-            cost_capped = sum((term_value(t, capped) for t in sev.terms), np.zeros(SAMPLES))
+            u = np.random.default_rng(_seed("failover:" + rid)).random(SAMPLES)
+            cost = sum(losses_by_term(sev.terms, d, u).values(), np.zeros(SAMPLES))
+            cost_capped = sum(losses_by_term(sev.terms, capped, u).values(), np.zeros(SAMPLES))
             stated = r.get("residual_outage_hours")
             stated_mean = None
             if stated:
@@ -241,31 +247,37 @@ class Significance(ServiceCore):
         rows: List[Dict[str, Any]] = []
         not_assessable: List[Dict[str, Any]] = []
         p_none, expected_total = 1.0, 0.0
-        for rid, r in risks.items():
-            hit = self._services_disrupted(by_id[rid], g)
+
+        def affected(hit: Set[str]) -> Tuple[List[str], float]:
+            """The critical services among these, and the share of the customers that use any of them."""
             critical = sorted(g["services"][s].name for s in hit if g["services"][s].criticality == "CRITICAL")
-            customers = {c for s in hit for c in g["customers_of"].get(s, ())}
             # a service that supports a customer's critical or important function counts as critical too
             critical += sorted(g["services"][s].name for s in hit if g["services"][s].criticality != "CRITICAL"
                                and any(g["customers"][c].critical_function for c in g["customers_of"].get(s, ())))
-            if not critical:
+            customers = {c for s in hit for c in g["customers_of"].get(s, ())}
+            return critical, len(customers) / all_customers if all_customers else 0.0
+        for rid, r in risks.items():
+            # what is down depends on whether the failovers work; the last outcome is the one where most do
+            outcomes = [(lo, hi, *affected(hit)) for lo, hi, hit, _ in self._outage_outcomes(by_id[rid], g)]
+            outcomes = [o for o in outcomes if o[2]]
+            if not outcomes:
                 continue   # the primary criterion: no critical service affected, never major
-            total, d = sampled_events(r, residual)
+            critical, client_share = outcomes[0][2], max(o[3] for o in outcomes)
+            total, d, u = sampled_events(r, residual)
             econ = total > economic if economic is not None else np.zeros(SAMPLES, dtype=bool)
-            client_share = len(customers) / all_customers if all_customers else 0.0
             if not ((residual and r.get("residual_outage_hours")) or r.get("outage_hours")):
                 not_assessable.append({
                     "id": rid, "name": r["name"], "critical_services": critical, "client_share": client_share,
                     "economic_share": float(econ.mean()) if economic is not None else None,
                     "reason": "no outage hours: the clients affected and the duration cannot be assessed"})
                 continue
-            down = d > 0
-            met = np.zeros(SAMPLES, dtype=int)
-            if client_share > t.client_share:
-                met += down
-            met += (d > t.hours) | (d > t.critical_downtime_hours)
-            met += econ
-            major = down & (met >= t.minimum_criteria)
+            major = np.zeros(SAMPLES, dtype=bool)
+            for lo, hi, _, clients in outcomes:
+                down = (d > 0) & (u >= lo) & (u < hi)
+                met = ((d > t.hours) | (d > t.critical_downtime_hours)).astype(int) + econ
+                if clients > t.client_share:
+                    met = met + 1
+                major |= down & (met >= t.minimum_criteria)
             share = float(major.mean())
             freq = (residual and r.get("residual_frequency")) or r["frequency"]
             expected, p_any = per_year(freq, share)
@@ -291,7 +303,7 @@ class Significance(ServiceCore):
                        t: DoraThresholds, economic: Optional[float], residual: bool) -> Dict[str, Any]:
         """The provider's perspective of dora_major_incidents: per customer under DORA."""
         dora = [c for c in g["customers"].values() if "DORA" in c.regulations]
-        hits = {rid: self._services_disrupted(by_id[rid], g) for rid in risks}
+        outcomes = {rid: self._outage_outcomes(by_id[rid], g) for rid in risks}
         rows = []
         for c in sorted(dora, key=lambda c: c.name):
             limit = t.critical_downtime_hours if c.critical_function else t.hours
@@ -299,13 +311,14 @@ class Significance(ServiceCore):
             own_loss = c.own_loss_per_outage_hour
             by_risk, unassessed = [], []
             for rid, r in risks.items():
-                if not hits[rid] & set(c.service_ids):
+                hit_when = [(lo, hi) for lo, hi, hit, _ in outcomes[rid] if hit & set(c.service_ids)]
+                if not hit_when:
                     continue
                 if not ((residual and r.get("residual_outage_hours")) or r.get("outage_hours")):
                     unassessed.append(r["name"])
                     continue
-                _, d = sampled_events(r, residual)
-                down = d > 0
+                _, d, u = sampled_events(r, residual)
+                down = (d > 0) & np.any([(u >= lo) & (u < hi) for lo, hi in hit_when], axis=0)
                 long = down & (d > limit)
                 met = long.astype(int)
                 if own_loss is not None and economic is not None:

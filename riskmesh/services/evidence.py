@@ -293,17 +293,17 @@ class Evidence(ServiceCore):
         spec = getattr(risk, field)
         if not spec:
             return None
-        from ..domain.consequences import Severity, term_value
+        from ..domain.consequences import Severity
         residual = field == "residual_outage_hours" or bool(risk.residual_impact)
         sev = Severity.from_risk(self.engine_risk(risk), residual)
         terms = sev.terms
         ordinary = sev.impact_mean()
 
         def cost_at(hours: float) -> float:
-            return float(sum(float(term_value(t, hours)) for t in terms))
+            return sev.expected_at(hours)
 
         def penalties_at(hours: float) -> float:
-            return float(sum(float(term_value(t, hours)) for t in terms if t.get("kind") == "customer"))
+            return sev.expected_at(hours, "customer")
 
         rows, durations = [], []
         for o in observations:

@@ -314,6 +314,10 @@ class Service(Entity):
     # and two network providers): a supplier is only replaced by another of its own group
     redundancy_groups: List[List[str]] = field(default_factory=list)
     failover_hours: Optional[float] = None       # the outage while it switches to the other supplier
+    # the chance (0 to 1) that the switch does not work when it is needed, for whatever reason: the same cause
+    # hits the backup too, it was never tested, it lacks capacity. The outage then lasts its full time.
+    # None: not judged, and counted as 0
+    failover_failure: Optional[float] = None
     rto_hours: Optional[float] = None            # recovery time objective
     rpo_hours: Optional[float] = None            # recovery point objective
     # how long it may be down (the maximum tolerable disruption; DORA's impact tolerance), and the chance a

@@ -191,6 +191,8 @@ SHEETS: List[Tuple[str, Type[Entity], List[Col]]] = [
         Col("Backed up by each other", "redundant_supplier_ids", "refs", ref=Supplier, width=28,
             note="of its suppliers, those that back each other up"),
         Col("Failover hours", "failover_hours", "number", width=10),
+        Col("Failover fails %", "failover_failure", "percent", width=10,
+            note="how often the switch to a backup does not work when it is needed"),
         Col("Impact tolerance hours", "tolerance_hours", "number", width=12,
             note="how long it may be down (the maximum tolerable disruption)"),
         Col("Accepted chance beyond tolerance", "tolerance_probability", "number", width=14,

@@ -1159,18 +1159,21 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         c = self.get_customer(cs[1])
         if not c.own_loss_per_outage_hour:
             raise ValidationError(f"Set {c.name}'s own loss per outage hour to see the customer's perspective.")
-        term = {"key": f"customer-own:{c.id}", "kind": "customer", "id": c.id, "name": f"{c.name} (own loss)",
-                "per_hour": c.own_loss_per_outage_hour, "grace": 0.0, "cap": None}
+        g = self._graph()
+        by_id = {r.id: r for r in risks}
         out = {}
         for rid, d in engine.items():
             if not (d.get("outage_hours") or d.get("residual_outage_hours")):
                 continue
+            terms = self._own_loss_terms(by_id[rid], c, g)
+            if not terms:   # a backup takes over at once, and always works
+                continue
             zero = {"dist": "fixed", "value": 0}
             out[rid] = {**d, "impact": zero, "residual_impact": zero if d.get("residual_impact") else None,
-                        "consequences": {"terms": [term]}}
+                        "consequences": {"terms": terms}}
         if not out:
-            raise ValidationError(f"None of the risks to {c.name}'s services has an outage duration, so the "
-                                  "customer's own loss cannot be estimated.")
+            raise ValidationError(f"None of the risks to {c.name}'s services has an outage duration that takes "
+                                  "them down, so the customer's own loss cannot be estimated.")
         return out
 
     def simulate(self, n_trials: int = 10_000, seed: Optional[int] = None,

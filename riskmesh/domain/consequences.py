@@ -21,6 +21,14 @@ behind three customers hits all three in the same event, so their penalties
 add up in the tail instead of averaging out as independent risks would.
 Different events (and different risks) are still independent.
 
+A service that switches to a backup is down only for the failover, unless the
+failover fails. Each event draws one number U in [0, 1), and a term can hold only
+`when` U is in a range [from, to): with a chance q that the failover fails, the
+full cost holds for U below q and the failover's cost from q up. U is shared by
+the event's terms, so the failovers of one event fail together as far as their
+chances allow: the marginal chance of each is exact, and the tail is not made
+thinner by assuming that backups fail independently of each other.
+
 Both engines use this class: Monte Carlo samples it, the analytic engine
 asks for its distribution as points (see compound.py).
 """
@@ -43,6 +51,27 @@ def term_value(term: Dict[str, Any], hours):
     value = float(term.get("per_hour") or 0.0) * np.maximum(0.0, hours - float(term.get("grace") or 0.0))
     cap = term.get("cap")
     return np.minimum(value, float(cap)) if cap is not None else value
+
+
+def term_weight(term: Dict[str, Any]) -> float:
+    """The share of the outages in which the term holds (1 without `when`)."""
+    lo, hi = term.get("when") or (0.0, 1.0)
+    return float(hi) - float(lo)
+
+
+def losses_by_term(terms: Iterable[Dict[str, Any]], hours: np.ndarray,
+                   u: Optional[np.ndarray] = None) -> Dict[str, np.ndarray]:
+    """The loss of each term key for outages of these hours; `u` is needed when a term holds only sometimes."""
+    out: Dict[str, np.ndarray] = {}
+    for t in terms:
+        value = term_value(t, hours)
+        if t.get("when"):
+            if u is None:
+                raise ValueError("A term that holds only for some events needs the events' draws.")
+            lo, hi = t["when"]
+            value = np.where((u >= lo) & (u < hi), value, 0.0)
+        out[t["key"]] = out[t["key"]] + value if t["key"] in out else value
+    return out
 
 
 class Severity:
@@ -97,8 +126,24 @@ class Severity:
 
     def consequence_points(self, terms: Optional[List[Dict[str, Any]]] = None) -> Tuple[np.ndarray, np.ndarray]:
         hours, prob = self._duration_points()
-        values = sum((term_value(t, hours) for t in (self.terms if terms is None else terms)), np.zeros(len(hours)))
-        return values, prob
+        terms = self.terms if terms is None else terms
+        cuts = sorted({0.0, 1.0} | {float(c) for t in terms for c in t.get("when") or ()})
+        values, probs = [], []
+        for lo, hi in zip(cuts, cuts[1:]):   # the same terms hold for every U within a segment
+            parts = losses_by_term(terms, hours, np.full(len(hours), lo))
+            values.append(sum(parts.values(), np.zeros(len(hours))))
+            probs.append(prob * (hi - lo) if len(cuts) > 2 else prob)
+        return np.concatenate(values), np.concatenate(probs)
+
+    @property
+    def varies(self) -> bool:
+        """Whether some terms hold only for a share of the events (a failover that can fail)."""
+        return any(t.get("when") for t in self.terms)
+
+    def expected_at(self, hours: float, kind: Optional[str] = None) -> float:
+        """The mean consequence of an outage of exactly `hours` (of one kind of term)."""
+        return float(sum(term_weight(t) * float(term_value(t, hours)) for t in self.terms
+                         if kind is None or t.get("kind") == kind))
 
     # -- summary numbers ----------------------------------------------------------------------
 
@@ -154,7 +199,7 @@ class Severity:
         hours = np.maximum(sample_impact(self._duration_spec(), n, rng), 0.0)
         if self.share < 1:
             hours = np.where(rng.random(n) < self.share, hours, 0.0)
-        parts = {t["key"]: term_value(t, hours) for t in self.terms}
+        parts = losses_by_term(self.terms, hours, rng.random(n) if self.varies else None)
         return x + sum(parts.values()), parts
 
 

@@ -1012,6 +1012,15 @@ class ServiceDialog(BaseDialog):
         self.groups.setToolTip("More groups of suppliers that back each other up, by name: commas within a group, "
                                "semicolons between groups. A supplier is only replaced by one of its own group.")
         self.failover = _hours(s.failover_hours if s else None)
+        self.failover_fails = QDoubleSpinBox()
+        self.failover_fails.setRange(-1, 100)
+        self.failover_fails.setDecimals(1)
+        self.failover_fails.setSuffix(" %")
+        self.failover_fails.setSpecialValueText("not set")
+        self.failover_fails.setValue(100 * s.failover_failure if s and s.failover_failure is not None else -1)
+        self.failover_fails.setToolTip("How often the switch to a backup does not work when it is needed: the same "
+                                       "cause hits the backup too, or the switch was never tested. The outage then "
+                                       "lasts its full time. Not set: the failover is taken to always work.")
         self.tolerance = _hours(s.tolerance_hours if s else None)
         self.tolerance.setToolTip("How long it may be down: the maximum tolerable disruption (DORA's impact "
                                   "tolerance). Impact tolerance on the Third parties page shows how likely an "
@@ -1036,7 +1045,7 @@ class ServiceDialog(BaseDialog):
                          ("Recovery point (RPO)", self.rpo), ("Outage cost per hour", self.cost),
                          ("Depends on suppliers", self.suppliers),
                          ("Of these, back each other up", self.backups), ("More backup groups", self.groups),
-                         ("Failover time", self.failover),
+                         ("Failover time", self.failover), ("Failover fails in", self.failover_fails),
                          ("Impact tolerance", self.tolerance), ("Accepted chance a year beyond it", self.accepted),
                          ("Runs on assets", self.assets), ("Description", self.description)):
             self.form.addRow(label, w)
@@ -1050,6 +1059,8 @@ class ServiceDialog(BaseDialog):
                 "supplier_ids": _checked(self.suppliers), "asset_ids": _checked(self.assets),
                 "redundant_supplier_ids": _checked(self.backups), "redundancy_groups": self._groups(),
                 "failover_hours": _float(self.failover),
+                "failover_failure": (self.failover_fails.value() / 100 if self.failover_fails.value() >= 0
+                                     else None),
                 "tolerance_hours": _float(self.tolerance),
                 "tolerance_probability": (self.accepted.value() / 100 if self.accepted.value() > 0
                                           and _float(self.tolerance) else None),
@@ -3026,6 +3037,8 @@ class ImpactToleranceDialog(QDialog):
                  f"{row['excess_hours_a_year']:.1f} hours beyond it a year", ""]
         for r in row["risks"]:
             fo = f", fails over in {r['failover_hours']:g} hours" if r["failover_hours"] else ""
+            if r["failover_failure"]:
+                fo += f", the failover fails in {r['failover_failure']:.0%}"
             lines.append(f"{r['name']}: {r['events_a_year']:.2f} outages a year, {r['share_beyond']:.0%} of them "
                          f"beyond the tolerance{fo}")
         if not row["risks"]:

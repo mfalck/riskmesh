@@ -220,6 +220,14 @@ including through suppliers and subcontractors. That is a common shock: the
 penalties of three customers of the same supplier come together in one event,
 and the tail shows the concentration instead of averaging it away.
 
+A service that fails over to a backup is down min(D, failover hours). With a
+chance q that the failover fails, one more number U, uniform on [0, 1), is drawn
+per event: the service is down for the whole of D when U < q. U is shared by
+the services of the event, so their failovers fail together as far as their
+chances allow (the lower chance implies the higher). That is the cautious end:
+each service's own chance is exact, and the tail is the heaviest of the joint
+distributions with those chances. Independent failures would make it lighter.
+
 ## 6. Dependence between risks
 
 Three things make risks depend on each other:
