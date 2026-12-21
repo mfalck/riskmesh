@@ -4,6 +4,26 @@
 
 ### Added
 
+- **The command line signs in when login is on.** With `[auth] mode` other than
+  `none`, `riskmesh` asks for the password of `--user`, or takes an API token
+  from `RISKMESH_TOKEN`. The audit log records that user alone, and the roles are
+  those of the API. **This is a change for scripts:** give them a token.
+- **Estimates after controls that the controls contradict are said or
+  explained.** The controls' values, the investment plan and the management
+  report name them. A reason can be given (`riskmesh residual-check --explain`,
+  *Explain an estimate*), which holds while the figures do. With
+  `residual_check = "require"` in `[audit]` a period cannot be closed until each
+  is corrected or explained.
+- **Insurance in the investment plan** (`include_insurance`, `--insurance`, *Also
+  insurance*): the plan can choose proposed policies, and judges savings and
+  appetites after insurance.
+- **How robust the investment plan is**: the share of its effect each control
+  needs to pay for itself, and what the plan gives if the controls only do half
+  of what is stated.
+- **Closed periods also after insurance** (`closing-4`): the expected loss, P99
+  and TVaR of the total and units net of the insurance in force, and the premium,
+  frozen with the gross figures, which are unchanged. In trends, comparisons, the
+  CSV and the SQL views (`eal_net`, `p99_net`, `tvar99_net`, `premium`).
 - **A failover can fail.** A service can state the chance that the switch to a
   backup does not work when it is needed (`failover_failure`, *Failover fails
   in*). In those events it is down for the whole outage, in every engine and
@@ -382,6 +402,8 @@
 
 ### Fixed
 
+- **Segregation of duties could be passed with another name.** Two names stated
+  on the same computer login now count as one person.
 - **A risk on both of two suppliers that back each other up** takes the service
   down: a risk's suppliers now fail in the same event. Before, each was looked
   at alone, so the service always kept running and the loss was too low. The

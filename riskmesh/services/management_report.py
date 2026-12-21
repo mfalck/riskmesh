@@ -73,6 +73,15 @@ TEXT: Dict[str, Dict[str, str]] = {
                           "hundrede {} i stedet for {} (præmie medregnet)."},
     "s_ins_appetite": {"en": "With insurance, {} is within appetite.",
                        "da": "Med forsikring er {} inden for appetitten."},
+    "s_contradicted": {"en": "The figures rest on {} estimates after controls that the implemented controls "
+                             "contradict and nobody has explained: {}.",
+                       "da": "Tallene bygger på {} estimater efter kontroller, som de implementerede kontroller "
+                             "modsiger, og som ingen har begrundet: {}."},
+    "contradicted": {"en": "Estimates after controls that the controls contradict",
+                     "da": "Estimater efter kontroller, som kontrollerne modsiger"},
+    "cr_head": {"en": "Risk|Estimate a year|The controls imply|Explained",
+                "da": "Risiko|Estimat om året|Kontrollerne giver|Begrundet"},
+    "cr_no": {"en": "NO", "da": "NEJ"},
     "insurance": {"en": "Insurance", "da": "Forsikring"},
     "i_head": {"en": "Policy|Premium a year|Recovers a year|Net cost a year",
                "da": "Police|Præmie om året|Dækker om året|Nettoomkostning om året"},
@@ -83,6 +92,8 @@ TEXT: Dict[str, Dict[str, str]] = {
     "key": {"en": "Key figures", "da": "Nøgletal"},
     "k_expected": {"en": "Expected loss a year", "da": "Forventet tab om året"},
     "k_inherent": {"en": "Expected loss without controls", "da": "Forventet tab uden kontroller"},
+    "k_net_expected": {"en": "Expected loss after insurance", "da": "Forventet tab efter forsikring"},
+    "k_net_p99": {"en": "A year in a hundred after insurance", "da": "Et år ud af hundrede efter forsikring"},
     "k_p80": {"en": "A normal bad year (P80)", "da": "Et almindeligt dårligt år (P80)"},
     "k_p99": {"en": "A year in a hundred (P99)", "da": "Et år ud af hundrede (P99)"},
     "k_tvar": {"en": "Average of those years (TVaR 99)", "da": "Gennemsnit af de år (TVaR 99)"},
@@ -213,6 +224,7 @@ class ManagementReport:
         def model_card(self, unit_id: Optional[str] = None, run_id: Optional[str] = None,
                        checks: bool = False) -> Dict[str, Any]: ...
         def control_values(self, tail: bool = True) -> Dict[str, Any]: ...
+        def residual_consistency(self, tolerance: float = 0.25) -> List[Dict[str, Any]]: ...
         def list_periods(self) -> List[Any]: ...
         def period_facts(self, key: Optional[str] = None, level: Optional[str] = None) -> List[Any]: ...
         def get_business_unit(self, unit_id: str) -> BusinessUnit: ...
@@ -270,6 +282,9 @@ class ManagementReport:
         next_controls = sorted((c for c in values.get("controls", []) if c.get("status") != "IMPLEMENTED"
                                 and (c.get("net_benefit") or 0) > 0 and any(x["id"] in in_scope for x in c["risks"])),
                                key=lambda c: -(c.get("net_benefit") or 0))[:5]
+        # the estimates after controls that the implemented controls contradict: every figure here rests on them
+        contradicted = sorted((r for r in self.residual_consistency() if r["risk_id"] in in_scope),
+                              key=lambda r: (bool(r["explained"]), -r["after_controls"]))
         # the ranges from the uncertainty of the estimates: today's figure of the report moved by what the
         # draws give around today's figure of independent risks
         try:
@@ -302,6 +317,7 @@ class ManagementReport:
             fact = next((x for x in facts if not unit_id or x.entity_id == unit_id), None)
             if fact is not None and fact.eal_residual is not None:
                 previous = {"period": last.key, "mean": fact.eal_residual, "p99": fact.p99,
+                            "net_mean": fact.eal_net, "net_p99": fact.p99_net,
                             "currency": last.currency or self.currency_code}
         card = self.model_card(unit_id=unit_id)
         ins = residual.get("insurance") or {}
@@ -338,6 +354,10 @@ class ManagementReport:
             delta = total["mean"] - previous["mean"]
             summary.append(f.t("s_change", previous["period"], f.t("up" if delta >= 0 else "down"),
                                f.money(abs(delta)), f.pct(delta / previous["mean"], 1)))
+        unexplained = [r["risk"] for r in contradicted if not r["explained"]]
+        if unexplained:
+            summary.append(f.t("s_contradicted", len(unexplained), ", ".join(unexplained[:3])
+                               + (" …" if len(unexplained) > 3 else "")))
         if insurance:
             summary.append(f.t("s_insurance", f.money(insurance["premium"]), f.rough(insurance["recovered_mean"]),
                                f.rough(insurance["net_with_premium"]["p99"]), f.rough(insurance["gross"]["p99"])))
@@ -358,6 +378,8 @@ class ManagementReport:
             "appetite": appetite, "top_risks": top, "units": by_unit, "tail": tail_rows, "tail_half": half,
             "controls": [{"name": c["name"], "status": c.get("status"), "benefit": c.get("benefit"),
                           "cost": c.get("annualised_cost"), "net": c.get("net_benefit")} for c in next_controls],
+            "contradicted": [{"name": r["risk"], "estimate": r["after_controls"], "implied": r["implied_by_controls"],
+                              "reason": (r["explained"] or {}).get("reason")} for r in contradicted],
             "insurance": insurance, "previous": previous, "conditions": card["conditions"],
             "fingerprint": card["scope"].get("fingerprint"), "audit_seq": card["scope"].get("audit_seq"),
             "version": card["scope"].get("version"),
@@ -427,10 +449,20 @@ class ManagementReport:
         if d["previous"]:
             p = d["previous"]
             doc.heading(f.t("change"), 1)
+            after = []
+            if d["insurance"]:  # premiums not included; periods closed before closing-4 do not have the figure
+                for label, then, now in ((f.t("k_net_expected"), p["net_mean"], d["insurance"]["net"]["mean"]),
+                                         (f.t("k_net_p99"), p["net_p99"], d["insurance"]["net"]["p99"])):
+                    after.append([label, f.money(then), f.money(now), f.money(now - then) if then is not None else "–"])
             doc.table([f.t("ch_head", p["period"]).split("|"),
                        [f.t("k_expected"), f.money(p["mean"]), f.money(t["mean"]), f.money(t["mean"] - p["mean"])],
                        [f.t("k_p99"), f.money(p["p99"]), f.money(t["p99"]),
-                        f.money(t["p99"] - p["p99"]) if p["p99"] is not None else "–"]], right=[1, 2, 3])
+                        f.money(t["p99"] - p["p99"]) if p["p99"] is not None else "–"], *after], right=[1, 2, 3])
+        if d["contradicted"]:
+            doc.heading(f.t("contradicted"), 1)
+            doc.table([f.t("cr_head").split("|")] + [[r["name"], f.money(r["estimate"]), f.money(r["implied"]),
+                                                      r["reason"] or f.t("cr_no")] for r in d["contradicted"]],
+                      right=[1, 2])
         doc.heading(f.t("conditions"), 1)
         if d["conditions"].get("fit_for"):
             doc.paragraph(f.t("fit"), bold=True)
@@ -533,6 +565,11 @@ class ManagementReport:
             s.table(0.5, 4.0, [5.0, 3.6, 3.7], [f.t("i_lines").split("|"),
                     [f.t("k_expected"), f.money(i["gross"]["mean"]), f.money(i["net_with_premium"]["mean"])],
                     [f.t("k_p99"), f.money(i["gross"]["p99"]), f.money(i["net_with_premium"]["p99"])]], right=[1, 2])
+        if d["contradicted"]:
+            s = deck.slide(f.t("contradicted"))
+            s.table(0.5, 1.5, [4.0, 2.1, 2.2, 4.0], [f.t("cr_head").split("|")] + [
+                [r["name"], f.money(r["estimate"]), f.money(r["implied"]), (r["reason"] or f.t("cr_no"))[:80]]
+                for r in d["contradicted"][:10]], right=[1, 2])
         s = deck.slide(f.t("conditions"))
         lines = []
         if d["conditions"].get("fit_for"):

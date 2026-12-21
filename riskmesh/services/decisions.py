@@ -16,11 +16,14 @@ figures come from the exact analytic engine, which treats risks as
 independent.
 """
 
+import json
+from dataclasses import replace
 from datetime import date
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from ..domain import analytic, risk_model
 from ..domain import decisions as dec
+from ..domain import insurance as ins
 from ..domain.consequences import Severity
 from ..domain.errors import ValidationError
 from ..domain.methods import QUANTITATIVE
@@ -29,6 +32,7 @@ from .core import ServiceCore
 
 ACTIVE = ("PLANNED", "IN_PROGRESS", "IMPLEMENTED")
 CANDIDATES = ("PLANNED", "IN_PROGRESS")
+EXPLAINED_WITHIN = 0.05  # an explanation of an estimate after controls holds while its figures are within 5%
 
 
 def _eal(risk: Dict[str, Any]) -> float:
@@ -94,7 +98,10 @@ class Decisions(ServiceCore):
         def update_risk(self, risk_id: str, **changes: Any) -> Risk: ...
         def policy_specs(self, risk_ids=None, status: str = "IN_FORCE") -> List[Dict[str, Any]]: ...
         def insurance_values(self, residual: bool = True,
-                             state: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]: ...
+                             state: Optional[Dict[str, Dict[str, Any]]] = None,
+                             in_force: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]: ...
+        def _programme(self, engine: Dict[str, Dict[str, Any]], policies: List[Dict[str, Any]], residual: bool,
+                       appetites: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]: ...
 
 
     def _validate_control_economics(self, c: Control) -> None:
@@ -233,6 +240,8 @@ class Decisions(ServiceCore):
                 valued.append(v)
         _limit_to_residual(valued, risks)
         valued.sort(key=lambda v: v["net_benefit"], reverse=True)
+        contradicted = self.contradicted_residuals()
+        self._mark_contradicted(valued, contradicted)
 
         def gaps(c: Control) -> List[str]:
             direct = bool(c.frequency_reduction or c.impact_reduction)
@@ -248,19 +257,98 @@ class Decisions(ServiceCore):
         missing = sorted(({"id": c.id, "name": c.name, "status": c.implementation_status, "missing": gaps(c)}
                           for c in controls), key=lambda x: str(x["name"]))
         out = {"controls": valued, "not_quantified": [m for m in missing if m["missing"]],
-               "total_p99": base if base is not None else (_total_p99(risks) if risks else 0.0)}
+               "total_p99": base if base is not None else (_total_p99(risks) if risks else 0.0),
+               # the figures rest on these estimates after controls although the controls contradict them
+               "contradicted_residuals": sorted(contradicted.values(), key=lambda r: -r["after_controls"])}
         if tail and risks and (self.policy_specs(list(risks)) or self.policy_specs(list(risks), "PROPOSED")):
             # insurance as the alternative to a control: what it recovers and does to the tail, for its premium
             out["insurance"] = self.insurance_values(state=risks)
         return out
 
-    def _appetite_excess(self, risks: Dict[str, Dict[str, Any]], units: Dict[str, Dict[str, Any]]) -> float:
-        """How far the risks are outside the appetites: the sum of each appetite's worst ratio above 1."""
-        r = analytic.analyse(risks, units, residual=True, appetites=self.appetites_for(None))
-        return float(sum(max((a.get("worst_ratio") or 0.0) - 1.0, 0.0) for a in r.get("appetite", [])))
+    def _net_appetites(self, risks: Dict[str, Dict[str, Any]], units: Dict[str, Dict[str, Any]],
+                       policies: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """The appetites checked against the losses net of these policies; a unit's with the terms on its own risks."""
+        out = []
+        scopes: Dict[Optional[str], List[Dict[str, Any]]] = {}
+        for a in self.appetites_for(None):
+            scopes.setdefault(a.get("business_unit_id"), []).append(a)
+        for unit_id, appetites in scopes.items():
+            here = risks
+            if unit_id:
+                below = set(analytic._descendants(units, unit_id)) | {unit_id}
+                here = {rid: r for rid, r in risks.items() if r.get("business_unit_id") in below}
+            covers = [{**p, "risk_ids": [r for r in p["risk_ids"] if r in here]} for p in policies]
+            block = self._programme(here, [p for p in covers if p["risk_ids"]], True,
+                                    [{**a, "business_unit_id": None} for a in appetites])
+            out += block["appetite"]
+        return out
+
+    def _appetite_excess(self, risks: Dict[str, Dict[str, Any]], units: Dict[str, Dict[str, Any]],
+                         policies: Optional[List[Dict[str, Any]]] = None) -> float:
+        """
+        How far the risks are outside the appetites: the sum of each appetite's worst ratio above 1. With
+        `policies` (also an empty list) the losses are taken net of them.
+        """
+        if policies is not None:
+            found = self._net_appetites(risks, units, policies)
+        else:
+            found = analytic.analyse(risks, units, residual=True, appetites=self.appetites_for(None)).get("appetite", [])
+        return float(sum(max((a.get("worst_ratio") or 0.0) - 1.0, 0.0) for a in found))
+
+    def _recovered(self, policy: Dict[str, Any], ctx: Dict[str, Any], state: Dict[str, Dict[str, Any]]) -> float:
+        """What a policy recovers in an average year of these risks (kept in ctx: a plan asks for it many times)."""
+        risks = {rid: state[rid] for rid in policy["risk_ids"] if rid in state}
+        key = policy["id"], json.dumps(risks, sort_keys=True, default=str)
+        if key not in ctx["recovered"]:
+            specs = {rid: analytic._specs(r, True) for rid, r in risks.items()}
+            try:
+                ctx["recovered"][key] = ins.analytic_policy(specs, policy, analytic.annual_loss)[1].mean
+            except (ins.NeedsSimulation, analytic.AccuracyError):
+                done = self._programme(risks, [policy], True)
+                ctx["recovered"][key] = done["policies"][0]["recovered"]["mean"]
+        return float(ctx["recovered"][key])
+
+    def _candidate(self, item: Any, ctx: Dict[str, Any], net: bool) -> Dict[str, Any]:
+        """
+        What a control, or a proposed policy (a dict), is worth on top of what the plan has chosen, and the plan's
+        state with it ("_next"). net: a control's saving is what is left of it when the insurer's part is taken
+        off, so controls and insurance are compared on the same loss: the organisation's own.
+        """
+        if isinstance(item, Control):
+            v = self._value(item, ctx, tail=False)
+            nxt = {**ctx, "state": v.pop("_other"), "levels": dict(ctx["levels"]), "added": list(ctx["added"])}
+            dp = self._driver_part(item, ctx["drivers"])
+            if dp:
+                current = ctx["levels"].get(dp[0], ctx["drivers"][dp[0]].level)
+                nxt["levels"][dp[0]] = min(max(current * dp[1], 0.05), 20.0)
+            if self._has_direct(item):
+                nxt["added"].append(item)
+            v.update(kind="control", first_year_cost=(item.implementation_cost or 0) + (item.annual_cost or 0),
+                     replaces=[])
+            if net:
+                moved = {r["id"] for r in v["risks"]}
+                v["benefit"] -= sum(self._recovered(p, ctx, ctx["state"]) - self._recovered(p, ctx, nxt["state"])
+                                    for p in ctx["policies"] if moved & set(p["risk_ids"]))
+        else:
+            kept = [q for q in ctx["policies"] if not set(q["risk_ids"]) & set(item["risk_ids"])]
+            gone = [q for q in ctx["policies"] if q not in kept]
+            nxt = {**ctx, "policies": [*kept, item]}
+            premium = float(item["premium"] or 0.0) - sum(float(q["premium"] or 0.0) for q in gone)
+            v = {"kind": "insurance", "id": item["id"], "name": item["name"], "driver": None,
+                 "risks": [{"id": rid, "name": ctx["state"][rid]["name"]} for rid in item["risk_ids"]],
+                 "benefit": self._recovered(item, ctx, ctx["state"]) - sum(self._recovered(q, ctx, ctx["state"])
+                                                                           for q in gone),
+                 "annualised_cost": premium, "first_year_cost": max(premium, 0.0), "replaces": [q["name"] for q in gone]}
+        cost = v["annualised_cost"]
+        v["net_benefit"] = v["benefit"] - cost
+        v["rosi"] = v["net_benefit"] / cost if cost > 0 else None
+        v["benefit_per_cost"] = v["benefit"] / cost if cost > 0 else None
+        v["_next"] = nxt
+        return v
 
     def investment_plan(self, budget: float, include_in_progress: bool = True,
-                        allow_net_loss: bool = False, for_appetite: bool = False) -> Dict[str, Any]:
+                        allow_net_loss: bool = False, for_appetite: bool = False,
+                        include_insurance: bool = False) -> Dict[str, Any]:
         """
         Which planned controls to fund within `budget` (first-year cost), and what that changes. Each step
         takes the control that saves the most a year, net of its annualised cost, per krone of the budget it
@@ -270,103 +358,112 @@ class Decisions(ServiceCore):
         for_appetite: when the controls that pay for themselves leave an appetite breached, the rest of the
         budget goes to the controls that bring the risks closest to the appetite per krone, even at a net cost,
         until it is kept or nothing helps; those steps say so (reason "appetite").
+        include_insurance: the proposed policies can be chosen too. Then everything is judged on the loss that is
+        left after insurance: a control does not save what the insurer would have paid, and the appetites are
+        checked net. A policy takes the place of the cover in force on the same risks and costs the change in
+        premium; two proposals for the same risk are not both chosen.
+        The effects of the controls are estimates: each step says what share of its saving it needs to pay for
+        itself (`break_even`), and `half_effect` what the plan gives if the controls only do half of what they
+        are thought to.
         """
         if budget is None or budget < 0:
             raise ValidationError("budget must be 0 or more.")
         statuses = CANDIDATES if include_in_progress else ("PLANNED",)
+        net = include_insurance
         ctx = self._new_ctx()
         before = ctx["state"]
-        pool = [c for c in self.repo.list(Control)
-                if c.implementation_status in statuses and self._has_effect(c, ctx["drivers"])]
-        chosen, spent, steps = [], 0.0, []
+        ctx.update(policies=self.policy_specs(list(before)), recovered={})
+        in_force = ctx["policies"]
+        pool: List[Any] = [c for c in self.repo.list(Control)
+                           if c.implementation_status in statuses and self._has_effect(c, ctx["drivers"])]
+        if net:
+            pool += self.policy_specs(list(before), "PROPOSED")
+        units = {u.id: u.to_dict() for u in self.repo.list(BusinessUnit) if not u.closed_on}
+
+        def excess_of(c: Dict[str, Any]) -> float:
+            return self._appetite_excess(c["state"], units, c["policies"] if net else None)
+        chosen: List[Any] = []
+        spent, steps, left_out = 0.0, [], []
+
+        def take(item: Any, v: Dict[str, Any], reason: str) -> None:
+            nonlocal ctx, spent
+            ctx = v["_next"]
+            pool.remove(item)
+            chosen.append(item)
+            spent += v["first_year_cost"]
+            steps.append({**{k: v[k] for k in ("id", "name", "kind", "first_year_cost", "annualised_cost", "benefit",
+                                               "net_benefit", "benefit_per_cost", "risks", "replaces")},
+                          "cumulative_cost": spent, "via_driver": v["driver"]["name"] if v["driver"] else None,
+                          # the share of its saving a control must deliver to pay for itself (above 1: it does not)
+                          "break_even": max(v["annualised_cost"], 0.0) / v["benefit"] if v["kind"] == "control" else None,
+                          "reason": reason})
+            if isinstance(item, Control):
+                return
+            for other in [x for x in pool if not isinstance(x, Control) and set(x["risk_ids"]) & set(item["risk_ids"])]:
+                pool.remove(other)
+                left_out.append({"id": other["id"], "name": other["name"], "kind": "insurance",
+                                 "first_year_cost": float(other["premium"] or 0.0), "benefit": None,
+                                 "net_benefit": None, "rosi": None, "budget_needed": None,
+                                 "reason": f"covers the same risks as '{item['name']}'"})
         while True:
-            best = None
-            for c in pool:
-                first_year = (c.implementation_cost or 0) + (c.annual_cost or 0)
-                if spent + first_year > budget + 1e-9:
+            best: Optional[Tuple[Tuple[float, float], Any, Dict[str, Any]]] = None
+            for item in pool:
+                v = self._candidate(item, ctx, net)
+                if spent + v["first_year_cost"] > budget + 1e-9:
                     continue
-                v = self._value(c, ctx, tail=False)
-                if v["benefit"] <= 0 or (v["net_benefit"] <= 0 and not allow_net_loss):
+                if v["benefit"] <= 0 or (v["net_benefit"] <= 0 and not (allow_net_loss and v["kind"] == "control")):
                     continue
-                score = (v["net_benefit"] / first_year if first_year > 0 else float("inf"),
+                score = (v["net_benefit"] / v["first_year_cost"] if v["first_year_cost"] > 0 else float("inf"),
                          v["net_benefit"])
                 if best is None or score > best[0]:
-                    best = (score, c, v, first_year)
+                    best = (score, item, v)
             if best is None:
                 break
-            _, c, v, first_year = best
-            dp = self._driver_part(c, ctx["drivers"])
-            if dp:
-                current = ctx["levels"].get(dp[0], ctx["drivers"][dp[0]].level)
-                ctx["levels"][dp[0]] = min(max(current * dp[1], 0.05), 20.0)
-            if self._has_direct(c):
-                ctx["added"].append(c)
-            ctx["state"] = v["_other"]
-            pool.remove(c)
-            spent += first_year
-            chosen.append(c)
-            steps.append({"id": c.id, "name": c.name, "first_year_cost": first_year,
-                          "annualised_cost": v["annualised_cost"], "benefit": v["benefit"],
-                          "net_benefit": v["net_benefit"], "benefit_per_cost": v["benefit_per_cost"],
-                          "cumulative_cost": spent, "via_driver": v["driver"]["name"] if v["driver"] else None,
-                          "reason": "net benefit"})
-        units_now = {u.id: u.to_dict() for u in self.repo.list(BusinessUnit) if not u.closed_on}
+            take(best[1], best[2], "net benefit")
         if for_appetite and before:
-            excess = self._appetite_excess(ctx["state"], units_now)
+            excess = excess_of(ctx)
             while excess > 1e-9:
-                pick: Optional[Tuple[float, Control, Dict[str, Any], float, float]] = None
-                for c in pool:
-                    first_year = (c.implementation_cost or 0) + (c.annual_cost or 0)
-                    if spent + first_year > budget + 1e-9:
+                pick: Optional[Tuple[float, Any, Dict[str, Any], float]] = None
+                for item in pool:
+                    v = self._candidate(item, ctx, net)
+                    if spent + v["first_year_cost"] > budget + 1e-9 or v["benefit"] <= 0:
                         continue
-                    v = self._value(c, ctx, tail=False)
-                    if v["benefit"] <= 0:
+                    left = excess_of(v["_next"])
+                    if excess - left <= 1e-9:
                         continue
-                    gain = excess - self._appetite_excess(v["_other"], units_now)
-                    if gain <= 1e-9:
-                        continue
-                    per_krone = gain / first_year if first_year > 0 else float("inf")
+                    cost = v["first_year_cost"]
+                    per_krone = (excess - left) / cost if cost > 0 else float("inf")
                     if pick is None or per_krone > pick[0]:
-                        pick = (per_krone, c, v, first_year, excess - gain)
+                        pick = (per_krone, item, v, left)
                 if pick is None:
                     break
-                _, c, v, first_year, excess = pick
-                dp = self._driver_part(c, ctx["drivers"])
-                if dp:
-                    current = ctx["levels"].get(dp[0], ctx["drivers"][dp[0]].level)
-                    ctx["levels"][dp[0]] = min(max(current * dp[1], 0.05), 20.0)
-                if self._has_direct(c):
-                    ctx["added"].append(c)
-                ctx["state"] = v["_other"]
-                pool.remove(c)
-                spent += first_year
-                chosen.append(c)
-                steps.append({"id": c.id, "name": c.name, "first_year_cost": first_year,
-                              "annualised_cost": v["annualised_cost"], "benefit": v["benefit"],
-                              "net_benefit": v["net_benefit"], "benefit_per_cost": v["benefit_per_cost"],
-                              "cumulative_cost": spent, "via_driver": v["driver"]["name"] if v["driver"] else None,
-                              "reason": "appetite"})
+                excess = pick[3]
+                take(pick[1], pick[2], "appetite")
         state = ctx["state"]
-        left_out = []
-        for c in pool:
-            first_year = (c.implementation_cost or 0) + (c.annual_cost or 0)
-            v = self._value(c, ctx, tail=False)
+        for item in pool:
+            v = self._candidate(item, ctx, net)
+            first_year = v["first_year_cost"]
             over = spent + first_year > budget + 1e-9
             reason = ("no effect on the risks now" if v["benefit"] <= 0 else
                       "costs more a year than it saves" if v["net_benefit"] <= 0 and not allow_net_loss else
                       "over the budget")
-            left_out.append({"id": c.id, "name": c.name, "first_year_cost": first_year, "reason": reason,
-                             "benefit": v["benefit"], "net_benefit": v["net_benefit"],
+            left_out.append({"id": v["id"], "name": v["name"], "kind": v["kind"], "first_year_cost": first_year,
+                             "reason": reason, "benefit": v["benefit"], "net_benefit": v["net_benefit"],
                              "rosi": v["rosi"],
                              # what the budget would have to be to fund it as well
                              "budget_needed": spent + first_year if over and reason == "over the budget" else None})
         left_out.sort(key=lambda x: -(x["net_benefit"] or 0))
-        units = {u.id: u.to_dict() for u in self.repo.list(BusinessUnit) if not u.closed_on}
-        out: Dict[str, Any] = {"budget": budget, "spent": spent, "chosen": steps, "left_out": left_out,
+        contradicted = self.contradicted_residuals()
+        self._mark_contradicted(steps, contradicted)
+        out: Dict[str, Any] = {"contradicted_residuals": sorted(contradicted.values(),
+                                                                key=lambda r: -r["after_controls"]),
+               "budget": budget, "spent": spent, "chosen": steps, "left_out": left_out,
+               "include_insurance": include_insurance,
                "note": "Chosen by net benefit a year per krone of the budget; a control that costs more than it "
                        "saves is left out" + ("; then, while an appetite is breached, the rest of the budget "
                                               "goes to what brings the risks closest to it per krone"
                                               if for_appetite else "") +
+                       (". Savings and appetites are net of insurance" if net else "") +
                        ". Tail figures from the analytic engine (risks independent)."}
         worth_more = [x for x in left_out if x["reason"] == "over the budget" and (x["net_benefit"] or 0) > 0]
         if worth_more:
@@ -380,8 +477,11 @@ class Decisions(ServiceCore):
                 reports[key] = analytic.analyse(risks, units, residual=True, appetites=self.appetites_for(None),
                                                 objectives=self.objective_specs())
             for key, r in reports.items():
+                appetites = (self._net_appetites(before if key == "before" else state, units,
+                                                 in_force if key == "before" else ctx["policies"])
+                             if net else r.get("appetite", []))
                 out[key] = {"mean": r["total"]["mean"], "p90": r["total"]["p90"], "p99": r["total"]["p99"],
-                            "appetite": [{"name": a["name"], "breached": a["breached"]} for a in r.get("appetite", [])],
+                            "appetite": [{"name": a["name"], "breached": a["breached"]} for a in appetites],
                             "objectives": [{"name": o["name"], "breached": bool(o["tolerance"] and
                                                                                 o["tolerance"]["breached"]),
                                             "mean": o["mean"]} for o in r.get("objectives", [])]}
@@ -391,17 +491,49 @@ class Decisions(ServiceCore):
             # the decision the board has to take: is the plan enough to be within the appetite?
             out["within_appetite_after"] = not still
             out["still_breached"] = still
-            if self.policy_specs(list(before)) or self.policy_specs(list(before), "PROPOSED"):
-                # gross and net of the insurance in force before and after the plan, and the proposed policies
-                # valued on top of the plan, as alternatives to the controls left out
-                values = {key: self.insurance_values(state=risks) for key, risks in (("before", before),
-                                                                                      ("after", state))}
+            if in_force or self.policy_specs(list(before), "PROPOSED"):
+                # gross and net of the insurance before and after the plan (after it, with the policies it chose),
+                # and the other proposed policies valued on top of it, as alternatives to what was left out
+                values = {"before": self.insurance_values(state=before),
+                          "after": self.insurance_values(state=state, in_force=ctx["policies"])}
                 out["insurance"] = {
                     "premium": values["after"]["premium"],
                     **{key: {"gross": {k: v["gross"][k] for k in ("mean", "p99")},
                              "net": {k: v["net"][k] for k in ("mean", "p99")}} for key, v in values.items()},
-                    "alternatives": [p for p in values["after"]["policies"] if p["status"] == "PROPOSED"]}
+                    "alternatives": [p for p in values["after"]["policies"] if not p["in_programme"]]}
+            half = self._half_effect(chosen, steps, before, ctx, units, net, in_force)
+            if half:
+                out["half_effect"] = half
         return out
+
+    def _half_effect(self, chosen: List[Any], steps: List[Dict[str, Any]], before: Dict[str, Dict[str, Any]],
+                     ctx: Dict[str, Any], units: Dict[str, Dict[str, Any]], net: bool,
+                     in_force: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        """What the plan gives if the chosen controls only deliver half of the reductions stated for them."""
+        controls = [c for c in chosen if isinstance(c, Control)]
+        if not controls:
+            return None
+        levels: Dict[str, float] = {}
+        weaker = []
+        for c in controls:
+            c = replace(c, **{f: getattr(c, f) / 2 for f in ("frequency_reduction", "impact_reduction",
+                                                             "driver_reduction") if getattr(c, f)})
+            weaker.append(c)
+            dp = self._driver_part(c, ctx["drivers"])
+            if dp:
+                current = levels.get(dp[0], ctx["drivers"][dp[0]].level)
+                levels[dp[0]] = min(max(current * dp[1], 0.05), 20.0)
+        state = self._ctx_state(levels, weaker)
+        saved = sum(_eal(r) for r in before.values()) - sum(_eal(r) for r in state.values())
+        if net:
+            saved += (sum(self._recovered(p, ctx, state) for p in ctx["policies"])
+                      - sum(self._recovered(p, ctx, before) for p in in_force))
+        cost = sum(s["annualised_cost"] for s in steps)
+        return {"benefit": saved, "annualised_cost": cost, "net_benefit": saved - cost,
+                "p99": _total_p99(state), "mean": sum(_eal(r) for r in state.values()),
+                "within_appetite": self._appetite_excess(state, units, ctx["policies"] if net else None) <= 1e-9,
+                "no_longer_pays": [s["name"] for s in steps if s["break_even"] is not None
+                                   and 0.5 < s["break_even"] <= 1.0]}
 
     def implement_control(self, control_id: str) -> Control:
         """
@@ -606,7 +738,8 @@ class Decisions(ServiceCore):
         each. Listed: a risk whose estimate is more than `tolerance` (25%) below or above that, and a risk
         whose estimate after controls is lower than before though no implemented control acts on it.
         Risks whose figures follow from events or a method are left out: their controls are built in.
-        Only reads: an expert may know better, but should say so.
+        Only reads: an expert may know better, but should say so (explain_residual). `explained` is what was
+        said, while it still holds for the figures; else None.
         """
         controls = [c for c in self.repo.list(Control)
                     if c.implementation_status == "IMPLEMENTED" and self._has_direct(c)]
@@ -638,8 +771,11 @@ class Decisions(ServiceCore):
                 continue
             else:
                 verdict = "lower" if ratio < 1 else "higher"
+            said = risk.residual_explanation
+            holds = said and all(abs(now - float(said.get(k) or 0.0)) <= EXPLAINED_WITHIN * now + 0.01
+                                 for k, now in (("after_controls", after), ("implied_by_controls", implied)))
             out.append({
-                "risk_id": risk.id, "risk": risk.name, "verdict": verdict,
+                "risk_id": risk.id, "risk": risk.name, "verdict": verdict, "explained": said if holds else None,
                 "before_controls": round(before, 2), "after_controls": round(after, 2),
                 "implied_by_controls": round(implied, 2), "ratio": round(ratio, 3) if ratio else None,
                 "controls": [{"id": c.id, "name": c.name, "effect": [round(x, 4) for x in self._built_effect(c, 0.0)],
@@ -653,6 +789,37 @@ class Decisions(ServiceCore):
                               "effect may be overstated, or the estimate leaves them out.",
                 }[verdict]})
         return out
+
+    def explain_residual(self, risk_id: str, reason: str) -> Risk:
+        """
+        Says why a risk's estimate after controls stands although the implemented controls contradict it
+        (required, kept on the risk and in the audit log). The figures do not change. The explanation holds until
+        the estimate, or what the controls imply, has moved by more than 5%.
+        """
+        reason = (reason or "").strip()
+        if not reason:
+            raise ValidationError("Say why the estimate after controls stands: it is recorded in the audit log.")
+        if len(reason) > 2000:
+            raise ValidationError("The explanation is at most 2,000 characters.")
+        risk = self._require(Risk, risk_id, "Risk")
+        row = next((r for r in self.residual_consistency() if r["risk_id"] == risk_id), None)
+        if row is None:
+            raise ValidationError(f"The implemented controls do not contradict the estimate after controls of "
+                                  f"'{risk.name}', so there is nothing to explain.")
+        said = {"reason": reason, "by": self.actor, "date": date.today().isoformat(),
+                "after_controls": row["after_controls"], "implied_by_controls": row["implied_by_controls"]}
+        with self.context(reason=f"Estimate after controls explained: {reason}"):
+            return self._update(Risk, risk_id, {"residual_explanation": said})
+
+    def contradicted_residuals(self) -> Dict[str, Dict[str, Any]]:
+        """By risk id: the estimates after controls that the implemented controls contradict and nobody explained."""
+        return {r["risk_id"]: r for r in self.residual_consistency() if not r["explained"]}
+
+    @staticmethod
+    def _mark_contradicted(rows: List[Dict[str, Any]], contradicted: Dict[str, Dict[str, Any]]) -> None:
+        """Says on each control which of its risks have such an estimate: its value there rests on it. In place."""
+        for row in rows:
+            row["rests_on_contradicted"] = [r["name"] for r in row["risks"] if r["id"] in contradicted]
 
     @staticmethod
     def _own_eal(specs: Dict[str, Any]) -> float:
@@ -699,4 +866,4 @@ class Decisions(ServiceCore):
         return self._require(Risk, risk_id, "Risk")
 
 
-DECISION_WRITE_METHODS = ("implement_control", "resolve_lost_effect")
+DECISION_WRITE_METHODS = ("implement_control", "resolve_lost_effect", "explain_residual")

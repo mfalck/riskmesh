@@ -232,6 +232,8 @@ class RoleDashboard:
                 "higher": "Higher after controls than its controls imply"}
         unit_of = {r.id: r.business_unit_id for r in risks}
         for row in self.residual_consistency():
+            if row["explained"]:
+                continue
             todo.append([what[row["verdict"]], row["risk"], self._role_unit(ctx, unit_of.get(row["risk_id"]))])
         # the observed events disagree with the estimate and nobody has decided yet (services/evidence.py)
         disputed = self.calibration_reviews(today=ctx["today"])

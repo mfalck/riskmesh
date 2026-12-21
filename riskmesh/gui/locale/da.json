@@ -1333,5 +1333,14 @@
   "When the controls that pay for themselves leave an appetite breached, spend the rest of the budget on what brings the risks closest to it, even at a net cost": "Når de kontroller, der tjener sig selv hjem, efterlader en appetit brudt, bruges resten af budgettet på det, der bringer risiciene tættest på den, også med et nettotab",
   "   (for the appetite)": "   (for appetitten)",
   "Failover fails in": "Failover svigter i",
-  "How often the switch to a backup does not work when it is needed: the same cause hits the backup too, or the switch was never tested. The outage then lasts its full time. Not set: the failover is taken to always work.": "Hvor ofte skiftet til en backup ikke virker, når der er brug for det: samme årsag rammer også backuppen, eller skiftet er aldrig testet. Nedbruddet varer så hele sin tid. Ikke angivet: failover regnes for altid at virke."
+  "How often the switch to a backup does not work when it is needed: the same cause hits the backup too, or the switch was never tested. The outage then lasts its full time. Not set: the failover is taken to always work.": "Hvor ofte skiftet til en backup ikke virker, når der er brug for det: samme årsag rammer også backuppen, eller skiftet er aldrig testet. Nedbruddet varer så hele sin tid. Ikke angivet: failover regnes for altid at virke.",
+  "After insurance": "Efter forsikring",
+  "P99 after insurance": "P99 efter forsikring",
+  "Also insurance": "Også forsikring",
+  "The proposed policies can be chosen too. Savings and appetites are then net of insurance: a control does not save what the insurer would have paid": "De foreslåede policer kan også vælges. Besparelser og appetitter regnes så efter forsikring: en kontrol sparer ikke det, forsikringsselskabet ville have betalt",
+  "Explain an estimate": "Begrund et estimat",
+  "Say why a risk's estimate after controls stands although its controls contradict it": "Skriv, hvorfor en risikos estimat efter kontroller står ved magt, selv om dens kontroller modsiger det",
+  "Risk (estimate / what the controls imply)": "Risiko (estimat / hvad kontrollerne giver)",
+  "No estimate after controls is contradicted by the controls.": "Kontrollerne modsiger ingen estimater efter kontroller.",
+  "The implemented controls contradict the estimate after controls of {} risks, and nobody has explained it. The figures rest on them: {}": "De implementerede kontroller modsiger estimatet efter kontroller for {} risici, og ingen har begrundet det. Tallene bygger på dem: {}"
 }

@@ -5,7 +5,7 @@ whole chain (estimate -> risk -> unit -> total), for every method and engine.
 Each case is built through the service, as a user would enter it, and every engine must give the
 formula's answer: the analytic engine (FFT, also with drivers that vary and correlations, see
 domain/conditional.py) to its stated accuracy, Monte Carlo within its sampling error, and the
-closing method (closing-3) exactly where the loss can only take whole amounts, otherwise within
+closing method (closing-4) exactly where the loss can only take whole amounts, otherwise within
 its 99.9% interval. The formulas are written out here, independently of the engines.
 
 Percentiles: P90 is the smallest loss that at least 90% of the years do not exceed (where the

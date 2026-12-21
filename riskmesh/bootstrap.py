@@ -35,7 +35,8 @@ def local_actor(name: Optional[str], settings: Settings) -> str:
     """
     The name the desktop app and the command line record in the audit log. A name can be stated (--user, or
     [user] name), but the computer's login name is always kept with it when it is another, so the log shows who
-    was logged in: 'Anna (login abc123)'. Only the API, where users sign in, records a name alone.
+    was logged in: 'Anna (login abc123)'. Only where users sign in (the API, and with [auth] mode the desktop app
+    and the command line) is a name recorded alone.
     """
     login = login_name()
     stated = name or settings.user_name or login
@@ -66,6 +67,7 @@ def make_service(settings: Settings, actor: Optional[str] = None, source: str = 
     svc.trusted_keys = list(settings.audit_trusted_keys)
     svc.anchor_on_period_close = settings.anchor_on_period_close
     svc.segregation_of_duties = settings.segregation_of_duties
+    svc.residual_check = settings.residual_check
     svc.reference_urls = dict(settings.reference_urls)
     svc.currency_defaults = CurrencyDefaults(code=settings.currency, impact_bands=tuple(settings.impact_bands),
                                              significant_loss=settings.significant_loss)
@@ -131,6 +133,8 @@ def open_sandbox(parent: RiskService, settings: Settings, slug: str, actor: Opti
     if not Path(here.sql_url[len("sqlite:///"):]).is_file():
         raise NotFoundError(f"The file of sandbox '{slug}' is missing ({record.file}).")
     svc = make_service(here, actor, source)
+    if parent.role is not None:  # signed in to the workspace, whose users are the sandbox's too
+        svc.actor, svc.role = parent.actor, parent.role
     info = svc.sandbox_info()
     if info is None or (info.parent, info.slug) != (settings.workspace, slug):  # not made by RiskMesh as this sandbox
         svc.repo.close()
@@ -164,6 +168,7 @@ def create_sandbox(parent: RiskService, settings: Settings, title: str, expires_
     try:
         made = svc = make_service(_sandbox_settings(replace(settings, sandbox=None), record), parent.actor,
                                   parent.source)
+        made.actor = parent.actor  # as signed in, without the computer's login name
         with made.context(actor=parent.actor, source=parent.source, reason=parent.reason):
             def fill() -> None:
                 if data:
@@ -197,7 +202,8 @@ def _remove_file(path: Path) -> Optional[str]:
 
 
 def _may_manage(parent: RiskService, record: SandboxRecord, role: Optional[str]) -> None:
-    """Its owner or an administrator (role None: no login, as in the CLI and desktop app)."""
+    """Its owner or an administrator (role None: no login)."""
+    role = role or parent.role
     if role is not None and role != "admin" and parent.actor != record.owner:
         raise PermissionDenied(f"Only the owner of the sandbox ({record.owner}) or an administrator can do this.")
 

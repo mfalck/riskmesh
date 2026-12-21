@@ -21,6 +21,7 @@ import logging
 import os
 import sys
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -28,7 +29,7 @@ from .. import bootstrap
 from ..bootstrap import make_service
 from ..config import FILE_NAME, load_settings, user_config_dir, write_template
 from ..domain import backtest, closing, files, heatmap, insurance, jsonfile, kri, reference, risk_model
-from ..domain.errors import DomainError, NotFoundError, ValidationError
+from ..domain.errors import AuthenticationError, DomainError, NotFoundError, ValidationError
 from ..domain.models import AnalysisRun
 from ..services import RiskService
 from ..services.closing import describe_uncertain
@@ -566,6 +567,69 @@ def _resolve_run(svc: RiskService, ref: str) -> str:
     return ref
 
 
+TOKEN_VARIABLE = "RISKMESH_TOKEN"
+
+
+def _sign_in(args, settings, svc: RiskService) -> None:
+    """
+    With login turned on ([auth] mode), the command line asks who it is, as the API does: with an API token in
+    RISKMESH_TOKEN, or a user name (--user) and its password. The audit log then records that user alone, and the
+    user's role decides what can be changed. Only while there is no administrator can the first one be made, or a
+    backup be restored, without a login. `svc` is the workspace's own service, where its users are.
+    """
+    first = (args.command == "restore" or (args.command == "users" and args.users_command == "create-admin"))
+    if settings.auth_mode == "none" or (first and not svc.has_admin()):
+        return
+    token = os.environ.get(TOKEN_VARIABLE)
+    if token:
+        user = svc.resolve_token(token)
+        if user is None:
+            raise AuthenticationError(f"The API token in {TOKEN_VARIABLE} is not valid (any more).")
+        if args.user and args.user != user.username:
+            raise AuthenticationError(f"The API token in {TOKEN_VARIABLE} belongs to '{user.username}', not to "
+                                      f"'{args.user}'.")
+    elif not settings.local_login:
+        raise AuthenticationError(f"Login is on with single sign-on only: put an API token in {TOKEN_VARIABLE} (an "
+                                  "administrator makes one).")
+    elif not _terminal():
+        raise AuthenticationError(f"Login is on: put an API token in {TOKEN_VARIABLE}, or run this in a terminal, "
+                                  "where the password can be asked for.")
+    else:
+        name = args.user or bootstrap.default_user(settings)
+        try:
+            user = svc.authenticate(name, getpass.getpass(f"Password for {name}: "))
+        except AuthenticationError as e:
+            raise AuthenticationError(f"{e} (Signing in as '{name}'; --user chooses another user.)") from e
+    svc.actor, svc.role = user.username, user.role
+    own_password = args.command == "users" and args.users_command == "password" and args.username == user.username
+    if own_password and token:
+        svc.authenticate(user.username, getpass.getpass("Your current password: "))
+    if own_password:
+        svc.role = "admin"  # a user's own password is the user's to change
+    elif args.command in ("users", "backup", "restore") or (
+            args.command == "reference" and args.reference_command == "fetch"):
+        svc.need_role("admin")
+
+
+def _terminal() -> bool:
+    return bool(sys.stdin and sys.stdin.isatty())
+
+
+def _open(args, settings) -> RiskService:
+    """The service of the workspace or sandbox, signed in when login is on."""
+    parent = make_service(replace(settings, sandbox=None), actor=args.user, source="cli")
+    try:
+        _sign_in(args, settings, parent)
+        if not settings.sandbox:
+            return parent
+        svc = bootstrap.open_sandbox(parent, settings, settings.sandbox, args.user, "cli")
+    except BaseException:
+        parent.repo.close()
+        raise
+    parent.repo.close()
+    return svc
+
+
 def _ask_password() -> str:
     first = getpass.getpass("Password (at least 10 characters): ")
     if getpass.getpass("Repeat password: ") != first:
@@ -940,6 +1004,15 @@ def _lost_effects(args, svc: RiskService) -> int:
 
 
 def _residual_check(args, svc: RiskService) -> int:
+    if args.explain:
+        name, why = args.explain
+        risk = _find(svc.list_risks(), name)
+        if risk is None:
+            print(f"Error: no risk called {name!r}", file=sys.stderr)
+            return 1
+        svc.explain_residual(risk.id, why)
+        print(f"Explained: '{risk.name}'. The figures are unchanged; the explanation holds while they are.")
+        return 0
     rows = svc.residual_consistency(args.tolerance)
     if not rows:
         print("The estimates after controls agree with the implemented controls.")
@@ -951,7 +1024,20 @@ def _residual_check(args, svc: RiskService) -> int:
         print(f"{row['risk'][:39]:<40}{money(row['before_controls'])}{money(row['after_controls'])}"
               f"{money(row['implied_by_controls'])}  ")
         print(f"    {row['explanation']}")
+        if row["explained"]:
+            print(f"    Explained by {row['explained']['by']} on {row['explained']['date']}: "
+                  f"{row['explained']['reason']}")
+    print('\nriskmesh residual-check --explain "<risk>" "<why>"   when the estimate stands')
     return 0
+
+
+def print_contradicted(rows: List[Dict[str, Any]]) -> None:
+    """The estimates after controls that the figures just shown rest on although the controls contradict them."""
+    if not rows:
+        return
+    names = ", ".join(r["risk"] for r in rows[:5]) + (f" and {len(rows) - 5} more" if len(rows) > 5 else "")
+    print(f"NOTE: the implemented controls contradict the estimate after controls of {names}, and nobody has "
+          "explained it. The figures above rest on it (riskmesh residual-check).")
 
 
 def _third_party(args, svc: RiskService) -> int:
@@ -1104,6 +1190,7 @@ def _period(args, svc: RiskService) -> int:
             total = svc.period_facts(p.key, "total")
             eal = money(total[0].eal_residual or 0.0).strip() if total else "–"
             print(f"{p.key:<9} {p.status:<7} {(p.closed_at or '')[:10]}  {p.closed_by or '':<12} expected loss {eal}"
+                  + (f"  after insurance {money(total[0].eal_net or 0.0).strip()}" if total and total[0].premium else "")
                   + (f"  [{d['method']}]" if d["method"] else "")
                   + ("  UNCERTAIN FIGURES ACCEPTED" if d["accepted"] else "")
                   + (f"  {d['uncertain_count']} uncertain figures" if d.get("uncertain_count") else "")
@@ -1124,6 +1211,10 @@ def _period(args, svc: RiskService) -> int:
         marks = {s: words[c["total"]["p99_uncertain"][s]] for s in ("a", "b")}
         print(f"\nTotal P99 {c['a']} ({c['method']['a']}) -> {c['b']} ({c['method']['b']}): "
               f"{money(p99['a'] or 0).strip()}{marks['a']} -> {money(p99['b'] or 0).strip()}{marks['b']}")
+        net = c["total"]["p99_net"]
+        if c["total"]["premium"]["a"] or c["total"]["premium"]["b"]:
+            shown = [money(net[s]).strip() if net[s] is not None else "not known" for s in ("a", "b")]
+            print(f"  after insurance        {shown[0]} -> {shown[1]}")
         if split:
             print(f"  change in the risk     {money(split['risk'])}\n  change of method       {money(split['method'])}")
         if c["method"]["note"]:
@@ -1423,7 +1514,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-v", "--verbose", action="store_true")
     p.add_argument("--reason", help="why you make this change (recorded in the audit log)")
     p.add_argument("--user", help="name recorded in the audit log (default: [user] name or login name); "
-                                  "the login name is always recorded with a name that differs from it")
+                                  "the login name is always recorded with a name that differs from it. With "
+                                  "login turned on: the user to sign in as (or an API token in RISKMESH_TOKEN)")
     p.add_argument("-w", "--workspace", help="which workspace to work in, or <workspace>~<sandbox> "
                                              "(default: RISKMESH_WORKSPACE or default)")
     sub = p.add_subparsers(dest="command", required=True)
@@ -1540,6 +1632,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("response-times", help="the outage hours the controls' times to detect and respond imply")
     rcp = sub.add_parser("residual-check", help="risks whose estimate after controls their controls do not explain")
     rcp.add_argument("--tolerance", type=float, default=0.25, help="how far off before it is listed (default 0.25)")
+    rcp.add_argument("--explain", nargs=2, metavar=("RISK", "WHY"),
+                     help="say why this risk's estimate after controls stands (kept on the risk and in the audit log)")
     lep = sub.add_parser("lost-effects", help="implemented controls whose effect on an ISO 27005 or FAIR risk was lost")
     which = lep.add_mutually_exclusive_group()
     which.add_argument("--add", nargs=2, metavar=("CONTROL", "RISK"), help="add the control's effect to the risk")
@@ -1696,6 +1790,8 @@ def build_parser() -> argparse.ArgumentParser:
     decp.add_argument("--budget", type=float, help="show the investment plan for this first-year budget")
     decp.add_argument("--for-appetite", action="store_true",
                       help="spend what is left of the budget on keeping the appetite, even at a net cost")
+    decp.add_argument("--insurance", action="store_true",
+                      help="let the plan choose proposed insurance too; savings and appetites are then net of insurance")
     insp = sub.add_parser("insurance", help="insurance policies on the risks: gross, net and premium")
     ins_sub = insp.add_subparsers(dest="insurance_command", required=True)
     ins_sub.add_parser("list", help="the policies and what they do to the total")
@@ -2242,7 +2338,7 @@ def main(argv=None) -> int:
         args.seed = settings.seed
 
     try:
-        svc = make_service(settings, actor=args.user, source="cli")
+        svc = _open(args, settings)
         global CURRENCY
         CURRENCY = svc.currency_code
         with svc.repo:
@@ -2265,7 +2361,7 @@ def _sandbox(args, settings) -> int:
               file=sys.stderr)
         return 1
     try:
-        svc = make_service(settings, actor=args.user, source="cli")
+        svc = _open(args, settings)
         with svc.repo:
             svc.reason = args.reason
             cmd = args.sandbox_command
@@ -2821,12 +2917,14 @@ def run(args, svc: RiskService) -> int:
         if v.get("insurance"):
             print_insurance_values(v["insurance"])
         if args.budget is not None:
-            p = svc.investment_plan(args.budget, for_appetite=args.for_appetite)
+            p = svc.investment_plan(args.budget, for_appetite=args.for_appetite, include_insurance=args.insurance)
             print(f"\nPlan for a budget of {money(args.budget).strip()} (first-year cost):")
             for s_ in p["chosen"]:
                 why = "  (for the appetite)" if s_.get("reason") == "appetite" else ""
                 print(f"  + {s_['name']:<40}{money(s_['first_year_cost'])}  saves {money(s_['net_benefit']).strip()}"
-                      f"/yr net{why}")
+                      f"/yr net{why}" + (f", pays for itself at {s_['break_even']:.0%} of its effect"
+                                         if s_.get("break_even") else "")
+                      + (f", replaces {', '.join(s_['replaces'])}" if s_.get("replaces") else ""))
             if "before" in p:
                 b, a = p["before"], p["after"]
                 print(f"  expected loss {money(b['mean']).strip()} -> {money(a['mean']).strip()}, "
@@ -2834,6 +2932,13 @@ def run(args, svc: RiskService) -> int:
                 for ob, oa in zip(b["objectives"], a["objectives"]):
                     if ob["breached"] != oa["breached"]:
                         print(f"  objective '{oa['name']}' {'back within' if not oa['breached'] else 'now outside'} tolerance")
+            if p.get("half_effect"):
+                h = p["half_effect"]
+                print(f"  if the controls do only half of what is stated: {money(h['net_benefit']).strip()}/yr net, "
+                      f"expected loss {money(h['mean']).strip()}, "
+                      + ("within the appetite" if h["within_appetite"] else "outside the appetite")
+                      + (f"; no longer paying for themselves: {', '.join(h['no_longer_pays'])}"
+                         if h["no_longer_pays"] else ""))
                 print("  within the appetite after the plan" if p["within_appetite_after"] else
                       f"  still outside after the plan: {', '.join(p['still_breached'])}")
             if p.get("insurance"):
@@ -2848,6 +2953,7 @@ def run(args, svc: RiskService) -> int:
                 print(f"  {p['over_budget_but_worth_it']}")
             for x in p["left_out"]:
                 print(f"  - {x['name']}: {x['reason']}")
+        print_contradicted(v["contradicted_residuals"])
     elif args.command == "insurance":
         return _insurance(args, svc)
     elif args.command == "objectives":

@@ -388,7 +388,7 @@ multipliers are almost the same, so the drivers' dependence is kept.
 ## 9. Closing a period
 
 Closed figures are frozen and must stand up later, so nobody chooses the
-engine, the number of years or the random numbers (`closing-3`):
+engine, the number of years or the random numbers (`closing-4`):
 
 - Monte Carlo with the correlations and the drivers' variation gives P50-P99
   and TVaR, from 1 million years before and after controls, more (up to 5
@@ -466,8 +466,8 @@ in a known direction.
   Omin example, P99 is within about 4% and TVaR 99 within 6-7% (90%
   intervals). Correlations act among years of similar driver shocks only, which
   weakens them slightly in a driver's most extreme years.
-- **Insurance is in the reports, not in a closing.** A closed period's figures
-  are gross. A policy's terms are certain (no insurer default, no exclusions or
+- **Insurance is as good as its terms.** A closed period has its figures both
+  gross and net of the insurance in force (net from `closing-4`). A policy's terms are certain (no insurer default, no exclusions or
   disputed claims). Terms per event and per year together are simulated even
   by the analytic engine when many events a year exceed the deductible (in
   practice a frequent risk with a low deductible, or a negative binomial risk
@@ -526,6 +526,7 @@ with another version is not reused.
 |---|---|
 | `analytic-3` | a series of grids instead of one per risk; earlier small losses could be rounded to 0 or up |
 | `monte_carlo-3`, `closing-3` | correlated risks reordered only among years with almost the same driver shock; earlier a correlation removed the dependence a shared driver gives |
+| `closing-4` | a closed period also has the total and units net of the insurance in force; the gross figures are those of `closing-3` |
 | `stratified-1` | stratified draws in Monte Carlo |
 | `worst-share-1` | Monte Carlo percentiles are losses that can occur (no interpolation) and TVaR is exactly the worst 1%; earlier, with many equal years, P99 could be an impossible amount and TVaR too high or too low |
 | `insurance-1` | gross, net and premium in the reports (risk transfer); runs with policies in force record it, runs without keep their fingerprints |

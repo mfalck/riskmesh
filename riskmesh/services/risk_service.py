@@ -2342,9 +2342,25 @@ WRITE_METHODS = (
      + SHEET_IMPORT_WRITE_METHODS + FRAMEWORK_WRITE_METHODS + ASSURANCE_WRITE_METHODS)
 
 
+# What needs more than the editor's role, as in the API: users, tokens and anchors, closing and reopening
+# periods, and replacing or removing everything. Storing an analysis only needs to see the data.
+ADMIN_WRITES = frozenset(USER_WRITE_METHODS + ANCHOR_WRITE_METHODS + REPORTING_WRITE_METHODS + CLOSING_WRITE_METHODS
+                         + ("reset_all", "mark_dataset", "rebuild_vulnerabilities"))
+VIEWER_WRITES = frozenset(("_store_run",))
+
+
+def _role_for(method: str, args: tuple, kwargs: Dict[str, Any]) -> str:
+    """The role a write needs when someone is signed in (ServiceCore.role)."""
+    if method == "import_data":  # (data, replace=True): replacing deletes what is not in the file
+        return "admin" if kwargs.get("replace", args[1] if len(args) > 1 else True) else "editor"
+    return "admin" if method in ADMIN_WRITES else "viewer" if method in VIEWER_WRITES else "editor"
+
+
 def _write(method):
     @functools.wraps(method)
     def wrapper(self, *args, **kwargs):
+        if self.role is not None:
+            self.need_role(_role_for(method.__name__, args, kwargs))
         if self._tx_depth:  # already inside a write (nested call)
             self._check_writable(method.__name__, nested=True)  # e.g. inside as_one_change
             return method(self, *args, **kwargs)

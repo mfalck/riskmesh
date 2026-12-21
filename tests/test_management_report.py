@@ -96,7 +96,7 @@ def test_word_file(demo):
 def test_powerpoint_file(demo):
     files = check_package(demo.management_report_pptx(), "ppt/presentation.xml")
     slides = sorted(n for n in files if n.startswith("ppt/slides/slide"))
-    assert len(slides) == 9                               # the demo has insurance: a slide of its own
+    assert len(slides) == 10      # the demo has insurance, and estimates its controls contradict: a slide of each
     for name in slides:                                   # shape ids are unique on each slide
         tree = ElementTree.fromstring(files[name].encode())
         ids = [e.get("id") for e in tree.iter("{http://schemas.openxmlformats.org/presentationml/2006/main}cNvPr")]

@@ -247,6 +247,10 @@ class Risk(Entity):
     # {"decision": "kept" | "applied", "reason", "date", "by", "events", "last_event", "current_rate",
     # "interval"}. It keeps the risk off the review list until new events are recorded. Not an input.
     calibration_review: Optional[Dict[str, Any]] = None
+    # why the estimate after controls stands although the implemented controls contradict it (services/decisions.py):
+    # {"reason", "by", "date", "after_controls", "implied_by_controls"}. It holds only for those figures: when either
+    # has moved, the risk is contradicted again. Not an input.
+    residual_explanation: Optional[Dict[str, Any]] = None
 
 
 @dataclass
@@ -879,6 +883,11 @@ class PeriodFact(Entity):
     control_effectiveness: Optional[float] = None
     events: Optional[int] = None
     actual_loss: Optional[float] = None
+    # after the insurance in force (the total and units; closing-4 and later): the premium is not part of the losses
+    eal_net: Optional[float] = None
+    p99_net: Optional[float] = None
+    tvar99_net: Optional[float] = None
+    premium: Optional[float] = None      # a year, of the total
 
 
 @dataclass

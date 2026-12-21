@@ -55,7 +55,8 @@ class UncertainFigures(ConflictError):
 
 def describe_uncertain(f: Dict[str, Any]) -> str:
     when = "before" if f["basis"] == "inherent" else "after"
-    text = f"{f['figure'].upper()} of {f['name']} {when} controls: {f['value']:,.0f} "
+    when += " controls and insurance" if f["basis"] == "net" else " controls"
+    text = f"{f['figure'].upper()} of {f['name']} {when}: {f['value']:,.0f} "
     if "standard_error" in f:  # accepted in a period closed with closing-1
         share = f" ({f['relative_error']:.1%})" if f.get("relative_error") is not None else ""
         return f"{text}+/- {f['standard_error']:,.0f}{share}"
@@ -71,6 +72,7 @@ class Closing(ServiceCore):
         def _scoped_engine(self, risks: List[Risk], unit_id: Optional[str]) -> Dict[str, Dict[str, Any]]: ...
         def _open_units(self) -> List[Any]: ...
         def correlation_pairs(self, risk_ids: Any = None) -> List[Any]: ...
+        def policy_specs(self, risk_ids: Any = None, status: str = "IN_FORCE") -> List[Dict[str, Any]]: ...
         def analysis_fingerprint(self, params: Dict[str, Any]) -> str: ...
         def _store_run(self, fingerprint: str, mode: str, engine: str, params: Dict[str, Any],
                        report: Dict[str, Any], duration_ms: float, label: Optional[str],
@@ -99,20 +101,22 @@ class Closing(ServiceCore):
         return max(runs, key=lambda r: r.number) if runs else None
 
     def closing_inputs(self) -> Dict[str, Any]:
-        """What a closing is calculated from: the risks as the engine reads them, the open units, the correlations."""
+        """What a closing is calculated from: the risks as the engine reads them, the open units, the correlations, the insurance in force."""
         risks = self._scoped_risks(None)
         if not risks:
             raise ValidationError("There are no risks to analyse.")
         return {"risks": self._scoped_engine(risks, None),
                 "units": {u.id: u.to_dict() for u in self._open_units()},
-                "correlations": [list(p) for p in self.correlation_pairs([r.id for r in risks])]}
+                "correlations": [list(p) for p in self.correlation_pairs([r.id for r in risks])],
+                "policies": self.policy_specs([r.id for r in risks])}
 
     def calculate_closing(self, progress: Optional[closing.Progress] = None,
                           inputs: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """The figures of the data as it is now (or of the inputs a run kept); nothing is stored."""
         inputs = inputs if inputs is not None else self.closing_inputs()
         return closing.calculate(copy.deepcopy(inputs["risks"]), copy.deepcopy(inputs["units"]),
-                                 [tuple(p) for p in inputs["correlations"]], progress)
+                                 [tuple(p) for p in inputs["correlations"]], progress,
+                                 copy.deepcopy(inputs.get("policies") or []))
 
     def prepare_closing(self, stop: Optional[Callable[[], bool]] = None,
                         report_progress: Optional[Callable[[int, str], None]] = None) -> AnalysisRun:

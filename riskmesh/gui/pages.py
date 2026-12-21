@@ -1179,7 +1179,8 @@ class ReportsPage(Page):
         self.periods = Table(["Period", "Status", "Closed", "By", "Expected loss", "Method", "Anchored", "Note"],
                              numeric=[4])
         top_l.addWidget(self.periods, 3)
-        self.trend = Table(["Period", "Expected loss", "P99", "Risks", "Actual losses", "Method"], numeric=[1, 2, 3, 4])
+        self.trend = Table(["Period", "Expected loss", "P99", "After insurance", "P99 after insurance", "Risks",
+                            "Actual losses", "Method"], numeric=[1, 2, 3, 4, 5, 6])
         top_l.addWidget(self.trend, 2)
         split.addWidget(top)
 
@@ -1223,8 +1224,12 @@ class ReportsPage(Page):
                             "yes" if p.anchor_id else "", p.note or ""] for p in periods],
                           keys=[p.key for p in periods])
         closed = sorted((p for p in periods if p.status == "closed"), key=lambda p: p.end)
+
+        def net(value: Optional[float]) -> str:  # periods closed before closing-4 only have the figures before it
+            return "–" if value is None else money(value)
         self.trend.fill([[p.key, money(totals[p.key].eal_residual),
                           money(totals[p.key].p99) + p99.get(p.key, ""),
+                          net(totals[p.key].eal_net), net(totals[p.key].p99_net),
                           totals[p.key].risk_count, money(totals[p.key].actual_loss), method[p.key]]
                          for p in closed])
         for r, p in enumerate(periods):  # the reasons
@@ -2263,16 +2268,30 @@ class DecisionsPage(Page):
         implement.setToolTip("Mark the planned control implemented and build its effect into its risks")
         implement.clicked.connect(self.implement)
         self.edit_buttons.append(implement)
+        explain = QPushButton("Explain an estimate")
+        explain.setToolTip("Say why a risk's estimate after controls stands although its controls contradict it")
+        explain.clicked.connect(self.explain)
+        self.edit_buttons.append(explain)
+        self.contradicted: List[Dict[str, Any]] = []
+        self.warning = QLabel("")
+        role(self.warning, "warning")
+        self.warning.setWordWrap(True)
         self.for_appetite = QCheckBox("Also for the appetite")
         self.for_appetite.setToolTip("When the controls that pay for themselves leave an appetite breached, spend the "
                                      "rest of the budget on what brings the risks closest to it, even at a net cost")
         bar.addWidget(QLabel("First-year budget"))
         bar.addWidget(self.budget)
         bar.addWidget(self.for_appetite)
+        self.with_insurance = QCheckBox("Also insurance")
+        self.with_insurance.setToolTip("The proposed policies can be chosen too. Savings and appetites are then net of "
+                                       "insurance: a control does not save what the insurer would have paid")
+        bar.addWidget(self.with_insurance)
         bar.addWidget(plan)
         bar.addStretch()
+        bar.addWidget(explain)
         bar.addWidget(implement)
         self.layout_.addLayout(bar)
+        self.layout_.addWidget(self.warning)
         split = QSplitter(Qt.Vertical)
         self.table = Table(["Control", "Status", "Loss removed /yr", "Cost /yr", "Net /yr", "Return", "P99 effect",
                             "Cost per P99"], numeric=[2, 3, 4, 5, 6, 7])
@@ -2299,6 +2318,12 @@ class DecisionsPage(Page):
                          money(c["net_benefit"]), "" if c["rosi"] is None else f"{c['rosi']:+.0%}",
                          money(c.get("p99_without", 0) - c.get("p99_with", 0)), per_p99(c.get("cost_per_p99_reduction"))])
         self.table.fill(rows, keys=[c["id"] for c in v["controls"]], colors=colors)
+        self.contradicted = v["contradicted_residuals"]
+        names = [r["risk"] for r in self.contradicted]
+        self.warning.setText(f"The implemented controls contradict the estimate after controls of {len(names)} risks, "
+                             f"and nobody has explained it. The figures rest on them: {', '.join(names[:5])}"
+                             if names else "")
+        self.warning.setVisible(bool(names))
         limited = [c["name"] for c in v["controls"] if c.get("limit_note")]
         self.table.setToolTip("Limited to what the estimate after controls removes: " + ", ".join(limited)
                               if limited else "")
@@ -2315,12 +2340,15 @@ class DecisionsPage(Page):
 
     def run_plan(self) -> None:
         p = guarded(self, lambda: self.svc.investment_plan(float(self.budget.value()),
-                                                           for_appetite=self.for_appetite.isChecked()))
+                                                           for_appetite=self.for_appetite.isChecked(),
+                                                           include_insurance=self.with_insurance.isChecked()))
         if not p:
             return
         lines = [f"Budget {money(p['budget']).strip()}, used {money(p['spent']).strip()} (first-year cost)"]
         lines += [f"  + {s['name']:<40}{money(s['first_year_cost'])}   saves {money(s['net_benefit']).strip()}/yr net"
                   + ("   (for the appetite)" if s.get("reason") == "appetite" else "")
+                  + (f"   (pays for itself at {s['break_even']:.0%} of its effect)" if s.get("break_even") else "")
+                  + (f"   (replaces {', '.join(s['replaces'])})" if s.get("replaces") else "")
                   for s in p["chosen"]] or ["  (nothing within the budget saves more than it costs)"]
         if "before" in p:
             b, a = p["before"], p["after"]
@@ -2333,6 +2361,12 @@ class DecisionsPage(Page):
             for ab, aa in zip(b["appetite"], a["appetite"]):
                 if ab["breached"] != aa["breached"]:
                     lines.append(f"Appetite '{aa['name']}': {'kept' if not aa['breached'] else 'exceeded'}")
+        if p.get("half_effect"):
+            h = p["half_effect"]
+            lines += ["", f"If the controls do only half of what is stated: {money(h['net_benefit']).strip()} a year net, "
+                          + ("within the appetite." if h["within_appetite"] else "outside the appetite.")]
+            if h["no_longer_pays"]:
+                lines += ["No longer paying for themselves then: " + ", ".join(h["no_longer_pays"])]
         if "within_appetite_after" in p:
             lines += ["", "Within the appetite after the plan." if p["within_appetite_after"] else
                       "Still outside after the plan: " + ", ".join(p["still_breached"])]
@@ -2350,6 +2384,21 @@ class DecisionsPage(Page):
             lines += ["", "Not funded:"] + [f"  - {c['name']}: {c['reason']}" for c in p["left_out"]]
         lines += ["", p["note"]]
         self.plan.setPlainText("\n".join(lines))
+
+    def explain(self) -> None:
+        rows = {f"{r['risk']} ({money(r['after_controls']).strip()} / {money(r['implied_by_controls']).strip()})": r
+                for r in self.contradicted}
+        if not rows:
+            QMessageBox.information(self, "Decisions", "No estimate after controls is contradicted by the controls.")
+            return
+        choice, ok = QInputDialog.getItem(self, "Explain an estimate", "Risk (estimate / what the controls imply)",
+                                          list(rows), 0, False)
+        if not ok:
+            return
+        why, ok = QInputDialog.getMultiLineText(self, "Explain an estimate", rows[choice]["explanation"]
+                                                + "\n\nWhy does the estimate stand?")
+        if ok and guarded(self, lambda: self.svc.explain_residual(rows[choice]["risk_id"], why)):
+            self.changed()
 
     def implement(self) -> None:
         key = self.table.selected_key()

@@ -1710,6 +1710,19 @@ closest to the appetite per krone, even at a net cost, until it is kept or
 nothing helps; those steps say so. The management report recommends only
 controls that pay for themselves.
 
+With `include_insurance` (`--insurance`, *Also insurance*) the plan can choose
+the proposed policies too. Everything is then judged on the loss that is left
+**after** insurance: a control does not save what the insurer would have paid,
+and the appetites are checked net. A policy takes the place of the cover in
+force on the same risks and costs the change in premium; of two proposals for
+the same risk, at most one is chosen.
+
+The controls' effects are estimates. So each step says what share of its effect
+a control must deliver to pay for itself (`break_even`), and `half_effect` says
+what the plan gives if every chosen control only does half of what is stated:
+the net saving, whether the appetite is still kept, and which controls no longer
+pay for themselves.
+
 The demo company has a cyber policy in force on the ransomware and data breach
 risks (250,000 deductible and 2,500,000 limit per event, 125,000 a year) and a
 property policy its broker has offered for a fire at headquarters, proposed.
@@ -2037,6 +2050,16 @@ lets them move the analysis.
   the risk manager's to-do list) lists the risks whose estimate after
   controls is more than 25% off what their implemented controls imply, or
   lower than before though no control acts on them.
+- **An estimate the controls contradict is said, or explained.** The value of
+  the controls, the investment plan and the management report rest on the
+  estimates after controls. While the implemented controls contradict one, they
+  name it. When the estimate is right anyway, say why: `riskmesh residual-check
+  --explain "<risk>" "<why>"`, *Explain an estimate* on the *Decisions* page or
+  `POST /api/risks/{id}/explain-residual`. The reason is kept on the risk and in
+  the audit log, is shown in the management report, and holds until the estimate
+  or what the controls imply has moved by more than 5%. With `residual_check =
+  "require"` in `[audit]`, no period can be closed until each is corrected or
+  explained; the default is `"warn"`.
 
 ```
 riskmesh vulns import qualys-2026-11.csv --source Qualys --date 2026-11-15
@@ -2389,7 +2412,7 @@ Every change made through RiskMesh appends one entry per affected entity:
 | Field | Meaning |
 |---|---|
 | `seq` | 1, 2, 3, ... without gaps |
-| `user_id` | the logged-in user (API with login); without login `[user] name` or `anonymous` (API), the login name or `--user` (CLI, GUI), with the login name added when it is another: `Anna (login abc123)` |
+| `user_id` | the logged-in user; without login `[user] name` or `anonymous` (API), the login name or `--user` (CLI, GUI), with the login name added when it is another: `Anna (login abc123)` |
 | `source` | `api`, `cli`, or `import:<file>:sha256:<hash of the imported content>` |
 | `reason` | why: `X-Change-Reason` header (URL-encoded) or `--reason` |
 | `changes` | field-level `{field: [before, after]}` |
@@ -2420,7 +2443,8 @@ a finding can be dated in the future. With `segregation_of_duties = true` in
 `[audit]`, who records a test result cannot change it, who records a finding
 cannot close it, and who reopens a closed period cannot close it again: each
 needs a second person. It is off by default, because it needs more than one
-user.
+user. Without a login, two names stated on the same computer login count as one
+person; turn login on (`[auth] mode`) for names that have been checked.
 
 ### Anchors: proof from outside the chain
 
@@ -2605,7 +2629,7 @@ periods of that type are added up, and the risks whose scores and expected
 losses were exactly the same in every period are listed: estimates that never
 change may not have been reviewed. It uses the frozen figures of the periods.
 
-### How closed figures are calculated (`closing-3`)
+### How closed figures are calculated (`closing-4`)
 
 Nobody chooses an engine, the number of years or the random numbers for a
 closing. The method is fixed, and every period shows which one was used.
@@ -2691,6 +2715,17 @@ closing. The method is fixed, and every period shows which one was used.
   and units that the analytic engine cannot calculate cannot be closed either.
   The closing stops with an explanation.
 
+**After insurance.** With insurance in force, a closed period also keeps the
+total and every unit net of it: the expected loss, P99 and TVaR (`eal_net`,
+`p99_net`, `tvar99_net`), and the year's `premium`, which is not part of the
+losses. They come from the same simulated years as the gross figures, with the
+correlations and the drivers. What a policy pays in a year is shared among the
+units by what their risks had recovered under it, so the units add up to the
+total. (A report on one unit applies a policy's annual terms to that unit's risks
+alone, so it can differ.) Uncertain net figures are marked, but do not have to be
+accepted. The gross figures are the same as with `closing-3`. Periods closed
+before `closing-4` have no net figures.
+
 **Time and memory.** Measured on a desktop PC (Intel i7-10700KF, 8 cores). Other
 tests ran beside some of these, so treat the times as a guide. Memory is the
 peak of the whole process, measured by Windows; a server needs its other memory
@@ -2736,7 +2771,7 @@ cannot be recalculated, for example because the data has changed, it answers 200
 with the reason at once. Other runs work as before.
 
 **Earlier periods are not changed.** Comparing a period closed with the analytic
-engine with one closed with `closing-1`, `closing-2` or `closing-3` splits the change in P99
+engine with one closed with `closing-1` or later splits the change in P99
 of the total, units and risks in two: the change in the **risk** (both periods by
 the analytic engine) and the change of **method**. Each of these closings keeps
 its analytic figures for this. If the earlier period was closed with an older
@@ -2857,8 +2892,30 @@ tokens, and replacing all data on import). There is always at least one admin.
 
 ```powershell
 py -m riskmesh users create-admin martin        # asks for a password
-py -m riskmesh users create anna --role editor
-py -m riskmesh users token reportbot --name "Power BI"   # API token for scripts, shown once
+py -m riskmesh --user martin users create anna --role editor
+py -m riskmesh --user martin users token reportbot --name "Power BI"   # API token for scripts, shown once
+```
+
+**The command line signs in too.** With login on, `riskmesh` asks for the
+password of the user in `--user` (default: `[user] name`, or the computer's login
+name). Scripts put an API token in the environment variable `RISKMESH_TOKEN`
+instead, and so do users of single sign-on; a password is never given on the
+command line. The audit log records that user alone, and the roles are those of
+the API: a viewer can see and calculate, an editor can change, and users, backups,
+closing periods and replacing all data need an administrator. Everyone can change
+their own password. Only while there is no active administrator can `users
+create-admin` and `restore` be used without a login.
+
+The desktop app and the command line work directly on the storage. So the login
+decides who is recorded and what these programs allow. It does not stop somebody
+who can change the configuration or open the database or data file by other means:
+keep those from people who should not have that access, and let them use the API.
+For the same reason, a lost password of the only administrator is reset by the one
+who runs the server, with login off for that one command; it is then recorded with
+the computer's login name:
+
+```powershell
+$env:RISKMESH_AUTH_MODE = "none"; py -m riskmesh users password martin; Remove-Item Env:RISKMESH_AUTH_MODE
 ```
 
 Clients send `Authorization: Bearer <token>`: a login session from

@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 
 from riskmesh.config import Settings
 from riskmesh.domain import decisions as dec
-from riskmesh.domain.errors import ValidationError
+from riskmesh.domain.errors import ConflictError, ValidationError
 from riskmesh.presentation.api import create_app
 from riskmesh.services import RiskService
 from riskmesh.storage import MemoryRepository
@@ -255,6 +255,62 @@ def test_estimates_after_controls_that_the_controls_do_not_explain_are_listed():
     assert nothing.id
 
 
+def _contradicted():
+    """A risk whose estimate after controls is far below what its one control explains, and a planned control on it."""
+    svc = RiskService(MemoryRepository(), actor="anna")
+    bu = svc.create_business_unit("IT")
+    r = svc.create_risk(bu.id, "Too low", {"type": "poisson", "rate": 1.0}, {"dist": "uniform", "min": 1e5, "max": 2e5},
+                        residual_frequency={"type": "poisson", "rate": 0.1})
+    svc.create_control(bu.id, "Half", risk_ids=[r.id], frequency_reduction=0.5, implementation_status="IMPLEMENTED")
+    svc.create_control(bu.id, "Next", risk_ids=[r.id], frequency_reduction=0.5, implementation_status="PLANNED",
+                       annual_cost=100)
+    return svc, r
+
+
+def test_the_figures_say_that_they_rest_on_an_estimate_the_controls_contradict():
+    svc, r = _contradicted()
+    v = svc.control_values()
+    assert [x["risk"] for x in v["contradicted_residuals"]] == ["Too low"]
+    assert all(c["rests_on_contradicted"] == ["Too low"] for c in v["controls"])
+    plan = svc.investment_plan(1000)
+    assert plan["contradicted_residuals"] and plan["chosen"][0]["rests_on_contradicted"] == ["Too low"]
+    data = svc.management_report()
+    assert data["contradicted"][0]["reason"] is None
+    assert any("nobody has explained" in x for x in data["summary"])
+
+
+def test_an_explained_estimate_is_no_longer_a_contradiction_until_it_moves():
+    svc, r = _contradicted()
+    with pytest.raises(ValidationError, match="Say why"):
+        svc.explain_residual(r.id, "  ")
+    before = _eal(svc, r.id)
+    svc.explain_residual(r.id, "The network was split, which is not a control here")
+    assert _eal(svc, r.id) == before
+    row = svc.residual_consistency()[0]
+    assert row["explained"]["by"] == "anna" and not svc.contradicted_residuals()
+    assert svc.control_values()["contradicted_residuals"] == []
+    assert not any("contradict" in x for x in svc.management_report()["summary"])
+    assert svc.management_report()["contradicted"][0]["reason"].startswith("The network")
+    svc.update_risk(r.id, residual_frequency={"type": "poisson", "rate": 0.05})   # an explanation is of its figures
+    assert list(svc.contradicted_residuals()) == [r.id]
+    half = next(c for c in svc.list_controls() if c.name == "Half")
+    svc.update_control(half.id, frequency_reduction=0.95)                         # nothing to explain now
+    with pytest.raises(ValidationError, match="nothing to explain"):
+        svc.explain_residual(r.id, "Because")
+
+
+def test_a_period_is_not_closed_on_a_contradicted_estimate_when_that_is_required():
+    svc, r = _contradicted()
+    svc.residual_check = "require"
+    with pytest.raises(ConflictError, match="contradict the estimate after controls of 'Too low'"):
+        svc.close_period("2025")
+    svc.explain_residual(r.id, "The network was split")
+    assert svc.close_period("2025").status == "closed"
+    svc.reopen_period("2025", "test")
+    svc.update_risk(r.id, residual_frequency={"type": "poisson", "rate": 0.01})
+    svc.residual_check = "warn"                                                   # the default: it is only shown
+    assert svc.close_period("2025").status == "closed"
+
 
 def test_the_plan_ranks_by_net_saving_per_krone_and_says_what_a_larger_budget_buys():
     svc = RiskService(MemoryRepository())
@@ -317,3 +373,78 @@ def test_the_plan_can_spend_the_rest_of_the_budget_on_the_appetite():
     p = svc.investment_plan(50_000, for_appetite=True)
     assert [c["name"] for c in p["chosen"]] == ["Useless"] and p["chosen"][0]["reason"] == "appetite"
     assert p["within_appetite_after"] is False
+
+
+# -- insurance in the plan, and controls that do less than was thought ------------------------------------------
+
+def _insured():
+    """One loss of 1m a year, one planned control, and proposals to insure it."""
+    svc = RiskService(MemoryRepository())
+    bu = svc.create_business_unit("IT")
+    a = svc.create_risk(bu.id, "A", {"type": "bernoulli", "p": 0.2}, {"dist": "fixed", "value": 1_000_000})
+    svc.create_control(bu.id, "Half", risk_ids=[a.id], annual_cost=30_000, frequency_reduction=0.5)   # saves 100k
+    return svc, bu, a
+
+
+def test_a_proposed_policy_is_chosen_only_when_asked_for():
+    svc, bu, a = _insured()
+    svc.create_policy("Cheap", [a.id], deductible=200_000, premium=50_000, status="PROPOSED")   # recovers 160k
+    svc.create_policy("Dear", [a.id], premium=190_000, status="PROPOSED")                        # recovers 200k
+    plain = svc.investment_plan(500_000)
+    assert [x["name"] for x in plain["chosen"]] == ["Half"]
+    p = svc.investment_plan(500_000, include_insurance=True)
+    first = p["chosen"][0]
+    # Half: (100k - 30k) / 30k = 2.33 per krone; Cheap: (160k - 50k) / 50k = 2.2
+    assert (first["name"], first["kind"]) == ("Half", "control")
+    second = p["chosen"][1]
+    assert (second["name"], second["kind"]) == ("Cheap", "insurance")
+    assert second["benefit"] == pytest.approx(80_000, rel=1e-6) and second["net_benefit"] == pytest.approx(30_000, rel=1e-5)
+    left = {x["name"]: x["reason"] for x in p["left_out"]}
+    assert left["Dear"] == "covers the same risks as 'Cheap'"
+    assert p["insurance"]["premium"] == 50_000 and p["spent"] == 80_000
+    assert p["insurance"]["after"]["net"]["mean"] == pytest.approx(20_000, rel=1e-6)             # 0.1 * 200k
+    assert "Cheap" not in [x["name"] for x in p["insurance"]["alternatives"]]
+
+
+def test_a_control_does_not_save_what_the_insurer_would_have_paid():
+    svc, bu, a = _insured()
+    svc.create_policy("In force", [a.id], deductible=200_000, premium=50_000)
+    assert svc.investment_plan(500_000)["chosen"][0]["benefit"] == pytest.approx(100_000)
+    p = svc.investment_plan(500_000, include_insurance=True)       # of 100k, the insurer would have paid 80k
+    assert p["chosen"] == [] and p["left_out"][0]["net_benefit"] == pytest.approx(-10_000, rel=1e-5)
+
+
+def test_a_policy_that_takes_the_place_of_the_cover_in_force_costs_the_difference():
+    svc, bu, a = _insured()
+    svc.create_policy("Old", [a.id], deductible=500_000, premium=60_000)                         # recovers 100k
+    svc.create_policy("New", [a.id], deductible=100_000, premium=90_000, status="PROPOSED")     # recovers 180k
+    p = svc.investment_plan(35_000, include_insurance=True)
+    new = p["chosen"][0]
+    assert new["name"] == "New" and new["replaces"] == ["Old"]
+    assert new["first_year_cost"] == 30_000 and new["net_benefit"] == pytest.approx(50_000, rel=1e-5)
+    assert p["insurance"]["premium"] == 90_000
+
+
+def test_insurance_can_be_what_keeps_the_appetite():
+    svc, bu, a = _insured()
+    svc.create_policy("Tail", [a.id], deductible=200_000, premium=170_000, status="PROPOSED")   # recovers 160k
+    svc.create_appetite("At most 5% chance of losing 500k", [{"loss": 500_000, "probability": 0.05}])
+    svc.create_appetite("The unit's", [{"loss": 500_000, "probability": 0.05}], business_unit_id=bu.id)
+    assert not svc.investment_plan(500_000, for_appetite=True)["within_appetite_after"]
+    assert not svc.investment_plan(500_000, include_insurance=True)["within_appetite_after"]
+    p = svc.investment_plan(500_000, for_appetite=True, include_insurance=True)
+    tail = next(x for x in p["chosen"] if x["name"] == "Tail")
+    assert tail["reason"] == "appetite" and tail["net_benefit"] < 0
+    assert p["within_appetite_after"] and len(p["after"]["appetite"]) == 2
+
+
+def test_the_plan_says_what_is_left_if_the_controls_do_half_of_what_is_stated():
+    svc, bu, a = _insured()
+    svc.create_control(bu.id, "Thin", risk_ids=[a.id], annual_cost=40_000, frequency_reduction=0.5)   # 50k left to save
+    p = svc.investment_plan(500_000)
+    steps = {x["name"]: x for x in p["chosen"]}
+    assert steps["Half"]["break_even"] == pytest.approx(0.3) and steps["Thin"]["break_even"] == pytest.approx(0.8)
+    h = p["half_effect"]
+    assert h["benefit"] == pytest.approx(200_000 * (1 - 0.75 ** 2))
+    assert h["net_benefit"] == pytest.approx(h["benefit"] - 70_000)
+    assert h["no_longer_pays"] == ["Thin"]

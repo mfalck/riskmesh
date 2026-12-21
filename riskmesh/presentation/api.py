@@ -1275,6 +1275,11 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
             raise HTTPException(422, "tolerance must be above 0.")
         return svc.residual_consistency(tolerance)
 
+    @api.post("/risks/{risk_id}/explain-residual", tags=["decisions"])
+    async def explain_residual(risk_id: str, body: s.ResidualExplanation):
+        """Why a risk's estimate after controls stands although its implemented controls contradict it."""
+        return svc.explain_residual(risk_id, body.reason).to_dict()
+
     @api.get("/controls/response-times", tags=["decisions"])
     @figures
     def response_times(tolerance: float = 0.25):
@@ -1409,12 +1414,15 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
 
     @api.get("/decisions/plan", tags=["decisions"])
     @analysis
-    def investment_plan(budget: float, include_in_progress: bool = True, for_appetite: bool = False):
+    def investment_plan(budget: float, include_in_progress: bool = True, for_appetite: bool = False,
+                        include_insurance: bool = False):
         """
         Which planned controls to fund within the budget (first-year cost), and what that changes. for_appetite:
         what is left of the budget goes to bringing the risks within the appetite, even at a net cost.
+        include_insurance: the proposed policies can be chosen too, and savings and appetites are net of insurance.
         """
-        return svc.investment_plan(budget, include_in_progress, for_appetite=for_appetite)
+        return svc.investment_plan(budget, include_in_progress, for_appetite=for_appetite,
+                                   include_insurance=include_insurance)
 
     @api.get("/decisions/insurance", tags=["decisions"])
     @analysis

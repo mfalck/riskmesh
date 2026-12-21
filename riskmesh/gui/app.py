@@ -85,7 +85,7 @@ class MainWindow(QMainWindow):
         self.svc = svc or make_service(settings, source="gui")
         self.user = user
         if user is not None:
-            self.svc.actor = user.username
+            self.svc.actor, self.svc.role = user.username, user.role
         self.role = user.role if user is not None else "admin"
         widgets.CURRENCY = self.svc.currency_code  # every amount says what it is in
         title = f"RiskMesh {__version__}"
