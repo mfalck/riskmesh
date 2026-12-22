@@ -476,6 +476,13 @@
 
 ### Fixed
 
+- **An assurance report's deviations and opinion are read more carefully.** "No
+  exceptions noted, except for 2 of 25 requests" was read as no deviations; it
+  is now 2 of 25, and a reservation without a clear count is left for a person
+  to read. An "unqualified opinion" was read as qualified, as was a report where
+  "except for the" stood in a single test. Reports already imported are not
+  changed: check tested controls stored with 0 deviations whose result has a
+  reservation, and reports stored as qualified.
 - **Figures corrected after independent reviews. Reports made again can differ
   from earlier ones; closed periods keep theirs.**
   - A control that lowers the loss but fails in some events now leaves the whole
