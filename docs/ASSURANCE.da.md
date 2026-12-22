@@ -11,8 +11,8 @@ To slags papirer fra revisorer kommer ind i RiskMesh:
 
 > **Med AssuranceMesh.** Guiden gælder, når RiskMesh bruges alene. Peger `[integration]` på
 > [AssuranceMesh](https://github.com/mfalck/assurancemesh), ejer det program erklæringerne og fundene, og RiskMesh
-> afviser at indlæse dem. En PDF kan stadig læses ind i et udkast, men AssuranceMesh kan hverken læse udkastet eller en
-> Excel-liste: registrér dem dér via dets API, så henter `riskmesh sync` dem hertil.
+> afviser at indlæse dem. Læs i stedet PDF'en og Excel-listen ind i AssuranceMesh (se dets README), så henter
+> `riskmesh sync` dem hertil. Et udkast lavet af RiskMesh kan ikke bruges dér: lav et nyt ud fra PDF'en.
 
 ## Leverandørernes erklæringer: PDF → udkast → gennemgang → indlæsning
 
