@@ -6,7 +6,7 @@ backend can persist them the same way and the service layer can check them.
 """
 
 from dataclasses import MISSING, asdict, dataclass, field, fields
-from typing import Any, ClassVar, Dict, List, Optional
+from typing import Any, Callable, ClassVar, Dict, List, Optional
 from uuid import uuid4
 
 ORGANIZATION_TYPES = ("COMPANY", "DEPARTMENT", "SUBSIDIARY", "SUPPLIER")
@@ -30,6 +30,8 @@ FINDING_STATUSES = ("OPEN", "IN_PROGRESS", "CLOSED", "ACCEPTED")
 IMPORT_KINDS = ("vulnerability_scan", "findings", "reference_data", "assessment_sheet", "assurance_report")
 THREAT_ACTOR_TYPES = ("CRIMINAL", "STATE", "INSIDER", "HACKTIVIST", "COMPETITOR", "ACCIDENTAL", "OTHER")
 WEAKNESS_TYPES = ("TECHNICAL", "PROCESS", "PEOPLE", "SUPPLIER", "PHYSICAL")
+TREATMENTS = ("MITIGATE", "ACCEPT", "TRANSFER", "AVOID")
+ACCEPTANCE_PARTIES = ("INTERNAL", "CUSTOMER", "REGULATOR")   # who accepts a risk; none stands for another
 POLICY_STATUSES = ("IN_FORCE", "PROPOSED")     # insurance: in the net figures, or an alternative
 KRI_METRICS = ("patched_within_days", "open_vulnerability_age", "open_vulnerabilities", "open_findings",
                "overdue_findings", "finding_recurrence", "manual", "known_exploited_open", "expected_exploited")
@@ -251,6 +253,12 @@ class Risk(Entity):
     # {"reason", "by", "date", "after_controls", "implied_by_controls"}. It holds only for those figures: when either
     # has moved, the risk is contradicted again. Not an input.
     residual_explanation: Optional[Dict[str, Any]] = None
+    # what is done about it (TREATMENTS) and why, and when it was and will be reviewed (services/acceptance.py).
+    # Not inputs: no figure depends on them.
+    treatment: Optional[str] = None
+    treatment_reason: Optional[str] = None
+    last_reviewed: Optional[str] = None
+    next_review: Optional[str] = None
 
 
 @dataclass
@@ -657,6 +665,27 @@ class InsurancePolicy(Entity):
     aggregate_limit: Optional[float] = None      # per year; None: no limit
     premium: float = 0.0                         # per year
     renewal_date: Optional[str] = None
+
+
+@dataclass
+class RiskAcceptance(Entity):
+    """
+    Someone's decision to live with a risk: who, when, how much of it, why and until when. The parties accept
+    apart from each other. Recorded by a person, never made or renewed by RiskMesh (services/acceptance.py).
+    """
+    kind: ClassVar[str] = "risk_acceptance"
+    risk_id: str
+    accepted_by: str                             # the name, also of someone who is not a person here
+    accepted_on: str                             # YYYY-MM-DD
+    justification: str
+    party: str = "INTERNAL"                      # ACCEPTANCE_PARTIES
+    accepted_by_id: Optional[str] = None         # the Person, when it is one of ours
+    customer_id: Optional[str] = None            # whose acceptance, for a customer's
+    scope: Optional[str] = None                  # what of the risk is accepted, and on which conditions
+    valid_until: Optional[str] = None            # to be decided again after this date
+    reference: Optional[str] = None              # where the decision is written down
+    withdrawn_on: Optional[str] = None
+    accepted_loss: Optional[float] = None        # the risk's expected loss a year after controls when accepted
 
 
 @dataclass
@@ -1130,7 +1159,7 @@ class ApplicabilityDecision(Entity):
 
 DATA_TYPES = (Person, ConsequenceScale, OrgDimension, OrgNode, BusinessUnit, Asset, Supplier, Service, Customer, Objective,
               ThreatActor, Threat, Weakness, Risk, Driver, DriverEffect,
-              Scenario, Correlation, Appetite, Control, InsurancePolicy,
+              Scenario, Correlation, Appetite, Control, InsurancePolicy, RiskAcceptance,
               RiskEvent, ControlEvent, Incident, Observation, Benchmark, ImportFile, Finding, Kri, KriReading,
               OrgEvent, DatasetInfo, SandboxRecord, SandboxInfo, CurrencySetting, ApplicabilityDecision,
               AssuranceReport)
@@ -1163,6 +1192,9 @@ REFERENCES = [
     (Control, "risk_ids", Risk, True, "MITIGATES"),
     (InsurancePolicy, "risk_ids", Risk, True, "COVERS"),
     (InsurancePolicy, "owner_id", Person, False, "OWNED_BY"),
+    (RiskAcceptance, "risk_id", Risk, False, "ACCEPTS"),
+    (RiskAcceptance, "accepted_by_id", Person, False, "ACCEPTED_BY"),
+    (RiskAcceptance, "customer_id", Customer, False, "ACCEPTED_FOR"),
     (RiskEvent, "risk_id", Risk, False, "RELATED_TO"),
     (ControlEvent, "control_id", Control, False, "TESTS"),
     (Risk, "service_ids", Service, True, "DISRUPTS"),
@@ -1222,33 +1254,55 @@ REFERENCES = [
 ]
 
 # References inside dict and list fields: (from type, field, where, to type). `where` is "key" or "value"
-# for the keys or values of a dict, or the name of a key in each dict of a list. They are checked like
-# REFERENCES; when the target is deleted, the entry that names it is removed.
+# for the keys or values of a dict, "groups" for a list of lists of ids, or the name of a key in each dict of a
+# list, which holds one id or a list of them. They are checked like REFERENCES; when the target is deleted, the
+# entry that names it is removed, or only its id where the entry holds a list.
 NESTED_REFERENCES = [
     (Risk, "structure_owner_ids", "key", OrgDimension),
     (Risk, "structure_owner_ids", "value", Person),
     (Risk, "non_monetary", "scale_id", ConsequenceScale),
     (Service, "redundancy_groups", "groups", Supplier),
+    (AssuranceReport, "cuecs", "control_ids", Control),
 ]
 
 
 def nested_ids(value: Any, where: str) -> List[str]:
     """The ids a nested reference names in a field's value."""
-    if where in ("key", "value"):
-        items = (value or {}).keys() if where == "key" else (value or {}).values()
-        return [str(i) for i in items if i]
-    if where == "groups":     # a list of lists of ids
-        return [str(i) for g in value or [] for i in (g or []) if i]
-    return [str(d[where]) for d in value or [] if isinstance(d, dict) and d.get(where)]
+    found: List[str] = []
+
+    def note(target_id: str) -> str:
+        found.append(str(target_id))
+        return target_id
+    map_nested(value, where, note)
+    return found
+
+
+def map_nested(value: Any, where: str, change: Callable[[str], Optional[str]]) -> Any:
+    """
+    The field's value with each id a nested reference names replaced by change(id). None: the id is
+    gone, and with it the entry that names it. An entry that names a list of ids only loses that id.
+    """
+    if where == "key":
+        return {new: v for k, v in (value or {}).items() if (new := change(k) if k else k) is not None}
+    if where == "value":
+        return {k: new for k, v in (value or {}).items() if (new := change(v) if v else v) is not None or not v}
+    if where == "groups":     # a list of lists of ids; a group left with one member backs nothing up
+        groups = [[new for i in g or [] if i and (new := change(i)) is not None] for g in value or []]
+        return [g for g in groups if len(g) >= 2]
+    out = []
+    for d in value or []:
+        if isinstance(d, dict) and d.get(where):
+            if isinstance(d[where], list):
+                d = {**d, where: [new for i in d[where] if i and (new := change(i)) is not None]}
+            else:
+                new_id = change(d[where])
+                if new_id is None:
+                    continue
+                d = {**d, where: new_id}
+        out.append(d)
+    return out
 
 
 def without_nested(value: Any, where: str, target_id: str) -> Any:
     """The field's value without the entries that name target_id."""
-    if where == "key":
-        return {k: v for k, v in (value or {}).items() if k != target_id}
-    if where == "value":
-        return {k: v for k, v in (value or {}).items() if v != target_id}
-    if where == "groups":     # a group left with one member backs nothing up
-        groups = [[i for i in g if i != target_id] for g in value or []]
-        return [g for g in groups if len(g) >= 2]
-    return [d for d in value or [] if not (isinstance(d, dict) and d.get(where) == target_id)]
+    return map_nested(value, where, lambda i: None if i == target_id else i)

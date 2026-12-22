@@ -61,6 +61,7 @@ class RoleDashboard:
         def simulation_report(self, n_trials: int = 10_000, seed: Optional[int] = None,
                               residual: bool = True, unit_id: Optional[str] = None,
                               engine: str = "analytic", vary_drivers: bool = False) -> Dict[str, Any]: ...
+        def acceptance_reviews(self, today: Optional[date] = None) -> List[Dict[str, Any]]: ...
         def list_periods(self) -> List[Any]: ...
         def period_facts(self, key: Optional[str] = None, level: Optional[str] = None) -> List[Any]: ...
 
@@ -141,9 +142,16 @@ class RoleDashboard:
 
     @staticmethod
     def _role_reviewed(r: Risk) -> str:
-        """When the risk was last assessed: an imported risk's assessment, or its last change."""
+        """When the risk was last assessed: its review, an imported risk's assessment, or its last change."""
         source = r.sheet_source or {}
-        return str(source.get("assessed_on") or r.updated_at or r.created_at or "")[:10]
+        return str(r.last_reviewed or source.get("assessed_on") or r.updated_at or r.created_at or "")[:10]
+
+    def _role_review_due(self, ctx: Dict[str, Any], r: Risk) -> str:
+        """Why the risk is due for review: its planned date has passed or, without one, a year has. Else empty."""
+        if r.next_review:
+            return f"Review was due {r.next_review}" if r.next_review < ctx["today"].isoformat() else ""
+        last = self._role_reviewed(r)
+        return f"Not reassessed since {last}" if last and last < ctx["stale"] else ""
 
     # -- management -----------------------------------------------------------------------------
 
@@ -202,7 +210,7 @@ class RoleDashboard:
         no_owner = [r for r in risks if not r.owner_id]
         no_control = [r for r in risks if r.id not in ctx["mitigated"]]
         drafts = [r for r in risks if (r.sheet_source or {}).get("from_score")]
-        stale = [r for r in risks if self._role_reviewed(r) and self._role_reviewed(r) < ctx["stale"]]
+        stale = [r for r in risks if self._role_review_due(ctx, r)]
         untested = [c for c in ctx["controls"] if self._role_untested(ctx, c)]
         failed = [c for c in ctx["controls"] if ctx["tests"].get(c.id) is not None
                   and ctx["tests"][c.id].status in ("FAILED", "PARTIAL")]
@@ -215,7 +223,7 @@ class RoleDashboard:
         for r in drafts:
             todo.append(["Converted from a score: assess it", r.name, self._role_unit(ctx, r.business_unit_id)])
         for r in stale:
-            todo.append([f"Not reassessed since {self._role_reviewed(r)}", r.name, self._role_unit(ctx, r.business_unit_id)])
+            todo.append([self._role_review_due(ctx, r), r.name, self._role_unit(ctx, r.business_unit_id)])
         for c in failed:
             todo.append([f"Last test {ctx['tests'][c.id].status.lower()} ({ctx['tests'][c.id].date})", c.name,
                          self._role_unit(ctx, c.business_unit_id)])
@@ -240,13 +248,16 @@ class RoleDashboard:
         for row in disputed:
             todo.append(["Observed events disagree with the estimate", row["risk"],
                          self._role_unit(ctx, row["business_unit_id"])])
+        decide = self.acceptance_reviews(today=ctx["today"])
+        for row in decide:
+            todo.append([self._role_acceptance(row), row["risk"], self._role_unit(ctx, unit_of.get(row["risk_id"]))])
         cards = [
             card("no_owner", "Risks without an owner", len(no_owner), level="warn" if no_owner else "good"),
             card("no_control", "Risks without a control", len(no_control), hint="no implemented control",
                  level="warn" if no_control else "good"),
             card("drafts", "Converted from a score", len(drafts), hint="imported; to assess in RiskMesh",
                  level="warn" if drafts else "good"),
-            card("stale", "Not reassessed for a year", len(stale), level="warn" if stale else "good"),
+            card("stale", "Due for review", len(stale), hint="past the planned date, or a year old", level="warn" if stale else "good"),
             card("untested", "Controls not tested for a year", len(untested),
                  hint=f"{len(failed)} failed their last test", level="bad" if failed else
                  ("warn" if untested else "good")),
@@ -255,9 +266,19 @@ class RoleDashboard:
             card("calibration", "Estimates the data disagrees with", len(disputed),
                  hint="see Data, To review: apply the calibration or keep the estimate",
                  level="warn" if disputed else "good"),
+            card("acceptances", "Acceptances to decide on", len(decide), hint="expired, outgrown or missing",
+                 level="warn" if decide else "good"),
         ]
         return {"cards": cards, "tables": [table("todo", "To do", ["What", "Item", "Unit or owner"], todo,
                                                  empty="Nothing to do: the register is up to date.")]}
+
+    @staticmethod
+    def _role_acceptance(row: Dict[str, Any]) -> str:
+        if row["problem"] == "NOT_ACCEPTED":
+            return "To be accepted, but nobody has"
+        if row["problem"] == "EXPIRED":
+            return f"Acceptance expired {row['valid_until']}"
+        return "Expected loss has risen since it was accepted"
 
     # -- owner ----------------------------------------------------------------------------------
 
@@ -282,6 +303,15 @@ class RoleDashboard:
         if disputed:
             cards.append(card("calibration", "My estimates the data disagrees with", len(disputed),
                               hint=", ".join(r["risk"] for r in disputed[:3]), level="warn"))
+        ids = {r.id for r in mine}
+        due = [r for r in mine if self._role_review_due(ctx, r)]
+        if due:
+            cards.append(card("reviews", "My risks due for review", len(due),
+                              hint=", ".join(r.name for r in due[:3]), level="warn"))
+        decide = [row for row in self.acceptance_reviews(today=ctx["today"]) if row["risk_id"] in ids]
+        if decide:
+            cards.append(card("acceptances", "Acceptances of my risks to decide on", len(decide),
+                              hint=", ".join(row["risk"] for row in decide[:3]), level="warn"))
 
         def test_text(c: Control) -> str:
             last = ctx["tests"].get(c.id)

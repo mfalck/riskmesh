@@ -15,6 +15,7 @@ Creating and deleting the files is in bootstrap.py, which knows where they are.
 import copy
 import re
 from datetime import date
+from functools import partial
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple, Type
 from uuid import NAMESPACE_URL, uuid5
 
@@ -38,6 +39,7 @@ from ..domain.models import (
     Risk,
     SandboxInfo,
     SandboxRecord,
+    map_nested,
     nested_ids,
 )
 from .core import _is_optional, _now
@@ -304,7 +306,7 @@ class Sandboxes:
                             chosen[dst].add(target)
                             changed = True
             for src, name, where, dst in NESTED_REFERENCES:
-                if src not in stored or dst not in stored:
+                if src not in stored or dst not in stored or dst in (Risk, Control, Kri):
                     continue
                 for entity_id in list(chosen[src]):
                     for target in nested_ids(getattr(stored[src][entity_id], name), where):
@@ -341,16 +343,9 @@ class Sandboxes:
                 present = copies.get(dst, {})
                 for entity in copies[src].values():
                     value = getattr(entity, name)
-                    if where in ("key", "value"):
-                        kept_dict = {k: v for k, v in (value or {}).items()
-                                     if (k if where == "key" else v) in present}
-                        if kept_dict != (value or {}):
-                            setattr(entity, name, kept_dict)
-                    else:
-                        kept_list = [d for d in value or []
-                                     if not (isinstance(d, dict) and d.get(where)) or d[where] in present]
-                        if kept_list != list(value or []):
-                            setattr(entity, name, kept_list)
+                    kept = map_nested(value, where, {i: i for i in present}.get)
+                    if value and kept != value:
+                        setattr(entity, name, kept)
 
 
 
@@ -522,13 +517,8 @@ class Promotion:
             if not isinstance(entity, src):
                 continue
             value = getattr(entity, name)
-            if where == "key":
-                setattr(entity, name, {resolve(dst, k): v for k, v in (value or {}).items()})
-            elif where == "value":
-                setattr(entity, name, {k: resolve(dst, v) if v else v for k, v in (value or {}).items()})
-            else:
-                setattr(entity, name, [{**d, where: resolve(dst, d[where])} if isinstance(d, dict) and d.get(where)
-                                       else d for d in value or []])
+            if value:
+                setattr(entity, name, map_nested(value, where, partial(resolve, dst)))
 
 
 __all__ = ["MOVABLE", "NOT_COPIED", "NOT_IN_SANDBOX", "SANDBOX_WRITE_METHODS", "Promotion", "Sandboxes", "slug_for"]

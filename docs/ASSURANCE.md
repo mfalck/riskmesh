@@ -70,8 +70,8 @@ when their columns are the same.
   read from.
 - **Each tested control with deviations becomes a finding on the supplier**
   (source ISAE 3402, the control's reference as the control reference, the
-  report's name and year). So it counts in the failure rate of your controls
-  with that reference, and appears in the framework coverage.
+  report's name and year), and appears in the framework coverage. It is about
+  the supplier's controls, so it never counts in the failure rate of yours.
 - The same report again (same supplier, name and period end) replaces it and
   updates its findings instead of adding them twice.
 

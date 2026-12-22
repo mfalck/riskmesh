@@ -5,7 +5,7 @@ import html
 import json
 import os
 from concurrent.futures import Future
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any, Callable, Dict, List, Optional
 
 from PySide6.QtCharts import QChart, QChartView, QLineSeries, QLogValueAxis, QValueAxis
@@ -41,6 +41,7 @@ from ..services import RiskService
 from ..services.closing import PreparationStopped, UncertainFigures, describe_uncertain
 from . import theme
 from .dialogs import (
+    AcceptanceDialog,
     AppetiteDialog,
     AssetDialog,
     AssuranceReportsDialog,
@@ -82,6 +83,7 @@ from .dialogs import (
     WeaknessDialog,
     reference_lines,
 )
+from .i18n import tr
 from .profile import RiskProfile
 from .theme import role
 from .widgets import (
@@ -2514,6 +2516,100 @@ class InsurancePage(Page):
                 self.changed()
 
 
+ACCEPTANCE_STATUS = {"VALID": "Valid", "LOSS_HIGHER": "Loss has risen: decide again",
+                     "EXPIRED": "Expired: decide again", "REPLACED": "Replaced by a later one", "WITHDRAWN": "Withdrawn"}
+ACCEPTANCE_PARTY = {"INTERNAL": "Us", "CUSTOMER": "A customer", "REGULATOR": "A regulator"}
+
+
+class AcceptancesPage(Page):
+    """Who has accepted which risks, whether it still holds, and what someone must decide on."""
+
+    def __init__(self, svc, on_change):
+        super().__init__(svc, on_change)
+        self.layout_.addWidget(heading("Acceptances"))
+        intro = QLabel("A risk is accepted when someone has decided to live with it. We, a customer and a regulator "
+                       "accept apart: none stands for another. RiskMesh never accepts or renews anything itself, and "
+                       "no figure depends on it.")
+        intro.setWordWrap(True)
+        self.layout_.addWidget(intro)
+        bar = QHBoxLayout()
+        self.info = QLabel("")
+        role(self.info, "muted")
+        self.info.setWordWrap(True)
+        bar.addWidget(self.info, 1)
+        for text, slot in (("New", self.add), ("Edit", self.edit), ("Withdraw", self.withdraw),
+                           ("Delete", self.delete)):
+            b = QPushButton(text)
+            b.setProperty("primary", slot == self.add)
+            b.clicked.connect(slot)
+            self.edit_buttons.append(b)
+            bar.addWidget(b)
+        self.layout_.addLayout(bar)
+        self.table = Table(["Risk", "Status", "Accepted by", "Name", "Accepted on", "Valid until", "Loss /yr then",
+                            "Loss /yr now", "Scope"], numeric=[6, 7])
+        self.table.doubleClicked.connect(lambda *_: self.edit())
+        self.layout_.addWidget(self.table, 1)
+        self.layout_.addWidget(QLabel("Risks to accept that nobody here has accepted (double-click to record it)"))
+        self.missing = Table(["Risk", "Expected loss / year"], numeric=[1])
+        self.missing.doubleClicked.connect(lambda *_: self.add(self.missing.selected_key()))
+        self.layout_.addWidget(self.missing)
+
+    def refresh(self) -> None:
+        rows = self.svc.list_acceptances()
+        reviews = self.svc.acceptance_reviews()
+        self.table.fill([[a["risk"], tr(ACCEPTANCE_STATUS[a["status"]]),
+                          a["customer"] or tr(ACCEPTANCE_PARTY[a["party"]]), a["accepted_by"], a["accepted_on"],
+                          a["valid_until"] or "", money(a["accepted_loss"]) if a["accepted_loss"] is not None else "",
+                          money(a["loss_now"]) if a["loss_now"] is not None else "", a["scope"] or ""]
+                         for a in rows], keys=[a["id"] for a in rows])
+        for i, a in enumerate(rows):
+            item = self.table.item(i, 0)
+            if item is not None:
+                item.setToolTip(a["justification"])
+        nobody = [r for r in reviews if r["problem"] == "NOT_ACCEPTED"]
+        lost = {r.id: self.svc.risk_scores(r)["residual"]["expected_annual_loss"]
+                for r in (self.svc.get_risk(x["risk_id"]) for x in nobody)}
+        self.missing.fill([[r["risk"], money(lost[r["risk_id"]])] for r in nobody], keys=[r["risk_id"] for r in nobody])
+        self.info.setText(f"{len(reviews)} to decide on" if reviews else "Nothing to decide on")
+
+    def add(self, risk_id: Optional[str] = None):
+        dialog = AcceptanceDialog(self.svc, parent=self, risk_id=risk_id or None)
+        if dialog.exec():
+            def create():
+                v = {k: x for k, x in dialog.values().items() if x is not None}
+                return self.svc.create_acceptance(v.pop("risk_id", ""), v.pop("justification"), **v)
+            if guarded(self, create):
+                self.changed()
+
+    def edit(self):
+        key = self.table.selected_key()
+        if not key:
+            return
+        dialog = AcceptanceDialog(self.svc, self.svc.get_acceptance(key), parent=self)
+        if dialog.exec():
+            with self.svc.context(reason=dialog.change_reason()):
+                if guarded(self, lambda: self.svc.update_acceptance(key, **dialog.values())):
+                    self.changed()
+
+    def withdraw(self):
+        key = self.table.selected_key()
+        if not key or self.svc.get_acceptance(key).withdrawn_on:
+            return
+        reason, ok = QInputDialog.getText(self, "Withdraw the acceptance", "It is kept, but no longer holds from "
+                                          "today.\n\nReason (recorded in the audit log):")
+        if ok:
+            with self.svc.context(reason=reason or None):
+                if guarded(self, lambda: self.svc.update_acceptance(key, withdrawn_on=date.today().isoformat())):
+                    self.changed()
+
+    def delete(self):
+        key = self.table.selected_key()
+        if key and QMessageBox.question(self, "Delete", "Delete this acceptance? Only for one recorded by mistake; "
+                                        "withdraw one that no longer holds.") == QMessageBox.Yes:
+            if guarded(self, lambda: self.svc.delete_acceptance(key)) is not None:
+                self.changed()
+
+
 class ObjectivesPage(Page):
     """What we must achieve, the risks that threaten it and the risk to each objective."""
 
@@ -4431,6 +4527,7 @@ for _cls, _names in ((OrganisationPage, ("add", "add_child", "edit", "delete", "
                      (EvidencePage, ("add", "edit", "delete", "apply")),
                      (ObjectivesPage, ("add", "edit", "delete")),
                      (InsurancePage, ("add", "edit", "delete")),
+                     (AcceptancesPage, ("add", "edit", "withdraw", "delete")),
                      (DecisionsPage, ("implement",)),
                      (DriversPage, ("add", "edit", "delete", "add_effect", "edit_effect")),
                      (ScenariosPage, ("add", "edit", "copy", "delete")),

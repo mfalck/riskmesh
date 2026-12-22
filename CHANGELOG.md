@@ -4,6 +4,14 @@
 
 ### Added
 
+- **Risk acceptances, treatment and review dates.** An acceptance records who
+  accepted a risk, when, why, how much of it and until when; ours, a customer's
+  and a regulator's are apart. It keeps the expected loss the risk had, and is
+  up for a new decision when it expires or that loss has risen by more than 5%.
+  A risk also has a treatment with its reason, and the dates of its last and
+  next review. On the new *Acceptances* page, in the risk's dialog, `riskmesh
+  acceptances`, `/api/acceptances`, the workbook and the overviews per role.
+  Nothing is accepted automatically and no figure changes.
 - **The command line signs in when login is on.** With `[auth] mode` other than
   `none`, `riskmesh` asks for the password of `--user`, or takes an API token
   from `RISKMESH_TOKEN`. The audit log records that user alone, and the roles are
@@ -402,6 +410,24 @@
 
 ### Fixed
 
+- **An export with a statement of applicability or a CUEC could not be read into
+  an empty workspace.** A decision that named a risk or a person, or an
+  assurance report's CUEC that named a control, was refused as "not found". The
+  data of a full sandbox copy was refused the same way. Backups were not
+  affected.
+- **A deleted control is taken out of the CUECs that named it.** Before, its id
+  stayed and the assurance report could no longer be changed. Reports that hold
+  such an id lose it the next time they are changed.
+- **Moving a service from a sandbox** also maps the suppliers in its backup
+  groups, and lists those the main analysis does not have.
+- **Long texts on PostgreSQL**: a justification, rationale, note, root cause,
+  title or report name can be longer than 255 characters. The database goes to
+  schema version 4, on SQLite too, so an older RiskMesh refuses to open it
+  afterwards: make a backup before upgrading.
+- **Texts about findings and failure rates.** The finding dialog and
+  docs/ASSURANCE.md said that a finding with only an ISO reference, or a
+  deviation in a supplier's report, counts in your control's failure rate. By
+  default the first does not, and the second never does.
 - **Segregation of duties could be passed with another name.** Two names stated
   on the same computer login now count as one person.
 - **A risk on both of two suppliers that back each other up** takes the service

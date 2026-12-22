@@ -510,6 +510,8 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
             "incident_statuses": m.INCIDENT_STATUSES,
             "objective_criticalities": m.OBJECTIVE_CRITICALITIES,
             "policy_statuses": m.POLICY_STATUSES,
+            "treatments": m.TREATMENTS,
+            "acceptance_parties": m.ACCEPTANCE_PARTIES,
             "threat_actor_types": m.THREAT_ACTOR_TYPES,
             "weakness_types": m.WEAKNESS_TYPES,
             "control_types": m.CONTROL_TYPES,
@@ -1451,6 +1453,38 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     @api.delete("/policies/{policy_id}", status_code=204, tags=["insurance"])
     async def delete_policy(policy_id: str):
         svc.delete_policy(policy_id)
+
+    def _acceptance(acceptance_id: str) -> Dict[str, Any]:
+        found = svc.get_acceptance(acceptance_id)
+        return next(a for a in svc.list_acceptances(risk_id=found.risk_id) if a["id"] == acceptance_id)
+
+    @api.get("/acceptances", response_model=List[s.AcceptanceOut], tags=["risks"])
+    def list_acceptances(risk_id: Optional[str] = None, status: Optional[str] = None):
+        """Who has accepted which risks, and whether each acceptance still holds."""
+        return svc.list_acceptances(risk_id, status)
+
+    @api.get("/acceptances/reviews", tags=["risks"])
+    def acceptance_reviews():
+        """What someone must decide on: acceptances that expired or were outgrown, and risks to accept without one."""
+        return svc.acceptance_reviews()
+
+    @api.get("/acceptances/{acceptance_id}", response_model=s.AcceptanceOut, tags=["risks"])
+    def get_acceptance(acceptance_id: str):
+        return _acceptance(acceptance_id)
+
+    @api.post("/acceptances", response_model=s.AcceptanceOut, status_code=201, tags=["risks"])
+    def create_acceptance(body: s.AcceptanceCreate):
+        """Records a decision someone made; the risk's expected loss is kept with it. No figure changes."""
+        d = body.model_dump(exclude_unset=True)
+        return _acceptance(svc.create_acceptance(d.pop("risk_id"), d.pop("justification"), **d).id)
+
+    @api.patch("/acceptances/{acceptance_id}", response_model=s.AcceptanceOut, tags=["risks"])
+    def update_acceptance(acceptance_id: str, body: s.AcceptanceUpdate):
+        return _acceptance(svc.update_acceptance(acceptance_id, **_changes(body)).id)
+
+    @api.delete("/acceptances/{acceptance_id}", status_code=204, tags=["risks"])
+    def delete_acceptance(acceptance_id: str):
+        svc.delete_acceptance(acceptance_id)
 
     @api.post("/controls/{control_id}/implement", response_model=s.ControlOut, tags=["decisions"])
     async def implement_control(control_id: str):

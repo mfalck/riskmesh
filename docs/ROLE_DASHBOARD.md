@@ -22,8 +22,12 @@ What needs doing in the register, as a list with the item it is about:
 
 - risks without an owner, and risks without an implemented control;
 - risks converted from a score in an imported sheet, still to assess;
-- risks not reassessed for a year (an imported risk counts from its
-  assessment, otherwise from its last change);
+- risks due for review: past their *Next review* date or, without one, not
+  reassessed for a year (counted from *Last reviewed*, else from an imported
+  risk's assessment, else from the last change);
+- acceptances to decide on again: expired, or the risk's expected loss has
+  risen by more than 5% since; and risks whose treatment is to accept them
+  though nobody here has;
 - controls whose last test failed or partly failed, and implemented controls
   not tested for a year;
 - overdue findings, and units without a risk owner;
@@ -36,7 +40,8 @@ What needs doing in the register, as a list with the item it is about:
 One person's risks (with their level and expected loss after controls), their
 controls (with the last test, and those due for one) and their open findings
 (overdue first). When some of their estimates disagree with the observed
-events and wait for a decision, a card says how many.
+events and wait for a decision, a card says how many. The same goes for risks
+due for review and acceptances to decide on.
 
 ## The figures
 

@@ -69,8 +69,8 @@ kolonnerne er de samme.
   blev læst fra.
 - **Hver testet kontrol med afvigelser bliver et fund på leverandøren** (kilde
   ISAE 3402, kontrollens reference som kontrolreference, erklæringens navn og
-  år). Så tæller den med i fejlraten for jeres kontroller med samme reference og
-  i dækningen af rammeværk.
+  år) og vises i dækningen af rammeværk. Det handler om leverandørens kontroller,
+  så det tæller aldrig med i fejlraten for jeres egne.
 - Samme erklæring igen (samme leverandør, navn og periodeslut) erstatter den og
   opdaterer dens fund i stedet for at lægge dem ind to gange.
 

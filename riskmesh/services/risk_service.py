@@ -51,6 +51,7 @@ from ..domain.models import (
     Threat,
     User,
 )
+from .acceptance import ACCEPTANCE_WRITE_METHODS, RiskTreatment
 from .accountability import ACCOUNTABILITY_WRITE_METHODS, Accountability
 from .anchors import ANCHOR_WRITE_METHODS, AnchorAdmin
 from .assurance import ASSURANCE_WRITE_METHODS, AssuranceReports
@@ -110,7 +111,7 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
                   Objectives, Threats, Decisions, Insurance, Drivers,
                   Scenarios, CustomerReport, RoleDashboard, ManagementReport, Significance, ExcelExchange, KrisFindings,
                   ReferenceData, Organisation, Accountability, Tour, Sandboxes, Promotion, Branding, SheetImport,
-                  ControlFrameworks, AssuranceReports, Horizon):
+                  ControlFrameworks, AssuranceReports, Horizon, RiskTreatment):
 
     # How much to calculate (analysis.interactive / analysis.reports in the config): "exact" adds the
     # risks up exactly with the analytic engine and leaves their dependence out (said in a note);
@@ -470,6 +471,7 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
             from ..domain.uncertainty import SOURCES
             from .sheet_import import check_source
             check_source(e.sheet_source)
+            self._validate_treatment(e)
             if e.estimate_source is not None and e.estimate_source not in SOURCES:
                 raise ValidationError(f"Risk '{e.name}': the source of the estimates must be one of "
                                       f"{', '.join(SOURCES)}.")
@@ -535,7 +537,8 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
                 raise ValidationError(f"A result ({e.status}) cannot be dated in the future ({e.date}); a test that "
                                       "is planned is IN_PROGRESS.")
         elif not (self._validate_portfolio(e) or self._validate_incident(e) or self._validate_evidence(e)
-                     or self._validate_objective(e) or self._validate_insurance(e) or self._validate_threat(e) or self._validate_driver(e)
+                     or self._validate_objective(e) or self._validate_insurance(e) or self._validate_acceptance(e)
+                     or self._validate_threat(e) or self._validate_driver(e)
                      or self._validate_scenario(e) or self._validate_kri(e)
                      or self._validate_organisation(e) or self._validate_accountability(e)
                      or self._validate_frameworks(e) or self._validate_assurance(e)):
@@ -2339,7 +2342,8 @@ WRITE_METHODS = (
      + DECISION_WRITE_METHODS + INSURANCE_WRITE_METHODS + DRIVER_WRITE_METHODS
      + SCENARIO_WRITE_METHODS + KRI_WRITE_METHODS + REFERENCE_WRITE_METHODS
      + ORGANISATION_WRITE_METHODS + ACCOUNTABILITY_WRITE_METHODS + SANDBOX_WRITE_METHODS
-     + SHEET_IMPORT_WRITE_METHODS + FRAMEWORK_WRITE_METHODS + ASSURANCE_WRITE_METHODS)
+     + SHEET_IMPORT_WRITE_METHODS + FRAMEWORK_WRITE_METHODS + ASSURANCE_WRITE_METHODS
+     + ACCEPTANCE_WRITE_METHODS)
 
 
 # What needs more than the editor's role, as in the API: users, tokens and anchors, closing and reopening

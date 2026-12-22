@@ -15,7 +15,7 @@ from riskmesh.bootstrap import Workspaces, archive_sandbox, create_sandbox, dele
 from riskmesh.config import Settings, load_settings
 from riskmesh.domain import audit
 from riskmesh.domain.errors import ConflictError, NotFoundError, PermissionDenied, ValidationError
-from riskmesh.domain.models import AuditEntry, SandboxRecord
+from riskmesh.domain.models import AssuranceReport, AuditEntry, SandboxRecord
 from riskmesh.presentation.api import create_app
 from riskmesh.services import RiskService
 from riskmesh.services import sandboxes as sandbox_rules
@@ -475,6 +475,25 @@ def test_moving_records_the_sandbox_as_the_source(pair):
     sandbox.update_risk(risk.id, description="even better")
     assert main.promotion_preview(sandbox, [risk.id])["items"][0]["status"] == "update"
     assert main.verify_audit()["ok"] and sandbox.verify_audit()["ok"]
+
+
+def test_ids_inside_lists_are_mapped_or_listed_as_missing(pair):
+    main, sandbox = pair
+    unit, (a, b) = sandbox.list_business_units()[0], sandbox.list_suppliers()[:2]
+    own = sandbox.create_supplier("Only here")
+    service = sandbox.create_service(unit.id, "Two clouds", supplier_ids=[a.id, own.id],
+                                     redundancy_groups=[[a.id, own.id]])
+    control = sandbox.create_control(unit.id, "Leavers lose access")
+    report = sandbox._create(AssuranceReport, name="SOC 2 2025", supplier_id=a.id,
+                             cuecs=[{"text": "Remove leavers", "control_ids": [control.id]}])
+    ids = [service.id, report.id]
+    assert {m["id"] for m in main.promotion_preview(sandbox, ids)["missing"]} == {own.id, control.id}
+    mapping = {own.id: b.id, control.id: main.list_controls()[0].id}
+    preview = main.promotion_preview(sandbox, ids, mapping)
+    assert preview["ok"]
+    main.promote_from(sandbox, ids, preview["preview_hash"], mapping)
+    assert main.get_service(service.id).redundancy_groups == [[a.id, b.id]]
+    assert main.get_assurance_report(report.id).cuecs[0]["control_ids"] == [mapping[control.id]]
 
 
 def test_what_is_new_must_bring_what_it_refers_to_or_be_mapped(pair):

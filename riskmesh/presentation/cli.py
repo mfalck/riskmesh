@@ -22,6 +22,7 @@ import os
 import sys
 import zipfile
 from dataclasses import replace
+from datetime import date
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -44,6 +45,47 @@ CURRENCY = ""  # the workspace's currency (ISO 4217), shown after every amount; 
 
 def money(value: float) -> str:
     return f"{value:>14,.0f}" + (f" {CURRENCY}" if CURRENCY else "")
+
+
+def _acceptances(args, svc: RiskService) -> int:
+    """riskmesh acceptances list | add | withdraw."""
+    if args.acceptances_command == "list":
+        rows = svc.list_acceptances()
+        for a in rows:
+            who = a["accepted_by"] + (f" ({a['customer']})" if a["customer"] else "")
+            print(f"{a['risk']}  [{a['status'].replace('_', ' ').lower()}]  {a['party'].lower()}: {who}, {a['accepted_on']}"
+                  + (f", until {a['valid_until']}" if a["valid_until"] else ""))
+            if a["accepted_loss"] is not None:
+                print(f"  expected loss a year: {money(a['accepted_loss']).strip()} then, "
+                      f"{money(a['loss_now'] or 0).strip()} now")
+            print(f"  {a['justification']}")
+            print(f"  id: {a['id']}")
+        if not rows:
+            print("No acceptances.")
+        for r in svc.acceptance_reviews():
+            if r["problem"] == "NOT_ACCEPTED":
+                print(f"{r['risk']}: the treatment is to accept it, but nobody has.")
+        return 0
+    if args.acceptances_command == "withdraw":
+        with svc.context(reason=args.reason):
+            gone = svc.update_acceptance(args.id, withdrawn_on=args.on or date.today().isoformat())
+        print(f"Withdrawn from {gone.withdrawn_on}")
+        return 0
+    risk = _find(svc.list_risks(), args.risk)
+    if risk is None:
+        print(f"Error: no risk called {args.risk!r}", file=sys.stderr)
+        return 1
+    fields = {k: v for k in ("accepted_by", "party", "accepted_on", "valid_until", "scope", "reference")
+              if (v := getattr(args, k)) is not None}
+    if args.customer:
+        customer = _find(svc.list_customers(), args.customer)
+        if customer is None:
+            print(f"Error: no customer called {args.customer!r}", file=sys.stderr)
+            return 1
+        fields["customer_id"] = customer.id
+    made = svc.create_acceptance(risk.id, args.justification, **fields)
+    print(f"{risk.name}: accepted by {made.accepted_by}, expected loss a year {money(made.accepted_loss or 0).strip()}")
+    return 0
 
 
 def _insurance(args, svc: RiskService) -> int:
@@ -1810,6 +1852,23 @@ def build_parser() -> argparse.ArgumentParser:
                        help="proposed: an alternative, valued in the decisions (default for add: in_force)")
     x = ins_sub.add_parser("remove", help="delete a policy")
     x.add_argument("name", help="the policy's name (or id)")
+    accp = sub.add_parser("acceptances", help="who has accepted which risks, and until when")
+    acc_sub = accp.add_subparsers(dest="acceptances_command", required=True)
+    acc_sub.add_parser("list", help="the acceptances, and whether each still holds")
+    x = acc_sub.add_parser("add", help="record that someone accepted a risk")
+    x.add_argument("risk", help="the risk's name (or id)")
+    x.add_argument("--by", dest="accepted_by", required=True, help="who accepted it")
+    x.add_argument("--justification", required=True)
+    x.add_argument("--party", type=str.upper, choices=["INTERNAL", "CUSTOMER", "REGULATOR"], help="default: internal")
+    x.add_argument("--customer", help="whose acceptance, for a customer's")
+    x.add_argument("--on", dest="accepted_on", metavar="DATE", help="default: today")
+    x.add_argument("--until", dest="valid_until", metavar="DATE", help="to be decided again after it")
+    x.add_argument("--scope", help="what of the risk is accepted, and on which conditions")
+    x.add_argument("--reference", help="where the decision is written down")
+    x = acc_sub.add_parser("withdraw", help="an acceptance that no longer holds")
+    x.add_argument("id")
+    x.add_argument("--reason", required=True, help="kept in the audit log")
+    x.add_argument("--on", metavar="DATE", help="default: today")
     calp = sub.add_parser("calibrate", help="what observed events and benchmarks say about the estimates")
     calp.add_argument("risk", nargs="?", help="risk name: show the details (and --apply)")
     calp.add_argument("--expert-years", type=float, default=2.0, help="weight of the estimate in years of data")
@@ -2954,6 +3013,8 @@ def run(args, svc: RiskService) -> int:
             for x in p["left_out"]:
                 print(f"  - {x['name']}: {x['reason']}")
         print_contradicted(v["contradicted_residuals"])
+    elif args.command == "acceptances":
+        return _acceptances(args, svc)
     elif args.command == "insurance":
         return _insurance(args, svc)
     elif args.command == "objectives":

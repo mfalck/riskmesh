@@ -240,15 +240,11 @@ class ControlFrameworks(ServiceCore):
                                   "applicability needs a justification.")
         if e.decided_at:
             self._date(e.decided_at, "decided_at")
-        if e.decided_by_id:
-            self._require(Person, e.decided_by_id, "Person")
         if not isinstance(e.risk_ids, list):
             raise ValidationError("risk_ids must be a list.")
         e.risk_ids = list(dict.fromkeys(e.risk_ids))
         if e.risk_ids and not e.applicable:
             raise ValidationError("Risks justify a control that applies. Say in words why one does not.")
-        for risk_id in e.risk_ids:
-            self._require(Risk, risk_id, "Risk")
         return True
 
     def set_applicability(self, framework: str, control: str, applicable: bool, justification: Optional[str] = None,

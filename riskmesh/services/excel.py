@@ -28,6 +28,7 @@ from ..domain import audit, xlsx
 from ..domain.branding import Logo, excel_logo
 from ..domain.errors import ValidationError
 from ..domain.models import (
+    ACCEPTANCE_PARTIES,
     CONTROL_EVENT_STATUSES,
     CONTROL_EVENT_TYPES,
     CONTROL_TYPES,
@@ -48,6 +49,7 @@ from ..domain.models import (
     SEVERITIES,
     SUPPLIER_TIERS,
     THREAT_ACTOR_TYPES,
+    TREATMENTS,
     WEAKNESS_TYPES,
     Appetite,
     Asset,
@@ -72,6 +74,7 @@ from ..domain.models import (
     OrgNode,
     Person,
     Risk,
+    RiskAcceptance,
     RiskEvent,
     Scenario,
     Service,
@@ -294,6 +297,9 @@ SHEETS: List[Tuple[str, Type[Entity], List[Col]]] = [
         # the kinds of events under the risk; with events, the estimates above follow from them
         Col("Events (JSON)", "events", "json_list", width=40),
         Col("Estimates of today", "estimates_after_controls", "bool", width=10),
+        Col("Treatment", "treatment", "enum", values=TREATMENTS, width=12),
+        Col("Reason for the treatment", "treatment_reason", width=30),
+        Col("Last reviewed", "last_reviewed", "date", width=12), Col("Next review", "next_review", "date", width=12),
         Col("Description", "description", width=40)]),
     ("Drivers", Driver, [
         Col("Name", "name", required=True, width=30), Col("Level", "level", "number", width=8),
@@ -365,6 +371,19 @@ SHEETS: List[Tuple[str, Type[Entity], List[Col]]] = [
         Col("Renewal date", "renewal_date", "date", width=12),
         Col("Owner", "owner_id", "ref", ref=Person, width=20),
         Col("Description", "description", width=40)]),
+    ("Acceptances", RiskAcceptance, [
+        Col("Risk", "risk_id", "ref", required=True, ref=Risk, width=28),
+        Col("Party", "party", "enum", values=ACCEPTANCE_PARTIES, width=12),
+        Col("Accepted by", "accepted_by", required=True, width=22),
+        Col("Person", "accepted_by_id", "ref", ref=Person, width=20, note="when it is one of ours"),
+        Col("Customer", "customer_id", "ref", ref=Customer, width=22, note="only for a customer's acceptance"),
+        Col("Accepted on", "accepted_on", "date", required=True, width=12),
+        Col("Valid until", "valid_until", "date", width=12),
+        Col("Withdrawn on", "withdrawn_on", "date", width=12),
+        Col("Expected loss when accepted", "accepted_loss", "number", width=14,
+            note="kept by RiskMesh when it is recorded there; empty: later rises are not flagged"),
+        Col("Scope", "scope", width=30), Col("Justification", "justification", required=True, width=40),
+        Col("Reference", "reference", width=26)]),
     ("Risk events", RiskEvent, [
         Col("Name", "name", required=True, width=28),
         Col("Risk", "risk_id", "ref", required=True, ref=Risk, width=26),
@@ -494,6 +513,8 @@ README = [
     "- Insurance: policies on the risks. Of an event the insurer pays the loss above the deductible, up to the",
     "    limit; of a year at most the aggregate limit, above the aggregate deductible. Empty limit: no limit.",
     "    IN_FORCE counts in the net figures (a risk in one policy in force at most); PROPOSED is an alternative.",
+    "- Acceptances: who has accepted a risk, when, why and until when. Ours (INTERNAL), a customer's and a",
+    "    regulator's are apart. They change no figure.",
     "- Correlations: how strongly two risks tend to have bad years together, -1 to 1 (0.3 weak, 0.6 strong).",
     "- Appetite tolerance: points 'loss @ chance', e.g. '1000000 @ 10%; 10000000 @ 1%' = at most 10% chance",
     "    per year of losing more than 1,000,000 and at most 1% of more than 10,000,000. No organisation = all.",

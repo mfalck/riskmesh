@@ -8,6 +8,7 @@ without a parent then lives until Python shuts down, where deleting it can crash
 
 import html
 import re
+from datetime import date
 from typing import Any, Dict, List, Optional, Tuple
 
 from PySide6.QtCore import Qt
@@ -79,6 +80,7 @@ from ..domain.models import (
     OrgDimension,
     OrgNode,
     Risk,
+    RiskAcceptance,
     RiskEvent,
     Scenario,
     Service,
@@ -263,6 +265,7 @@ class RiskDialog(BaseDialog):
         self.derived.setWordWrap(True)
         ev.addWidget(self.derived)
         self.layout_.addWidget(events_box)
+        self._treatment_box(risk)
         self._accountability_box(svc, risk)
 
         inherent = QGroupBox("Inherent risk (without controls)")
@@ -363,6 +366,36 @@ class RiskDialog(BaseDialog):
                 widget.setEnabled(False)
         self._events_changed()
         self.finish()
+
+    # -- what is done about it, and when it is looked at again ---------------------------------
+
+    def _treatment_box(self, risk: Optional[Risk]) -> None:
+        box = QGroupBox("Treatment and review")
+        form = QFormLayout(box)
+        self.treatment = QComboBox()
+        for text, value in (("(not chosen)", None), ("Reduce it with controls", "MITIGATE"),
+                            ("Accept it", "ACCEPT"), ("Transfer it (insurance, contract)", "TRANSFER"),
+                            ("Avoid it (stop what causes it)", "AVOID")):
+            self.treatment.addItem(text, value)
+        self.treatment.setCurrentIndex(max(0, self.treatment.findData(risk.treatment if risk else None)))
+        self.treatment.setToolTip("Choosing to accept is not an acceptance: record who accepted it on the "
+                                  "Acceptances page. No figure depends on the choice.")
+        self.treatment_reason = QLineEdit((risk.treatment_reason or "") if risk else "")
+        self.last_reviewed = _date_edit(risk.last_reviewed if risk else None, "YYYY-MM-DD")
+        self.next_review = _date_edit(risk.next_review if risk else None, "YYYY-MM-DD; empty: a year after the last")
+        now = QPushButton("Reviewed today")
+        now.clicked.connect(self._reviewed_today)
+        last = QHBoxLayout()
+        last.addWidget(self.last_reviewed, 1)
+        last.addWidget(now)
+        form.addRow("Treatment", self.treatment)
+        form.addRow("Reason", self.treatment_reason)
+        form.addRow("Last reviewed", last)
+        form.addRow("Next review", self.next_review)
+        self.layout_.addWidget(box)
+
+    def _reviewed_today(self) -> None:
+        self.last_reviewed.setText(date.today().isoformat())
 
     # -- owners in the structures and consequences that are not money -------------------------
 
@@ -567,6 +600,10 @@ class RiskDialog(BaseDialog):
             "objective_ids": _checked(self.objectives),
             "threat_ids": _checked(self.threats), "weakness_ids": _checked(self.weaknesses),
             **self._accountability_values(),
+            "treatment": self.treatment.currentData(),
+            "treatment_reason": self.treatment_reason.text().strip() or None,
+            "last_reviewed": self.last_reviewed.text().strip() or None,
+            "next_review": self.next_review.text().strip() or None,
             "outage_hours": self.outage.spec() if self.has_outage.isChecked() else None,
             "residual_outage_hours": (self.res_outage.spec() if self.has_outage.isChecked()
                                       and self.res_outage.spec() != self.outage.spec() else None),
@@ -1441,8 +1478,8 @@ class FindingDialog(BaseDialog):
         self.owner = _person_combo(svc, f.owner_id if f else None)
         self.description = QPlainTextEdit((f.description or "") if f else "")
         self.description.setFixedHeight(60)
-        hint = QLabel("A finding mapped to a control, or to one of its ISO 27001 references, counts as a failed "
-                      "check of that control in its failure rate (Data).")
+        hint = QLabel("A finding mapped to a control counts as a failed check of it in its failure rate (Data). One "
+                      "with only an ISO control does not count by default.")
         hint.setWordWrap(True)
         role(hint, "muted")
         for label, w in (("Finding", self.title_), ("Reference", self.reference), ("Source", self.source),
@@ -2135,6 +2172,71 @@ class PolicyDialog(BaseDialog):
                 "aggregate_deductible": _amount(self.agg_deductible) or 0.0, "aggregate_limit": _amount(self.agg_limit),
                 "premium": _amount(self.premium) or 0.0, "renewal_date": self.renewal.text().strip() or None,
                 "description": self.description.toPlainText().strip() or None}
+
+
+class AcceptanceDialog(BaseDialog):
+    """Someone's acceptance of a risk: who, when, why, how much of it and until when."""
+
+    def __init__(self, svc: RiskService, acceptance: Optional[RiskAcceptance] = None,
+                 parent: Optional[QWidget] = None, risk_id: Optional[str] = None):
+        super().__init__("Edit acceptance" if acceptance else "New acceptance", acceptance is not None, parent)
+        a = acceptance
+        self.risk = QComboBox()
+        for r in svc.list_risks():
+            self.risk.addItem(r.name, r.id)
+        self.risk.setCurrentIndex(max(0, self.risk.findData(a.risk_id if a else risk_id)))
+        self.risk.setEnabled(a is None)
+        self.party = QComboBox()
+        for text, value in (("Us", "INTERNAL"), ("A customer", "CUSTOMER"), ("A regulator", "REGULATOR")):
+            self.party.addItem(text, value)
+        self.party.setCurrentIndex(max(0, self.party.findData(a.party if a else "INTERNAL")))
+        self.customer = QComboBox()
+        self.customer.addItem("(none)", None)
+        for c in svc.list_customers():
+            self.customer.addItem(c.name, c.id)
+        self.customer.setCurrentIndex(max(0, self.customer.findData(a.customer_id if a else None)))
+        self.person = _person_combo(svc, a.accepted_by_id if a else None)
+        self.person.setItemText(0, "(someone else: write the name)")
+        self.by = QLineEdit(a.accepted_by if a else "")
+        self.on = _date_edit(a.accepted_on if a else date.today().isoformat(), "YYYY-MM-DD")
+        self.until = _date_edit(a.valid_until if a else None, "YYYY-MM-DD; empty: no end date")
+        self.withdrawn = _date_edit(a.withdrawn_on if a else None, "YYYY-MM-DD, when it no longer holds")
+        self.scope = QLineEdit((a.scope or "") if a else "")
+        self.scope.setPlaceholderText("what of the risk is accepted, and on which conditions")
+        self.justification = QPlainTextEdit(a.justification if a else "")
+        self.justification.setFixedHeight(70)
+        self.reference = QLineEdit((a.reference or "") if a else "")
+        self.reference.setPlaceholderText("where the decision is written down, e.g. minutes")
+        hint = QLabel("Record a decision someone has made. The risk's expected loss is kept with it; when the loss "
+                      "has risen by more than 5% since, the acceptance is up for a new decision.")
+        hint.setWordWrap(True)
+        role(hint, "muted")
+        for label, w in (("Risk", self.risk), ("Accepted by", self.party), ("Customer", self.customer),
+                         ("Person", self.person), ("Name", self.by), ("Accepted on", self.on),
+                         ("Valid until", self.until), ("Withdrawn on", self.withdrawn), ("Scope", self.scope),
+                         ("Justification", self.justification), ("Reference", self.reference), ("", hint)):
+            self.form.addRow(label, w)
+        self.form.setRowVisible(self.withdrawn, a is not None)
+        self.party.currentIndexChanged.connect(self._shown)
+        self.person.currentIndexChanged.connect(self._shown)
+        self._shown()
+        self.finish()
+
+    def _shown(self) -> None:
+        self.form.setRowVisible(self.customer, self.party.currentData() == "CUSTOMER")
+        self.form.setRowVisible(self.by, self.person.currentData() is None)
+
+    def values(self) -> Dict[str, Any]:
+        out = {"risk_id": self.risk.currentData(), "party": self.party.currentData(),
+               "customer_id": self.customer.currentData() if self.party.currentData() == "CUSTOMER" else None,
+               "accepted_by_id": self.person.currentData(), "accepted_on": self.on.text().strip() or None,
+               "valid_until": self.until.text().strip() or None, "scope": self.scope.text().strip() or None,
+               "justification": self.justification.toPlainText().strip(),
+               "reference": self.reference.text().strip() or None,
+               "withdrawn_on": self.withdrawn.text().strip() or None}
+        if self.person.currentData() is None:
+            out["accepted_by"] = self.by.text().strip()
+        return out
 
 
 def _uncertainty_spin(value: Optional[float]) -> QDoubleSpinBox:

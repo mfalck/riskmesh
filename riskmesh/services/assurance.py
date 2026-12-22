@@ -9,7 +9,7 @@ The way in has three steps, so nothing is stored that nobody has looked at:
    `import_assurance_report` stores it (with the PDF, archived as received) when nothing is.
 
 A tested control with deviations becomes a finding on the supplier (source ISAE 3402, its reference as the
-control reference), so it counts in the failure rate of our controls with that reference.
+control reference). It is about the supplier's controls, so it never counts in the failure rate of ours.
 `assurance_overview` lists what a review of the suppliers would ask about.
 """
 
@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 from ..domain import assurance as asr
 from ..domain import kri as k
 from ..domain.errors import ConflictError, ValidationError
-from ..domain.models import AssuranceReport, Control, Entity, Finding, ImportFile, Service, Supplier
+from ..domain.models import AssuranceReport, Control, Entity, Finding, ImportFile, Service, Supplier, map_nested
 from .core import ServiceCore
 
 BRIDGE_AFTER = 92        # days after the period before a bridge letter is expected
@@ -67,9 +67,6 @@ class AssuranceReports(ServiceCore):
             raise ValidationError(f"Unknown criteria: {', '.join(bad)}.")
         if len(e.controls) > asr.MAX_CONTROLS or len(e.cuecs) > asr.MAX_CUECS:
             raise ValidationError("Too many controls or CUECs in one report.")
-        for c in e.cuecs:
-            for cid in c.get("control_ids") or []:
-                self._require(Control, cid, "Control")
         return True
 
     # -- the way in ----------------------------------------------------------------------
@@ -242,6 +239,13 @@ class AssuranceReports(ServiceCore):
 
     def update_assurance_report(self, report_id: str, **changes: Any) -> AssuranceReport:
         """Change what a person may change after the import: status, bridge letter, the CUECs' controls ..."""
+        if "cuecs" not in changes:
+            # a control deleted before its link here was followed left its id behind: it goes with this change
+            stored = self.get_assurance_report(report_id).cuecs
+            known = {c.id for c in self.repo.list(Control)}
+            kept = map_nested(stored, "control_ids", lambda i: i if i in known else None)
+            if kept != stored:
+                changes["cuecs"] = kept
         return self._update(AssuranceReport, report_id, changes)
 
     def delete_assurance_report(self, report_id: str) -> None:

@@ -223,6 +223,9 @@ class ConsequenceScaleOut(_Out):
 
 # -- Risks ------------------------------------------------------------------
 
+Treatment = Literal["MITIGATE", "ACCEPT", "TRANSFER", "AVOID"]
+
+
 class RiskCreate(_In):
     name: str
     business_unit_id: str
@@ -264,6 +267,10 @@ class RiskCreate(_In):
     structure_owner_ids: Dict[str, str] = Field(
         {}, description="its owner in each dimension that places accountability: {dimension id: person id}")
     non_monetary: List[NonMonetaryIn] = Field([], description="consequences that are not money, one per scale")
+    treatment: Optional[Treatment] = Field(None, description="what is done about it; no figure depends on it")
+    treatment_reason: Optional[str] = None
+    last_reviewed: Optional[str] = Field(None, description="YYYY-MM-DD")
+    next_review: Optional[str] = Field(None, description="YYYY-MM-DD; without one, a review is due after a year")
 
 
 class RiskUpdate(_In):
@@ -298,6 +305,10 @@ class RiskUpdate(_In):
     estimates_after_controls: Optional[bool] = None
     structure_owner_ids: Optional[Dict[str, str]] = None
     non_monetary: Optional[List[NonMonetaryIn]] = None
+    treatment: Optional[Treatment] = Field(None, description="what is done about it; no figure depends on it")
+    treatment_reason: Optional[str] = None
+    last_reviewed: Optional[str] = Field(None, description="YYYY-MM-DD")
+    next_review: Optional[str] = Field(None, description="YYYY-MM-DD; without one, a review is due after a year")
     method_adjustments: Optional[Dict[str, Any]] = Field(
         None, description="the control adjustments that still apply (they can only be removed); required when "
                           "the method's inputs change on a risk that has any")
@@ -361,6 +372,10 @@ class RiskOut(_Out):
     estimates_after_controls: bool = False
     structure_owner_ids: Dict[str, str] = {}
     non_monetary: List[Dict[str, Any]] = []
+    treatment: Optional[str] = None
+    treatment_reason: Optional[str] = None
+    last_reviewed: Optional[str] = None
+    next_review: Optional[str] = None
 
 
 # -- Controls ---------------------------------------------------------------
@@ -837,6 +852,54 @@ class PolicyOut(_Out):
     aggregate_limit: Optional[float] = None
     premium: float = 0.0
     renewal_date: Optional[str] = None
+
+
+AcceptanceParty = Literal["INTERNAL", "CUSTOMER", "REGULATOR"]
+
+
+class AcceptanceCreate(_In):
+    risk_id: str
+    justification: str = Field(..., min_length=1)
+    party: AcceptanceParty = "INTERNAL"
+    accepted_by: Optional[str] = Field(None, description="the name; or give accepted_by_id")
+    accepted_by_id: Optional[str] = Field(None, description="the person, when it is one of ours")
+    customer_id: Optional[str] = Field(None, description="whose acceptance, for a customer's")
+    accepted_on: Optional[str] = Field(None, description="YYYY-MM-DD; default today")
+    scope: Optional[str] = None
+    valid_until: Optional[str] = Field(None, description="YYYY-MM-DD; to be decided again after it")
+    reference: Optional[str] = Field(None, description="where the decision is written down")
+
+
+class AcceptanceUpdate(_In):
+    justification: Optional[str] = None
+    party: Optional[AcceptanceParty] = None
+    accepted_by: Optional[str] = None
+    accepted_by_id: Optional[str] = None
+    customer_id: Optional[str] = None
+    accepted_on: Optional[str] = None
+    scope: Optional[str] = None
+    valid_until: Optional[str] = None
+    reference: Optional[str] = None
+    withdrawn_on: Optional[str] = Field(None, description="YYYY-MM-DD: it no longer holds")
+
+
+class AcceptanceOut(_Out):
+    risk_id: str
+    risk: str
+    party: str
+    accepted_by: str
+    accepted_by_id: Optional[str] = None
+    customer_id: Optional[str] = None
+    customer: Optional[str] = None
+    accepted_on: str
+    justification: str
+    scope: Optional[str] = None
+    valid_until: Optional[str] = None
+    reference: Optional[str] = None
+    withdrawn_on: Optional[str] = None
+    accepted_loss: Optional[float] = Field(None, description="the risk's expected loss a year when it was accepted")
+    loss_now: Optional[float] = None
+    status: str = Field(..., description="VALID, LOSS_HIGHER, EXPIRED, REPLACED or WITHDRAWN")
 
 
 class ObservationCreate(_In):

@@ -1745,6 +1745,37 @@ desktop application has an *Insurance* page (under *Risk register*); the
 *Insurance* sheet; the policies are in backups and every change is in the
 audit log.
 
+## Treatment, review and acceptance
+
+A risk has a **treatment** (reduce it, accept it, transfer it, avoid it) with a
+reason, and the dates it was **last reviewed** and is to be reviewed **next**.
+Without a next date a review is due after a year.
+
+Choosing to accept is not an acceptance. An **acceptance** records a decision
+someone made: who, when, why, what part of the risk, until when, and where it
+is written down. We, a customer and a regulator accept apart, and none stands
+for another. RiskMesh never accepts or renews anything itself, and no figure
+depends on any of this.
+
+The risk's expected loss after controls is kept with the acceptance. It is up
+for a new decision when its date has passed, or when that loss has risen by
+more than 5% since. A new decision is a new acceptance, which takes the place
+of the same party's earlier one for that risk; the earlier one can still be
+seen. One that no longer holds is withdrawn, not deleted.
+
+```
+riskmesh acceptances add "Ransomware" --by "The board" --until 2027-12-31 \
+    --justification "Costs more to remove than to carry"
+riskmesh acceptances list                      # each one, and whether it still holds
+riskmesh acceptances withdraw ID --reason "The loss is no longer small"
+```
+
+API: `GET/POST /api/acceptances`, `GET/PATCH/DELETE /api/acceptances/{id}`, and
+`GET /api/acceptances/reviews` for what someone must decide on. The desktop
+application has an *Acceptances* page (under *Risk register*) and the treatment
+and dates in the risk's dialog; the Excel workbook has an *Acceptances* sheet.
+The overviews for the risk manager and the risk owner show what is due.
+
 ## Objectives: what the risks threaten
 
 An **objective** is something the organisation must achieve: "keep the citizen
