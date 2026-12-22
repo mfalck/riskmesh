@@ -47,6 +47,13 @@ def forget_remembered_figures():
     MEMO.clear()
 
 
+@pytest.fixture(autouse=True)
+def forget_the_currency(monkeypatch):
+    """The command line keeps the currency of the workspace it opened: one test's must not show in the next."""
+    from riskmesh.presentation import cli
+    monkeypatch.setattr(cli, "CURRENCY", "")
+
+
 @pytest.fixture(params=BACKENDS)
 def repo(request, tmp_path):
     kind = request.param
