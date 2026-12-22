@@ -86,6 +86,9 @@ GET    /api/decisions/insurance                                               vi
 GET    /api/decisions/plan                                                    viewer
 GET    /api/demo                                                              viewer
 GET    /api/demo/tour                                                         viewer
+GET    /api/dependencies                                                      viewer
+GET    /api/dependencies/items                                                viewer
+GET    /api/dependencies/{item_id}                                            viewer
 GET    /api/driver-effects                                                    viewer
 GET    /api/drivers                                                           viewer
 GET    /api/drivers/overview                                                  viewer

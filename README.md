@@ -1787,6 +1787,43 @@ application has an *Acceptances* page (under *Risk register*) and the treatment
 and dates in the risk's dialog; the Excel workbook has an *Acceptances* sheet.
 The overviews for the risk manager and the risk owner show what is due.
 
+## Dependencies: what an item is linked to
+
+"This control failed its test: which risks stand behind it, and which customers
+do they reach?" RiskMesh answers from the relations that are already registered,
+so there is nothing more to enter. Choose a control, supplier, service, customer,
+risk, finding or another item and see:
+
+- **what it touches**: a control's risks, the services they can disrupt and the
+  customers who use them; a supplier's services, also as a subcontractor;
+- **what stands behind it**: a customer's services, their suppliers and
+  subcontractors, the risks, and the controls and findings on them.
+
+Every row has the number of steps (1 is direct) and the way there, such as
+"Backup reduces Ransomware; Ransomware can disrupt Portal". A row is marked when
+every way goes through a supplier the service has a working backup for. Two
+backups that share a failing subcontractor do not cover each other.
+
+Without an item it lists **what failed**: controls whose latest test failed,
+suppliers whose latest assurance report has no clean opinion, and both when they
+have an open high or critical finding; with how many risks, services and
+customers each is linked to, and the risks that no implemented control reduces.
+The loss shown is the expected loss of the linked risks, not the cost of the
+failure.
+
+A link says that two items are connected, not that one causes the other, and no
+figure depends on it. A shared owner or business unit is not a dependency.
+
+```
+riskmesh dependencies                                  # what failed, and what it touches
+riskmesh dependencies "Offline backups"                # one item, both ways
+riskmesh dependencies "Nordic Cloud A/S" --direct      # only the direct links
+```
+
+API: `GET /api/dependencies`, `/api/dependencies/items` and
+`/api/dependencies/{id}?max_distance=2`. The desktop application has a
+*Dependencies* page under *Risk register*: double-click a row to go on from it.
+
 ## Objectives: what the risks threaten
 
 An **objective** is something the organisation must achieve: "keep the citizen

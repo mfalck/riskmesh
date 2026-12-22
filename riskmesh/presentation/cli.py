@@ -38,6 +38,7 @@ from ..services import RiskService
 from ..services.closing import describe_uncertain
 from ..services.datasets import dataset_names
 from ..services.datasets import seed as seed_dataset
+from ..services.dependencies import ITEM_KINDS
 
 Z90 = 1.645   # a 90% interval is this many standard errors either side
 
@@ -87,6 +88,54 @@ def _acceptances(args, svc: RiskService) -> int:
         fields["customer_id"] = customer.id
     made = svc.create_acceptance(risk.id, args.justification, **fields)
     print(f"{risk.name}: accepted by {made.accepted_by}, expected loss a year {money(made.accepted_loss or 0).strip()}")
+    return 0
+
+
+DEPENDENCY_ATTENTION = {
+    "TEST_FAILED": "the latest test failed", "TEST_PARTIAL": "the latest test passed in part",
+    "NOT_IMPLEMENTED": "not implemented", "SERIOUS_FINDING": "an open high or critical finding",
+    "REPORT_OPINION": "an assurance report without a clean opinion", "OPEN": "open"}
+
+
+def _dependencies(args, svc: RiskService) -> int:
+    """riskmesh dependencies [ITEM]: what an item is linked to; without one, what failed and what it touches."""
+    def why(codes) -> str:
+        return ", ".join(DEPENDENCY_ATTENTION[c] for c in codes)
+    if not args.item:
+        d = svc.dependency_troubles()
+        for t in d["troubles"]:
+            print(f"{t['name']} ({t['kind']}): {why(t['attention'])}")
+            print(f"  linked to {t['risks']} risks, {t['services']} services, {t['customers']} customers; "
+                  f"expected loss a year of those risks {money(t['expected_annual_loss']).strip()}")
+        if not d["troubles"]:
+            print("No control or supplier is known to have failed.")
+        if d["risks_without_control"]:
+            print("\nRisks that no implemented control reduces:")
+            for r in d["risks_without_control"]:
+                print(f"  {r['name']}: {money(r['expected_annual_loss']).strip()} a year")
+        return 0
+    hits = [i for i in svc.dependency_items(args.kind) if args.item == i["id"]
+            or args.item.lower() == i["name"].lower()]
+    if not hits:
+        print(f"Error: nothing called {args.item!r} to follow links from", file=sys.stderr)
+        return 1
+    if len(hits) > 1:
+        print(f"Error: {len(hits)} items are called {args.item!r}: give --kind or the id", file=sys.stderr)
+        for i in hits:
+            print(f"  {i['kind']}  {i['id']}", file=sys.stderr)
+        return 1
+    d = svc.dependencies(hits[0]["id"], 1 if args.direct else None)
+    item = d["item"]
+    print(f"{item['name']} ({item['kind']})" + (f": {why(item['attention'])}" if item["attention"] else ""))
+    for side, title in (("affects", "It touches"), ("behind", "Behind it")):
+        print(f"\n{title}:" + ("" if d[side] else " nothing"))
+        for r in d[side]:
+            notes = why(r["attention"]) + ("; " if r["attention"] and r["backed_up"] else "") + \
+                ("covered by a backup supplier" if r["backed_up"] else "")
+            print(f"  {r['distance']}  {r['name']} ({r['kind']})" + (f"  [{notes}]" if notes else ""))
+            if not r["direct"]:
+                print("       " + "; ".join(f"{s['from']} {s['words']} {s['to']}" for s in r["path"]))
+    print(f"\n{d['note']}")
     return 0
 
 
@@ -1862,6 +1911,10 @@ def build_parser() -> argparse.ArgumentParser:
                        help="proposed: an alternative, valued in the decisions (default for add: in_force)")
     x = ins_sub.add_parser("remove", help="delete a policy")
     x.add_argument("name", help="the policy's name (or id)")
+    depp = sub.add_parser("dependencies", help="what a control, supplier, customer, risk ... is linked to, and how")
+    depp.add_argument("item", nargs="?", help="its name (or id); without it: what failed, and what that touches")
+    depp.add_argument("--kind", choices=ITEM_KINDS, help="when several items have the name")
+    depp.add_argument("--direct", action="store_true", help="only the direct links")
     accp = sub.add_parser("acceptances", help="who has accepted which risks, and until when")
     acc_sub = accp.add_subparsers(dest="acceptances_command", required=True)
     acc_sub.add_parser("list", help="the acceptances, and whether each still holds")
@@ -3043,6 +3096,8 @@ def run(args, svc: RiskService) -> int:
             for x in p["left_out"]:
                 print(f"  - {x['name']}: {x['reason']}")
         print_contradicted(v["contradicted_residuals"])
+    elif args.command == "dependencies":
+        return _dependencies(args, svc)
     elif args.command == "acceptances":
         return _acceptances(args, svc)
     elif args.command == "insurance":

@@ -1481,6 +1481,21 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     async def delete_policy(policy_id: str):
         svc.delete_policy(policy_id)
 
+    @api.get("/dependencies", tags=["risks"])
+    def dependency_troubles():
+        """The controls and suppliers that failed at something, with what each touches; and risks with no control."""
+        return svc.dependency_troubles()
+
+    @api.get("/dependencies/items", tags=["risks"])
+    def dependency_items(kind: Optional[str] = None):
+        """What one can follow the links of: id, kind and name."""
+        return svc.dependency_items(kind)
+
+    @api.get("/dependencies/{item_id}", tags=["risks"])
+    def dependencies(item_id: str, max_distance: Optional[int] = Query(None, ge=1)):
+        """What an item touches and what stands behind it, each with its distance and path. No causes, no figures."""
+        return svc.dependencies(item_id, max_distance)
+
     def _acceptance(acceptance_id: str) -> Dict[str, Any]:
         found = svc.get_acceptance(acceptance_id)
         return next(a for a in svc.list_acceptances(risk_id=found.risk_id) if a["id"] == acceptance_id)

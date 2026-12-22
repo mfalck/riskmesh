@@ -34,6 +34,14 @@
 
 ### Added
 
+- **Dependencies: what an item is linked to.** From a control, supplier, service,
+  customer, risk or finding, RiskMesh follows the relations already registered
+  and lists what it touches and what stands behind it, with the number of steps
+  and the way there, and whether a backup supplier covers it. It also lists the
+  controls and suppliers that failed at something, with the risks, services and
+  customers they are linked to, and the risks no implemented control reduces.
+  A link is not a cause, and no figure depends on it. On the new *Dependencies*
+  page, in `riskmesh dependencies` and at `/api/dependencies`.
 - **Risk acceptances, treatment and review dates.** An acceptance records who
   accepted a risk, when, why, how much of it and until when; ours, a customer's
   and a regulator's are apart. It keeps the expected loss the risk had, and is

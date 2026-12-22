@@ -66,6 +66,7 @@ from .core import ScoringScale, _is_optional, _now, _package_version  # noqa: F4
 from .currency import Currencies
 from .customer_report import CustomerReport
 from .decisions import DECISION_WRITE_METHODS, Decisions
+from .dependencies import Dependencies
 from .dora import DoraExtract
 from .drivers import DRIVER_WRITE_METHODS, Drivers
 from .evidence import EVIDENCE_WRITE_METHODS, Evidence
@@ -120,7 +121,7 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
                   Objectives, Threats, Decisions, Insurance, Drivers,
                   Scenarios, CustomerReport, RoleDashboard, ManagementReport, Significance, ExcelExchange, KrisFindings,
                   ReferenceData, Organisation, Accountability, Tour, Sandboxes, Promotion, Branding, SheetImport,
-                  ControlFrameworks, AssuranceReports, Horizon, RiskTreatment):
+                  ControlFrameworks, AssuranceReports, Horizon, RiskTreatment, Dependencies):
 
     # How much to calculate (analysis.interactive / analysis.reports in the config): "exact" adds the
     # risks up exactly with the analytic engine and leaves their dependence out (said in a note);

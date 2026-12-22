@@ -2610,6 +2610,178 @@ class AcceptancesPage(Page):
                 self.changed()
 
 
+DEPENDENCY_KIND = {
+    "control": "Control", "supplier": "Supplier", "service": "Service", "customer": "Customer", "risk": "Risk",
+    "objective": "Objective", "asset": "Asset", "finding": "Finding", "incident": "Incident",
+    "assurance_report": "Assurance report", "threat": "Threat", "weakness": "Weakness",
+    "threat_actor": "Threat actor", "driver": "Driver", "kri": "KRI", "risk_event": "Risk event",
+    "risk_acceptance": "Acceptance", "insurance_policy": "Insurance policy"}
+DEPENDENCY_ATTENTION = {
+    "TEST_FAILED": "Latest test failed", "TEST_PARTIAL": "Latest test passed in part",
+    "NOT_IMPLEMENTED": "Not implemented", "SERIOUS_FINDING": "Open high or critical finding",
+    "REPORT_OPINION": "Report without a clean opinion", "OPEN": "Open"}
+
+
+class DependenciesPage(Page):
+    """What an item touches and what stands behind it, with the way there; first, what is known to have failed."""
+
+    def __init__(self, svc, on_change):
+        super().__init__(svc, on_change)
+        self.item_id: Optional[str] = None
+        self.earlier: List[str] = []             # the items looked at before this one, for Back
+        self.layout_.addWidget(heading("Dependencies"))
+        intro = QLabel("Follows the links already registered between controls, risks, services, suppliers, customers "
+                       "and findings. A link says that two items are connected, not that one causes the other, and "
+                       "no figure depends on it.")
+        intro.setWordWrap(True)
+        self.layout_.addWidget(intro)
+        self.tabs = QTabWidget()
+        self.layout_.addWidget(self.tabs, 1)
+        self._build_failed()
+        self._build_links()
+
+    def _build_failed(self) -> None:
+        tab = QWidget()
+        box = QVBoxLayout(tab)
+        box.addWidget(QLabel("Controls and suppliers known to have failed at something (double-click to follow one)"))
+        self.failed = Table(["Item", "Kind", "Why", "Risks", "Services", "Customers", "Loss /yr of those risks"],
+                            numeric=[3, 4, 5, 6])
+        self.failed.doubleClicked.connect(self._follow_failed)
+        box.addWidget(self.failed, 2)
+        box.addWidget(QLabel("Risks that no implemented control reduces"))
+        self.bare = Table(["Risk", "Expected loss / year"], numeric=[1])
+        self.bare.doubleClicked.connect(self._follow_bare)
+        box.addWidget(self.bare, 1)
+        self.tabs.addTab(tab, "What failed")
+
+    def _build_links(self) -> None:
+        tab = QWidget()
+        box = QVBoxLayout(tab)
+        bar = QHBoxLayout()
+        self.kind = QComboBox()
+        for kind, text in DEPENDENCY_KIND.items():
+            self.kind.addItem(tr(text), kind)
+        self.kind.currentIndexChanged.connect(self._fill_items)
+        self.choice = QComboBox()
+        self.choice.setMinimumWidth(320)
+        self.choice.activated.connect(self._chosen)
+        self.back = QPushButton("Back")
+        self.back.clicked.connect(self.go_back)
+        self.direct = QCheckBox("Only direct links")
+        self.direct.toggled.connect(self._show_item)
+        bar.addWidget(self.kind)
+        bar.addWidget(self.choice, 1)
+        bar.addWidget(self.direct)
+        bar.addWidget(self.back)
+        box.addLayout(bar)
+        self.state = QLabel("")
+        self.state.setWordWrap(True)
+        role(self.state, "muted")
+        box.addWidget(self.state)
+        columns = ["Item", "Kind", "Steps", "State", "Loss /yr", "Linked through"]
+        box.addWidget(QLabel("What it touches (double-click to follow an item)"))
+        self.affects = Table(columns, numeric=[2, 4])
+        self.affects.doubleClicked.connect(self._follow_affects)
+        box.addWidget(self.affects, 1)
+        box.addWidget(QLabel("What stands behind it"))
+        self.behind = Table(columns, numeric=[2, 4])
+        self.behind.doubleClicked.connect(self._follow_behind)
+        box.addWidget(self.behind, 1)
+        self.tabs.addTab(tab, "Follow the links")
+
+    @staticmethod
+    def _why(codes: List[str]) -> str:
+        return ", ".join(tr(DEPENDENCY_ATTENTION[c]) for c in codes)
+
+    def refresh(self) -> None:
+        found = self.svc.dependency_troubles()
+        self.failed.fill([[t["name"], tr(DEPENDENCY_KIND[t["kind"]]), self._why(t["attention"]), t["risks"],
+                           t["services"], t["customers"], money(t["expected_annual_loss"])]
+                          for t in found["troubles"]], keys=[t["id"] for t in found["troubles"]])
+        bare = found["risks_without_control"]
+        self.bare.fill([[r["name"], money(r["expected_annual_loss"])] for r in bare], keys=[r["id"] for r in bare])
+        self._fill_items()
+
+    def _fill_items(self, *_: Any) -> None:
+        """The items of the chosen kind; the one looked at stays chosen while it exists."""
+        items = self.svc.dependency_items(self.kind.currentData())
+        self.choice.blockSignals(True)
+        self.choice.clear()
+        for i in items:
+            self.choice.addItem(i["name"], i["id"])
+        at = self.choice.findData(self.item_id)
+        self.choice.setCurrentIndex(max(0, at) if items else -1)
+        self.choice.blockSignals(False)
+        self.item_id = self.choice.currentData()
+        self._show_item()
+
+    def _chosen(self, *_: Any) -> None:
+        if self.choice.currentData() != self.item_id:
+            self._remember()
+            self.item_id = self.choice.currentData()
+            self._show_item()
+
+    def _remember(self) -> None:
+        if self.item_id:
+            self.earlier.append(self.item_id)
+
+    def follow(self, item_id: Optional[str], remember: bool = True) -> None:
+        """Shows an item's links, whatever its kind."""
+        kinds = {i["id"]: i["kind"] for i in self.svc.dependency_items()}
+        if not item_id or item_id not in kinds:
+            return
+        if remember and item_id != self.item_id:
+            self._remember()
+        self.item_id = item_id
+        self.kind.blockSignals(True)
+        self.kind.setCurrentIndex(self.kind.findData(kinds[item_id]))
+        self.kind.blockSignals(False)
+        self._fill_items()
+        self.tabs.setCurrentIndex(1)
+
+    def go_back(self) -> None:
+        there = {i["id"] for i in self.svc.dependency_items()}
+        while self.earlier:
+            item_id = self.earlier.pop()
+            if item_id in there:                 # not deleted since
+                self.follow(item_id, remember=False)
+                break
+        self.back.setEnabled(bool(self.earlier))
+
+    def _follow_failed(self, *_: Any) -> None:
+        self.follow(self.failed.selected_key())
+
+    def _follow_bare(self, *_: Any) -> None:
+        self.follow(self.bare.selected_key())
+
+    def _follow_affects(self, *_: Any) -> None:
+        self.follow(self.affects.selected_key())
+
+    def _follow_behind(self, *_: Any) -> None:
+        self.follow(self.behind.selected_key())
+
+    def _show_item(self, *_: Any) -> None:
+        self.back.setEnabled(bool(self.earlier))
+        if not self.item_id:
+            self.affects.fill([])
+            self.behind.fill([])
+            self.state.setText("")
+            return
+        found = self.svc.dependencies(self.item_id, 1 if self.direct.isChecked() else None)
+        self.state.setText(self._why(found["item"]["attention"]))
+        for table, rows in ((self.affects, found["affects"]), (self.behind, found["behind"])):
+            table.fill([self._row(r) for r in rows], keys=[r["id"] for r in rows])
+
+    def _row(self, r: Dict[str, Any]) -> List[Any]:
+        state = [self._why(r["attention"])] if r["attention"] else []
+        if r["backed_up"]:
+            state.append(tr("Covered by a backup supplier"))
+        way = "; ".join(f"{s['from']} {tr(s['words'])} {s['to']}" for s in r["path"])
+        loss = r["expected_annual_loss"]
+        return [r["name"], tr(DEPENDENCY_KIND[r["kind"]]), r["distance"], ", ".join(state),
+                money(loss) if loss is not None else "", way]
+
+
 class ObjectivesPage(Page):
     """What we must achieve, the risks that threaten it and the risk to each objective."""
 
