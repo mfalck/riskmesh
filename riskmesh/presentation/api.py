@@ -1603,6 +1603,25 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         return {**svc.calculation, "dependence": svc.dependence(unit_id),
                 "full": {"engine": engine, "vary_drivers": vary, "note": note}, "prepare": preparer is not None}
 
+    @api.get("/analysis/copula", tags=["analysis"])
+    def get_copula():
+        """
+        How correlated risks' bad years are joined in the calculations: "gaussian" (the default) or "t"
+        with its degrees of freedom, and tail_stress (0-1: in 10% of the years every correlation moves
+        that far towards 1). From analysis.copula in the configuration until changed here.
+        """
+        return svc.copula_info()
+
+    @api.put("/analysis/copula", tags=["analysis"])
+    @needs("admin")
+    def put_copula(body: s.CopulaIn):
+        """
+        Chooses the copula for this workspace's calculations until the server restarts (the
+        configuration's analysis.copula is the lasting choice). Stored runs keep theirs: a run with
+        another copula is never reused, and closed periods keep their figures.
+        """
+        return svc.set_copula(body.copula, body.degrees_of_freedom, body.tail_stress)
+
     @api.post("/analysis/prepare", tags=["analysis"], status_code=202)
     @needs("viewer")
     async def prepare_now():

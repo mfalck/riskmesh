@@ -245,8 +245,9 @@ class Simulation:
     """One basis (before or after controls) of the closing figures, extended block by block."""
 
     def __init__(self, risks: Dict[str, Dict[str, Any]], units: Dict[str, Dict[str, Any]], residual: bool,
-                 correlations: Sequence[Pair], policies: Sequence[Dict[str, Any]] = ()):
-        self.risks, self.units, self.residual = risks, units, residual
+                 correlations: Sequence[Pair], policies: Sequence[Dict[str, Any]] = (),
+                 copula: Any = None):
+        self.risks, self.units, self.residual, self.copula = risks, units, residual, copula
         # the insurance in force on these risks; the net figures are only of the losses after controls
         self.policies = [p for p in policies if any(rid in risks for rid in p["risk_ids"])] if residual else []
         self.policy_of = {rid: i for i, p in enumerate(self.policies) for rid in p["risk_ids"] if rid in risks}
@@ -313,7 +314,8 @@ class Simulation:
             self.by_risk[risk_id].add(losses)  # a risk's own figures are before the customers' annual caps
 
         correlation = risk_model.simulate_each(self.risks, BLOCK_YEARS, self.blocks + 1, self.residual,
-                                               self.correlations, use, split=True, tick=tick, covers=self.covers)
+                                               self.correlations, use, split=True, tick=tick, covers=self.covers,
+                                               copula=self.copula)
         # the customers' annual penalty caps come off the units and the total, as in run_simulation
         for key, excess in risk_model.cap_excess(terms, self.term_info).items():
             safe = np.where(terms[key] > 0, terms[key], 1.0)
@@ -535,7 +537,8 @@ def _kept(figures: Dict[str, Any]) -> Dict[str, float]:
 # =========================================================================
 
 def simulate(risks: Dict[str, Dict[str, Any]], units: Dict[str, Dict[str, Any]], correlations: Sequence[Pair],
-             progress: Optional[Progress] = None, policies: Sequence[Dict[str, Any]] = ()
+             progress: Optional[Progress] = None, policies: Sequence[Dict[str, Any]] = (),
+             copula: Any = None
              ) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
     """
     The figures before and after controls, {"inherent": report, "residual": report}, and the
@@ -546,7 +549,7 @@ def simulate(risks: Dict[str, Dict[str, Any]], units: Dict[str, Dict[str, Any]],
         if progress:
             progress(0, SIMULATING)
 
-    both = [Simulation(risks, units, residual, correlations, policies) for residual in (False, True)]
+    both = [Simulation(risks, units, residual, correlations, policies, copula) for residual in (False, True)]
     uncertain: List[Dict[str, Any]] = []
     for blocks in STAGES:
         while both[0].blocks < blocks:
@@ -561,13 +564,18 @@ def simulate(risks: Dict[str, Dict[str, Any]], units: Dict[str, Dict[str, Any]],
 
 
 def calculate(risks: Dict[str, Dict[str, Any]], units: Dict[str, Dict[str, Any]], correlations: Sequence[Pair],
-              progress: Optional[Progress] = None, policies: Sequence[Dict[str, Any]] = ()) -> Dict[str, Any]:
-    """Everything a closing needs. The control comes first: it is the quickest to stop on."""
+              progress: Optional[Progress] = None, policies: Sequence[Dict[str, Any]] = (),
+              copula: Any = None) -> Dict[str, Any]:
+    """
+    Everything a closing needs. The control comes first: it is the quickest to stop on. `copula`
+    (dependence.Copula, default Gaussian) joins the correlated risks; a closing records it when it is
+    not the default.
+    """
     check_size(risks)  # before anything is simulated
     checked = control(risks, units, progress)
-    reports, uncertain = simulate(risks, units, correlations, progress, policies)
+    reports, uncertain = simulate(risks, units, correlations, progress, policies, copula)
     inherent, residual = reports["inherent"]["total"], reports["residual"]["total"]
-    return {**reports,
+    out = {**reports,
             "reduction_in_expected_loss": inherent["mean"] - residual["mean"],
             "reduction_in_p99": inherent["p99"] - residual["p99"],
             "closing": {"method": METHOD, "blocks": reports["residual"]["blocks"], "block_years": BLOCK_YEARS,
@@ -576,3 +584,6 @@ def calculate(risks: Dict[str, Dict[str, Any]], units: Dict[str, Dict[str, Any]]
                         "target": TARGET, "tvar_target": TVAR_TARGET, "interval_level": pooled.LEVEL,
                         "must_accept": [list(m) for m in MUST_ACCEPT],
                         "versions": versions(), "control": checked, "uncertain": uncertain}}
+    if copula is not None and not copula.is_default:
+        out["closing"]["copula"] = {**copula.as_dict(), "name": copula.name()}
+    return out

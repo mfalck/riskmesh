@@ -39,6 +39,7 @@ GET    /api/acceptances/reviews                                               vi
 GET    /api/acceptances/{acceptance_id}                                       viewer
 GET    /api/accountability                                                    viewer
 GET    /api/analysis/calculation                                              viewer
+GET    /api/analysis/copula                                                   viewer
 GET    /api/appetites                                                         viewer
 GET    /api/appetites/{appetite_id}                                           viewer
 GET    /api/assets                                                            viewer
@@ -299,6 +300,7 @@ POST   /api/users/{user_id}/tokens                                            ad
 POST   /api/vulnerabilities/import                                            editor
 POST   /api/vulnerabilities/rebuild                                           admin
 POST   /api/weaknesses                                                        editor
+PUT    /api/analysis/copula                                                   admin
 PUT    /api/business-units/{unit_id}/delegates/{person_id}                    editor
 PUT    /api/business-units/{unit_id}/risk-owner                               editor
 PUT    /api/frameworks/applicability                                          editor

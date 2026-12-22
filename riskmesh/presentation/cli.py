@@ -546,7 +546,8 @@ def print_report(report: Dict[str, Any], title: str) -> None:
         print(f"\nNote: {corr['pair_count']} correlations are not applied. {corr['note']}")
     elif corr:
         print(f"\n{len(corr['pairs'])} correlations applied" +
-              (" (the pairs did not fit together and were adjusted to the nearest valid set)" if corr["adjusted"] else ""))
+              (" (the pairs did not fit together and were adjusted to the nearest valid set)" if corr["adjusted"] else "")
+              + (f", joined by a {corr['copula']['name']}" if corr.get("copula") else ""))
 
     if report.get("non_monetary"):
         print_non_monetary(report["non_monetary"])
@@ -1561,6 +1562,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--user", help="name recorded in the audit log (default: [user] name or login name); "
                                   "the login name is always recorded with a name that differs from it. With "
                                   "login turned on: the user to sign in as (or an API token in RISKMESH_TOKEN)")
+    p.add_argument("--copula", choices=["gaussian", "t"],
+                   help="how correlated risks' bad years are joined (default: analysis.copula in the config)")
+    p.add_argument("--df", "--degrees-of-freedom", dest="degrees_of_freedom", type=float, metavar="NU",
+                   help="the t-copula's degrees of freedom, 2-100 (default 4); fewer: worst years more together")
+    p.add_argument("--tail-stress", type=float, metavar="S",
+                   help="0-1: in 10%% of the years every correlation moves this far towards 1 (default 0)")
     p.add_argument("-w", "--workspace", help="which workspace to work in, or <workspace>~<sandbox> "
                                              "(default: RISKMESH_WORKSPACE or default)")
     sub = p.add_subparsers(dest="command", required=True)
@@ -2410,6 +2417,11 @@ def main(argv=None) -> int:
         CURRENCY = svc.currency_code
         with svc.repo:
             svc.reason = args.reason
+            if args.copula or args.degrees_of_freedom is not None or args.tail_stress is not None:
+                kind = args.copula or ("t" if args.degrees_of_freedom is not None else svc.copula.kind)
+                svc.set_copula(kind, args.degrees_of_freedom if args.degrees_of_freedom is not None else
+                               svc.copula.degrees_of_freedom,
+                               args.tail_stress if args.tail_stress is not None else svc.copula.tail_stress)
             notice = svc.demo_notice()
             if notice and args.command != "demo":
                 print(f"*** {notice} ***", file=sys.stderr)  # on stderr: output for other programs is unchanged

@@ -46,14 +46,141 @@ percentiles of sums of such risks came out too low.
 A coefficient is the correlation of what drives the two risks' own bad luck. The correlation of
 the losses themselves (`achieved`, which also contains the drivers) differs: lower when a risk has
 many loss-free years (all those zeros tie), higher when they share a driver.
+
+Tail dependence (the copula, see Copula). The Gaussian copula above has no tail dependence: the
+further out in the tail, the more two correlated risks' worst years come apart. Two options, both
+on top of the same correlations, and neither changes a risk's own annual loss:
+* the t-copula with `degrees_of_freedom` (nu): in each year the normal scores of a group of
+  correlated risks (risks linked by correlations, directly or through others) are divided by one
+  common sqrt(W / nu), W chi-squared with nu degrees of freedom. A year with a small W is bad for
+  all of them together. The fewer the degrees of freedom, the stronger; as nu grows it becomes the
+  Gaussian copula. Risks in different groups stay independent, as do risks without correlations.
+* tail stress (0-1): in a share STRESSED_YEARS of the years (drawn for each group of correlated
+  risks), the group's correlation matrix is moved that part of the way towards all ones:
+  rho + s (1 - rho) for every two risks of the group, also those without a correlation of their
+  own (0 within the group). That is a valid correlation matrix whatever s is. Both sets of years
+  keep each risk's own losses (a mixture of copulas), so only how the bad years coincide changes;
+  the worst years of the total come mostly from the stressed years. The average correlation over
+  all years rises by STRESSED_YEARS * s * (1 - rho).
+The Gaussian copula without stress is the default, and draws exactly as before.
 """
 
+from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 from scipy import stats
 
+from .errors import ValidationError
+
 Pair = Tuple[str, str, float]
+
+COPULAS = ("gaussian", "t")
+DEFAULT_DEGREES_OF_FREEDOM = 4.0
+LEAST_DEGREES_OF_FREEDOM = 2.0     # below 2 the t distribution has no variance
+MOST_DEGREES_OF_FREEDOM = 100.0    # beyond this it is the Gaussian copula for every purpose here
+STRESSED_YEARS = 0.10              # the share of years in which tail stress moves the correlations
+
+
+@dataclass(frozen=True)
+class Copula:
+    """
+    How correlated risks' bad years are joined (see the module): "gaussian" or "t" (with
+    degrees_of_freedom), and tail_stress (0: none; 1: every correlation is 1 in the stressed years).
+    """
+    kind: str = "gaussian"
+    degrees_of_freedom: Optional[float] = None
+    tail_stress: float = 0.0
+
+    @classmethod
+    def make(cls, kind: Optional[str] = None, degrees_of_freedom: Optional[float] = None,
+             tail_stress: Optional[float] = None) -> "Copula":
+        """A checked copula (ValidationError if a value is outside what is allowed)."""
+        kind = (kind or "gaussian").strip().lower()
+        if kind in ("normal", "gauss"):
+            kind = "gaussian"
+        if kind in ("student-t", "student_t"):
+            kind = "t"
+        if kind not in COPULAS:
+            raise ValidationError("copula must be 'gaussian' or 't'.")
+        nu: Optional[float] = None
+        if kind == "t":
+            nu = float(degrees_of_freedom if degrees_of_freedom is not None else DEFAULT_DEGREES_OF_FREEDOM)
+            if not LEAST_DEGREES_OF_FREEDOM <= nu <= MOST_DEGREES_OF_FREEDOM:
+                raise ValidationError(f"degrees_of_freedom must be between {LEAST_DEGREES_OF_FREEDOM:g} and "
+                                      f"{MOST_DEGREES_OF_FREEDOM:g}.")
+        stress = float(tail_stress or 0.0)
+        if not 0.0 <= stress <= 1.0:
+            raise ValidationError("tail_stress must be between 0 and 1.")
+        return cls(kind, nu, stress)
+
+    @classmethod
+    def from_dict(cls, d: Optional[Dict[str, Any]]) -> "Copula":
+        d = d or {}
+        return cls.make(d.get("copula") or d.get("kind"), d.get("degrees_of_freedom"), d.get("tail_stress"))
+
+    @property
+    def is_default(self) -> bool:
+        """The Gaussian copula without stress: the figures as before tail dependence came in."""
+        return self.kind == "gaussian" and self.tail_stress == 0
+
+    @property
+    def t(self) -> bool:
+        return self.kind == "t"
+
+    @property
+    def nu(self) -> Optional[float]:
+        """The t-copula's degrees of freedom (None for the Gaussian copula)."""
+        return float(self.degrees_of_freedom or DEFAULT_DEGREES_OF_FREEDOM) if self.t else None
+
+    def as_dict(self) -> Dict[str, Any]:
+        """For settings, fingerprints and reports."""
+        return {"copula": self.kind, "degrees_of_freedom": self.degrees_of_freedom, "tail_stress": self.tail_stress,
+                "stressed_years": STRESSED_YEARS if self.tail_stress else None}
+
+    def name(self) -> str:
+        """In words, for notes and the model card."""
+        base = (f"t-copula with {self.degrees_of_freedom:g} degrees of freedom" if self.t else "Gaussian copula")
+        if self.tail_stress:
+            base += (f", correlations stressed {self.tail_stress:.0%} of the way towards 1 in "
+                     f"{STRESSED_YEARS:.0%} of the years")
+        return base
+
+    def stressed(self, pairs: Sequence[Pair]) -> List[Pair]:
+        """
+        Every two risks of a group of correlated risks with their correlation in a stressed year
+        (from the valid matrix of the given pairs, as the ordinary years use).
+        """
+        ids = sorted({rid for a, b, _ in pairs for rid in (a, b)})
+        target, _ = correlation_matrix(ids, pairs)
+        s = self.tail_stress
+        out = []
+        for g in groups_of(ids, pairs):
+            for x, i in enumerate(g):
+                for j in g[x + 1:]:
+                    out.append((ids[i], ids[j], float(target[i, j]) + s * (1.0 - float(target[i, j]))))
+        return out
+
+
+GAUSSIAN = Copula()
+
+
+def groups_of(ids: Sequence[str], pairs: Sequence[Pair]) -> List[List[int]]:
+    """The positions in `ids` of each group of risks linked by the pairs (directly or through others)."""
+    parent = list(range(len(ids)))
+    pos = {rid: i for i, rid in enumerate(ids)}
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    for a, b, _ in pairs:
+        parent[find(pos[b])] = find(pos[a])
+    out: Dict[int, List[int]] = {}
+    for i in range(len(ids)):
+        out.setdefault(find(i), []).append(i)
+    return list(out.values())
 
 STRATUM_YEARS = 1_000  # at most this many years in a stratum of (almost) the same driver multiplier
 STRATUM_WIDTH = 0.02  # and at most this difference in the logarithm of the multiplier (2%)
@@ -96,23 +223,43 @@ def strata(key: Optional[np.ndarray], n: int) -> Optional[np.ndarray]:
     return out
 
 
+def _scores(target: np.ndarray, n: int, rng: np.random.Generator) -> np.ndarray:
+    """n rows of normal scores whose correlation is exactly `target` (Iman & Conover)."""
+    scores = stats.norm.ppf(np.arange(1, n + 1) / (n + 1))
+    s = np.column_stack([rng.permutation(scores) for _ in range(len(target))])
+    e = np.corrcoef(s, rowvar=False) if len(target) > 1 else np.eye(1)
+    return s @ np.linalg.inv(np.linalg.cholesky(e)).T @ np.linalg.cholesky(target).T
+
+
 def reorder(columns: Dict[str, np.ndarray], pairs: Sequence[Pair], rng: np.random.Generator,
-            key_of: Optional[Callable[[str], Optional[np.ndarray]]] = None) -> Tuple[Dict[str, np.ndarray], bool]:
+            key_of: Optional[Callable[[str], Optional[np.ndarray]]] = None,
+            copula: "Copula" = GAUSSIAN) -> Tuple[Dict[str, np.ndarray], bool]:
     """
     Permutations (one per correlated risk) that give the annual losses in `columns` the
-    correlations of `pairs`, on top of their drivers. `key_of(risk id)` is the risk's yearly
-    driver multiplier (None without a varying driver). Apply a risk's permutation to everything
-    simulated for it (total and consequence parts alike).
+    correlations of `pairs`, on top of their drivers, joined by `copula`. `key_of(risk id)` is the
+    risk's yearly driver multiplier (None without a varying driver). Apply a risk's permutation to
+    everything simulated for it (total and consequence parts alike).
     """
     ids = sorted({rid for a, b, _ in pairs for rid in (a, b)})
     if not ids:
         return {}, False
     target, adjusted = correlation_matrix(ids, pairs)
     n = len(columns[ids[0]])
-    scores = stats.norm.ppf(np.arange(1, n + 1) / (n + 1))
-    s = np.column_stack([rng.permutation(scores) for _ in ids])
-    e = np.corrcoef(s, rowvar=False) if len(ids) > 1 else np.eye(1)
-    t = s @ np.linalg.inv(np.linalg.cholesky(e)).T @ np.linalg.cholesky(target).T
+    t = _scores(target, n, rng)
+    if not copula.is_default:   # drawn after the Gaussian scores, so those are the same as without it
+        groups = groups_of(ids, pairs)
+        if copula.tail_stress:
+            stressed, more = correlation_matrix(ids, copula.stressed(pairs))
+            adjusted = adjusted or more
+            ts = _scores(stressed, n, rng)
+            for g in groups:
+                years = np.flatnonzero(rng.random(n) < STRESSED_YEARS)
+                for column in g:
+                    t[years, column] = ts[years, column]
+        if copula.t:
+            nu = float(copula.nu or DEFAULT_DEGREES_OF_FREEDOM)
+            for g in groups:
+                t[:, g] /= np.sqrt(rng.chisquare(nu, n) / nu)[:, None]
     perms = {}
     for j, rid in enumerate(ids):
         group = strata(key_of(rid) if key_of else None, n)

@@ -58,6 +58,7 @@ class Organisation(ServiceCore):
     """Mixin for RiskService."""
 
     if TYPE_CHECKING:  # members of other service areas this one uses
+        copula: Any   # dependence.Copula, see RiskService.copula
         def _check_unit_rules(self, bu: BusinessUnit) -> None: ...
         def get_business_unit(self, unit_id: str) -> BusinessUnit: ...
         def engine_risks(self, risks: List[Risk]) -> Dict[str, Dict[str, Any]]: ...
@@ -644,7 +645,7 @@ class Organisation(ServiceCore):
         if simulated and risks:
             units_d = {u.id: u.to_dict() for u in units.values()}
             sim = risk_model.run_simulation(risks, units_d, n_trials=n_trials, seed=seed, residual=residual,
-                                            correlations=pairs)
+                                            correlations=pairs, copula=self.copula)
 
         def figures(ids: Iterable[str]) -> Dict[str, Any]:
             key = frozenset(ids)

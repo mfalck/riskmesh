@@ -23,9 +23,10 @@ The other uncertain figures are marked wherever they are shown.
 import copy
 import time
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, ContextManager, Dict, List, Optional
 
 from ..domain import analytic, audit, closing, pooled, risk_model
+from ..domain.dependence import Copula
 from ..domain.errors import ConflictError, ValidationError
 from ..domain.models import AnalysisRun, ClosingJob, ReportingPeriod, Risk, new_id
 from ..domain.periods import parse_period
@@ -68,6 +69,8 @@ class Closing(ServiceCore):
     """Mixin for RiskService."""
 
     if TYPE_CHECKING:  # members of other service areas this one uses
+        copula: Any   # dependence.Copula, see RiskService.copula
+        def _with_copula(self, copula: Any) -> ContextManager[None]: ...
         def _scoped_risks(self, unit_id: Optional[str]) -> List[Risk]: ...
         def _scoped_engine(self, risks: List[Risk], unit_id: Optional[str]) -> Dict[str, Dict[str, Any]]: ...
         def _open_units(self) -> List[Any]: ...
@@ -80,10 +83,12 @@ class Closing(ServiceCore):
 
     # -- the run ------------------------------------------------------------------------------
 
-    @staticmethod
-    def closing_params() -> Dict[str, Any]:
+    def closing_params(self) -> Dict[str, Any]:
         """Everything the figures depend on besides the data: a change of any of it needs a new run."""
-        return {"mode": "compare", "engine": "closing", "unit_id": None, "method": closing.METHOD,
+        copula = getattr(self, "copula", None)
+        # the copula only when it is not the default, so earlier runs keep their fingerprints
+        extra = {} if copula is None or copula.is_default else {"copula": copula.as_dict()}
+        return {**extra, "mode": "compare", "engine": "closing", "unit_id": None, "method": closing.METHOD,
                 "block_years": closing.BLOCK_YEARS, "stages": list(closing.STAGES), "target": closing.TARGET,
                 "control_blocks": closing.CONTROL_BLOCKS, "control_level": closing.CONTROL_LEVEL,
                 "tvar_target": closing.TVAR_TARGET, "tvar_largest": closing.TVAR_LARGEST,
@@ -116,7 +121,7 @@ class Closing(ServiceCore):
         inputs = inputs if inputs is not None else self.closing_inputs()
         return closing.calculate(copy.deepcopy(inputs["risks"]), copy.deepcopy(inputs["units"]),
                                  [tuple(p) for p in inputs["correlations"]], progress,
-                                 copy.deepcopy(inputs.get("policies") or []))
+                                 copy.deepcopy(inputs.get("policies") or []), self.copula)
 
     def prepare_closing(self, stop: Optional[Callable[[], bool]] = None,
                         report_progress: Optional[Callable[[int, str], None]] = None) -> AnalysisRun:
@@ -173,6 +178,11 @@ class Closing(ServiceCore):
 
     def _calculate_and_store(self, token: str, stop: Optional[Callable[[], bool]],
                              report_progress: Optional[Callable[[int, str], None]]) -> AnalysisRun:
+        with self._with_copula(self.copula):   # one for the settings and the figures, whatever is chosen meanwhile
+            return self._calculate_closing_run(token, stop, report_progress)
+
+    def _calculate_closing_run(self, token: str, stop: Optional[Callable[[], bool]],
+                               report_progress: Optional[Callable[[int, str], None]]) -> AnalysisRun:
         params = self.closing_params()
         fingerprint = self.analysis_fingerprint(params)
         progress = self._signs_of_life(token, stop, report_progress)
@@ -208,8 +218,16 @@ class Closing(ServiceCore):
         """Reproducing one is a heavy calculation, which needs an administrator."""
         return self._require(AnalysisRun, run_id, "Analysis run").engine == "closing"
 
+    def _copula_of(self, run_id: str) -> Copula:
+        """The copula a run was made with."""
+        return Copula.from_dict(self._require(AnalysisRun, run_id, "Analysis run").params.get("copula"))
+
     def reproduction_impossible(self, run_id: str) -> Optional[Dict[str, Any]]:
         """Why a closing run cannot be reproduced now, without calculating anything (None: it can)."""
+        with self._with_copula(self._copula_of(run_id)):   # another choice now does not stand in the way
+            return self._reproduction_impossible(run_id)
+
+    def _reproduction_impossible(self, run_id: str) -> Optional[Dict[str, Any]]:
         run = self._require(AnalysisRun, run_id, "Analysis run")
         if run.inputs is None and self.analysis_fingerprint(run.params) != run.fingerprint:
             return {"reproducible": None,
@@ -233,6 +251,11 @@ class Closing(ServiceCore):
     def run_reproduction_job(self, token: str, run_id: str, stop: Optional[Callable[[], bool]] = None,
                              report_progress: Optional[Callable[[int, str], None]] = None) -> Dict[str, Any]:
         """Does the work; whatever happens, the job is ended. Nothing else is changed."""
+        with self._with_copula(self._copula_of(run_id)):
+            return self._reproduce(token, run_id, stop, report_progress)
+
+    def _reproduce(self, token: str, run_id: str, stop: Optional[Callable[[], bool]],
+                   report_progress: Optional[Callable[[int, str], None]]) -> Dict[str, Any]:
         try:
             self._beat_closing_job(token, 0, "starting")
             result = self.reproduction_impossible(run_id)

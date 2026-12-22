@@ -3425,3 +3425,54 @@ class AssuranceReportsDialog(QDialog):
                                         "archived PDF stay.") == QMessageBox.Yes:
             if guarded(self, lambda: self.svc.delete_assurance_report(key)) is not None:
                 self.refresh()
+
+
+class CopulaDialog(BaseDialog):
+    """
+    How correlated risks' bad years are joined (domain/dependence.py): the Gaussian copula or the
+    t-copula with its degrees of freedom, and tail stress. For this session; the configuration's
+    analysis.copula is the lasting choice. The service checks the values.
+    """
+
+    def __init__(self, svc: RiskService, parent: Optional[QWidget] = None):
+        super().__init__("Tail dependence", False, parent)
+        current = svc.copula_info()
+        intro = QLabel("The Gaussian copula links correlated risks less in the very worst years than practice "
+                       "suggests. The t-copula puts more of their worst years together, the more so the fewer "
+                       "its degrees of freedom. Tail stress moves every correlation towards 1 in 10% of the "
+                       "years. Neither changes a risk's own losses; only how its bad years coincide with others'.")
+        intro.setWordWrap(True)
+        self.form.addRow(intro)
+        self.kind = QComboBox()
+        self.kind.addItem("Gaussian copula (the default)", "gaussian")
+        self.kind.addItem("t-copula", "t")
+        self.kind.setCurrentIndex(1 if current.get("copula") == "t" else 0)
+        self.form.addRow("Copula", self.kind)
+        self.nu = QDoubleSpinBox()
+        low, high = current.get("degrees_of_freedom_range") or (2, 100)
+        self.nu.setRange(float(low), float(high))
+        self.nu.setDecimals(1)
+        self.nu.setSingleStep(1)
+        self.nu.setValue(float(current.get("degrees_of_freedom") or 4))
+        self.nu.setToolTip("Fewer degrees of freedom: the worst years come together more often (4 is common).")
+        self.form.addRow("Degrees of freedom", self.nu)
+        self.stress = QSpinBox()
+        self.stress.setRange(0, 100)
+        self.stress.setSuffix(" %")
+        self.stress.setValue(round(float(current.get("tail_stress") or 0) * 100))
+        self.stress.setToolTip("How far every correlation moves towards 1 in the stressed years (0: no stress).")
+        self.form.addRow("Tail stress", self.stress)
+        note = QLabel("Stored runs keep the copula they were made with, and closed periods keep their figures.")
+        note.setWordWrap(True)
+        self.form.addRow(note)
+        self.kind.currentIndexChanged.connect(self._follow)
+        self._follow()
+        self.finish()
+
+    def _follow(self) -> None:
+        self.nu.setEnabled(self.kind.currentData() == "t")
+
+    def values(self) -> Tuple[str, Optional[float], float]:
+        """(copula, degrees of freedom or None, tail stress 0-1)."""
+        kind = str(self.kind.currentData())
+        return kind, (self.nu.value() if kind == "t" else None), self.stress.value() / 100

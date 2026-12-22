@@ -19,8 +19,8 @@ LIMITATIONS = (
     "Only the risks in the register are counted; a risk that is not there adds nothing.",
     "Within a risk, events happen independently and their losses are independent of each other.",
     "The tail beyond the estimated points is that of the chosen distribution; P99 and TVaR depend on it.",
-    "Risks are independent unless a driver, an outage or a correlation joins them; a correlation has no "
-    "tail dependence.",
+    "Risks are independent unless a driver, an outage or a correlation joins them; with the Gaussian copula "
+    "(the default) a correlation has no tail dependence.",
     "Controls act as multipliers and fail independently of the events.",
     "Consequences that are not money are shown apart and never added to the amounts.",
 )
@@ -56,6 +56,11 @@ def conditions(facts: Dict[str, Any]) -> Dict[str, List[str]]:
     if method["dependence"] and not method["dependence_included"]:
         cautions.append(f"The dependence between risks is left out of these figures ({method['dependence']}): "
                         "the tail of the total (P99, TVaR) is too light. Use the full calculation for the tail.")
+    copula = method.get("copula") or {}
+    if (copula.get("applies") and method["dependence_included"]
+            and (copula.get("copula", "gaussian") != "gaussian" or copula.get("tail_stress"))):
+        cautions.append(f"The correlations are joined by a {copula['name']}: the tail of the total is heavier "
+                        "than with the Gaussian copula, by assumption rather than from data.")
 
     outcomes = facts["outcomes"]
     last = outcomes.get("last_check")
@@ -120,6 +125,9 @@ def markdown(card: Dict[str, Any]) -> str:
     if m["dependence"]:
         lines.append(f"- Dependence: {m['dependence']} ("
                      + ("included" if m["dependence_included"] else "left out") + ").")
+    copula = m.get("copula") or {}
+    if copula.get("applies"):
+        lines.append(f"- Copula of the correlations: {copula['name']}.")
     lines += ["", "## What they rest on", "", "| Source of the estimates | Risks | Share of expected loss |",
               "|---|---:|---:|"]
     for key, name in (("data", "Data"), ("elicitation", "Structured expert judgement"), ("judgement", "Judgement"),

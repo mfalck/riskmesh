@@ -2409,6 +2409,43 @@ offer Monte Carlo. With `vary_drivers` (the `full` mode) it includes the same
 copula exactly where it can, through common factors (see *Drivers that vary,
 without simulation*), and then says `"applied": true`.
 
+### Tail dependence: the t-copula and tail stress
+
+The Gaussian copula links correlated risks less in the very worst years than
+practice suggests: the further out in the tail, the more their worst years
+come apart. Two options put more of them together, on top of the same
+coefficients, without changing any risk's own losses:
+
+- **t-copula** with `degrees_of_freedom` (2-100, default 4): each year, the
+  scores of a group of correlated risks are divided by one common random scale,
+  so a bad year is bad for all of them. The fewer the degrees of freedom, the
+  stronger; with 0.5 and 4, a quarter of one risk's very worst years are also
+  the other's (the Gaussian copula: none).
+- **Tail stress** (0-1): in 10% of the years every correlation of a group moves
+  that part of the way towards 1 (0.5 with a stress of 0.4 becomes 0.7).
+
+```toml
+[analysis]
+copula = "t"             # gaussian (the default) | t
+degrees_of_freedom = 4
+tail_stress = 0.2
+```
+
+The same with `riskmesh --copula t --df 4 --tail-stress 0.2 simulate ...` (any
+command), `PUT /api/analysis/copula` (admin; until the server restarts) and
+*Calculation > Tail dependence…* in the desktop application (this session).
+Monte Carlo and closings apply them as they reorder the years. The analytic
+engine with dependence integrates them out too (the t-copula's scale is one
+more dimension, the stressed years a second set of levels); where it cannot
+within 800 levels, the figures are simulated and the note says why. The report
+says which copula was used (`correlation.copula`), and so do `riskmesh bounds`
+and the model card. The Gaussian copula without stress stays the default and
+gives exactly the figures it gave before; a run with another copula records it
+in its settings and is never reused for another, and closed periods keep their
+figures. The degrees of freedom and the stress are assumptions, not estimates:
+compare with the Gaussian copula before relying on either (docs/MODEL.md,
+section 6).
+
 ### Risk appetite: a tolerance curve
 
 An **appetite** is a set of points "at most this chance per year of losing more

@@ -25,6 +25,7 @@ class Insurance(ServiceCore):
     """Mixin for RiskService (uses _create/_update/_delete/_require/repo)."""
 
     if TYPE_CHECKING:  # members of other service areas this one uses
+        copula: Any   # dependence.Copula, see RiskService.copula
         def _scoped_risks(self, scope: Optional[str]) -> List[Risk]: ...
         def _scoped_engine(self, risks: List[Risk], scope: Optional[str]) -> Dict[str, Dict[str, Any]]: ...
         def _open_units(self) -> List[Any]: ...
@@ -146,7 +147,8 @@ class Insurance(ServiceCore):
                 return self._scoped_note(block, unit_id)
         units = {u.id: u.to_dict() for u in self._open_units()}
         result = risk_model.run_simulation(engine, units, INSURANCE_TRIALS, INSURANCE_SEED, residual,
-                                           self.correlation_pairs(list(engine)), policies=policies)
+                                           self.correlation_pairs(list(engine)), policies=policies,
+                                           copula=self.copula)
         block = result.report(appetites=appetites)["insurance"]
         block["note"] = (f"Simulated ({INSURANCE_TRIALS:,} years, seed {INSURANCE_SEED}), because {why}; the "
                          "gross figures here are the simulation's, so they can differ a little from the report's.")
