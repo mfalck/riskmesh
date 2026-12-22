@@ -286,6 +286,14 @@ def test_a_closing_records_a_copula_other_than_the_default():
     assert svc.analysis_fingerprint(svc.closing_params()) != svc.analysis_fingerprint(before)
 
 
+def test_the_t_scores_have_their_ends_in_every_scipy():
+    """scipy 1.15 gives nan at 1, 1.18 gives +inf at 0: neither may reach the figures."""
+    for nu in (2.0, 4.0, 10.0, 100.0):
+        got = conditional._t_scores(np.array([0.0, 1e-300, 0.05, 0.5, 0.95, 1.0]), nu)
+        assert got[0] == got[1] == -np.inf and got[-1] == np.inf
+        assert got[2] == pytest.approx(-got[4]) and got[3] == pytest.approx(0.0, abs=1e-12)
+
+
 def test_a_choice_made_during_a_calculation_does_not_reach_it(monkeypatch):
     """The API's requests share the service: a result must never be stored under another copula than its own."""
     svc = make_service()

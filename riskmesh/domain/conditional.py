@@ -446,6 +446,16 @@ def factor_points(b: np.ndarray) -> int:
     raise AccuracyError(f"{len(b)} risks are correlated too strongly to calculate without simulation")
 
 
+def _t_scores(q: np.ndarray, nu: float) -> np.ndarray:
+    """
+    The t quantiles of q, with the ends set here: scipy's versions differ there (nan or inf at 1, and
+    the wrong sign at 0). Below 1e-100 there is no probability left to place.
+    """
+    inside = (q > 1e-100) & (q < 1.0)
+    scores = stdtrit(nu, np.where(inside, q, 0.5))
+    return np.asarray(np.where(inside, scores, np.where(q < 0.5, -np.inf, np.inf)), dtype=float)
+
+
 def given(d: LossDistribution, shift: float, own: float, scale: float = 1.0,
           nu: Optional[float] = None) -> LossDistribution:
     """
@@ -457,7 +467,7 @@ def given(d: LossDistribution, shift: float, own: float, scale: float = 1.0,
     if nu is None:
         cdf = ndtr((ndtri(c) - shift) / own)
     else:
-        cdf = ndtr((stdtrit(nu, c) * scale - shift) / own)
+        cdf = ndtr((_t_scores(c, nu) * scale - shift) / own)
     x, pmf = d.x, np.diff(cdf, prepend=0.0)
     beyond_before, beyond = 1.0 - float(c[-1]), max(1.0 - float(cdf[-1]), 0.0)
     tail = d.tail_mean
