@@ -58,7 +58,7 @@ def test_risk_dialog_round_trip(window):
     with svc.context(reason="test"):
         svc.update_risk(risk.id, **dialog.values())
     entry = svc.list_audit(limit=1)[0]
-    assert entry.source == "gui" and entry.user_id == "tester" and entry.reason == "test"
+    assert entry.source == "gui" and entry.user_id.startswith("tester (login ") and entry.reason == "test"
     assert entry.changes["frequency"][1]["rate"] == 0.25
 
 
@@ -454,7 +454,7 @@ def test_closing_a_period_calculates_in_the_background(app, window, monkeypatch)
         assert len(window.svc.list_periods()) == closed
     assert "P99 of Total after controls" in questions[0] and "Give a reason" in shown[-2]
     texts = [page.periods.item(r, 5).text() for r in range(2)]
-    assert all(t.startswith("closing-3") for t in texts) and sum("figures accepted" in t for t in texts) == 1
+    assert all(t.startswith("closing-4") for t in texts) and sum("figures accepted" in t for t in texts) == 1
     page.a.setCurrentText("2026-10")
     page.b.setCurrentText("2026-11")
     page.compare()

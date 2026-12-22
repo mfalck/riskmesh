@@ -1,5 +1,5 @@
 """
-How the figures of a reporting period are calculated when it is closed (`closing-3`).
+How the figures of a reporting period are calculated when it is closed (`closing-4`).
 
 P50-P99 and TVaR come from Monte Carlo, with the correlations between risks and the drivers'
 year-to-year variation, which the analytic engine cannot apply. The method is fixed: nobody
@@ -26,6 +26,14 @@ after each stage and stops when they are certain enough (see pooled.py). TVaR ha
 * for TVaR, the largest year alone is more than 5% of the sum of the worst 1%. Then the tail is so
   heavy that the interval itself cannot be trusted.
 Each figure has its own interval, so among thousands of figures some intervals will miss.
+
+Insurance. The figures after controls are also given net of the policies in force (closing-4; the
+gross figures are those of closing-3, from the same random numbers). In every simulated year each
+event is taken through its risk's policy, and the year's sum through the policy's annual terms, so
+the correlations and drivers are in the net figures too. What a policy pays in a year is shared
+among the units in proportion to what their risks had recovered under it before its annual terms,
+so the units still add up to the total. The premium is not part of a loss; it is given beside them.
+Uncertain net figures are marked, but do not have to be accepted.
 
 Accepting. Some uncertain figures stop the closing until they are accepted (MUST_ACCEPT): P99 of
 the total and of every unit, before and after controls, and P50 and P90 of the total after
@@ -60,10 +68,11 @@ import scipy
 from scipy import stats
 
 from . import analytic, pooled, risk_model
+from . import insurance as ins
 from .compound import PROBABILITY_TOLERANCE, TOLERANCE
 from .errors import ConflictError, ValidationError
 
-METHOD = "closing-3"       # bump when the method or anything below changes
+METHOD = "closing-4"       # bump when the method or anything below changes
 BLOCK_YEARS = 100_000
 STAGES = (10, 20, 50)      # blocks; more are only simulated if a figure that must be accepted is uncertain
 TARGET = 0.01              # largest standard error of a percentile, as a share of the amount
@@ -236,8 +245,14 @@ class Simulation:
     """One basis (before or after controls) of the closing figures, extended block by block."""
 
     def __init__(self, risks: Dict[str, Dict[str, Any]], units: Dict[str, Dict[str, Any]], residual: bool,
-                 correlations: Sequence[Pair], copula: Any = None):
+                 correlations: Sequence[Pair], policies: Sequence[Dict[str, Any]] = (),
+                 copula: Any = None):
         self.risks, self.units, self.residual, self.copula = risks, units, residual, copula
+        # the insurance in force on these risks; the net figures are only of the losses after controls
+        self.policies = [p for p in policies if any(rid in risks for rid in p["risk_ids"])] if residual else []
+        self.policy_of = {rid: i for i, p in enumerate(self.policies) for rid in p["risk_ids"] if rid in risks}
+        self.covers = {rid: self.policies[i] for rid, i in self.policy_of.items() if ins.per_event(self.policies[i])}
+        self.paid: List[List[float]] = [[] for _ in self.policies]  # each policy's mean recovery in every block
         self.correlations = [p for p in correlations if p[0] in risks and p[1] in risks and p[0] != p[1]]
         self.below = _below(units)
         _, self.term_info = risk_model.term_index(risks, residual)
@@ -255,6 +270,11 @@ class Simulation:
         self.own = {uid: scope(lambda rid, uid=uid: home[rid] == uid) for uid in units}  # type: ignore[misc]
         self.rolled_up = {uid: scope(lambda rid, uid=uid: home[rid] in self.below[uid])  # type: ignore[misc]
                           for uid in units}
+        insured = {risks[rid].get("business_unit_id") for rid in self.policy_of}
+        self.net_total = scope(lambda rid: True) if self.policies else None
+        self.net_units = {uid: scope(lambda rid, uid=uid: home[rid] in self.below[uid])  # type: ignore[misc]
+                          for uid in units if insured & self.below[uid]}
+        self.net_paid: Dict[str, List[float]] = {uid: [] for uid in self.net_units}
         self.terms = {key: scope(lambda rid, key=key: key in has_term[rid]) for key in self.term_info}  # type: ignore[misc]
         self.thresholds: Optional[np.ndarray] = None  # of the exceedance curve, from the first block
         self.exceeded: List[np.ndarray] = []
@@ -272,17 +292,46 @@ class Simulation:
     def add_block(self, tick: Callable[[], None]) -> None:
         sums = _Sums(self.risks, self.units)
         terms = {key: np.zeros(BLOCK_YEARS) for key in self.term_info}
+        capped = {key for key, i in self.term_info.items() if i.get("annual_cap") is not None}
+        by_unit: Dict[str, Dict[Any, np.ndarray]] = {key: {} for key in capped}  # penalties per capped customer
+        # what each policy covers in each unit: the recoveries under its per-event terms, else the losses
+        claims: List[Dict[Any, np.ndarray]] = [{} for _ in self.policies]
+        in_claims: Dict[str, Dict[Any, np.ndarray]] = {key: {} for key in capped}  # penalties that are part of them
 
         def use(risk_id: str, losses: np.ndarray, parts: Dict[str, np.ndarray]) -> None:
             sums.add(risk_id, losses)
+            unit = self.risks[risk_id].get("business_unit_id")
+            recovered = parts.pop(risk_model.RECOVERED, None)
+            policy = self.policy_of.get(risk_id)
+            if policy is not None:
+                claims[policy][unit] = claims[policy].get(unit, 0) + (recovered if recovered is not None else losses)
             for key, values in parts.items():
                 terms[key] += values
-            self.by_risk[risk_id].add(losses)
+                if key in capped:
+                    by_unit[key][unit] = by_unit[key].get(unit, 0) + values
+                    if policy is not None and recovered is None:
+                        in_claims[key][policy, unit] = in_claims[key].get((policy, unit), 0) + values
+            self.by_risk[risk_id].add(losses)  # a risk's own figures are before the customers' annual caps
 
         correlation = risk_model.simulate_each(self.risks, BLOCK_YEARS, self.blocks + 1, self.residual,
-                                               self.correlations, use, split=True, tick=tick, copula=self.copula)
+                                               self.correlations, use, split=True, tick=tick, covers=self.covers,
+                                               copula=self.copula)
+        # the customers' annual penalty caps come off the units and the total, as in run_simulation
+        for key, excess in risk_model.cap_excess(terms, self.term_info).items():
+            safe = np.where(terms[key] > 0, terms[key], 1.0)
+            for unit, values in by_unit[key].items():
+                if unit in sums.own:
+                    sums.own[unit] -= excess * values / safe
+            sums.total -= excess
+            for (policy, unit), values in in_claims[key].items():
+                claims[policy][unit] = claims[policy][unit] - excess * values / safe
+        ceded = self._ceded(claims)
         for uid, losses in sums.rolled_up(self.below):
             self.rolled_up[uid].add(losses)
+            if uid in self.net_units:
+                paid = np.sum([v for unit, v in ceded.items() if unit in self.below[uid]], axis=0)
+                self.net_units[uid].add(losses - paid)
+                self.net_paid[uid].append(float(paid.mean()))
             self.own[uid].add(sums.own[uid])
             tick()
         for key, losses in terms.items():
@@ -297,7 +346,21 @@ class Simulation:
         if correlation:
             self.correlation = correlation
             self.achieved.append([p["achieved"] for p in correlation["pairs"]])
+        if self.net_total is not None:
+            self.net_total.add(total - np.sum(list(ceded.values()), axis=0))
         self.total.add(total)  # last: it counts the blocks
+
+    def _ceded(self, claims: List[Dict[Any, np.ndarray]]) -> Dict[Any, np.ndarray]:
+        """What the insurers pay of each unit's losses, year by year (the unit None: of risks without one)."""
+        out: Dict[Any, np.ndarray] = {}
+        for i, (policy, units) in enumerate(zip(self.policies, claims)):
+            year = np.sum(list(units.values()), axis=0)
+            paid = ins.paid_per_year(year, policy)
+            self.paid[i].append(float(paid.mean()))
+            safe = np.where(year > 0, year, 1.0)
+            for unit, values in units.items():
+                out[unit] = out.get(unit, 0) + paid * values / safe
+        return out
 
     def report(self) -> Dict[str, Any]:
         """
@@ -327,6 +390,18 @@ class Simulation:
         if self.terms:
             out["consequences"] = risk_model.consequence_report(
                 {key: scope.figures() for key, scope in self.terms.items()}, self.term_info)
+        if self.net_total is not None:
+            recovered = [float(np.mean(p)) for p in self.paid]
+            out["net_of_insurance"] = {
+                "version": ins.VERSION,
+                "policies": [{**p, "terms": ins.describe(p), "recovered_mean": r}
+                             for p, r in zip(self.policies, recovered)],
+                "premium": sum(float(p.get("premium") or 0.0) for p in self.policies),
+                "recovered_mean": sum(recovered),
+                "total": self.net_total.figures(),
+                "business_units": [{"id": uid, "name": self.units[uid]["name"], "figures": scope.figures(),
+                                    "recovered_mean": float(np.mean(self.net_paid[uid]))}
+                                   for uid, scope in self.net_units.items()]}
         if self.correlation:  # the average of what each block achieved
             pairs = [{**p, "achieved": float(a)} for p, a
                      in zip(self.correlation["pairs"], np.mean(self.achieved, axis=0))]
@@ -365,6 +440,11 @@ def all_uncertain(report: Dict[str, Any]) -> Iterator[Dict[str, Any]]:
                 *(("risk", x["id"], x["name"], x) for x in r["risks"])]:
             for f in figures["uncertain"]:
                 yield describe(basis, level, entity_id, name, f, figures[f], figures["interval"][f])
+    net = report["residual"].get("net_of_insurance")
+    for level, entity_id, name, figures in ([("total", None, "Total", net["total"])] + [
+            ("unit", u["id"], u["name"], u["figures"]) for u in net["business_units"]]) if net else ():
+        for f in figures["uncertain"]:
+            yield describe("net", level, entity_id, name, f, figures[f], figures["interval"][f])
 
 
 # =========================================================================
@@ -457,16 +537,19 @@ def _kept(figures: Dict[str, Any]) -> Dict[str, float]:
 # =========================================================================
 
 def simulate(risks: Dict[str, Dict[str, Any]], units: Dict[str, Dict[str, Any]], correlations: Sequence[Pair],
-             progress: Optional[Progress] = None, copula: Any = None) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+             progress: Optional[Progress] = None, policies: Sequence[Dict[str, Any]] = (),
+             copula: Any = None
+             ) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
     """
     The figures before and after controls, {"inherent": report, "residual": report}, and the
-    uncertain ones that must be accepted. Both always have the same number of blocks.
+    uncertain ones that must be accepted. Both always have the same number of blocks. `policies`: the
+    insurance in force; the residual report then has the figures `net_of_insurance`.
     """
     def tick() -> None:
         if progress:
             progress(0, SIMULATING)
 
-    both = [Simulation(risks, units, residual, correlations, copula) for residual in (False, True)]
+    both = [Simulation(risks, units, residual, correlations, policies, copula) for residual in (False, True)]
     uncertain: List[Dict[str, Any]] = []
     for blocks in STAGES:
         while both[0].blocks < blocks:
@@ -481,7 +564,8 @@ def simulate(risks: Dict[str, Dict[str, Any]], units: Dict[str, Dict[str, Any]],
 
 
 def calculate(risks: Dict[str, Dict[str, Any]], units: Dict[str, Dict[str, Any]], correlations: Sequence[Pair],
-              progress: Optional[Progress] = None, copula: Any = None) -> Dict[str, Any]:
+              progress: Optional[Progress] = None, policies: Sequence[Dict[str, Any]] = (),
+              copula: Any = None) -> Dict[str, Any]:
     """
     Everything a closing needs. The control comes first: it is the quickest to stop on. `copula`
     (dependence.Copula, default Gaussian) joins the correlated risks; a closing records it when it is
@@ -489,7 +573,7 @@ def calculate(risks: Dict[str, Dict[str, Any]], units: Dict[str, Dict[str, Any]]
     """
     check_size(risks)  # before anything is simulated
     checked = control(risks, units, progress)
-    reports, uncertain = simulate(risks, units, correlations, progress, copula)
+    reports, uncertain = simulate(risks, units, correlations, progress, policies, copula)
     inherent, residual = reports["inherent"]["total"], reports["residual"]["total"]
     out = {**reports,
             "reduction_in_expected_loss": inherent["mean"] - residual["mean"],

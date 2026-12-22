@@ -26,13 +26,17 @@ What needs doing in the register, as a list with the item it is about:
   assessment, otherwise from its last change);
 - controls whose last test failed or partly failed, and implemented controls
   not tested for a year;
-- overdue findings, and units without a risk owner.
+- overdue findings, and units without a risk owner;
+- risks whose observed events disagree with their estimate and wait for a
+  decision (the calibration review list, see the README's *Calibration in the
+  workflow*).
 
 ## Risk owner
 
 One person's risks (with their level and expected loss after controls), their
 controls (with the last test, and those due for one) and their open findings
-(overdue first).
+(overdue first). When some of their estimates disagree with the observed
+events and wait for a decision, a card says how many.
 
 ## The figures
 

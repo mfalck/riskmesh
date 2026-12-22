@@ -143,8 +143,12 @@ are no users, but the password stays in the container's environment, where
 password, at least 10 characters:
 
 ```powershell
-docker compose exec api riskmesh users password admin
+docker compose exec api riskmesh --user admin users password admin
 ```
+
+With login on, the command line signs in as well: it first asks for the password
+of `--user` (here the one from `.env`), then for the new one. Scripts, which cannot
+be asked, use an API token: `docker compose exec -e RISKMESH_TOKEN api riskmesh …`.
 
 Log in through the API to check that it works. This returns a session token:
 
@@ -159,7 +163,7 @@ Other users are made the same way, each with a role (`viewer`, `editor` or
 `admin`):
 
 ```powershell
-docker compose exec api riskmesh users create anna --role editor
+docker compose exec api riskmesh --user admin users create anna --role editor
 ```
 
 ## 5. Put TLS in front

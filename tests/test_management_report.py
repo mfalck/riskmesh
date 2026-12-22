@@ -62,6 +62,11 @@ def test_the_figures_are_those_of_the_reports(demo):
     assert "We expect to lose" in text and "Outside appetite: IT risk tolerance" in text
     assert "most worth doing next" in text
     assert all(c["status"] != "IMPLEMENTED" for c in d["controls"])
+    # only controls that pay for themselves are recommended
+    assert d["controls"] and all(c["net"] > 0 for c in d["controls"])
+    losing = [c["name"] for c in demo.control_values(tail=False)["controls"]
+              if c.get("status") != "IMPLEMENTED" and c.get("net_benefit") is not None and c["net_benefit"] <= 0]
+    assert losing and not set(losing) & {c["name"] for c in d["controls"]}
     assert d["conditions"]["fit_for"]
 
 
@@ -91,7 +96,7 @@ def test_word_file(demo):
 def test_powerpoint_file(demo):
     files = check_package(demo.management_report_pptx(), "ppt/presentation.xml")
     slides = sorted(n for n in files if n.startswith("ppt/slides/slide"))
-    assert len(slides) == 8
+    assert len(slides) == 10      # the demo has insurance, and estimates its controls contradict: a slide of each
     for name in slides:                                   # shape ids are unique on each slide
         tree = ElementTree.fromstring(files[name].encode())
         ids = [e.get("id") for e in tree.iter("{http://schemas.openxmlformats.org/presentationml/2006/main}cNvPr")]
@@ -206,3 +211,19 @@ def test_an_appetite_kept_only_at_the_estimates_is_uncertain():
 def document_text(content: bytes) -> str:
     with zipfile.ZipFile(io.BytesIO(content)) as z:
         return z.read("word/document.xml").decode("utf-8")
+
+
+def test_insurance_is_in_the_report(demo):
+    """The demo's cyber policy: its premium, what it recovers, and the year in a hundred with and without it."""
+    d = demo.management_report()
+    i = d["insurance"]
+    assert [p["name"] for p in i["policies"]] == ["Cyber insurance"] and i["premium"] == 125_000
+    assert i["gross"]["mean"] == pytest.approx(d["total"]["mean"])
+    assert i["net_with_premium"]["mean"] == pytest.approx(i["gross"]["mean"] - i["recovered_mean"] + i["premium"])
+    assert i["net_with_premium"]["p99"] < i["gross"]["p99"]
+    assert any(s.startswith("Insurance costs") for s in d["summary"])
+    assert "Forsikring koster" in " ".join(demo.management_report(language="da")["summary"])
+    files = parts(demo.management_report_docx())
+    assert "Cyber insurance" in files["word/document.xml"] and "judged before insurance" in files["word/document.xml"]
+    deck = parts(demo.management_report_pptx())
+    assert any("Cyber insurance" in text for name, text in deck.items() if name.startswith("ppt/slides/slide"))

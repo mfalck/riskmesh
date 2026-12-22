@@ -9,7 +9,7 @@ distribution of those risks together; with a tolerance (at most p chance per
 year of losing more than x) the report says whether it is kept.
 """
 
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Tuple
 
 from ..domain.errors import ValidationError
 from ..domain.models import OBJECTIVE_CRITICALITIES, Objective
@@ -24,6 +24,8 @@ class Objectives(ServiceCore):
     if TYPE_CHECKING:  # members of other service areas this one uses
         def _graph(self) -> Dict[str, Any]: ...
         def _service_ids_hit_by_supplier(self, supplier_id: str, g: Dict[str, Any]) -> Dict[str, int]: ...
+        def _service_ids_hit_by(self, supplier_ids: Iterable[str], g: Dict[str, Any]) -> Dict[str, int]: ...
+        def _saved_by(self, supplier_ids: Iterable[str], g: Dict[str, Any]) -> List[str]: ...
         def correlation_pairs(self, risk_ids=None) -> List[Tuple[str, str, float]]: ...
         def simulation_report(self, n_trials: int = 10_000, seed: Optional[int] = None,
                               residual: bool = True, unit_id: Optional[str] = None,
@@ -90,6 +92,11 @@ class Objectives(ServiceCore):
                 for sid in hit_by_supplier[sup]:
                     services.setdefault(sid, f"supplier {g['suppliers'][sup].name}" if sup in g["suppliers"]
                                         else "supplier")
+            for sid in self._service_ids_hit_by(risk.supplier_ids, g):
+                services.setdefault(sid, "suppliers that fail together")
+            for sid in self._saved_by(risk.supplier_ids, g):
+                if g["services"][sid].failover_failure:
+                    services.setdefault(sid, f"service {g['services'][sid].name} when its failover fails")
             for o in objectives:
                 if risk.id in out[o.id]:
                     continue

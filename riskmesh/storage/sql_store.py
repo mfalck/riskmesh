@@ -140,14 +140,15 @@ _PROTECT = {
 # Reporting views for Power BI, Excel etc. (read-only; columns are stable)
 _FIGURES = ("risk_count, high_risk_count, eal_inherent, eal_residual, p50, p90, p99, tvar99, p99_inherent, "
             "score_inherent, score_residual, controls, events, actual_loss")
+_NET = "eal_net, p99_net, tvar99_net"  # after insurance: of the total and units, last so the other columns stay
 VIEWS = {
     "v_periods": "SELECT key AS period, period_type, start AS period_start, \"end\" AS period_end, status, "
                  "closed_at, closed_by, note, run_id, anchor_id, (SELECT r.engine FROM analysis_runs r "
                  "WHERE r.id = reporting_periods.run_id) AS engine FROM reporting_periods",
-    "v_period_total": f"SELECT period_key AS period, period_end, {_FIGURES}, control_effectiveness "
+    "v_period_total": f"SELECT period_key AS period, period_end, {_FIGURES}, control_effectiveness, {_NET}, premium "
                       "FROM period_facts WHERE level = 'total'",
     "v_period_unit": f"SELECT period_key AS period, period_end, entity_id AS unit_id, name AS unit, "
-                     f"business_unit_id AS parent_unit_id, {_FIGURES} FROM period_facts WHERE level = 'unit'",
+                     f"business_unit_id AS parent_unit_id, {_FIGURES}, {_NET} FROM period_facts WHERE level = 'unit'",
     "v_period_category": f"SELECT period_key AS period, period_end, entity_id AS category, {_FIGURES} "
                          "FROM period_facts WHERE level = 'category'",
     "v_period_risk": f"SELECT period_key AS period, period_end, entity_id AS risk_id, name AS risk, "

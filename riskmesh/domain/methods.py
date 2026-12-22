@@ -49,6 +49,10 @@ class RiskMethod:
         """
         return None
 
+    def upgraded(self, inputs: Dict[str, Any]) -> Dict[str, Any]:
+        """The inputs of an earlier version as the current version takes them (without the version)."""
+        return {k: v for k, v in inputs.items() if k != "method_version"}
+
     def describe(self) -> Dict[str, Any]:
         return {"key": self.key, "label": self.label, "version": self.version, "description": self.description,
                 "fields": self.fields}
@@ -128,6 +132,9 @@ def _range(inputs: Dict[str, Any], name: str, lo: float, hi: float, required: bo
     return r
 
 
+Z95 = 1.6448536269514722  # the 95th percentile of the standard normal
+Z90 = 1.2815515655446004  # the 90th
+MAX_TAIL_SIGMA = 2.5  # beyond this the lognormal tail of a FAIR loss outweighs the range it was fitted to
 CLASSIC_SHAPE = 4.0  # the classic PERT; a lower shape is flatter (less confident), a higher one more peaked
 
 
@@ -258,6 +265,12 @@ class FAIR(RiskMethod):
     distribution. Residual: the vulnerability and/or threat event frequency
     after controls (FAIR-CAM's resistance), and optionally lower losses.
 
+    Loss per event has a tail (version 3): by default a lognormal through the range, with the minimum
+    and maximum as a 90% interval (the 5th and 95th percentile), so a loss beyond the maximum is possible,
+    as cyber losses are. With a minimum of 0, the most likely value is taken as the median. `loss_tail`
+    "pert" keeps the bounded PERT, which never goes beyond the maximum; so does an assessment with a PERT
+    shape, and version 2 assessments keep it.
+
     Version 1 combined the two losses into one PERT, whose most likely value
     was forced into its range. That could make the expected loss several
     times too high. It also replaced the frequency by its average, which made
@@ -265,7 +278,7 @@ class FAIR(RiskMethod):
     are updated (see `outdated`).
     """
     key = "fair"
-    version = "2"
+    version = "3"
     label = "FAIR (threat event frequency, vulnerability, loss magnitude)"
     description = ("Open FAIR: LEF = TEF x Vulnerability; loss = primary + P(secondary) x secondary. "
                    "Three-point estimates; residual via vulnerability or TEF after controls.")
@@ -280,11 +293,15 @@ class FAIR(RiskMethod):
         {"name": "residual_primary_loss", "label": "Primary loss after controls", "kind": "range", "required": False},
         {"name": "pert_shape", "label": "PERT shape (4 = classic; lower = flatter, for less confident estimates)",
          "kind": "number", "required": False},
+        {"name": "loss_tail", "label": "Losses beyond the maximum", "kind": "choice", "required": False,
+         "choices": [["lognormal", "possible (lognormal from the minimum, peaking at the most likely value; "
+                                   "the maximum is the 95th percentile)"],
+                     ["pert", "never (bounded PERT)"]]},
     ]
 
     def validate(self, inputs):
         version = str(inputs.get("method_version") or self.version)
-        if version not in ("1", self.version):
+        if version not in ("1", "2", self.version):
             raise ValueError(f"This FAIR assessment was made with version {version} of the method, "
                              f"which this program does not know (it has version {self.version}).")
         out: Dict[str, Any] = {
@@ -310,7 +327,36 @@ class FAIR(RiskMethod):
             if version == "1":
                 raise ValueError("pert_shape needs version 2 of the FAIR method.")
             out["pert_shape"] = shape
+        tail = inputs.get("loss_tail")
+        if tail is not None:
+            if tail not in ("lognormal", "pert"):
+                raise ValueError("loss_tail must be 'lognormal' or 'pert'.")
+            if version != self.version:
+                raise ValueError(f"loss_tail needs version {self.version} of the FAIR method.")
+            out["loss_tail"] = tail
+        if self._tail(out) == "lognormal":
+            for f in ("primary_loss", "secondary_loss", "residual_primary_loss"):
+                if out.get(f) and self._sigma(out[f]) > MAX_TAIL_SIGMA:
+                    r = out[f]
+                    raise ValueError(
+                        f"{f}: the maximum ({r['max']:,.0f}) is so far above the most likely value "
+                        f"({r['mode']:,.0f}) that the tail beyond it would dominate the loss. Narrow the "
+                        "range, raise the most likely value, or choose loss_tail 'pert' (never beyond the maximum).")
         return out
+
+    def upgraded(self, inputs):
+        # an update corrects what version 1 got wrong; it keeps the bounded PERT the assessment was made with
+        out = super().upgraded(inputs)
+        if str(inputs.get("method_version") or self.version) != self.version and "pert_shape" not in out:
+            out.setdefault("loss_tail", "pert")
+        return out
+
+    def _tail(self, inputs) -> str:
+        """The loss tail: lognormal in version 3 unless 'pert' is chosen; earlier versions are bounded."""
+        if str(inputs.get("method_version") or self.version) != self.version:
+            return "pert"
+        # a PERT shape (the confidence in the estimates) is for the bounded PERT
+        return inputs.get("loss_tail") or ("pert" if "pert_shape" in inputs else "lognormal")
 
     def outdated(self, inputs):
         if str(inputs.get("method_version")) != "1":
@@ -319,17 +365,44 @@ class FAIR(RiskMethod):
                 "and understate the tail.")
 
     @staticmethod
+    def _sigma(r: Dict[str, float]) -> float:
+        """
+        The spread of the lognormal tail of a range: X = min + exp(N(mu, s)) with its mode at the
+        most likely value and the maximum as its 95th percentile, so all three points are kept.
+        Then ln((max - min) / (mode - min)) = z95 s + s^2. 0 when there is no tail to fit.
+        """
+        lo, mode, hi = r["min"], r["mode"], r["max"]
+        if not lo < mode < hi:
+            return 0.0
+        return (-Z95 + math.sqrt(Z95 * Z95 + 4 * math.log((hi - lo) / (mode - lo)))) / 2
+
+    @staticmethod
+    def _loss(r: Dict[str, float], shape: float, tail: str) -> Dict[str, Any]:
+        """
+        The loss of one event from a three-point range. The lognormal tail starts at the minimum,
+        peaks at the most likely value and has the maximum as its 95th percentile; without a most
+        likely value strictly inside the range there is nothing to fit it to, and the PERT is used.
+        """
+        lo, mode, hi = r["min"], r["mode"], r["max"]
+        s = FAIR._sigma(r) if tail == "lognormal" else 0.0
+        if s > 0:
+            mu = math.log(mode - lo) + s * s
+            return {"dist": "lognorm_min_p50_p90", "min": round(lo, 2), "p50": round(lo + math.exp(mu), 2),
+                    "p90": round(lo + math.exp(mu + Z90 * s), 2)}
+        return _pert(lo, mode, hi, shape)
+
+    @staticmethod
     def _parts(tef, vuln, primary, p_sec, secondary,
-               shape: float = CLASSIC_SHAPE) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+               shape: float = CLASSIC_SHAPE, tail: str = "pert") -> Tuple[Dict[str, Any], Dict[str, Any]]:
         mean = _pert_mean(tef, shape) * _pert_mean(vuln, shape)
         variance = _pert_square_mean(tef, shape) * _pert_square_mean(vuln, shape) - mean ** 2
         freq: Dict[str, Any] = {"type": "poisson", "rate": round(mean, 9)}
         if mean > 0 and variance > 1e-6 * mean ** 2:  # otherwise the rate is as good as certain
             freq = {"type": "negbin", "rate": round(mean, 9), "shape": round(mean ** 2 / variance, 6)}
-        impact = _pert(primary["min"], primary["mode"], primary["max"], shape)
+        impact = FAIR._loss(primary, shape, tail)
         if secondary and p_sec:
             impact = {"dist": "primary_secondary", "primary": impact, "probability": p_sec,
-                      "secondary": _pert(secondary["min"], secondary["mode"], secondary["max"], shape)}
+                      "secondary": FAIR._loss(secondary, shape, tail)}
         return freq, impact
 
     @staticmethod
@@ -347,9 +420,11 @@ class FAIR(RiskMethod):
         p_sec, sec = inputs.get("secondary_probability"), inputs.get("secondary_loss")
         shape = float(inputs.get("pert_shape", CLASSIC_SHAPE))
         old = bool(self.outdated(inputs))
+        tail = self._tail(inputs)
 
         def parts(tef, vuln, primary, p, s):
-            return self._parts_v1(tef, vuln, primary, p, s) if old else self._parts(tef, vuln, primary, p, s, shape)
+            return self._parts_v1(tef, vuln, primary, p, s) if old else \
+                self._parts(tef, vuln, primary, p, s, shape, tail)
         freq, impact = parts(inputs["tef"], inputs["vulnerability"], inputs["primary_loss"], p_sec, sec)
         out = {"frequency": freq, "impact": impact, "residual_frequency": None, "residual_impact": None}
         if any(k in inputs for k in ("residual_vulnerability", "residual_tef", "residual_primary_loss")):

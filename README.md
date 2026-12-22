@@ -386,7 +386,9 @@ The quantitative views, drawn from the analytic engine (no simulation needed):
   list the gaps, and double-click a risk to name its owner. Below, the risks
   that may count twice (from their scenarios and the scenario overlap
   reference data).
-- The risk dialog edits the **events** under a risk and their consequences, its
+- The risk dialog edits the **events** under a risk and their consequences (each
+  in all the events or in a share of them, e.g. a data leak in 30% of the
+  ransomware attacks), its
   **owner in each accountable structure** (or none, to take it from its place
   there) and its **consequences that are not money** (scale, level, share of
   events); the
@@ -545,6 +547,19 @@ assessment can be read back in its own terms.
   its own PERT (`primary_secondary`). Both engines calculate this, and the
   tests compare them with an independent FAIR simulation. Residual:
   vulnerability and/or TEF (and primary loss) after controls.
+
+**FAIR version 3: a tail beyond the maximum.** A loss per event is by default
+a lognormal fitted to all three points: it starts at the minimum, peaks at the
+most likely value and has the maximum as its 95th percentile, so one loss in
+twenty is above the maximum (cyber losses have long tails). Its mean stays
+below the maximum. A range so wide that the tail would outweigh it (a maximum
+tens of thousands of times the most likely value) is refused; without a most
+likely value strictly inside the range there is no tail to fit, and the PERT is
+used. `loss_tail: "pert"` keeps the bounded PERT, as does an assessment with a
+PERT shape. An assessment keeps the version it was made with when its inputs
+are corrected (only version 1, whose figures were wrong, moves on); updating
+the method is a separate, logged step, and the model card counts the
+assessments by method version.
 
 **FAIR version 2.** Version 1 combined the two losses into one PERT. With a
 secondary loss, that often made the expected loss too high: by 21% in one test
@@ -974,7 +989,12 @@ py -m riskmesh runs reproduce 17
 API: `POST /api/simulations` and `/api/simulations/compare` (`cache`, `label`),
 `GET /api/runs`, `GET/PATCH /api/runs/{id}`, `POST /api/runs/{id}/reproduce`.
 Reports are stored in the configured backend; storing whole distributions per
-risk (to recalculate only what changed) is a later step.
+risk (to recalculate only what changed) is a later step. A closing's run keeps
+what it was calculated from (the risks as the engine reads them, the units and
+the correlations), covered by the run's state hash in the audit log, so a closed
+period can be recalculated after the data has changed; an ordinary run, or a
+closing's run made before the inputs were kept, can only be recalculated while
+the data is as it was.
 
 ### Who causes the bad years: tail contributions
 
@@ -1454,6 +1474,40 @@ riskmesh third-party stress "Nordic Cloud A/S" 24
 Risks without `outage_hours` are calculated exactly as before, so stored runs
 of existing data stay valid.
 
+**Checked against observed outages.** An observation can say how long the
+outage lasted (`outage_hours`, per event) and what of its loss was paid to
+customers (`penalties_paid`), in the observation form, the Excel sheet and the
+API. Calibrating a risk with outage hours then backtests each observed outage:
+what the model says an outage of exactly that length costs (the mean ordinary
+loss plus every service's and customer's cost for those hours) against what it
+cost, and the penalties it predicts against those paid (`outage` in
+`riskmesh calibrate "<risk>"`, the calibration dialog and
+`GET /api/risks/{id}/calibration`). A model more than twice or less than half
+the observed cost over three or more outages puts the risk on the review list.
+The outage duration is calibrated from the observed hours like a loss (the
+estimate counts as five observations); `--apply --outage` (*Also apply the
+calibrated outage duration*) stores it. The loss per event is then calibrated
+on what is left of each observed loss after the modelled cost of its hours, so
+the outage is not counted twice; observations without hours are left out of it.
+
+### Impact tolerance: how long a service may be down
+
+A service can state how long it may be down (`tolerance_hours`, *Impact
+tolerance*: the maximum tolerable disruption, DORA's impact tolerance) and the
+chance a year of an outage beyond it that is accepted (`tolerance_probability`).
+`riskmesh third-party tolerance`, `GET /api/third-parties/tolerance` and
+*Third parties > Impact tolerance…* give per service the chance a year of an
+outage beyond the tolerance, the expected number and hours beyond it, the
+chance of an outage beyond its RTO, the status against the accepted chance,
+and the risks it comes from (`riskmesh/domain/tolerance.py`). An event of a
+risk breaches it when its outage duration D exceeds the tolerance, so the
+breaches are the risk's events thinned with q = P(D > T): Poisson with rate
+λq, a negative binomial with no breach with probability (1 + mq/k)^-k, a
+Bernoulli with pq. Risks are independent and their stored estimates are used
+(drivers and correlations are not included). A service that fails over to a
+backup is down min(D, failover hours), or the whole of D in the share of the
+events where the failover fails. Closed-form tests check each case.
+
 ### Redundancy and what each supplier puts at stake
 
 A service can name the suppliers that back each other up
@@ -1464,7 +1518,25 @@ the services it is not backed up for, and those that fail over are down for
 the failover time: their cost and the penalties of their customers are capped
 at what those hours cost, in the stress test and in a risk's outage
 consequences alike. A subcontractor the backups share takes them all down, so
-the redundancy does not hold against it.
+the redundancy does not hold against it. A service with more than one kind of
+backup (two clouds, and two network providers) names the others as groups
+(`redundancy_groups`, *More backup groups*: names, commas within a group,
+semicolons between groups): a supplier is replaced only by one of its own
+group, so both clouds down take the service down whatever the networks do.
+
+A failover can also fail when it is needed: the same cause hits the backup, or
+the switch was never tested. `failover_failure` (*Failover fails in*) is the
+chance of that. In that share of the events the service is down for the whole
+outage, in the others for at most the failover time, in both engines, the
+period closing, the impact tolerance, the DORA and NIS2 estimates and the
+outage backtest. When several services fail over in the same event, one draw
+decides them all, so the failover most likely to fail is the first to: each
+service's own chance is exact, and the tail is not made thinner by treating the
+failures as independent. Not set means that the failover is taken to always
+work, and the concentration view names those services. The stress test shows
+the cost both ways. A risk that names several suppliers takes them all down in
+the same event, so a risk on both of two suppliers that back each other up takes
+the service down.
 
 `riskmesh third-party concentration [--hours 24]`
 (`GET /api/third-parties/concentration`, *Concentration* on the *Third
@@ -1615,9 +1687,10 @@ Every analysis then shows the total **gross**, **net** and **net plus
 premium** side by side (`insurance` in the report: per policy what it
 recovers, its expected loss ratio and cost of transfer, and whether the net
 total is within the appetite). Both engines calculate it: the analytic engine
-exactly, except a policy with terms per event *and* per year, which is
-simulated with a note; Monte Carlo from the same simulated years as the gross
-figures.
+exactly, also a policy with terms per event *and* per year (by counting the
+events in the layer and through it); only where too many events a year exceed
+the deductible to count is that simulated, with a note. Monte Carlo uses the
+same simulated years as the gross figures.
 
 `GET /api/decisions/insurance` values each policy as an alternative to a
 control: what it recovers on average against its premium, and what it takes
@@ -1626,7 +1699,29 @@ the policy in force on the same risks. *Cost per P99* (premium less the
 expected recovery, per krone off the P99) is also given for each control, so a
 policy and a control can be compared on the tail. The investment plan shows
 the net figures before and after the plan, and the proposed policies valued on
-top of it.
+top of it. The management report has a section on the insurance in force: the
+premiums, what they recover in an average year, and the year in a hundred with
+and without it (premiums included).
+
+The investment plan chooses the controls that remove more than they cost a
+year. With `for_appetite` (`decisions --budget N --for-appetite`, *Also for the
+appetite*), what is left of the budget then goes to what brings the risks
+closest to the appetite per krone, even at a net cost, until it is kept or
+nothing helps; those steps say so. The management report recommends only
+controls that pay for themselves.
+
+With `include_insurance` (`--insurance`, *Also insurance*) the plan can choose
+the proposed policies too. Everything is then judged on the loss that is left
+**after** insurance: a control does not save what the insurer would have paid,
+and the appetites are checked net. A policy takes the place of the cover in
+force on the same risks and costs the change in premium; of two proposals for
+the same risk, at most one is chosen.
+
+The controls' effects are estimates. So each step says what share of its effect
+a control must deliver to pay for itself (`break_even`), and `half_effect` says
+what the plan gives if every chosen control only does half of what is stated:
+the net saving, whether the appetite is still kept, and which controls no longer
+pay for themselves.
 
 The demo company has a cyber policy in force on the ransomware and data breach
 risks (250,000 deductible and 2,500,000 limit per event, 125,000 a year) and a
@@ -1761,6 +1856,39 @@ riskmesh calibrate                       # every risk with evidence: estimate, d
 riskmesh calibrate "Database outage"     # the details; --apply to accept, --expert-years 4 to trust it more
 riskmesh calibrate "Claims" --apply --tail   # the loss gets the fitted GPD tail (50+ observed losses)
 ```
+
+**Calibration in the workflow.** A risk says when its observed events
+disagree with its estimate: when the estimate lies outside the calibrated 90%
+interval of the frequency, or when the tail fitted to its largest losses is
+heavier than its own. The interval includes the estimate itself (worth
+`expert_years`, or its own negative binomial), so a few years of data never
+flag it, and only events of our own count: benchmarks alone flag nothing. The
+calibrated value and its interval are one click away (*Calibration…* on the
+risk's profile in the desktop application), and *Data > To review* lists the
+risks that wait for a decision; the risk manager's overview counts them, and
+a risk owner's shows their own. Nothing changes by itself. Someone decides,
+with a reason that goes to the audit log:
+
+- *apply the calibrated value* (`apply_calibration` with `reason`), or
+- *keep the estimate*, seen and kept (`keep_estimate`).
+
+Either decision is kept with the risk (`calibration_review`: the decision,
+reason, who, when and the events it was based on), and the risk stays off the
+list until new events are recorded for it. Calibration counts the
+observations: when the incident register or the risk events have incidents
+for the risk, the review says how many, since an incident that is not also an
+observation is not counted.
+
+```bash
+riskmesh calibrate --review              # the risks whose observed events disagree with the estimate
+riskmesh calibrate --review --all        # also those decided since their last event
+riskmesh calibrate "Phishing" --apply --reason "Five years of the incident log"
+riskmesh calibrate "Phishing" --keep "The filter catches most; the estimate is of those that get through"
+```
+
+API: `GET /api/calibration/review` (`include_kept=true`),
+`GET /api/risks/{id}/calibration/check`, `POST /api/risks/{id}/calibration/keep`
+(`{"reason": ...}`), and `reason` in `POST /api/risks/{id}/calibration/apply`.
 
 Load many rows through the Excel workbook: the sheets *Observations* and
 *Benchmarks* (a workbook with only those sheets leaves everything else as it
@@ -1922,6 +2050,16 @@ lets them move the analysis.
   the risk manager's to-do list) lists the risks whose estimate after
   controls is more than 25% off what their implemented controls imply, or
   lower than before though no control acts on them.
+- **An estimate the controls contradict is said, or explained.** The value of
+  the controls, the investment plan and the management report rest on the
+  estimates after controls. While the implemented controls contradict one, they
+  name it. When the estimate is right anyway, say why: `riskmesh residual-check
+  --explain "<risk>" "<why>"`, *Explain an estimate* on the *Decisions* page or
+  `POST /api/risks/{id}/explain-residual`. The reason is kept on the risk and in
+  the audit log, is shown in the management report, and holds until the estimate
+  or what the controls imply has moved by more than 5%. With `residual_check =
+  "require"` in `[audit]`, no period can be closed until each is corrected or
+  explained; the default is `"warn"`.
 
 ```
 riskmesh vulns import qualys-2026-11.csv --source Qualys --date 2026-11-15
@@ -2311,7 +2449,7 @@ Every change made through RiskMesh appends one entry per affected entity:
 | Field | Meaning |
 |---|---|
 | `seq` | 1, 2, 3, ... without gaps |
-| `user_id` | the logged-in user (API with login); without login `[user] name` or `anonymous` (API), the login name or `--user` (CLI, GUI) |
+| `user_id` | the logged-in user; without login `[user] name` or `anonymous` (API), the login name or `--user` (CLI, GUI), with the login name added when it is another: `Anna (login abc123)` |
 | `source` | `api`, `cli`, or `import:<file>:sha256:<hash of the imported content>` |
 | `reason` | why: `X-Change-Reason` header (URL-encoded) or `--reason` |
 | `changes` | field-level `{field: [before, after]}` |
@@ -2342,7 +2480,8 @@ a finding can be dated in the future. With `segregation_of_duties = true` in
 `[audit]`, who records a test result cannot change it, who records a finding
 cannot close it, and who reopens a closed period cannot close it again: each
 needs a second person. It is off by default, because it needs more than one
-user.
+user. Without a login, two names stated on the same computer login count as one
+person; turn login on (`[auth] mode`) for names that have been checked.
 
 ### Anchors: proof from outside the chain
 
@@ -2527,7 +2666,7 @@ periods of that type are added up, and the risks whose scores and expected
 losses were exactly the same in every period are listed: estimates that never
 change may not have been reviewed. It uses the frozen figures of the periods.
 
-### How closed figures are calculated (`closing-3`)
+### How closed figures are calculated (`closing-4`)
 
 Nobody chooses an engine, the number of years or the random numbers for a
 closing. The method is fixed, and every period shows which one was used.
@@ -2613,6 +2752,17 @@ closing. The method is fixed, and every period shows which one was used.
   and units that the analytic engine cannot calculate cannot be closed either.
   The closing stops with an explanation.
 
+**After insurance.** With insurance in force, a closed period also keeps the
+total and every unit net of it: the expected loss, P99 and TVaR (`eal_net`,
+`p99_net`, `tvar99_net`), and the year's `premium`, which is not part of the
+losses. They come from the same simulated years as the gross figures, with the
+correlations and the drivers. What a policy pays in a year is shared among the
+units by what their risks had recovered under it, so the units add up to the
+total. (A report on one unit applies a policy's annual terms to that unit's risks
+alone, so it can differ.) Uncertain net figures are marked, but do not have to be
+accepted. The gross figures are the same as with `closing-3`. Periods closed
+before `closing-4` have no net figures.
+
 **Time and memory.** Measured on a desktop PC (Intel i7-10700KF, 8 cores). Other
 tests ran beside some of these, so treat the times as a guide. Memory is the
 peak of the whole process, measured by Windows; a server needs its other memory
@@ -2658,7 +2808,7 @@ cannot be recalculated, for example because the data has changed, it answers 200
 with the reason at once. Other runs work as before.
 
 **Earlier periods are not changed.** Comparing a period closed with the analytic
-engine with one closed with `closing-1`, `closing-2` or `closing-3` splits the change in P99
+engine with one closed with `closing-1` or later splits the change in P99
 of the total, units and risks in two: the change in the **risk** (both periods by
 the analytic engine) and the change of **method**. Each of these closings keeps
 its analytic figures for this. If the earlier period was closed with an older
@@ -2779,8 +2929,30 @@ tokens, and replacing all data on import). There is always at least one admin.
 
 ```powershell
 py -m riskmesh users create-admin martin        # asks for a password
-py -m riskmesh users create anna --role editor
-py -m riskmesh users token reportbot --name "Power BI"   # API token for scripts, shown once
+py -m riskmesh --user martin users create anna --role editor
+py -m riskmesh --user martin users token reportbot --name "Power BI"   # API token for scripts, shown once
+```
+
+**The command line signs in too.** With login on, `riskmesh` asks for the
+password of the user in `--user` (default: `[user] name`, or the computer's login
+name). Scripts put an API token in the environment variable `RISKMESH_TOKEN`
+instead, and so do users of single sign-on; a password is never given on the
+command line. The audit log records that user alone, and the roles are those of
+the API: a viewer can see and calculate, an editor can change, and users, backups,
+closing periods and replacing all data need an administrator. Everyone can change
+their own password. Only while there is no active administrator can `users
+create-admin` and `restore` be used without a login.
+
+The desktop app and the command line work directly on the storage. So the login
+decides who is recorded and what these programs allow. It does not stop somebody
+who can change the configuration or open the database or data file by other means:
+keep those from people who should not have that access, and let them use the API.
+For the same reason, a lost password of the only administrator is reset by the one
+who runs the server, with login off for that one command; it is then recorded with
+the computer's login name:
+
+```powershell
+$env:RISKMESH_AUTH_MODE = "none"; py -m riskmesh users password martin; Remove-Item Env:RISKMESH_AUTH_MODE
 ```
 
 Clients send `Authorization: Bearer <token>`: a login session from

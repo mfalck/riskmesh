@@ -50,10 +50,12 @@ from .dialogs import (
     CorrelationDialog,
     CustomerDialog,
     DimensionDialog,
+    DoraMajorIncidentsDialog,
     DriverDialog,
     DriverEffectDialog,
     FindingDialog,
     FindingsImportDialog,
+    ImpactToleranceDialog,
     IncidentDialog,
     KriDialog,
     KriReadingDialog,
@@ -66,6 +68,7 @@ from .dialogs import (
     PolicyDialog,
     PromoteDialog,
     ReferencePreviewDialog,
+    ResponseTimesDialog,
     RiskDialog,
     RiskEventDialog,
     SandboxDialog,
@@ -626,6 +629,10 @@ class ControlsPage(Page):
         coverage.setToolTip("How your controls cover ISO 27001 Annex A or your own catalogue of controls")
         coverage.clicked.connect(self.framework_coverage)
         bar.addWidget(coverage)
+        times = QPushButton("Detection and response…")
+        times.setToolTip("The outage hours the controls' times to detect and respond imply, per risk")
+        times.clicked.connect(lambda: ResponseTimesDialog(self.svc, self).exec())
+        bar.addWidget(times)
         for text, slot in (("New control", self.add), ("Edit", self.edit), ("Delete", self.delete)):
             b = QPushButton(text)
             b.setProperty("primary", slot == self.add)  # the main action, in the accent colour
@@ -705,7 +712,8 @@ class ControlsPage(Page):
             findings = f"{row['findings']} finding" + ("" if row["findings"] == 1 else "s")
             self.failure.setText(f"Last 3 years: {tests} ({row['failed_tests']:g} failed) and {findings}. "
                                  f"Estimated failure rate {row['failure_rate']:.0%} (the share of the time it does "
-                                 f"not work); the control's own failure rate: {current}.")
+                                 f"not work); the control's own failure rate: {current}."
+                                 + (f" {row['reference_note']}" if row["reference_note"] else ""))
 
     def add_test(self):
         cid = self.table.selected_key()
@@ -1171,7 +1179,8 @@ class ReportsPage(Page):
         self.periods = Table(["Period", "Status", "Closed", "By", "Expected loss", "Method", "Anchored", "Note"],
                              numeric=[4])
         top_l.addWidget(self.periods, 3)
-        self.trend = Table(["Period", "Expected loss", "P99", "Risks", "Actual losses", "Method"], numeric=[1, 2, 3, 4])
+        self.trend = Table(["Period", "Expected loss", "P99", "After insurance", "P99 after insurance", "Risks",
+                            "Actual losses", "Method"], numeric=[1, 2, 3, 4, 5, 6])
         top_l.addWidget(self.trend, 2)
         split.addWidget(top)
 
@@ -1215,8 +1224,12 @@ class ReportsPage(Page):
                             "yes" if p.anchor_id else "", p.note or ""] for p in periods],
                           keys=[p.key for p in periods])
         closed = sorted((p for p in periods if p.status == "closed"), key=lambda p: p.end)
+
+        def net(value: Optional[float]) -> str:  # periods closed before closing-4 only have the figures before it
+            return "–" if value is None else money(value)
         self.trend.fill([[p.key, money(totals[p.key].eal_residual),
                           money(totals[p.key].p99) + p99.get(p.key, ""),
+                          net(totals[p.key].eal_net), net(totals[p.key].p99_net),
                           totals[p.key].risk_count, money(totals[p.key].actual_loss), method[p.key]]
                          for p in closed])
         for r, p in enumerate(periods):  # the reasons
@@ -1557,6 +1570,14 @@ class ThirdPartyPage(Page):
                                  "single points of failure")
         concentration.clicked.connect(self.run_concentration)
         bar.addWidget(concentration)
+        tolerance = QPushButton("Impact tolerance…")
+        tolerance.setToolTip("Per service: how long it may be down, and the chance a year of an outage beyond it")
+        tolerance.clicked.connect(lambda: ImpactToleranceDialog(self.svc, self).exec())
+        bar.addWidget(tolerance)
+        major = QPushButton("DORA major incidents…")
+        major.setToolTip("Per risk: how often one incident would be a major ICT-related incident under DORA")
+        major.clicked.connect(lambda: DoraMajorIncidentsDialog(self.svc, self).exec())
+        bar.addWidget(major)
         reports = QPushButton("Assurance reports…")
         reports.setToolTip("Suppliers' ISAE 3402 and SOC 2 reports: read the PDF, review, import; and what a review "
                            "would ask about")
@@ -1695,6 +1716,9 @@ class ThirdPartyPage(Page):
                  f"  own cost {money(st['own_cost']).strip()}, customer penalties {money(st['penalties']).strip()}"]
         lines += [f"  {'own cost' if r['kind'] == 'service' else 'penalty':<9} {r['name'][:32]:<33}"
                   f"{money(r['loss']).strip():>12}" for r in st["costs"]]
+        lines += [f"  {x['name']} fails over and is down {x['failover_hours']:g} hours" for x in st["failing_over"]]
+        if st["total_if_failover_fails"] is not None:
+            lines.append(f"If no failover works, it costs {money(st['total_if_failover_fails']).strip()}")
         if st["notification_deadlines_missed"]:
             lines.append("Notification deadline shorter than the outage: "
                          + ", ".join(st["notification_deadlines_missed"]))
@@ -1715,9 +1739,11 @@ class ThirdPartyPage(Page):
                          f"{x['customer_count']} customers{share}; own expected loss "
                          f"{money(x['own_expected_loss']).strip()}, outage {money(x['outage_cost']).strip()}")
             if x["saved_by_redundancy"]:
-                lines.append(f"    saved by a backup: {', '.join(x['saved_by_redundancy'])}")
+                lines.append(f"    saved by a backup: {', '.join(x['saved_by_redundancy'])}; "
+                             f"{money(x['outage_cost_if_failover_fails']).strip()} if the failover fails")
         lines += [f"Single point of failure: {p['name']}: {'; '.join(p['why'])}"
                   for p in r["single_points_of_failure"]]
+        lines += [f"Tier: {m['name']} is {m['note']}" for m in r["tier_mismatches"]]
         lines += [f"Shared subcontractor: {s['service']} is backed up by {' and '.join(s['backups'])}, but all "
                   f"depend on {s['subcontractor']}" for s in r["shared_subcontractors"]]
         lines += [f"Note: {n}" for n in r["notes"]]
@@ -2242,12 +2268,30 @@ class DecisionsPage(Page):
         implement.setToolTip("Mark the planned control implemented and build its effect into its risks")
         implement.clicked.connect(self.implement)
         self.edit_buttons.append(implement)
+        explain = QPushButton("Explain an estimate")
+        explain.setToolTip("Say why a risk's estimate after controls stands although its controls contradict it")
+        explain.clicked.connect(self.explain)
+        self.edit_buttons.append(explain)
+        self.contradicted: List[Dict[str, Any]] = []
+        self.warning = QLabel("")
+        role(self.warning, "warning")
+        self.warning.setWordWrap(True)
+        self.for_appetite = QCheckBox("Also for the appetite")
+        self.for_appetite.setToolTip("When the controls that pay for themselves leave an appetite breached, spend the "
+                                     "rest of the budget on what brings the risks closest to it, even at a net cost")
         bar.addWidget(QLabel("First-year budget"))
         bar.addWidget(self.budget)
+        bar.addWidget(self.for_appetite)
+        self.with_insurance = QCheckBox("Also insurance")
+        self.with_insurance.setToolTip("The proposed policies can be chosen too. Savings and appetites are then net of "
+                                       "insurance: a control does not save what the insurer would have paid")
+        bar.addWidget(self.with_insurance)
         bar.addWidget(plan)
         bar.addStretch()
+        bar.addWidget(explain)
         bar.addWidget(implement)
         self.layout_.addLayout(bar)
+        self.layout_.addWidget(self.warning)
         split = QSplitter(Qt.Vertical)
         self.table = Table(["Control", "Status", "Loss removed /yr", "Cost /yr", "Net /yr", "Return", "P99 effect",
                             "Cost per P99"], numeric=[2, 3, 4, 5, 6, 7])
@@ -2274,6 +2318,15 @@ class DecisionsPage(Page):
                          money(c["net_benefit"]), "" if c["rosi"] is None else f"{c['rosi']:+.0%}",
                          money(c.get("p99_without", 0) - c.get("p99_with", 0)), per_p99(c.get("cost_per_p99_reduction"))])
         self.table.fill(rows, keys=[c["id"] for c in v["controls"]], colors=colors)
+        self.contradicted = v["contradicted_residuals"]
+        names = [r["risk"] for r in self.contradicted]
+        self.warning.setText(f"The implemented controls contradict the estimate after controls of {len(names)} risks, "
+                             f"and nobody has explained it. The figures rest on them: {', '.join(names[:5])}"
+                             if names else "")
+        self.warning.setVisible(bool(names))
+        limited = [c["name"] for c in v["controls"] if c.get("limit_note")]
+        self.table.setToolTip("Limited to what the estimate after controls removes: " + ", ".join(limited)
+                              if limited else "")
         policies = (v.get("insurance") or {}).get("policies", [])
         self.insurance.setVisible(bool(policies))
         self.insurance.fill([[p["name"], title(p["status"]), money(p["expected_recovery"]), money(p["premium"]),
@@ -2286,11 +2339,16 @@ class DecisionsPage(Page):
             self.plan.setPlaceholderText("Not quantified yet: " + "; ".join(missing))
 
     def run_plan(self) -> None:
-        p = guarded(self, lambda: self.svc.investment_plan(float(self.budget.value())))
+        p = guarded(self, lambda: self.svc.investment_plan(float(self.budget.value()),
+                                                           for_appetite=self.for_appetite.isChecked(),
+                                                           include_insurance=self.with_insurance.isChecked()))
         if not p:
             return
         lines = [f"Budget {money(p['budget']).strip()}, used {money(p['spent']).strip()} (first-year cost)"]
         lines += [f"  + {s['name']:<40}{money(s['first_year_cost'])}   saves {money(s['net_benefit']).strip()}/yr net"
+                  + ("   (for the appetite)" if s.get("reason") == "appetite" else "")
+                  + (f"   (pays for itself at {s['break_even']:.0%} of its effect)" if s.get("break_even") else "")
+                  + (f"   (replaces {', '.join(s['replaces'])})" if s.get("replaces") else "")
                   for s in p["chosen"]] or ["  (nothing within the budget saves more than it costs)"]
         if "before" in p:
             b, a = p["before"], p["after"]
@@ -2303,6 +2361,12 @@ class DecisionsPage(Page):
             for ab, aa in zip(b["appetite"], a["appetite"]):
                 if ab["breached"] != aa["breached"]:
                     lines.append(f"Appetite '{aa['name']}': {'kept' if not aa['breached'] else 'exceeded'}")
+        if p.get("half_effect"):
+            h = p["half_effect"]
+            lines += ["", f"If the controls do only half of what is stated: {money(h['net_benefit']).strip()} a year net, "
+                          + ("within the appetite." if h["within_appetite"] else "outside the appetite.")]
+            if h["no_longer_pays"]:
+                lines += ["No longer paying for themselves then: " + ", ".join(h["no_longer_pays"])]
         if "within_appetite_after" in p:
             lines += ["", "Within the appetite after the plan." if p["within_appetite_after"] else
                       "Still outside after the plan: " + ", ".join(p["still_breached"])]
@@ -2320,6 +2384,21 @@ class DecisionsPage(Page):
             lines += ["", "Not funded:"] + [f"  - {c['name']}: {c['reason']}" for c in p["left_out"]]
         lines += ["", p["note"]]
         self.plan.setPlainText("\n".join(lines))
+
+    def explain(self) -> None:
+        rows = {f"{r['risk']} ({money(r['after_controls']).strip()} / {money(r['implied_by_controls']).strip()})": r
+                for r in self.contradicted}
+        if not rows:
+            QMessageBox.information(self, "Decisions", "No estimate after controls is contradicted by the controls.")
+            return
+        choice, ok = QInputDialog.getItem(self, "Explain an estimate", "Risk (estimate / what the controls imply)",
+                                          list(rows), 0, False)
+        if not ok:
+            return
+        why, ok = QInputDialog.getMultiLineText(self, "Explain an estimate", rows[choice]["explanation"]
+                                                + "\n\nWhy does the estimate stand?")
+        if ok and guarded(self, lambda: self.svc.explain_residual(rows[choice]["risk_id"], why)):
+            self.changed()
 
     def implement(self) -> None:
         key = self.table.selected_key()
@@ -2538,13 +2617,14 @@ class ObjectivesPage(Page):
 class EvidencePage(Page):
     """Observed events and public benchmarks, and what they say about the estimates."""
 
-    TABS = ("Calibration", "Observations", "Benchmarks")
+    TABS = ("Calibration", "To review", "Observations", "Benchmarks")
 
     def __init__(self, svc, on_change):
         super().__init__(svc, on_change)
         self.layout_.addWidget(heading("Data and calibration"))
         intro = QLabel("Observed events (with their level: group, unit or supplier) and public benchmarks check the "
-                       "estimates. Nothing changes until you apply a suggestion. Import many rows at once through the "
+                       "estimates. Nothing changes until you apply a suggestion. To review lists the risks whose "
+                       "observed events disagree with their estimate. Import many rows at once through the "
                        "Excel workbook (sheets Observations and Benchmarks).")
         intro.setWordWrap(True)
         self.layout_.addWidget(intro)
@@ -2572,6 +2652,11 @@ class EvidencePage(Page):
         self.tail_btn.clicked.connect(lambda: self.apply(tail=True))
         self.tail_btn.setEnabled(False)  # only for a risk with a fitted tail, and for editors (show_detail)
         bar.addWidget(self.tail_btn)
+        self.review_btn = QPushButton("Review…")
+        self.review_btn.setToolTip("The calibrated value and its interval, and the decision: apply it or keep the "
+                                   "estimate, with a reason")
+        self.review_btn.clicked.connect(self.review)
+        bar.addWidget(self.review_btn)
         for text, slot in (("New", self.add), ("Edit", self.edit), ("Delete", self.delete)):
             b = QPushButton(text)
             b.setProperty("primary", slot == self.add)  # the main action, in the accent colour
@@ -2591,17 +2676,29 @@ class EvidencePage(Page):
         self.layout_.addWidget(split, 1)
 
     def _tab(self) -> str:
-        return self.kind.currentText()
+        # by position: the shown text is translated
+        return self.TABS[max(self.kind.currentIndex(), 0)]
 
     def refresh(self) -> None:
         tab = self._tab()
         self.apply_btn.setVisible(tab == "Calibration")
         self.tail_btn.setVisible(tab == "Calibration")
         self.tail_btn.setEnabled(False)
+        self.review_btn.setVisible(tab in ("Calibration", "To review"))
         units = unit_names(self.svc)
         sups = {s.id: s.name for s in self.svc.list_suppliers()}
         risks = {r.id: r.name for r in self.svc.list_risks()}
-        if tab == "Calibration":
+        if tab == "To review":
+            from .calibration import status_text
+            checks = self.svc.calibration_reviews(float(self.expert.value()), include_kept=True)
+            headers = ["Risk", "Status", "Events", "Years", "Estimate /yr", "Calibrated /yr", "90% interval",
+                       "Decided"]
+            rows = [[r["risk"], status_text(r), r["events"], f"{r['years']:.1f}", f"{r['current_rate']:.3f}",
+                     f"{r['calibrated_rate']:.3f}", f"{r['interval'][0]:.3f} – {r['interval'][1]:.3f}",
+                     (r["review"] or {}).get("date", "") if not r["needs_review"] else ""] for r in checks]
+            keys, numeric = [r["risk_id"] for r in checks], [2, 3, 4, 5]
+            colors = {(i, 1): "#fecaca" if r["needs_review"] else "#f1f5f9" for i, r in enumerate(checks)}
+        elif tab == "Calibration":
             rows_ = self.svc.calibration_overview(float(self.expert.value()))
             headers = ["Risk", "Events", "Years", "Benchmarks", "Estimate /yr", "Data /yr", "Suggested /yr", "Change",
                        "Loss median"]
@@ -2635,6 +2732,16 @@ class EvidencePage(Page):
 
     def show_detail(self) -> None:
         key = self.table.selected_key()
+        if key and self._tab() == "To review":
+            check = self.svc.calibration_check(key, float(self.expert.value()))
+            from .calibration import REASONS, STATUS
+            lines = [check["risk"], STATUS[check["status"]], *[REASONS.get(r["kind"], r["text"])
+                                                               for r in check["reasons"]]]
+            if check["review"]:
+                rv = check["review"]
+                lines.append(f"Last decision: {rv.get('decision')} {rv.get('date')} – {rv.get('reason') or '-'}")
+            self.detail.setPlainText("\n".join(lines))
+            return
         if not key or self._tab() != "Calibration":
             return
         c = self.svc.calibrate_risk(key, float(self.expert.value()))
@@ -2651,6 +2758,8 @@ class EvidencePage(Page):
                          f"{money(i['suggested']['p90']).strip()} ({i['observed']['count']} observed losses)")
         else:
             lines.append(c["impact_note"])
+        if c.get("pooled_note"):
+            lines.append(c["pooled_note"])
         lines += tail_fit_lines(c["tail"])
         self.tail_btn.setEnabled(bool(c["tail"].get("suggested")) and self.can_edit)
         lines += [""] + [f"  {o['date']}  {o['category']:<18} x{o['count']:<4} {money(o['loss']) if o['loss'] else '':>14}"
@@ -2671,6 +2780,16 @@ class EvidencePage(Page):
         if guarded(self, lambda: self.svc.apply_calibration(key, expert_years=float(self.expert.value()), tail=tail)):
             self.changed()
 
+    def review(self) -> None:
+        key = self.table.selected_key()
+        if not key or self._tab() not in ("Calibration", "To review"):
+            QMessageBox.information(self, "Calibration", "Select a risk in the Calibration or To review list first.")
+            return
+        from .calibration import CalibrationReviewDialog
+        dialog = CalibrationReviewDialog(self.svc, key, self.can_edit, float(self.expert.value()), parent=self)
+        if dialog.exec():
+            self.changed()
+
     def _ops(self):
         if self._tab() == "Observations":
             return (ObservationDialog, self.svc.get_observation, self.svc.update_observation,
@@ -2680,8 +2799,8 @@ class EvidencePage(Page):
                 lambda v: self.svc.create_benchmark(v.pop("name"), v.pop("category"), **v))
 
     def add(self):
-        if self._tab() == "Calibration":
-            self.kind.setCurrentText("Observations")
+        if self._tab() in ("Calibration", "To review"):
+            self.kind.setCurrentIndex(self.TABS.index("Observations"))
         dialog_cls, _, _, _, create = self._ops()
         dialog = dialog_cls(self.svc, parent=self)
         if dialog.exec() and guarded(self, lambda: create(dialog.values())):
@@ -2689,6 +2808,9 @@ class EvidencePage(Page):
 
     def edit(self):
         key = self.table.selected_key()
+        if key and self._tab() == "To review":
+            self.review()
+            return
         if not key or self._tab() == "Calibration":
             return
         dialog_cls, get, update, _, _ = self._ops()
@@ -2700,7 +2822,7 @@ class EvidencePage(Page):
 
     def delete(self):
         key = self.table.selected_key()
-        if not key or self._tab() == "Calibration":
+        if not key or self._tab() in ("Calibration", "To review"):
             return
         _, _, _, remove, _ = self._ops()
         if QMessageBox.question(self, "Delete", "Delete the selected row?") == QMessageBox.Yes:
@@ -3945,7 +4067,7 @@ class ThreatsPage(Page):
         tactic_names = {t["tactic"]: t["name"] for t in cov["tactics"]}
         rows, colors = [], {}
         for n, r in enumerate(cov["techniques"]):
-            controls = ", ".join(c["name"] + ("" if c["in_place"] >= 1 else f" ({c['in_place']:.0%})")
+            controls = ", ".join(c["name"] + ("" if c["stops"] >= 1 else f" ({c['stops']:.0%})")
                                  for c in r["controls"])
             rows.append([r["id"], r["name"] or "", ", ".join(tactic_names.get(t, t) for t in r["tactics"]),
                          COVERAGE_TEXT[r["coverage"]], money(r["expected_loss"]), controls])

@@ -23,9 +23,10 @@ The other uncertain figures are marked wherever they are shown.
 import copy
 import time
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, ContextManager, Dict, List, Optional
 
 from ..domain import analytic, audit, closing, pooled, risk_model
+from ..domain.dependence import Copula
 from ..domain.errors import ConflictError, ValidationError
 from ..domain.models import AnalysisRun, ClosingJob, ReportingPeriod, Risk, new_id
 from ..domain.periods import parse_period
@@ -55,7 +56,8 @@ class UncertainFigures(ConflictError):
 
 def describe_uncertain(f: Dict[str, Any]) -> str:
     when = "before" if f["basis"] == "inherent" else "after"
-    text = f"{f['figure'].upper()} of {f['name']} {when} controls: {f['value']:,.0f} "
+    when += " controls and insurance" if f["basis"] == "net" else " controls"
+    text = f"{f['figure'].upper()} of {f['name']} {when}: {f['value']:,.0f} "
     if "standard_error" in f:  # accepted in a period closed with closing-1
         share = f" ({f['relative_error']:.1%})" if f.get("relative_error") is not None else ""
         return f"{text}+/- {f['standard_error']:,.0f}{share}"
@@ -68,13 +70,16 @@ class Closing(ServiceCore):
 
     if TYPE_CHECKING:  # members of other service areas this one uses
         copula: Any   # dependence.Copula, see RiskService.copula
+        def _with_copula(self, copula: Any) -> ContextManager[None]: ...
         def _scoped_risks(self, unit_id: Optional[str]) -> List[Risk]: ...
         def _scoped_engine(self, risks: List[Risk], unit_id: Optional[str]) -> Dict[str, Dict[str, Any]]: ...
         def _open_units(self) -> List[Any]: ...
         def correlation_pairs(self, risk_ids: Any = None) -> List[Any]: ...
+        def policy_specs(self, risk_ids: Any = None, status: str = "IN_FORCE") -> List[Dict[str, Any]]: ...
         def analysis_fingerprint(self, params: Dict[str, Any]) -> str: ...
         def _store_run(self, fingerprint: str, mode: str, engine: str, params: Dict[str, Any],
-                       report: Dict[str, Any], duration_ms: float, label: Optional[str]) -> Optional[AnalysisRun]: ...
+                       report: Dict[str, Any], duration_ms: float, label: Optional[str],
+                       inputs: Optional[Dict[str, Any]] = None) -> Optional[AnalysisRun]: ...
 
     # -- the run ------------------------------------------------------------------------------
 
@@ -100,14 +105,23 @@ class Closing(ServiceCore):
                 if r.engine == "closing" and r.params.get("method") == closing.METHOD]
         return max(runs, key=lambda r: r.number) if runs else None
 
-    def calculate_closing(self, progress: Optional[closing.Progress] = None) -> Dict[str, Any]:
-        """The figures of the data as it is now; nothing is stored."""
+    def closing_inputs(self) -> Dict[str, Any]:
+        """What a closing is calculated from: the risks as the engine reads them, the open units, the correlations, the insurance in force."""
         risks = self._scoped_risks(None)
         if not risks:
             raise ValidationError("There are no risks to analyse.")
-        units = {u.id: u.to_dict() for u in self._open_units()}
-        return closing.calculate(self._scoped_engine(risks, None), units,
-                                 self.correlation_pairs([r.id for r in risks]), progress, self.copula)
+        return {"risks": self._scoped_engine(risks, None),
+                "units": {u.id: u.to_dict() for u in self._open_units()},
+                "correlations": [list(p) for p in self.correlation_pairs([r.id for r in risks])],
+                "policies": self.policy_specs([r.id for r in risks])}
+
+    def calculate_closing(self, progress: Optional[closing.Progress] = None,
+                          inputs: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """The figures of the data as it is now (or of the inputs a run kept); nothing is stored."""
+        inputs = inputs if inputs is not None else self.closing_inputs()
+        return closing.calculate(copy.deepcopy(inputs["risks"]), copy.deepcopy(inputs["units"]),
+                                 [tuple(p) for p in inputs["correlations"]], progress,
+                                 copy.deepcopy(inputs.get("policies") or []), self.copula)
 
     def prepare_closing(self, stop: Optional[Callable[[], bool]] = None,
                         report_progress: Optional[Callable[[int, str], None]] = None) -> AnalysisRun:
@@ -164,13 +178,19 @@ class Closing(ServiceCore):
 
     def _calculate_and_store(self, token: str, stop: Optional[Callable[[], bool]],
                              report_progress: Optional[Callable[[int, str], None]]) -> AnalysisRun:
+        with self._with_copula(self.copula):   # one for the settings and the figures, whatever is chosen meanwhile
+            return self._calculate_closing_run(token, stop, report_progress)
+
+    def _calculate_closing_run(self, token: str, stop: Optional[Callable[[], bool]],
+                               report_progress: Optional[Callable[[int, str], None]]) -> AnalysisRun:
         params = self.closing_params()
         fingerprint = self.analysis_fingerprint(params)
         progress = self._signs_of_life(token, stop, report_progress)
         started = datetime.now(timezone.utc)
-        report = self.calculate_closing(progress)
+        inputs = self.closing_inputs()
+        report = self.calculate_closing(progress, inputs)
         duration = (datetime.now(timezone.utc) - started).total_seconds() * 1000
-        return self._store_closing_run(token, fingerprint, params, report, round(duration, 1))
+        return self._store_closing_run(token, fingerprint, params, report, round(duration, 1), inputs)
 
     def _signs_of_life(self, token: str, stop: Optional[Callable[[], bool]],
                        report_progress: Optional[Callable[[int, str], None]]) -> closing.Progress:
@@ -198,10 +218,18 @@ class Closing(ServiceCore):
         """Reproducing one is a heavy calculation, which needs an administrator."""
         return self._require(AnalysisRun, run_id, "Analysis run").engine == "closing"
 
+    def _copula_of(self, run_id: str) -> Copula:
+        """The copula a run was made with."""
+        return Copula.from_dict(self._require(AnalysisRun, run_id, "Analysis run").params.get("copula"))
+
     def reproduction_impossible(self, run_id: str) -> Optional[Dict[str, Any]]:
         """Why a closing run cannot be reproduced now, without calculating anything (None: it can)."""
+        with self._with_copula(self._copula_of(run_id)):   # another choice now does not stand in the way
+            return self._reproduction_impossible(run_id)
+
+    def _reproduction_impossible(self, run_id: str) -> Optional[Dict[str, Any]]:
         run = self._require(AnalysisRun, run_id, "Analysis run")
-        if self.analysis_fingerprint(run.params) != run.fingerprint:
+        if run.inputs is None and self.analysis_fingerprint(run.params) != run.fingerprint:
             return {"reproducible": None,
                     "message": "The data has changed since this run, so it cannot be recalculated from the "
                                "current data. The stored report is still what was reported at the time."}
@@ -223,20 +251,30 @@ class Closing(ServiceCore):
     def run_reproduction_job(self, token: str, run_id: str, stop: Optional[Callable[[], bool]] = None,
                              report_progress: Optional[Callable[[int, str], None]] = None) -> Dict[str, Any]:
         """Does the work; whatever happens, the job is ended. Nothing else is changed."""
+        with self._with_copula(self._copula_of(run_id)):
+            return self._reproduce(token, run_id, stop, report_progress)
+
+    def _reproduce(self, token: str, run_id: str, stop: Optional[Callable[[], bool]],
+                   report_progress: Optional[Callable[[int, str], None]]) -> Dict[str, Any]:
         try:
             self._beat_closing_job(token, 0, "starting")
             result = self.reproduction_impossible(run_id)
+            kept = self._require(AnalysisRun, run_id, "Analysis run").inputs
             if result is None:
-                fresh = audit.sha256(self.calculate_closing(self._signs_of_life(token, stop, report_progress)))
+                # from what the run was calculated from, when it kept that; else from the (unchanged) data
+                fresh = audit.sha256(self.calculate_closing(self._signs_of_life(token, stop, report_progress), kept))
                 # only if it is still about the same data
                 result = self.reproduction_impossible(run_id)
             if result is None:
-                stored = copy.deepcopy(self._require(AnalysisRun, run_id, "Analysis run").report)
+                run = self._require(AnalysisRun, run_id, "Analysis run")
+                stored = copy.deepcopy(run.report)
                 stored["closing"].pop("accepted", None)  # added when a period was closed; not a result
                 same = fresh == audit.sha256(stored)
+                source = ("from the inputs the run kept" if kept is not None and
+                          self.analysis_fingerprint(run.params) != run.fingerprint else "from the current data")
                 result = {"reproducible": same,
-                          "message": "Recalculation gives exactly the stored result." if same else
-                                     "Recalculation differs from the stored result."}
+                          "message": (f"Recalculation {source} gives exactly the stored result." if same else
+                                      f"Recalculation {source} differs from the stored result.")}
             self._end_closing_job(token, run_id, None, result["reproducible"], result["message"])
             return result
         except BaseException as e:
@@ -305,9 +343,9 @@ class Closing(ServiceCore):
         self.repo.save(job)
 
     def _store_closing_run(self, token: str, fingerprint: str, params: Dict[str, Any], report: Dict[str, Any],
-                           duration_ms: float) -> AnalysisRun:
+                           duration_ms: float, inputs: Optional[Dict[str, Any]] = None) -> AnalysisRun:
         self._own_job(token)
-        run = self._store_run(fingerprint, "compare", "closing", params, report, duration_ms, None)
+        run = self._store_run(fingerprint, "compare", "closing", params, report, duration_ms, None, inputs)
         if run is None:
             raise ConflictError("The data was changed while the closing was being prepared. Prepare it again.")
         self._end_closing_job(token, run.id, None)

@@ -86,11 +86,17 @@ def test_significance_per_year_formulas():
 
 def test_significance_report(svc):
     it = svc.create_business_unit("IT")
-    svc.create_risk(it.id, "Big", {"type": "poisson", "rate": 1.0}, {"dist": "uniform", "min": 0, "max": 2_000_000})
-    svc.create_risk(it.id, "Small", {"type": "poisson", "rate": 5.0}, {"dist": "fixed", "value": 1_000})
+    svc.create_risk(it.id, "Big", {"type": "poisson", "rate": 1.0}, {"dist": "uniform", "min": 0, "max": 2_000_000},
+                    category="cyber")
+    svc.create_risk(it.id, "Small", {"type": "poisson", "rate": 5.0}, {"dist": "fixed", "value": 1_000},
+                    category="cyber")
     svc.create_risk(it.id, "Outage", {"type": "poisson", "rate": 1.0}, {"dist": "fixed", "value": 1_000},
-                    outage_hours={"dist": "uniform", "min": 0, "max": 48})
+                    outage_hours={"dist": "uniform", "min": 0, "max": 48}, category="cyber")
+    # not about network and information systems: left out, and listed
+    svc.create_risk(it.id, "Churn", {"type": "poisson", "rate": 1.0}, {"dist": "fixed", "value": 5_000_000},
+                    category="strategic")
     r = svc.significance_report(loss=1_000_000, hours=24)
+    assert r["excluded"] == ["Churn"] and "Churn" not in {x["name"] for x in r["risks"]}
     by = {x["name"]: x for x in r["risks"]}
     assert by["Big"]["share_of_events"] == pytest.approx(0.5, abs=0.02) and "Small" not in by
     assert by["Outage"]["share_of_events"] == pytest.approx(0.5, abs=0.02)
@@ -110,9 +116,24 @@ def test_calibration_can_keep_the_rate_uncertainty(svc):
 def test_api():
     svc = RiskService(MemoryRepository())
     it = svc.create_business_unit("IT")
-    svc.create_risk(it.id, "Big", {"type": "poisson", "rate": 1.0}, {"dist": "fixed", "value": 5_000_000})
+    svc.create_risk(it.id, "Big", {"type": "poisson", "rate": 1.0}, {"dist": "fixed", "value": 5_000_000},
+                    category="cyber")
     svc.significant_loss = 3_750_000
     client = TestClient(create_app(svc, Settings(backend="memory", api_key=None)))
     r = client.get("/api/significance").json()
     assert r["threshold"]["loss"] == 3_750_000 and r["total"]["expected_per_year"] == pytest.approx(1.0)
     assert client.get("/api/significance", params={"loss": 10_000_000}).json()["risks"] == []
+
+
+def test_a_row_with_several_events_counts_for_the_rate_but_not_the_loss_spread(svc):
+    """Ten events in one row with their total: n copies of the average would collapse the spread."""
+    it = svc.create_business_unit("IT")
+    r = svc.create_risk(it.id, "R", {"type": "poisson", "rate": 1.0}, LOGNORM, evidence_categories=["x"])
+    svc.create_observation("2024-01-01", "x", count=10, loss=1_000_000, source="log", business_unit_id=it.id)
+    for d, loss in (("2025-01-01", 5_000), ("2025-06-01", 400_000), ("2025-09-01", 50_000)):
+        svc.create_observation(d, "x", count=1, loss=loss, source="log", business_unit_id=it.id)
+    c = svc.calibrate_risk(r.id, since="2023-06-01")
+    assert "1 row(s) with 10 events" in c["pooled_note"]
+    assert c["frequency"]["events"] == 13                      # all of them for the rate
+    assert c["impact"]["observed"]["count"] == 3               # only the single events' losses
+    assert c["impact"]["observed"]["mean"] == pytest.approx((5_000 + 400_000 + 50_000) / 3)

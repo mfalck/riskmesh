@@ -52,6 +52,39 @@ Det er opdigtede eksempler. Brug jeres egne incidents, branchedata eller
 kalibrerede eksperter, og angiv hvilke i *Estimaternes kilde*: den afgør, hvor
 usikre tallene er.
 
+Med FAIR-metoden har tabet per hændelse en hale ud over maksimum: tabet er
+lognormalt, begynder ved minimum, topper ved den mest sandsynlige værdi og har
+maksimum som 95. percentil, så ét tab ud af tyve er større end maksimum. Sådan ser cybertab ud. Vælg kun den afgrænsede
+PERT (`loss_tail: "pert"`), når maksimum virkelig er et loft.
+
+### Ét angreb, flere udfald
+
+Ransomware med dobbelt afpresning er ét angreb med mere end ét udfald: hvert
+angreb koster genetablering og nedetid, og nogle af dem lækker også data med
+underretning, mulig bøde og tabte kunder. Gør ikke lækket til en selvstændig
+risiko: så tæller hvert læk som et ekstra angreb, og de to rammer aldrig i
+samme år oftere end tilfældigt. Gør det i stedet til én hændelse med flere
+konsekvenser (*Risici > Ny risiko > Hændelser > Tilføj hændelse > Tilføj
+konsekvens*), og angiv i *Sker i*, hvor stor en andel af angrebene hver
+konsekvens følger med:
+
+| Konsekvens | Tab (P10 / P90) | Sker i |
+|---|---|---|
+| Genetablering og nedetid | 200.000 / 4 mio. kr. | 100 % |
+| Datalæk: underretning, bøde, tabte kunder | 500.000 / 15 mio. kr. | 30 % |
+
+Angrebets hyppighed tælles én gang. Det forventede tab er genetableringen plus
+30 % af lækket, og de dårlige år har begge dele. Begge beregningsmotorer regner
+det eksakt.
+
+**En kompromitteret leverandør** fungerer på samme måde: en risiko, der
+*Kommer fra leverandører* (hosting- eller SaaS-leverandøren), med hændelsen
+*Leverandør kompromitteret*. Går leverandøren også ned, så sæt flueben i *En
+hændelse tager services ned*, og angiv i *Tager dem ned i*, hvor stor en andel
+af kompromitteringerne der giver nedbrud: hver af dem koster så sine
+nedbrudstimer for jer og jeres kunder. Konsekvenserne lægger det til, som nedbruddet ikke
+dækker, fx jeres data lækket fra leverandøren i 40 % af kompromitteringerne.
+
 ### Kontroller med ISO 27001
 
 For hver kontrol i *Kontroller*:
@@ -64,9 +97,20 @@ For hver kontrol i *Kontroller*:
 - **effekten**: den andel af hændelserne, den forhindrer, eller den andel af
   tabet, den fjerner (MFA på fjernadgang kan måske forhindre 60-80 % af de
   hændelser, der kommer ind via stjålne logins);
+- **hvor hurtigt den opdager og reagerer**, for opdagende og korrigerende
+  kontroller (*Opdager inden for*, *Reagerer inden for*, i timer). Med begge
+  varer et nedbrud højst den hurtigste opdagelse plus den hurtigste reaktion
+  blandt de kontroller, der virker i den hændelse (hver fejler efter sin
+  fejlrate). *Kontroller > Opdagelse og reaktion…* (`riskmesh
+  response-times`) viser de nedbrudstimer, det giver, og om risikoens timer
+  efter kontroller stemmer;
 - **en ejer** og hvad den koster;
 - valgfrit: de **ATT&CK-mitigations**, den implementerer, fx M1032
   (multifaktorautentifikation).
+
+Angiv kontrollen på et fund: et fund med kun en ISO-reference tæller ikke for
+nogen kontrol, medmindre I vælger at tælle fund efter reference, og en
+leverandørs fund tæller aldrig mod jeres egne kontroller.
 
 ### Hvem, hvordan og hvorfor: *Trusler*
 
@@ -93,16 +137,56 @@ riskmesh reference attack enterprise-attack.json
 ### Leverandører
 
 *Tredjeparter*: de leverandører og services, I er afhængige af (hosting,
-cloud, betaling), hvad et nedbrud koster per time, og deres fund. Det er også,
+cloud, betaling), hvad et nedbrud koster per time, og deres fund. En
+leverandør, der bliver kompromitteret og ikke kun går ned, er en risiko med
+flere udfald, se ovenfor. Det er også,
 hvad en DORA-kundes informationsregister skal bruge (`riskmesh third-party
 dora`).
+
+**Hvor længe må den være nede?** Giv hver kritisk service dens
+*Nedbrudstolerance* i timer (den maksimalt acceptable afbrydelse) og den
+*Accepteret sandsynlighed om året ud over den*. *Tredjeparter >
+Nedbrudstolerance…* (`riskmesh third-party tolerance`) viser så pr. service
+sandsynligheden om året for et nedbrud, der varer længere, cirka hvor ofte,
+sandsynligheden for et nedbrud ud over RTO, og hvilke risici det kommer fra.
+En backupleverandør begrænser nedbruddet til failover-tiden. Angiv i *Failover
+svigter i*, hvor ofte skiftet ikke virker, når der er brug for det: en utestet
+failover, eller en årsag, der rammer begge sider, giver hele nedbruddet. Er det
+ikke angivet, regnes failover for altid at virke.
+
+**Hvad kan en kunde kræve?** En kundes *Loft over bod* gælder pr. nedbrud, og
+*Loft over bod pr. år* begrænser al bod i et år. Konsekvenserne pr. kunde
+vises med og uden loftet, og rapporternes totaler og appetit trækker det fra.
+
+**At skifte en leverandør ud.** For kritiske og vigtige leverandører registreres
+exit-planen som data: hvor mange uger et skifte tager, hvad det koster, hvortil,
+og hvornår planen sidst blev testet. Leverandørgennemgangen peger på en plan,
+der ikke er testet, og en kontrakt, der udløber, før et skifte kan nås.
+*Leverandørkoncentration* viser den tier, leverandørens eksponering kalder på,
+og hvilke leverandører der har en for lav tier.
+
+**Ville det være en større hændelse?** *Tredjeparter > Større hændelser efter
+DORA…* (`riskmesh significance --dora`) viser, hvor ofte én hændelse ville være
+en større IKT-relateret hændelse: den rammer en kritisk service og opfylder
+mindst to andre kriterier. Vælg perspektiv: som finansiel enhed er det pr.
+risiko; som IKT-leverandør til finansielle enheder er det pr. kunde under DORA,
+fordi hver kunde klassificerer med sine egne klienter og omkostninger: hvor
+ofte en hændelse tager dens services ned, længere end tærsklen for varighed, og
+større efter kundens eget tab pr. nedbrudstime, hvis I kender det. Tre af de
+seks kriterier er modelleret (berørte kunder, varighed og økonomisk
+konsekvens), og en risiko uden nedbrudstimer vises som "kan ikke vurderes" i
+stedet for 0. Den økonomiske tærskel følger arbejdsområdets valuta. Tærsklerne er vores
+læsning af Delegeret Forordning (EU) 2024/1772 og sættes i `[dora]` i
+konfigurationen. Få dem bekræftet juridisk.
 
 ## 2. Mangler der noget? Dækningsvisningen (ATT&CK)
 
 *Trusler > Dækning* viser de ATT&CK-teknikker, jeres trusler bruger, og om en
 kontrol på plads stopper dem, med hullerne først og sorteret efter det
-forventede tab bag dem. En kontrol tæller kun som fuld dækning, når den er på
-plads og virker mindst 90 % af tiden (dens fejlrate fra testene). Beløbet ved
+forventede tab bag dem. En teknik tæller kun som dækket, når kontrollerne på
+den stopper den mindst 90 % af tiden: på plads, virkende (deres fejlrater) og
+med så meget, som de sænker hyppigheden (deres frekvensreduktion). En kontrol,
+der kun sænker tabet, som backup, stopper ikke en teknik. Beløbet ved
 hullerne er hele det forventede tab for de risici, der har et hul: hvor I skal
 kigge først, ikke hvad hullerne koster.
 

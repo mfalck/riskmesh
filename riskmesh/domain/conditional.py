@@ -504,8 +504,7 @@ def _scale_nodes(n: int, nu: Optional[float]) -> Tuple[np.ndarray, np.ndarray]:
         return np.ones(1), np.ones(1)
     lo, hi = math.log(float(chi2.ppf(SCALE_RANGE, nu))), math.log(float(chi2.isf(SCALE_RANGE, nu)))
     x, w = leggauss(n)
-    x = (x + 1) / 2 * (hi - lo) + lo
-    big_w = np.exp(x)
+    big_w = np.exp((x + 1) / 2 * (hi - lo) + lo)
     density = np.asarray(w * chi2.pdf(big_w, nu) * big_w, dtype=float)   # the density of log W
     return np.sqrt(big_w / nu), density / density.sum()
 

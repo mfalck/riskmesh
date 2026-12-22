@@ -708,6 +708,12 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         """Concentration (who depends on which supplier and service) and review findings."""
         return svc.third_party_overview()
 
+    @api.get("/third-parties/tolerance", tags=["third parties"])
+    @figures
+    def impact_tolerance(residual: bool = True, service_id: Optional[str] = None):
+        """Per service with a tolerance in hours: how likely an outage beyond it is in a year, and from which risks."""
+        return svc.impact_tolerance(residual=residual, service_id=service_id)
+
     @api.get("/third-parties/stress-test", tags=["third parties"])
     @figures
     def stress_test(hours: float, supplier_id: Optional[str] = None, service_id: Optional[str] = None):
@@ -960,6 +966,26 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         """Every risk with evidence: its estimate, what the data says and the suggested estimate."""
         return svc.calibration_overview(expert_years, expert_events)
 
+    @api.get("/calibration/review", tags=["evidence"])
+    @figures
+    def calibration_reviews(expert_years: float = 2.0, expert_events: float = 5.0, include_kept: bool = False):
+        """
+        The review list: risks whose observed events disagree with their estimate (the estimate outside the
+        calibrated 90% interval of the frequency, or a heavier loss tail) and wait for a decision. With
+        include_kept also those decided since their last event. Nothing changes.
+        """
+        return svc.calibration_reviews(expert_years, expert_events, include_kept)
+
+    @api.get("/risks/{risk_id}/calibration/check", tags=["evidence"])
+    async def calibration_check(risk_id: str, expert_years: float = 2.0, expert_events: float = 5.0):
+        """Whether the risk's observed events disagree with its estimate, with the calibrated value and interval."""
+        return svc.calibration_check(risk_id, expert_years, expert_events)
+
+    @api.post("/risks/{risk_id}/calibration/keep", tags=["evidence"])
+    async def keep_estimate(risk_id: str, body: s.CalibrationKeep):
+        """Seen, kept: the estimate stays, with the reason in the audit log, until new events are recorded."""
+        return svc.keep_estimate(risk_id, **body.model_dump()).to_dict()
+
     @api.get("/risks/{risk_id}/calibration", tags=["evidence"])
     async def calibrate_risk(risk_id: str, expert_years: float = 2.0, expert_events: float = 5.0,
                              since: Optional[str] = None):
@@ -967,7 +993,7 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
 
     @api.post("/risks/{risk_id}/calibration/apply", tags=["evidence"])
     async def apply_calibration(risk_id: str, body: s.CalibrationApply):
-        """Replaces the estimate with the suggestion (recorded in the audit log with its basis)."""
+        """Replaces the estimate with the suggestion (recorded in the audit log with its basis and the reason)."""
         return svc.apply_calibration(risk_id, **body.model_dump()).to_dict()
 
     @api.get("/incidents/overview", tags=["incidents"])
@@ -1249,6 +1275,19 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
             raise HTTPException(422, "tolerance must be above 0.")
         return svc.residual_consistency(tolerance)
 
+    @api.post("/risks/{risk_id}/explain-residual", tags=["decisions"])
+    async def explain_residual(risk_id: str, body: s.ResidualExplanation):
+        """Why a risk's estimate after controls stands although its implemented controls contradict it."""
+        return svc.explain_residual(risk_id, body.reason).to_dict()
+
+    @api.get("/controls/response-times", tags=["decisions"])
+    @figures
+    def response_times(tolerance: float = 0.25):
+        """FAIR-CAM detection and response: the outage hours the controls' times imply, per risk (only reads)."""
+        if not 0 < tolerance <= 10:
+            raise HTTPException(422, "tolerance must be above 0.")
+        return svc.response_times(tolerance)
+
     @api.get("/lost-control-effects", tags=["decisions"])
     @figures
     def lost_control_effects():
@@ -1270,6 +1309,15 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     def significance(residual: bool = True, loss: Optional[float] = None, hours: Optional[float] = None):
         """NIS2: expected significant incidents per year (a single incident above the threshold), per risk."""
         return svc.significance_report(residual, loss, hours)
+
+    @api.get("/significance/dora", tags=["analysis"])
+    @figures
+    def dora_major_incidents(residual: bool = True, perspective: Optional[str] = None):
+        """
+        DORA: expected major ICT-related incidents per year by the criteria that can be modelled: per risk as
+        the financial entity (perspective=entity), or per customer under DORA as their ICT provider (provider).
+        """
+        return svc.dora_major_incidents(residual, perspective=perspective)
 
     @api.get("/scenarios/overview", tags=["scenarios"])
     @analysis
@@ -1366,9 +1414,15 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
 
     @api.get("/decisions/plan", tags=["decisions"])
     @analysis
-    def investment_plan(budget: float, include_in_progress: bool = True):
-        """Which planned controls to fund within the budget (first-year cost), and what that changes."""
-        return svc.investment_plan(budget, include_in_progress)
+    def investment_plan(budget: float, include_in_progress: bool = True, for_appetite: bool = False,
+                        include_insurance: bool = False):
+        """
+        Which planned controls to fund within the budget (first-year cost), and what that changes. for_appetite:
+        what is left of the budget goes to bringing the risks within the appetite, even at a net cost.
+        include_insurance: the proposed policies can be chosen too, and savings and appetites are net of insurance.
+        """
+        return svc.investment_plan(budget, include_in_progress, for_appetite=for_appetite,
+                                   include_insurance=include_insurance)
 
     @api.get("/decisions/insurance", tags=["decisions"])
     @analysis
@@ -2263,9 +2317,12 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         return svc.get_reference_data(file_id)
 
     @api.get("/control-failure-rates", tags=["kris"])  # not under /controls/{id}, which is matched first
-    async def control_failure_rates(years: float = 3.0):
-        """Per control: tests and findings, and the share of the time it fails."""
-        return svc.control_failure_rates(years)
+    async def control_failure_rates(years: float = 3.0, by_reference: bool = False):
+        """
+        Per control: tests and findings, and the share of the time it fails. by_reference: findings without a
+        control also count by their ISO reference (not for detective controls).
+        """
+        return svc.control_failure_rates(years, by_reference)
 
     @api.post("/controls/{control_id}/apply-failure-rate", tags=["kris"])
     async def apply_failure_rate(control_id: str, years: float = 3.0):

@@ -192,6 +192,9 @@ class Risk(Entity):
     # all driven by the same duration (common shock, see consequences.py).
     outage_hours: Optional[Dict[str, Any]] = None
     residual_outage_hours: Optional[Dict[str, Any]] = None
+    # the share of the events that take the services down (the others cost only their ordinary loss), e.g. a
+    # compromised supplier that is also down in half of the cases. 1: every event
+    outage_share: float = 1.0
     # which categories of observed events and public benchmarks are evidence for this risk
     # (e.g. ["data breach", "phishing"]); the risk's own category always counts too
     evidence_categories: List[str] = field(default_factory=list)
@@ -240,6 +243,14 @@ class Risk(Entity):
     # consequences that are not money (safety, environment, reputation ...), see nonmonetary.py:
     # [{"scale_id", "level", "probability": chance per event}], at most one per scale
     non_monetary: List[Dict[str, Any]] = field(default_factory=list)
+    # the last decision on what its observed events say about the estimate (services/evidence.py):
+    # {"decision": "kept" | "applied", "reason", "date", "by", "events", "last_event", "current_rate",
+    # "interval"}. It keeps the risk off the review list until new events are recorded. Not an input.
+    calibration_review: Optional[Dict[str, Any]] = None
+    # why the estimate after controls stands although the implemented controls contradict it (services/decisions.py):
+    # {"reason", "by", "date", "after_controls", "implied_by_controls"}. It holds only for those figures: when either
+    # has moved, the risk is contradicted again. Not an input.
+    residual_explanation: Optional[Dict[str, Any]] = None
 
 
 @dataclass
@@ -277,6 +288,12 @@ class Supplier(Entity):
     data_locations: List[str] = field(default_factory=list)   # e.g. ["DK", "EU"]
     certifications: List[str] = field(default_factory=list)   # e.g. ["ISO 27001", "ISAE 3402"]
     exit_plan: bool = False
+    # the exit plan as data (DORA art. 28(8)): how long leaving takes, what it costs, to what, and when it was
+    # last tested
+    exit_weeks: Optional[float] = None
+    exit_cost: Optional[float] = None
+    exit_alternative: Optional[str] = None
+    exit_tested: Optional[str] = None            # ISO date
     subcontractor_ids: List[str] = field(default_factory=list)
     lei: Optional[str] = None                    # Legal Entity Identifier (DORA register of information)
     company_number: Optional[str] = None         # national registration number, e.g. CVR
@@ -297,9 +314,20 @@ class Service(Entity):
     # of supplier_ids, those that back each other up: the service survives the failure of one of them while
     # another works (after failover_hours). A subcontractor they share takes them all down
     redundant_supplier_ids: List[str] = field(default_factory=list)
+    # more groups of suppliers that back each other up, apart from redundant_supplier_ids (e.g. two clouds,
+    # and two network providers): a supplier is only replaced by another of its own group
+    redundancy_groups: List[List[str]] = field(default_factory=list)
     failover_hours: Optional[float] = None       # the outage while it switches to the other supplier
+    # the chance (0 to 1) that the switch does not work when it is needed, for whatever reason: the same cause
+    # hits the backup too, it was never tested, it lacks capacity. The outage then lasts its full time.
+    # None: not judged, and counted as 0
+    failover_failure: Optional[float] = None
     rto_hours: Optional[float] = None            # recovery time objective
     rpo_hours: Optional[float] = None            # recovery point objective
+    # how long it may be down (the maximum tolerable disruption; DORA's impact tolerance), and the chance a
+    # year of an outage beyond it that is accepted. See domain/tolerance.py
+    tolerance_hours: Optional[float] = None
+    tolerance_probability: Optional[float] = None
     outage_cost_per_hour: Optional[float] = None  # our own cost while it is down (staff, recovery, lost sales)
     ict_service_type: Optional[str] = None       # e.g. "Cloud hosting (IaaS)", as customers' DORA registers ask
     data_locations: List[str] = field(default_factory=list)   # where its data is stored and processed
@@ -329,6 +357,8 @@ class Customer(Entity):
     penalty_per_hour: Optional[float] = None
     penalty_grace_hours: Optional[float] = None
     penalty_cap: Optional[float] = None          # per event
+    # the most it can get in penalties in a year, over all outages (e.g. a share of the contract value)
+    penalty_annual_cap: Optional[float] = None
     # what an outage costs the customer itself per hour (for the customer's own perspective)
     own_loss_per_outage_hour: Optional[float] = None
 
@@ -444,6 +474,11 @@ class Observation(Entity):
     risk_id: Optional[str] = None               # when it is known which risk it was
     description: Optional[str] = None
     source: Optional[str] = None                # e.g. "incident log", "insurance claims 2025"
+    # how long the outage lasted, in hours per event (the average when several): calibrates the risk's
+    # outage duration and backtests what the model says such an outage costs against `loss`
+    outage_hours: Optional[float] = None
+    # of the loss, what was paid to customers as penalties or service credits
+    penalties_paid: Optional[float] = None
 
 
 @dataclass
@@ -571,6 +606,11 @@ class Control(Entity):
     driver_reduction: Optional[float] = None     # share it lowers that driver's level by, 0-0.9
     iso_refs: List[str] = field(default_factory=list)  # ISO/IEC 27001:2022 Annex A controls, e.g. ["A.8.8"]
     failure_rate: Optional[float] = None         # share of the time it does not work (from tests and findings)
+    # FAIR-CAM's loss event controls: how soon it detects an incident (a detective control) and how soon it
+    # contains it and restores the service once detected (a corrective one), in hours, when it works. Together
+    # they limit how long an outage of its risks lasts (services/significance.py, response_times)
+    detection_hours: Optional[float] = None
+    response_hours: Optional[float] = None
     # the events of its risks it acts on (ids from Risk.events); a risk none of whose events are named gets
     # the effect on all its events. Empty: all events, as for a risk without events.
     event_ids: List[str] = field(default_factory=list)
@@ -694,6 +734,9 @@ class AnalysisRun(Entity):
     duration_ms: Optional[float] = None
     label: Optional[str] = None      # e.g. "Board meeting 2026-12-01"
     currency: Optional[str] = None   # the currency its amounts are in (None: made before it was recorded)
+    # a closing run: what it was calculated from (risks, units, correlations), so it can be recalculated after
+    # the data has changed; covered by the run's state hash in the audit log (None: made before they were kept)
+    inputs: Optional[Dict[str, Any]] = None
 
 
 ROLES = ("viewer", "editor", "admin")  # each role includes the rights of the ones before it
@@ -840,6 +883,11 @@ class PeriodFact(Entity):
     control_effectiveness: Optional[float] = None
     events: Optional[int] = None
     actual_loss: Optional[float] = None
+    # after the insurance in force (the total and units; closing-4 and later): the premium is not part of the losses
+    eal_net: Optional[float] = None
+    p99_net: Optional[float] = None
+    tvar99_net: Optional[float] = None
+    premium: Optional[float] = None      # a year, of the total
 
 
 @dataclass
@@ -1180,6 +1228,7 @@ NESTED_REFERENCES = [
     (Risk, "structure_owner_ids", "key", OrgDimension),
     (Risk, "structure_owner_ids", "value", Person),
     (Risk, "non_monetary", "scale_id", ConsequenceScale),
+    (Service, "redundancy_groups", "groups", Supplier),
 ]
 
 
@@ -1188,6 +1237,8 @@ def nested_ids(value: Any, where: str) -> List[str]:
     if where in ("key", "value"):
         items = (value or {}).keys() if where == "key" else (value or {}).values()
         return [str(i) for i in items if i]
+    if where == "groups":     # a list of lists of ids
+        return [str(i) for g in value or [] for i in (g or []) if i]
     return [str(d[where]) for d in value or [] if isinstance(d, dict) and d.get(where)]
 
 
@@ -1197,4 +1248,7 @@ def without_nested(value: Any, where: str, target_id: str) -> Any:
         return {k: v for k, v in (value or {}).items() if k != target_id}
     if where == "value":
         return {k: v for k, v in (value or {}).items() if v != target_id}
+    if where == "groups":     # a group left with one member backs nothing up
+        groups = [[i for i in g if i != target_id] for g in value or []]
+        return [g for g in groups if len(g) >= 2]
     return [d for d in value or [] if not (isinstance(d, dict) and d.get(where) == target_id)]

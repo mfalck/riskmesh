@@ -239,6 +239,7 @@ class RiskCreate(_In):
     outage_hours: Optional[Spec] = Field(None, examples=[{"dist": "lognorm_p10_p90", "p10": 1, "p90": 24}],
                                          description="duration of one event's outage, in hours")
     residual_outage_hours: Optional[Spec] = None
+    outage_share: float = Field(1.0, gt=0, le=1, description="share of the events that take services down")
     evidence_categories: List[str] = []
     estimate_source: Optional[str] = Field(None, description="data, elicitation or judgement")
     estimate_uncertainty: Dict[str, float] = Field(
@@ -280,6 +281,7 @@ class RiskUpdate(_In):
     supplier_ids: Optional[List[str]] = None
     outage_hours: Optional[Spec] = None
     residual_outage_hours: Optional[Spec] = None
+    outage_share: Optional[float] = Field(None, gt=0, le=1)
     evidence_categories: Optional[List[str]] = None
     estimate_source: Optional[str] = None
     estimate_uncertainty: Optional[Dict[str, float]] = None
@@ -336,6 +338,7 @@ class RiskOut(_Out):
     supplier_ids: List[str] = []
     outage_hours: Optional[Spec] = None
     residual_outage_hours: Optional[Spec] = None
+    outage_share: float = 1.0
     scores: RiskScoresOut
     control_ids: List[str] = []
     evidence_categories: List[str] = []
@@ -380,6 +383,8 @@ class ControlCreate(_In):
     driver_reduction: Optional[float] = Field(None, ge=0, le=0.9)
     iso_refs: Optional[List[str]] = None
     failure_rate: Optional[float] = Field(None, ge=0, le=1)
+    detection_hours: Optional[float] = Field(None, ge=0, le=8760)
+    response_hours: Optional[float] = Field(None, ge=0, le=8760)
     event_ids: List[str] = Field([], description="the events of its risks it acts on (ids or names); none: all")
     in_place: Optional[float] = Field(None, ge=0, le=1, description="share already in place: today's estimates include it")
     attack_mitigation_ids: List[str] = Field([], description="MITRE ATT&CK mitigations it implements, e.g. M1032")
@@ -407,6 +412,8 @@ class ControlUpdate(_In):
     driver_reduction: Optional[float] = Field(None, ge=0, le=0.9)
     iso_refs: Optional[List[str]] = None
     failure_rate: Optional[float] = Field(None, ge=0, le=1)
+    detection_hours: Optional[float] = Field(None, ge=0, le=8760)
+    response_hours: Optional[float] = Field(None, ge=0, le=8760)
     event_ids: Optional[List[str]] = None
     in_place: Optional[float] = Field(None, ge=0, le=1)
     attack_mitigation_ids: Optional[List[str]] = None
@@ -434,6 +441,8 @@ class ControlOut(_Out):
     driver_reduction: Optional[float] = None
     iso_refs: List[str] = []
     failure_rate: Optional[float] = None
+    detection_hours: Optional[float] = None
+    response_hours: Optional[float] = None
     event_ids: List[str] = []
     in_place: Optional[float] = None
     attack_mitigation_ids: List[str] = []
@@ -550,6 +559,10 @@ class SupplierCreate(_In):
     data_locations: List[str] = []
     certifications: List[str] = []
     exit_plan: bool = False
+    exit_weeks: Optional[float] = Field(None, ge=0)
+    exit_cost: Optional[float] = Field(None, ge=0)
+    exit_alternative: Optional[str] = Field(None, max_length=500)
+    exit_tested: Optional[str] = None
     subcontractor_ids: List[str] = []
     lei: Optional[str] = None
     company_number: Optional[str] = None
@@ -569,6 +582,10 @@ class SupplierUpdate(_In):
     data_locations: Optional[List[str]] = None
     certifications: Optional[List[str]] = None
     exit_plan: Optional[bool] = None
+    exit_weeks: Optional[float] = Field(None, ge=0)
+    exit_cost: Optional[float] = Field(None, ge=0)
+    exit_alternative: Optional[str] = Field(None, max_length=500)
+    exit_tested: Optional[str] = None
     subcontractor_ids: Optional[List[str]] = None
     lei: Optional[str] = None
     company_number: Optional[str] = None
@@ -588,6 +605,10 @@ class SupplierOut(_Out):
     data_locations: List[str] = []
     certifications: List[str] = []
     exit_plan: bool = False
+    exit_weeks: Optional[float] = Field(None, ge=0)
+    exit_cost: Optional[float] = Field(None, ge=0)
+    exit_alternative: Optional[str] = Field(None, max_length=500)
+    exit_tested: Optional[str] = None
     subcontractor_ids: List[str] = []
     lei: Optional[str] = None
     company_number: Optional[str] = None
@@ -823,6 +844,8 @@ class ObservationCreate(_In):
     category: str
     count: int = Field(1, ge=0)
     loss: Optional[float] = Field(None, ge=0)
+    outage_hours: Optional[float] = Field(None, gt=0, lt=1e6)   # hours down per event
+    penalties_paid: Optional[float] = Field(None, ge=0)          # of the loss, paid to customers
     business_unit_id: Optional[str] = None
     supplier_id: Optional[str] = None
     risk_id: Optional[str] = None
@@ -835,6 +858,8 @@ class ObservationUpdate(_In):
     category: Optional[str] = None
     count: Optional[int] = Field(None, ge=0)
     loss: Optional[float] = Field(None, ge=0)
+    outage_hours: Optional[float] = Field(None, gt=0, lt=1e6)   # hours down per event
+    penalties_paid: Optional[float] = Field(None, ge=0)          # of the loss, paid to customers
     business_unit_id: Optional[str] = None
     supplier_id: Optional[str] = None
     risk_id: Optional[str] = None
@@ -847,6 +872,8 @@ class ObservationOut(_Out):
     category: str
     count: int = 1
     loss: Optional[float] = None
+    outage_hours: Optional[float] = None
+    penalties_paid: Optional[float] = None
     business_unit_id: Optional[str] = None
     supplier_id: Optional[str] = None
     risk_id: Optional[str] = None
@@ -897,6 +924,18 @@ class CalibrationApply(_In):
     expert_events: float = Field(5.0, gt=0)
     uncertain: bool = False
     tail: bool = False   # the spliced loss: calibrated lognormal body and a GPD tail
+    outage: bool = False   # the outage duration calibrated from the observed outages' hours
+    reason: Optional[str] = Field(None, max_length=2000)   # why: recorded in the audit log
+
+
+class ResidualExplanation(_In):
+    reason: str = Field(..., min_length=1, max_length=2000)   # kept on the risk and in the audit log
+
+
+class CalibrationKeep(_In):
+    reason: str = Field(..., min_length=1, max_length=2000)   # why the estimate stays: in the audit log
+    expert_years: float = Field(2.0, gt=0)
+    expert_events: float = Field(5.0, gt=0)
 
 
 class CorrelationCreate(_In):
@@ -958,8 +997,14 @@ class ServiceCreate(_In):
     asset_ids: List[str] = []
     supplier_ids: List[str] = []
     redundant_supplier_ids: List[str] = Field([], description="of supplier_ids, those that back each other up")
+    redundancy_groups: List[List[str]] = Field([], description="more groups of supplier_ids that back each other "
+                                                               "up; a supplier is replaced only by its own group")
     failover_hours: Optional[float] = Field(None, ge=0)
+    failover_failure: Optional[float] = Field(None, ge=0, le=1, description="the chance that the failover does "
+                                              "not work when it is needed; not set: taken to always work")
     rto_hours: Optional[float] = Field(None, ge=0)
+    tolerance_hours: Optional[float] = Field(None, gt=0, lt=1e6)        # how long it may be down
+    tolerance_probability: Optional[float] = Field(None, gt=0, lt=1)    # accepted chance a year beyond it
     rpo_hours: Optional[float] = Field(None, ge=0)
     outage_cost_per_hour: Optional[float] = Field(None, ge=0)
     ict_service_type: Optional[str] = None
@@ -975,8 +1020,13 @@ class ServiceUpdate(_In):
     asset_ids: Optional[List[str]] = None
     supplier_ids: Optional[List[str]] = None
     redundant_supplier_ids: Optional[List[str]] = None
+    redundancy_groups: Optional[List[List[str]]] = None
     failover_hours: Optional[float] = Field(None, ge=0)
+    failover_failure: Optional[float] = Field(None, ge=0, le=1, description="the chance that the failover does "
+                                              "not work when it is needed; not set: taken to always work")
     rto_hours: Optional[float] = Field(None, ge=0)
+    tolerance_hours: Optional[float] = Field(None, gt=0, lt=1e6)        # how long it may be down
+    tolerance_probability: Optional[float] = Field(None, gt=0, lt=1)    # accepted chance a year beyond it
     rpo_hours: Optional[float] = Field(None, ge=0)
     outage_cost_per_hour: Optional[float] = Field(None, ge=0)
     ict_service_type: Optional[str] = None
@@ -992,8 +1042,12 @@ class ServiceOut(_Out):
     asset_ids: List[str] = []
     supplier_ids: List[str] = []
     redundant_supplier_ids: List[str] = []
+    redundancy_groups: List[List[str]] = []
     failover_hours: Optional[float] = None
+    failover_failure: Optional[float] = None
     rto_hours: Optional[float] = None
+    tolerance_hours: Optional[float] = None
+    tolerance_probability: Optional[float] = None
     rpo_hours: Optional[float] = None
     outage_cost_per_hour: Optional[float] = None
     ict_service_type: Optional[str] = None
@@ -1017,6 +1071,7 @@ class CustomerCreate(_In):
     penalty_per_hour: Optional[float] = Field(None, ge=0)
     penalty_grace_hours: Optional[float] = Field(None, ge=0)
     penalty_cap: Optional[float] = Field(None, ge=0)
+    penalty_annual_cap: Optional[float] = Field(None, ge=0)
     own_loss_per_outage_hour: Optional[float] = Field(None, ge=0)
 
 
@@ -1037,6 +1092,7 @@ class CustomerUpdate(_In):
     penalty_per_hour: Optional[float] = Field(None, ge=0)
     penalty_grace_hours: Optional[float] = Field(None, ge=0)
     penalty_cap: Optional[float] = Field(None, ge=0)
+    penalty_annual_cap: Optional[float] = Field(None, ge=0)
     own_loss_per_outage_hour: Optional[float] = Field(None, ge=0)
 
 
@@ -1057,6 +1113,7 @@ class CustomerOut(_Out):
     penalty_per_hour: Optional[float] = None
     penalty_grace_hours: Optional[float] = None
     penalty_cap: Optional[float] = None
+    penalty_annual_cap: Optional[float] = None
     own_loss_per_outage_hour: Optional[float] = None
 
 

@@ -43,14 +43,18 @@ if TYPE_CHECKING:  # the assembled service: the areas this module calls
 
 FACT_METRICS = ("risk_count", "high_risk_count", "eal_inherent", "eal_residual", "p50", "p90", "p99", "tvar99",
                 "p99_inherent", "score_inherent", "score_residual", "controls", "control_effectiveness",
-                "events", "actual_loss")
+                "events", "actual_loss", "eal_net", "p99_net",
+                "tvar99_net", "premium")
 
 
 # figures that are simulated by the closing methods; a change of method changes them
-SIMULATED_METRICS = ("p50", "p90", "p99", "tvar99", "p99_inherent")
+SIMULATED_METRICS = ("p50", "p90", "p99", "tvar99", "p99_inherent", "p99_net", "tvar99_net")
 
 # figures that can be added up, so closed periods can be shown on today's organisation
 ADDITIVE_METRICS = ("risk_count", "high_risk_count", "eal_inherent", "eal_residual", "events", "actual_loss")
+
+
+NET_FIELDS = ("eal_net", "p99_net", "tvar99_net", "premium")
 
 
 def _facts_hash(facts: List[PeriodFact]) -> str:
@@ -58,6 +62,9 @@ def _facts_hash(facts: List[PeriodFact]) -> str:
     for r in rows:  # ids and timestamps are storage details, not figures; nor is a later reopening
         for k in ("id", "created_at", "updated_at", "superseded"):
             r.pop(k, None)
+        for k in NET_FIELDS:  # periods closed before these existed keep the hash they were given
+            if r.get(k) is None:
+                r.pop(k, None)
     return audit.sha256(rows)
 
 
@@ -84,7 +91,23 @@ def _run_figures(report: Dict[str, Any], fact: PeriodFact) -> Optional[Dict[str,
 
 # the figure of a run behind each simulated field of a fact: (basis, figure)
 CERTAINTY = {"p50": ("residual", "p50"), "p90": ("residual", "p90"), "p99": ("residual", "p99"),
-             "tvar99": ("residual", "tvar99"), "p99_inherent": ("inherent", "p99")}
+             "tvar99": ("residual", "tvar99"), "p99_inherent": ("inherent", "p99"),
+             "p99_net": ("net", "p99"), "tvar99_net": ("net", "tvar99")}
+SAME_GROSS = ("closing-3", "closing-4")  # closing-4 added the figures net of insurance; the others are the same
+
+
+def _basis_figures(run: AnalysisRun, basis: str, fact: PeriodFact) -> Optional[Dict[str, Any]]:
+    """The figures of a closing's run behind a fact; "net": after insurance (None where there are none)."""
+    if basis != "net":
+        return _run_figures(run.report[basis], fact)
+    if fact.eal_net is None or fact.level not in ("total", "unit"):
+        return None
+    net = run.report["residual"].get("net_of_insurance") or {}
+    if fact.level == "total":
+        found = net.get("total")
+    else:
+        found = next((u["figures"] for u in net.get("business_units", []) if u["id"] == fact.entity_id), None)
+    return found or _run_figures(run.report["residual"], fact)  # nothing of it is insured: net is gross
 
 
 def _certainty(run: Optional[AnalysisRun], accepted: List[Dict[str, Any]], fact: PeriodFact,
@@ -99,7 +122,7 @@ def _certainty(run: Optional[AnalysisRun], accepted: List[Dict[str, Any]], fact:
     basis, figure = CERTAINTY[field]
     if run.params.get("method") == "closing-1":
         return True if closing.figure_id(basis, fact.level, fact.entity_id, figure) in _ids(accepted) else None
-    figures = _run_figures(run.report[basis], fact)
+    figures = _basis_figures(run, basis, fact)
     return None if figures is None else figure in figures["uncertain"]
 
 
@@ -196,6 +219,7 @@ class Reporting(ServiceCore):
     if TYPE_CHECKING:  # members of other service areas this one uses
         def _descendant_ids(self, unit_id: str, units: Optional[List[BusinessUnit]] = None) -> List[str]: ...
         def current_unit_id(self, unit_id: Optional[str]) -> Optional[str]: ...
+        def contradicted_residuals(self) -> Dict[str, Dict[str, Any]]: ...
         anchor_on_period_close: bool
         @property
         def currency_code(self) -> str: ...
@@ -249,8 +273,21 @@ class Reporting(ServiceCore):
         return period
 
     def check_period_can_close(self, key: str) -> None:
-        """Raises if the key is not a period, or the period is already closed."""
+        """
+        Raises if the key is not a period, the period is already closed, or (with [audit] residual_check =
+        "require") an estimate after controls is contradicted by the implemented controls and not explained.
+        """
         self._parse_open_period(key, self._periods_like(key))
+        self._check_residuals_explained()
+
+    def _check_residuals_explained(self) -> None:
+        open_ = list(self.contradicted_residuals().values()) if self.residual_check == "require" else []
+        if open_:
+            names = ", ".join(f"'{r['risk']}'" for r in open_[:5]) + (f" and {len(open_) - 5} more" if len(open_) > 5
+                                                                       else "")
+            raise ConflictError(f"The period cannot be closed: the implemented controls contradict the estimate after "
+                                f"controls of {names}. Correct the estimate or the controls, or explain why the "
+                                "estimate stands (riskmesh residual-check).")
 
     def _periods_like(self, key: str) -> List[ReportingPeriod]:
         return self.repo.list(ReportingPeriod, key=parse_period(key)[0])
@@ -259,6 +296,7 @@ class Reporting(ServiceCore):
         """One write: the data is checked against the run, and the figures frozen, under the same lock."""
         existing = self._periods_like(key)
         key, ptype, start, end = self._parse_open_period(key, existing)
+        self._check_residuals_explained()
         run = self.closing_run()
         if run is None:
             raise ConflictError("The figures have not been prepared, or something has changed since (data, method "
@@ -690,15 +728,26 @@ class Reporting(ServiceCore):
                 **fields)
 
         sim_units_inh = {u["id"]: u for u in result["inherent"]["business_units"]}
+        # after the insurance in force; what is not insured is the same net as gross
+        cover = result["residual"].get("net_of_insurance") or {}
+        net_units = {u["id"]: u for u in cover.get("business_units", [])}
+
+        def net(fact: PeriodFact, gross: Dict[str, Any], figures: Optional[Dict[str, Any]],
+                recovered: float) -> PeriodFact:
+            fact.eal_net = (fact.eal_residual or 0.0) - recovered
+            fact.p99_net, fact.tvar99_net = (figures or gross)["p99"], (figures or gross)["tvar99"]
+            return fact
         for u in result["residual"]["business_units"]:
             subtree = set(self._descendant_ids(u["id"]))
             rows = [f for f in risk_rows.values() if f.business_unit_id in subtree]
             stats = u["rolled_up"]
-            facts.append(summary(rows, level="unit", entity_id=u["id"], name=units[u["id"]].name if u["id"] in units
+            covered = net_units.get(u["id"]) or {}
+            facts.append(net(summary(rows, level="unit", entity_id=u["id"], name=units[u["id"]].name if u["id"] in units
                                  else u["name"], business_unit_id=u["parent_id"], p50=stats["p50"], p90=stats["p90"],
                                  p99=stats["p99"], tvar99=stats["tvar99"],
                                  p99_inherent=sim_units_inh.get(u["id"], {}).get("rolled_up", {}).get("p99"),
-                                 controls=sum(1 for c in controls if c.business_unit_id in subtree)))
+                                 controls=sum(1 for c in controls if c.business_unit_id in subtree)),
+                             stats, covered.get("figures"), covered.get("recovered_mean", 0.0)))
 
         by_category: Dict[str, List[PeriodFact]] = defaultdict(list)
         for f in risk_rows.values():
@@ -707,10 +756,11 @@ class Reporting(ServiceCore):
             facts.append(summary(rows, level="category", entity_id=cat, name=cat, category=cat))
 
         total = result["residual"]["total"]
-        facts.append(summary(list(risk_rows.values()), level="total", name="Total", p50=total["p50"],
+        facts.append(net(summary(list(risk_rows.values()), level="total", premium=cover.get("premium", 0.0), name="Total", p50=total["p50"],
                              p90=total["p90"], p99=total["p99"], tvar99=total["tvar99"],
                              p99_inherent=result["inherent"]["total"]["p99"], controls=len(controls),
-                             control_effectiveness=self.control_effectiveness()))
+                             control_effectiveness=self.control_effectiveness()),
+                         total, cover.get("total"), cover.get("recovered_mean", 0.0)))
         now = datetime.now(timezone.utc).isoformat(timespec="seconds")
         for f in facts:
             f.created_at = f.updated_at = now
@@ -813,7 +863,7 @@ class Reporting(ServiceCore):
                 row["interval"] = None
                 if run is not None and run.engine == "closing":
                     basis, figure = CERTAINTY[metric]
-                    figures = _run_figures(run.report[basis], f) or {}
+                    figures = _basis_figures(run, basis, f) or {}
                     row["interval"] = figures.get("interval", {}).get(figure)
             out.append(row)
         return out
@@ -859,7 +909,7 @@ class Reporting(ServiceCore):
                 raise ConflictError(f"Period {p.key} is not closed.")
         run_a, run_b = self._period_run(pa), self._period_run(pb)
         methods = [self._method_of(r) for r in (run_a, run_b)]
-        changed = methods[0] != methods[1]
+        changed = methods[0] != methods[1] and not set(methods) <= set(SAME_GROSS)
         closings = all(r is not None and r.engine == "closing" for r in (run_a, run_b))
         accepted = [self._accepted_in(r, p) for r, p in ((run_a, pa), (run_b, pb))]
         fa = {(f.level, f.entity_id): f for f in self._current_facts(period_key=pa.key)}
@@ -878,6 +928,10 @@ class Reporting(ServiceCore):
                     va, vb = getattr(x, m) if x else None, getattr(y, m) if y else None
                     row[m] = {"a": va, "b": vb, "change": (vb or 0) - (va or 0) if va is not None or vb is not None
                               else None}
+                if level in ("total", "unit"):  # after insurance: only known for periods closed with closing-4
+                    for m in ("eal_net", "p99_net", "premium") if level == "total" else ("eal_net", "p99_net"):
+                        va, vb = getattr(x, m) if x else None, getattr(y, m) if y else None
+                        row[m] = {"a": va, "b": vb, "change": vb - va if va is not None and vb is not None else None}
                 if level != "category":  # true, false, or null: not known (or not in the period)
                     row["p99_uncertain"] = {
                         "a": _certainty(run_a, accepted[0], x, "p99") if x is not None else None,

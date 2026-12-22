@@ -164,21 +164,24 @@ class Insurance(ServiceCore):
     # -- policies as alternatives to controls ----------------------------------------------------
 
     def insurance_values(self, residual: bool = True,
-                         state: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]:
+                         state: Optional[Dict[str, Dict[str, Any]]] = None,
+                         in_force: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
         """
         What each policy is worth, as an alternative to a control: the expected recovery against the
         premium, and what it does to the tail of the whole organisation's annual loss. A policy in force
         is valued by taking it out of the programme, a proposed one by adding it (in place of the cover
         in force on the same risks). `state`: the risks as the engines see them (default: as they are),
-        e.g. after an investment plan.
+        e.g. after an investment plan. `in_force`: the policies to count as in force (default: those that are);
+        each row's `in_programme` says whether it is one of them.
         """
         engine = state if state is not None else self._scoped_engine(self._scoped_risks(None), None)
-        in_force = self.policy_specs(list(engine))
-        proposed = self.policy_specs(list(engine), status="PROPOSED")
+        in_force = in_force if in_force is not None else self.policy_specs(list(engine))
+        counted = {p["id"] for p in in_force}
+        proposed = [p for p in self.policy_specs(list(engine), status="PROPOSED") if p["id"] not in counted]
         rows = []
         base = self._programme(engine, in_force, residual)
         for p in in_force + proposed:
-            if p["status"] == "IN_FORCE":
+            if p["id"] in counted:
                 other = [q for q in in_force if q["id"] != p["id"]]
                 without, with_ = self._programme(engine, other, residual), base
                 replaces: List[str] = []
@@ -194,6 +197,7 @@ class Insurance(ServiceCore):
             tvar_cut = without["net"]["tvar99"] - with_["net"]["tvar99"]
             rows.append({
                 "id": p["id"], "name": p["name"], "status": p["status"], "risk_ids": p["risk_ids"],
+                "in_programme": p["id"] in counted,
                 "terms": ins.describe(p), "premium": premium, "replaces": replaces,
                 # what it recovers itself, and what the programme's net expected loss changes by (less, where it
                 # replaces a policy in force)
@@ -210,26 +214,27 @@ class Insurance(ServiceCore):
         rows.sort(key=lambda r: (r["status"] != "IN_FORCE", -(r["p99_reduction"] or 0)))
         return {"policies": rows, "gross": base["gross"], "net": base["net"],
                 "premium": sum(float(p["premium"] or 0.0) for p in in_force),
-                "note": "Net figures of the whole organisation, with the risks independent (exact) unless a policy "
-                        "has terms per event and per year (then simulated). The cost of transfer is the premium "
-                        "less the expected recovery: the price of the smaller tail."}
+                "note": "Net figures of the whole organisation, with the risks independent (exact) unless too many "
+                        "events a year exceed a policy's deductible to count (then simulated). The cost of transfer "
+                        "is the premium less the expected recovery: the price of the smaller tail."}
 
     def _programme(self, engine: Dict[str, Dict[str, Any]], policies: List[Dict[str, Any]],
-                   residual: bool) -> Dict[str, Any]:
-        """The total gross and net of the risks with these policies (analytic where exact)."""
+                   residual: bool, appetites: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+        """The total gross and net of the risks with these policies (analytic where exact), and the appetites net."""
         if not engine:
             empty = {"mean": 0.0, "p99": 0.0, "tvar99": 0.0}
-            return {"gross": empty, "net": empty, "engine": "analytic", "policies": []}
+            return {"gross": empty, "net": empty, "engine": "analytic", "policies": [],
+                    "appetite": []}
         try:
             specs = {rid: analytic._specs(r, residual) for rid, r in engine.items()}
-            block = ins.analytic_block(specs, policies, analytic.annual_loss)
+            block = ins.analytic_block(specs, policies, analytic.annual_loss, appetites=appetites)
         except (ins.NeedsSimulation, analytic.AccuracyError):
             units = {u.id: u.to_dict() for u in self._open_units()}
             result = risk_model.run_simulation(engine, units, INSURANCE_TRIALS, INSURANCE_SEED, residual,
                                                policies=policies)
-            block = ins.simulated_block(policies, result.risk_losses, result.recovered)
+            block = ins.simulated_block(policies, result.risk_losses, result.recovered, appetites=appetites)
         return {"gross": block["total"]["gross"], "net": block["total"]["net"], "engine": block["engine"],
-                "policies": block["policies"]}
+                "policies": block["policies"], "appetite": block.get("appetite") or []}
 
 
 INSURANCE_WRITE_METHODS = ("create_policy", "update_policy", "delete_policy")

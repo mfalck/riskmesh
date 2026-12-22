@@ -22,6 +22,7 @@ from ..domain import curves
 from ..domain.consequences import Severity
 from ..services import RiskService
 from .charts import BarChart, LossCurveChart
+from .theme import role
 from .widgets import guarded, money_spin, show_error
 
 
@@ -89,6 +90,18 @@ class RiskProfile(QWidget):
         self.note = QLabel()
         self.note.setWordWrap(True)
         lay.addWidget(self.note)
+        # what the observed events say about the estimate, one click from the calibrated value
+        calib = QHBoxLayout()
+        self.calibration_note = QLabel()
+        self.calibration_note.setWordWrap(True)
+        self.calibration_button = QPushButton("Calibration…")
+        self.calibration_button.setToolTip("The calibrated value and its 90% interval from the observed events, "
+                                           "and the decision on it")
+        self.calibration_button.clicked.connect(self.review_calibration)
+        calib.addWidget(self.calibration_note, 1)
+        calib.addWidget(self.calibration_button)
+        lay.addLayout(calib)
+        self._show_calibration(None)
 
         charts = QHBoxLayout()
         self.curve = LossCurveChart()
@@ -108,9 +121,33 @@ class RiskProfile(QWidget):
             w.setEnabled(on)
         self.save_button.setEnabled(on and self.can_edit)
 
+    def _show_calibration(self, check: Optional[Dict[str, Any]]) -> None:
+        on = check is not None and check["status"] != "no_data"
+        self.calibration_button.setVisible(on)
+        self.calibration_note.setVisible(on)
+        if not on or check is None:
+            return
+        if check["needs_review"]:
+            role(self.calibration_note, "warning")
+            self.calibration_note.setText("The observed events disagree with the estimate: to review.")
+        else:
+            role(self.calibration_note, "muted")
+            self.calibration_note.setText("The observed events fit the estimate." if check["status"] == "fits"
+                                          else "The observed events disagree with the estimate: decided.")
+
+    def review_calibration(self) -> None:
+        if not self.risk_id:
+            return
+        from .calibration import CalibrationReviewDialog
+        dialog = CalibrationReviewDialog(self.svc, self.risk_id, self.can_edit, parent=self)
+        if dialog.exec():
+            self.load()
+            self.saved.emit()
+
     def show_risk(self, risk_id: Optional[str]) -> None:
         self.risk_id = risk_id
         if not risk_id:
+            self._show_calibration(None)
             self.caption.setText("Select a risk to see its profile")
             self.curve.set_curves(None)
             self.counts.set_bars([], [])
@@ -153,6 +190,10 @@ class RiskProfile(QWidget):
             self.counts.set_bars([], [])
             return
         self._fill(*self.stored, figures)
+        try:
+            self._show_calibration(self.svc.calibration_check(self.risk_id))
+        except Exception:  # a side note: the profile shows without it
+            self._show_calibration(None)
         self.note.setText("The stored estimate" + (" after controls." if residual else " before controls.")
                           + " Change an input to see what it would mean.")
         self._draw(figures)
@@ -179,7 +220,8 @@ class RiskProfile(QWidget):
         try:
             freq, impact = self.inputs()
             stored = self.stored[1]
-            spec: Any = Severity(impact, stored.duration, stored.terms) if isinstance(stored, Severity) else impact
+            spec: Any = (Severity(impact, stored.duration, stored.terms, stored.share)
+                         if isinstance(stored, Severity) else impact)
             figures = curves.risk_curves(freq, spec)
         except Exception as e:
             self.note.setText(f"<span style='color:#b91c1c'>{html.escape(str(e))}</span>")

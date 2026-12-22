@@ -133,3 +133,80 @@ def test_api():
         assert r["service_ids"] == [ser["id"]]
         assert "DORA" in c.get("/api/meta").json()["regulations"]
         assert c.delete(f"/api/suppliers/{sup.json()['id']}").status_code == 204
+
+
+def test_exit_plan_as_data_and_the_tier_the_exposure_calls_for():
+    svc = RiskService(MemoryRepository())
+    svc.create_business_unit(name="Unit")
+    from datetime import date, timedelta
+    unit = svc.list_business_units()[0]
+    soon = (date.today() + timedelta(weeks=8)).isoformat()
+    old = (date.today() - timedelta(days=500)).isoformat()
+    cloud = svc.create_supplier("Cloud host", tier="CRITICAL", contract_end=soon, next_review=soon,
+                                certifications=["ISO 27001"], exit_weeks=26, exit_cost=2_000_000, exit_tested=old)
+    assert cloud.exit_plan is True       # its details say there is one
+    portal = svc.create_service(unit.id, "Portal", criticality="CRITICAL", supplier_ids=[cloud.id], rto_hours=4)
+    mailer = svc.create_supplier("Mailer", tier="STANDARD")
+    svc.update_service(portal.id, supplier_ids=[cloud.id, mailer.id])
+    findings = {f["finding"] for f in svc.third_party_findings() if f["entity_id"] == cloud.id}
+    assert f"The exit plan was last tested {old}" in findings
+    assert f"The contract ends {soon}, before an exit taking 26 weeks could be completed" in findings
+    assert "The exit plan names no alternative" in findings
+    r = svc.supplier_concentration()
+    rows = {x["name"]: x for x in r["suppliers"]}
+    assert rows["Cloud host"]["exit"] == {"plan": True, "weeks": 26, "cost": 2_000_000, "alternative": None,
+                                          "tested": old}
+    assert rows["Cloud host"]["suggested_tier"] == "CRITICAL" and rows["Cloud host"]["tier_note"] is None
+    # the mailer takes down a critical service too, but is tiered standard
+    assert rows["Mailer"]["suggested_tier"] == "CRITICAL"
+    assert [m["name"] for m in r["tier_mismatches"]] == ["Mailer"]
+    # two redundant clouds for a critical service: each is still critical to it, though neither takes it down
+    a, b = svc.create_supplier("Cloud A", tier="STANDARD"), svc.create_supplier("Cloud B", tier="STANDARD")
+    svc.create_service(unit.id, "Ledger", criticality="CRITICAL", supplier_ids=[a.id, b.id],
+                       redundant_supplier_ids=[a.id, b.id])
+    rows = {x["name"]: x for x in svc.supplier_concentration()["suppliers"]}
+    assert rows["Cloud A"]["services_hit"] == [] and rows["Cloud A"]["saved_by_redundancy"] == ["Ledger"]
+    assert rows["Cloud A"]["suggested_tier"] == rows["Cloud B"]["suggested_tier"] == "CRITICAL"
+    with pytest.raises(ValidationError):
+        svc.create_supplier("Bad", exit_weeks=-1)
+
+
+def test_a_supplier_is_backed_up_only_by_its_own_group(svc):
+    """Two clouds and two network providers: both clouds down takes the service down, networks or not."""
+    it = svc.create_business_unit("IT")
+    a, b, x, y = (svc.create_supplier(n) for n in ("Cloud A", "Cloud B", "Net X", "Net Y"))
+    s = svc.create_service(it.id, "Ledger", criticality="CRITICAL", supplier_ids=[a.id, b.id, x.id, y.id],
+                           redundant_supplier_ids=[a.id, b.id], redundancy_groups=[[x.id, y.id]])
+    hub = svc.create_supplier("Hosting hub")
+    svc.update_supplier(a.id, subcontractor_ids=[hub.id])
+    svc.update_supplier(b.id, subcontractor_ids=[hub.id])
+    assert svc.supplier_exposure(a.id)["services"] == [] and svc.supplier_exposure(x.id)["services"] == []
+    assert [x["name"] for x in svc.supplier_exposure(hub.id)["services"]] == ["Ledger"]   # both clouds down
+    conc = svc.supplier_concentration()
+    assert [r["subcontractor"] for r in conc["shared_subcontractors"]] == ["Hosting hub"]
+    # a group of one, a supplier in two groups, or one that is not among its suppliers is refused
+    for groups in ([[x.id]], [[x.id, a.id]], [[x.id, svc.create_supplier("Other").id]]):
+        with pytest.raises(ValidationError):
+            svc.update_service(s.id, redundancy_groups=groups)
+    # deleting a network provider leaves a group of one, which backs nothing up: the group goes
+    svc.delete_supplier(y.id)
+    s = svc.get_service(s.id)
+    assert s.redundancy_groups == [] and y.id not in s.supplier_ids
+    assert [r["name"] for r in svc.supplier_exposure(x.id)["services"]] == ["Ledger"]
+
+
+def test_the_service_dialog_reads_backup_groups_by_name():
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    QtWidgets = pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
+    QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from riskmesh.gui.dialogs import ServiceDialog
+    svc = RiskService(MemoryRepository())
+    it = svc.create_business_unit("IT")
+    x, y = svc.create_supplier("Net X"), svc.create_supplier("Net Y")
+    s = svc.create_service(it.id, "Ledger", supplier_ids=[x.id, y.id], redundancy_groups=[[x.id, y.id]])
+    d = ServiceDialog(svc, s)
+    assert d.groups.text() == "Net X, Net Y" and d.values()["redundancy_groups"] == [[x.id, y.id]]
+    d.groups.setText("net x, Net Z")
+    with pytest.raises(ValidationError, match="Net Z"):
+        d.values()

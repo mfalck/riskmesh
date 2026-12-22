@@ -26,6 +26,161 @@
   answers (the joint tail of two Bernoulli risks, from the bivariate normal and
   t) and the engines against each other (`tests/test_tail_dependence.py`,
   docs/MODEL.md section 6).
+- **The command line signs in when login is on.** With `[auth] mode` other than
+  `none`, `riskmesh` asks for the password of `--user`, or takes an API token
+  from `RISKMESH_TOKEN`. The audit log records that user alone, and the roles are
+  those of the API. **This is a change for scripts:** give them a token.
+- **Estimates after controls that the controls contradict are said or
+  explained.** The controls' values, the investment plan and the management
+  report name them. A reason can be given (`riskmesh residual-check --explain`,
+  *Explain an estimate*), which holds while the figures do. With
+  `residual_check = "require"` in `[audit]` a period cannot be closed until each
+  is corrected or explained.
+- **Insurance in the investment plan** (`include_insurance`, `--insurance`, *Also
+  insurance*): the plan can choose proposed policies, and judges savings and
+  appetites after insurance.
+- **How robust the investment plan is**: the share of its effect each control
+  needs to pay for itself, and what the plan gives if the controls only do half
+  of what is stated.
+- **Closed periods also after insurance** (`closing-4`): the expected loss, P99
+  and TVaR of the total and units net of the insurance in force, and the premium,
+  frozen with the gross figures, which are unchanged. In trends, comparisons, the
+  CSV and the SQL views (`eal_net`, `p99_net`, `tvar99_net`, `premium`).
+- **A failover can fail.** A service can state the chance that the switch to a
+  backup does not work when it is needed (`failover_failure`, *Failover fails
+  in*). In those events it is down for the whole outage, in every engine and
+  view. Not set, the failover always works, as before, and the concentration
+  view names those services. The stress test and the concentration view also
+  show the cost when no failover works.
+- **Backup groups for a service.** A service can name more than one group of
+  suppliers that back each other up (`redundancy_groups`, *More backup groups*):
+  a supplier is replaced only by one of its own group.
+- **An investment plan for the appetite.** `for_appetite` (`--for-appetite`, *Also
+  for the appetite*) spends what is left of the budget on bringing the risks
+  within the appetite, even at a net cost, and says which steps are for it.
+- **Insurance in the management report**: premiums, the average recovery, and the
+  year in a hundred with and without it.
+- **A closed period can be recalculated after the data changed.** A closing's run
+  keeps its inputs (risks, units, correlations), covered by the audit log.
+
+- **Outages in a share of the events.** A risk can say that only a share of
+  its events take its services down (`outage_share`, *Takes them down in*), e.g.
+  a compromised supplier that only goes down in half of the compromises. Both
+  engines, the impact tolerance and the NIS2 significance use it.
+- **An annual cap on a customer's penalties** (`penalty_annual_cap`, *Penalty
+  cap a year*), over all outages and risks. Each customer's consequences are
+  shown with and without the cap, exactly in both engines. The simulation
+  (reports, period closing) also takes the cap off the totals, the units and
+  the appetite: a year's excess is shared among the risks by their penalties
+  to that customer. The exact engine (pages, decisions) says that its totals
+  are an upper bound, and by how much on average. The customer report uses the
+  capped figures.
+- **Findings count for their own control.** A finding named to a control
+  counts only there. One with only an ISO reference counts for no control
+  unless you choose it (`--by-reference`, `by_reference`): then it is shared by
+  the controls with that reference (each gets 1/n), never against a detective
+  control, whose job is to find things. The control's row says how many such
+  findings there are. A finding on a supplier (a deviation in its assurance
+  report) never counts against our own controls.
+- **The exit plan as data** for a supplier: how long leaving takes, what it
+  costs, to what, and when it was last tested (DORA art. 28(8)). The supplier
+  review asks about untested exit plans, a contract that ends before an exit
+  could be completed, and a plan without an alternative. The supplier
+  concentration now gives the tier each supplier's exposure calls for, before
+  redundancy (a redundant supplier of a critical service is still critical to
+  it), and lists the suppliers tiered too low.
+- **A tail beyond the maximum for FAIR losses (FAIR version 3).** By default a
+  FAIR loss is a lognormal fitted to all three points (from the minimum,
+  peaking at the most likely value, the maximum as its 95th percentile), so
+  losses beyond the maximum are possible, as cyber losses are, while the mean
+  stays below the maximum. A range too wide for a sensible tail is refused.
+  `loss_tail: "pert"` keeps the bounded PERT, and so does an assessment with a
+  PERT shape. Version 2 assessments keep their figures, also when their inputs
+  are corrected; updating one from version 1 keeps its PERT. The model card
+  counts assessments by method version.
+- **DORA major incidents.** `riskmesh significance --dora`, `GET
+  /api/significance/dora` and *Third parties > DORA major incidents…* show how
+  often one incident would be a major ICT-related incident: it affects a
+  critical service and meets at least two of the modelled criteria (clients
+  affected, duration, economic impact). Two perspectives (`--perspective`,
+  `[dora] perspective`): as the financial entity, per risk; or as an ICT
+  provider, per customer under DORA, how often an incident takes its services
+  down (each one it must classify), longer than the duration threshold, and
+  major by its own loss per outage hour. A risk without outage hours is listed
+  as not assessable, never counted as 0. The economic threshold follows the
+  workspace's currency (EUR 100,000 or DKK 750,000 unless configured; other
+  currencies must set it). The thresholds must be confirmed legally; data
+  losses, reputational impact and geographical spread are not modelled.
+- **NIS2 significance counts only incidents of network and information
+  systems**: cyber risks and risks linked to a service, a supplier, a threat or
+  a non-physical asset. The others (e.g. customer churn, key personnel) are
+  listed as left out.
+- **Detection and response times (FAIR-CAM).** A control can say how soon it
+  detects an incident and how soon it is contained and restored
+  (`detection_hours`, `response_hours`). `riskmesh response-times`, `GET
+  /api/controls/response-times` and *Controls > Detection and response…* show
+  the outage hours and their cost those times imply, and whether the risk's
+  outage hours after controls agree. Each control works or fails on its own
+  by its failure rate, so a fast control that often fails is backed by a
+  slower, reliable one.
+
+- **Impact tolerance per service.** A service can state how long it may be
+  down (`tolerance_hours`) and the chance a year of an outage beyond it that
+  is accepted (`tolerance_probability`). `riskmesh third-party tolerance`,
+  `GET /api/third-parties/tolerance` and *Third parties > Impact tolerance…*
+  show per service the chance a year of an outage beyond it, about how often,
+  the hours beyond it, the chance of an outage beyond its RTO, whether that is
+  within the accepted chance, and the risks it comes from. Exact for Poisson,
+  negative binomial and Bernoulli frequencies (thinning), with failover to a
+  backup supplier capping the outage. The demo's portal and meter data hub
+  have a tolerance. Danish texts and guide.
+
+- **Insurance terms per event and per year together, exact.** The analytic
+  engine no longer simulates a policy with a deductible or limit per event and
+  an annual aggregate deductible or limit: given how many events are in the
+  layer and how many go through it, what is kept and what is recovered are
+  independent, so the net is a mixture of exact sums (`insurance.joint_net`,
+  docs/MODEL.md). It is checked against a case that can be counted exactly and
+  against Monte Carlo for Poisson, Bernoulli and negative binomial risks.
+  Where too many events a year exceed the deductible to count, the figures are
+  still simulated, with a note. Version `insurance-2`.
+
+- **Outages checked against what they cost.** An observation can say how long
+  the outage lasted (`outage_hours`) and what was paid to customers
+  (`penalties_paid`). Calibrating a risk with outage hours backtests each
+  observed outage: the model's cost of an outage of exactly that length
+  against its actual cost, and the predicted penalties against those paid.
+  A model more than twice or less than half the cost puts the risk on the
+  review list. The outage duration is calibrated from the observed hours
+  (`riskmesh calibrate --apply --outage`, `outage` in the API, a check box in
+  the calibration dialog), and the loss per event is calibrated on what is
+  left after the outage's cost, so it is not counted twice. The demo's hosting
+  outages have their hours and penalties: the model puts them at 3.4 times
+  what they cost.
+
+- **One event, several outcomes.** A consequence of an event can happen in a
+  share of the events only (`probability` on the consequence, *Happens in* in
+  the consequence dialog): ransomware where every attack costs recovery and
+  30% also leak data, or a compromised supplier that leaks your data in 40% of
+  the cases on top of the outage. The frequency is counted once and the
+  outcomes come in the same events, instead of separate risks that count the
+  attacks twice. Both engines calculate it exactly (a new known-answer test),
+  and the cyber guide (English and Danish) shows how.
+
+- **Calibration in the workflow.** A risk whose observed events disagree with
+  its estimate says so: the estimate outside the calibrated 90% interval of
+  the frequency, or a fitted loss tail heavier than its own. The calibrated
+  value and its interval are one click away (*Calibration…* on the risk's
+  profile), *Data > To review* lists the risks waiting for a decision, and the
+  risk manager's and risk owner's overviews count them. Nothing changes by
+  itself: applying the calibrated value or keeping the estimate ("seen, kept")
+  is a decision with a reason in the audit log, kept with the risk
+  (`calibration_review`), and the risk stays off the list until new events are
+  recorded. `riskmesh calibrate --review`, `--keep REASON` and
+  `--apply --reason`; `GET /api/calibration/review`,
+  `GET /api/risks/{id}/calibration/check`, `POST /api/risks/{id}/calibration/keep`
+  and `reason` in `.../calibration/apply`. Danish texts in the desktop
+  application.
 
 - **The multi-year projection, exact** ([docs/HORIZON.md](docs/HORIZON.md), step 2 of 5):
   `RiskService.horizon_projection` gives the loss of each year of a horizon of up to 30 years and of
@@ -44,8 +199,7 @@
   report: per policy what it recovers, its expected loss ratio and cost of
   transfer, and the appetite on the net total). The analytic engine applies the
   per-event terms exactly to the loss of one event, and aggregate terms exactly
-  to the covered risks' annual loss; a policy with both is simulated, with a
-  note. Monte Carlo sums each event's recovery per year from the same random
+  to the covered risks' annual loss; a policy with both, see above. Monte Carlo sums each event's recovery per year from the same random
   numbers, so the gross figures are unchanged. The decisions value each policy
   as an alternative to a control (`GET /api/decisions/insurance`, *cost per
   P99* for controls and policies), and the investment plan shows the net
@@ -270,6 +424,29 @@
 
 ### Fixed
 
+- **Segregation of duties could be passed with another name.** Two names stated
+  on the same computer login now count as one person.
+- **A risk on both of two suppliers that back each other up** takes the service
+  down: a risk's suppliers now fail in the same event. Before, each was looked
+  at alone, so the service always kept running and the loss was too low. The
+  same goes for an incident at both suppliers.
+- **A customer's own loss** follows the failover: an outage that a backup takes
+  over costs the customer the failover's hours, not the whole outage.
+- **The management report recommended controls that lose money.** It now lists
+  only planned controls that remove more than they cost a year.
+- **ATT&CK coverage counted a control as stopping all it names.** It now weighs
+  each control's frequency reduction and failure rate (the rate its tests and
+  findings suggest when none is stored); a control that only reduces the loss
+  does not stop a technique, and one with no stated effect is shown as such.
+- **A row of several events with their total loss** gave the calibration n copies
+  of the average, which hid the spread. Such rows now count for the rate only.
+- **Implemented controls could be worth more than the estimate after controls
+  removes.** Their values on a risk are now limited to that difference, shared in
+  proportion, and say so.
+- **`--user` and `[user] name` could hide who was logged in.** The desktop app and
+  the command line now record the login name with a name that differs from it.
+- **One list of backups for all of a service's suppliers** let a network provider
+  replace a cloud. A supplier is now replaced only by its own group.
 - **A long reason in the audit log no longer fails on PostgreSQL.** The reason was
   a column of 255 characters there; a calibration that quotes its basis could
   exceed it. The database is upgraded to schema version 3, which widens it.

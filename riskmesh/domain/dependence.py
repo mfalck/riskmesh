@@ -254,7 +254,8 @@ def reorder(columns: Dict[str, np.ndarray], pairs: Sequence[Pair], rng: np.rando
             ts = _scores(stressed, n, rng)
             for g in groups:
                 years = np.flatnonzero(rng.random(n) < STRESSED_YEARS)
-                t[np.ix_(years, g)] = ts[np.ix_(years, g)]
+                for column in g:
+                    t[years, column] = ts[years, column]
         if copula.t:
             nu = float(copula.nu or DEFAULT_DEGREES_OF_FREEDOM)
             for g in groups:

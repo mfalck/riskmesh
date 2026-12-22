@@ -78,8 +78,9 @@ class CustomerReport(ServiceCore):
         try:
             rep = self.simulation_report(REPORT_TRIALS, 42, engine=engine, vary_drivers=vary)
             row = next((x for x in rep.get("consequences", {}).get("customers", []) if x["id"] == c["id"]), None)
-            if row:
-                exposure = {"mean": row["mean"], "p90": row["p90"], "p99": row["p99"]}
+            if row:   # with an annual cap, what the customer can get at most
+                use = row.get("capped") or row
+                exposure = {"mean": use["mean"], "p90": use["p90"], "p99": use["p99"]}
         except AccuracyError:  # never a report that silently leaves out the figures
             raise
         except Exception:  # no risks yet

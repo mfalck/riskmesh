@@ -19,8 +19,9 @@ A risk is described by two distributions:
                                          # always the primary loss; sometimes a secondary one on top
     {"dist": "mixture", "parts": [{"weight": 2, "impact": <spec>, "event": "<id>"}, ...]}
                                          # one of several kinds of events (the events under a risk)
-    {"dist": "sum", "parts": [{"name": "Fine", "impact": <spec>}, ...]}
-                                         # independent losses that happen together (the consequences of an event)
+    {"dist": "sum", "parts": [{"name": "Fine", "impact": <spec>, "probability": 0.3}, ...]}
+                                         # independent losses that happen together (the consequences of an event);
+                                         # a part with a probability happens in that share of the events only
     {"dist": "spliced", "body": {"dist": "lognorm_p10_p90", ...}, "threshold": u, "tail_share": 0.1,
      "xi": 0.3, "scale": 50_000}         # a lognormal body below u and a GPD tail above it (Spliced)
     {"dist": "<one of SCIPY_DISTRIBUTIONS>", "params": {...}}   # e.g. "gamma"
@@ -392,8 +393,10 @@ class Spliced:
 class Sum:
     """
     The loss of one event as the sum of several independent losses that happen together, e.g. the
-    consequences of one event: recovery costs, lost revenue and a fine. The distribution of the sum
-    (for cdf, ppf and median) is calculated with the analytic engine.
+    consequences of one event: recovery costs, lost revenue and a fine. A part with a `probability`
+    happens in that share of the events only (independently of the other parts): ransomware that also
+    leaks data in 30% of the attacks. The distribution of the sum (for cdf, ppf and median) is
+    calculated with the analytic engine.
     """
 
     def __init__(self, spec: Dict[str, Any]):
@@ -402,23 +405,29 @@ class Sum:
         if not isinstance(parts, list) or not 1 <= len(parts) <= MAX_MIXTURE_PARTS:
             raise ValueError(f"a sum needs 1 to {MAX_MIXTURE_PARTS} parts")
         self.specs: List[Dict[str, Any]] = []
+        self.probabilities: List[float] = []
         for part in parts:
             if not isinstance(part, dict) or not isinstance(part.get("impact"), dict):
                 raise ValueError("each part of a sum needs an impact")
             if part["impact"].get("dist") in ("sum", "mixture"):
                 raise ValueError("a part of a sum cannot be a sum or a mixture")
+            p = part.get("probability", 1.0)
+            if isinstance(p, bool) or not isinstance(p, (int, float)) or not 0 < float(p) <= 1:
+                raise ValueError("the probability of a part of a sum must be above 0 and at most 1")
             self.specs.append(part["impact"])
+            self.probabilities.append(float(p))
         self.dists = [build_impact_distribution(s) for s in self.specs]
         self._loss: Any = None
 
     def _distribution(self):
         if self._loss is None:
-            from .compound import discretise, one_event
-            self._loss = one_event([p for s in self.specs for p in discretise(s)])
+            from .compound import one_event
+            self._loss = one_event(sum_parts(self))
         return self._loss
 
     def mean(self) -> float:
-        return float(sum(float(_part(d, s, "mean")) for d, s in zip(self.dists, self.specs)))
+        return float(sum(p * float(_part(d, s, "mean"))
+                         for d, s, p in zip(self.dists, self.specs, self.probabilities)))
 
     def cdf(self, x):
         loss = self._distribution()
@@ -441,9 +450,28 @@ class Sum:
 
     def rvs(self, size: int, random_state: np.random.Generator) -> np.ndarray:
         out = np.zeros(size)
-        for spec in self.specs:
-            out += sample_impact(spec, size, random_state)
+        for spec, p in zip(self.specs, self.probabilities):
+            loss = sample_impact(spec, size, random_state)
+            if p < 1:
+                loss = np.where(random_state.random(size) < p, loss, 0.0)
+            out += loss
         return out
+
+
+def sum_parts(dist: "Sum") -> list:
+    """The parts of a sum as points for the analytic engine: each thinned to its probability."""
+    from .compound import discretise
+    out: list = []
+    for spec, p in zip(dist.specs, dist.probabilities):
+        pieces = discretise(spec)
+        if p < 1:
+            if len(pieces) > 1:          # several amounts in one part (a primary and secondary loss): added first
+                from .compound import Part, one_event
+                loss = one_event(pieces)
+                pieces = (Part(loss.x, loss.pmf, loss.mean, loss.var),)
+            pieces = tuple(piece.thinned(p) for piece in pieces)
+        out.extend(pieces)
+    return out
 
 
 def lognorm_from_percentiles(spec: Dict[str, Any]):
@@ -1212,8 +1240,13 @@ class SimulationResult:
             "business_units": per_unit,
         }
         if self.term_losses:
-            report["consequences"] = consequence_report(
-                {k: loss_statistics(v, percentiles) for k, v in self.term_losses.items()}, self.term_info)
+            stats: Dict[str, Dict[str, Any]] = {}
+            for k, v in self.term_losses.items():
+                stats[k] = loss_statistics(v, percentiles)
+                cap = self.term_info.get(k, {}).get("annual_cap")
+                if cap is not None:
+                    stats[k]["capped"] = loss_statistics(np.minimum(v, cap), percentiles)
+            report["consequences"] = consequence_report(stats, self.term_info, totals_capped=True)
         if self.correlation:
             report["correlation"] = self.correlation
         if self.policies:
@@ -1239,16 +1272,60 @@ class SimulationResult:
         return report
 
 
+def cap_excess(terms: Dict[str, np.ndarray], info: Dict[str, Dict[str, Any]]) -> Dict[str, np.ndarray]:
+    """
+    Per customer with an annual penalty cap: what its penalties are above the cap in each simulated year
+    (0 in most years). Taking this off the years' losses makes the totals respect the caps.
+    """
+    out = {}
+    for key, v in terms.items():
+        cap = info.get(key, {}).get("annual_cap")
+        if cap is not None and isinstance(v, np.ndarray):
+            excess = np.maximum(v - float(cap), 0.0)
+            if excess.any():
+                out[key] = excess
+    return out
+
+
+def take_off_caps(losses: Dict[str, np.ndarray], parts: Dict[str, Dict[str, np.ndarray]],
+                  terms: Dict[str, np.ndarray], info: Dict[str, Dict[str, Any]]) -> None:
+    """
+    Takes the penalties above each customer's annual cap off the risks' annual losses, in place: in a year
+    the excess is shared among the risks in proportion to their penalties to that customer that year.
+    """
+    for key, excess in cap_excess(terms, info).items():
+        total = terms[key]
+        safe = np.where(total > 0, total, 1.0)
+        for rid, p in parts.items():
+            if key in p:
+                losses[rid] = losses[rid] - excess * p[key] / safe
+
+
 def consequence_report(stats_by_key: Dict[str, Dict[str, float]],
-                       info: Dict[str, Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
+                       info: Dict[str, Dict[str, Any]], totals_capped: bool = False) -> Dict[str, Any]:
     """Annual consequence losses per customer and per service, largest expected loss first."""
-    out: Dict[str, List[Dict[str, Any]]] = {"customers": [], "services": []}
+    out: Dict[str, Any] = {"customers": [], "services": []}
     for key, s in stats_by_key.items():
         i = info[key]
         out["customers" if i["kind"] == "customer" else "services"].append(
-            {"id": i["id"], "name": i["name"], "risk_count": i["risk_count"], **s})
-    for rows in out.values():
-        rows.sort(key=lambda r: r["mean"], reverse=True)
+            {"id": i["id"], "name": i["name"], "risk_count": i["risk_count"],
+             **({"annual_cap": i["annual_cap"]} if "annual_cap" in i else {}), **s})
+    capped = [r for r in out["customers"] if "capped" in r]
+    if capped:
+        # each customer's penalties are capped exactly
+        out["annual_caps"] = {
+            "expected_reduction": sum(r["mean"] - r["capped"]["mean"] for r in capped),
+            "totals_capped": totals_capped,
+            "note": ("Penalties to a customer with an annual cap are shown before and after the cap. The totals "
+                     "of the organisation and its units take the caps off (each year's excess is shared among the "
+                     "risks by their penalties to that customer); expected_reduction is how much on average."
+                     if totals_capped else
+                     "Penalties to a customer with an annual cap are shown before and after the cap. This exact "
+                     "calculation does not take the caps off the totals of the risks and the organisation: they "
+                     "are an upper bound, by expected_reduction on average. The simulation (reports, closing) "
+                     "takes them off.")}
+    for side in ("customers", "services"):
+        out[side].sort(key=lambda r: r["mean"], reverse=True)
     return out
 
 
@@ -1258,9 +1335,13 @@ def term_index(risks: Dict[str, Dict[str, Any]], residual: bool):
     severities = {rid: Severity.from_risk(r, residual) for rid, r in risks.items()}
     info: Dict[str, Dict[str, Any]] = {}
     for sev in severities.values():
+        seen = set()
         for t in sev.terms:
             entry = info.setdefault(t["key"], {"kind": t["kind"], "id": t["id"], "name": t["name"], "risk_count": 0})
-            entry["risk_count"] += 1
+            entry["risk_count"] += t["key"] not in seen   # a key can have a term per outcome of a failover
+            seen.add(t["key"])
+            if t.get("annual_cap") is not None:
+                entry["annual_cap"] = float(t["annual_cap"])
     return severities, info
 
 
@@ -1456,7 +1537,7 @@ def run_simulation(risks: Dict[str, Dict[str, Any]],
     correlation = simulate_each(risks, n_trials, seed, residual, correlations, keep, stratify=stratify, covers=covers,
                                 copula=copula)
     losses = {risk_id: found[risk_id][0] for risk_id in risks}  # in the order of the risks, so sums are always the same
-    terms: Dict[str, np.ndarray] = {}
+    terms: Dict[str, Any] = {}
     recovered: Dict[str, np.ndarray] = {}
     for risk_id in risks:
         for key, v in found[risk_id][1].items():
@@ -1464,6 +1545,8 @@ def run_simulation(risks: Dict[str, Dict[str, Any]],
                 recovered[risk_id] = v
             else:
                 terms[key] = terms.get(key, 0) + v
+    # the customers' annual penalty caps: what is paid above them is taken off the risks' years
+    take_off_caps(losses, {rid: found[rid][1] for rid in risks}, terms, info)
     result = SimulationResult(n_trials, seed, losses, risks, business_units, terms, info, correlation, stratify)
     result.policies, result.recovered = policies, recovered
     return result

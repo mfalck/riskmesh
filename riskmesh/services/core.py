@@ -7,6 +7,7 @@ split out of RiskService; either way this is the only place that writes.
 """
 
 import copy
+import re
 import threading
 import typing
 from contextlib import contextmanager
@@ -73,12 +74,26 @@ def _is_optional(cls: Type[Entity], field_name: str) -> bool:
     return type(None) in typing.get_args(typing.get_type_hints(cls)[field_name])
 
 
+def person_behind(actor: str) -> str:
+    """Who an actor in the audit log is: the computer's login name when it is stated with the name, else the name."""
+    m = re.search(r"\(login (.+)\)$", actor)
+    return (m.group(1) if m else actor).strip().casefold()
+
+
 class ServiceCore:
     """Repository, audit chain and generic persistence. Subclasses provide _validate."""
 
     # [governance] segregation_of_duties: who records a control's test result cannot change it, who creates a
     # finding cannot close it, and who reopens a period cannot close it again (see _check_duties)
     segregation_of_duties: bool = False
+
+    # [audit] residual_check: "warn", or "require": no period is closed while an estimate after controls that the
+    # implemented controls contradict has no explanation (see Decisions.explain_residual)
+    residual_check: str = "warn"
+
+    # the role of the one signed in on the command line or in the desktop app: every write is checked against it
+    # (see _check_role). None: no login, or the API, which checks each request itself.
+    role: Optional[str] = None
 
     def __init__(self, repo: Repository, scoring: Optional[ScoringScale] = None, actor: str = "system",
                  source: str = "system"):
@@ -140,8 +155,11 @@ class ServiceCore:
         return None
 
     def _check_duties(self, what: str, by: Optional[str]) -> None:
-        """With segregation of duties: the one who did `by`'s part cannot do this one too."""
-        if self.segregation_of_duties and by and by == self.actor:
+        """
+        With segregation of duties: the one who did `by`'s part cannot do this one too. Names stated on the same
+        computer login are the same person: 'Anna (login x)' and 'Bob (login x)'.
+        """
+        if self.segregation_of_duties and by and person_behind(by) == person_behind(self.actor):
             raise PermissionDenied(f"Segregation of duties: {what} must be done by someone other than {by}.")
 
     @contextmanager

@@ -124,7 +124,9 @@ def test_fair_inputs_with_and_without_tef_and_vulnerability():
 
 def test_the_analysis(tmp_path):
     out = tmp_path / "a.json"
-    result = assess.assess(workbook(), "risks.xlsx", str(out), n_trials=20_000, seed=3, level=95)
+    # the classic PERT, so the means below are the PERT means (without a shape a FAIR loss has a tail)
+    result = assess.assess(workbook(), "risks.xlsx", str(out), n_trials=20_000, seed=3, level=95,
+                           shapes=[4, 4, 4, 4, 4])
     assert result["source"]["sheet"] == "Input" and len(result["source"]["sha256"]) == 64
     rows = {r["id"]: r for r in result["risks"]}
     assert set(rows) == {"T-01", "T-02", "T-03"} and len(result["skipped"]) == 2
@@ -196,7 +198,9 @@ def test_confidence_sets_the_pert_shape(tmp_path):
     no_confidence = s.rows[0].values | {"confidence": None}
     assert "pert_shape" not in assess.fair_inputs(assess.Row(s.rows[0].number, no_confidence), [2, 3, 4, 5, 6])
     # a right-skewed loss with low confidence: a flatter PERT moves the mean towards the max
-    classic = assess.assess(workbook(), "r.xlsx", str(tmp_path / "a.json"), n_trials=20_000, seed=1)
+    # (the classic PERT shape for all: without a shape, a FAIR loss has a lognormal tail)
+    classic = assess.assess(workbook(), "r.xlsx", str(tmp_path / "a.json"), n_trials=20_000, seed=1,
+                            shapes=[4, 4, 4, 4, 4])
     flat = assess.assess(workbook(), "r.xlsx", str(tmp_path / "b.json"), n_trials=20_000, seed=1,
                          shapes=[2, 3, 4, 5, 6])
     mean = {r["id"]: r["mean"] for r in classic["risks"]}
@@ -204,7 +208,7 @@ def test_confidence_sets_the_pert_shape(tmp_path):
     assert mean_flat["T-01"] > 1.1 * mean["T-01"]  # shape 3 instead of 4: about 1.24 times the mean
     assert mean_flat["T-03"] == pytest.approx(mean["T-03"], rel=0.05)  # fixed figures have no shape
     assert flat["settings"]["pert_shapes_by_confidence"] == [2, 3, 4, 5, 6]
-    assert classic["settings"]["pert_shapes_by_confidence"] is None
+    assert classic["settings"]["pert_shapes_by_confidence"] == [4, 4, 4, 4, 4]
     risk = next(r for r in RiskService(JsonRepository(str(tmp_path / "b.json"))).list_risks()
                 if r.name.startswith("T-01"))
     assert risk.method_inputs["pert_shape"] == 3 and risk.impact["lambda"] == 3

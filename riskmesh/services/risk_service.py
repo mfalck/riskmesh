@@ -11,8 +11,10 @@ import functools
 import logging
 import math
 from collections import Counter, defaultdict
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, cast
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Set, Tuple, cast
 
 from ..domain import analytic, audit, decisions, methods, risk_model
 from ..domain import dependence as copulas
@@ -107,6 +109,10 @@ def _finite(e: Entity) -> None:
             waiting.extend((f"{where}[{i}]", v) for i, v in enumerate(value))
 
 
+# the copula of the calculation this thread is in (None: the one chosen), see RiskService._with_copula
+_PINNED_COPULA: ContextVar[Optional[copulas.Copula]] = ContextVar("riskmesh_copula", default=None)
+
+
 class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfolio, Incidents, DoraExtract, Evidence,
                   Objectives, Threats, Decisions, Insurance, Drivers,
                   Scenarios, CustomerReport, RoleDashboard, ManagementReport, Significance, ExcelExchange, KrisFindings,
@@ -120,7 +126,24 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
     calculation: Dict[str, str] = {"interactive": "exact", "reports": "full"}
     # How correlated risks' bad years are joined (analysis.copula, degrees_of_freedom and tail_stress in
     # the config; see domain/dependence.py). The Gaussian copula without stress is the default.
-    copula: copulas.Copula = copulas.GAUSSIAN
+    _chosen_copula: copulas.Copula = copulas.GAUSSIAN
+
+    @property
+    def copula(self) -> copulas.Copula:
+        """The copula of the calculation this thread is in, or the one chosen."""
+        return _PINNED_COPULA.get() or self._chosen_copula
+
+    @contextmanager
+    def _with_copula(self, copula: copulas.Copula) -> Iterator[None]:
+        """
+        One copula for a whole calculation in this thread, whatever is chosen meanwhile: the API's
+        requests share this service, so a result must never be stored under another copula than its own.
+        """
+        token = _PINNED_COPULA.set(copula)
+        try:
+            yield
+        finally:
+            _PINNED_COPULA.reset(token)
 
     def set_copula(self, copula: Optional[str] = None, degrees_of_freedom: Optional[float] = None,
                    tail_stress: Optional[float] = None) -> Dict[str, Any]:
@@ -129,7 +152,7 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         not allowed). Stored runs keep theirs: the copula is part of a run's settings when it is not the
         default, so a run with another one is never reused for it.
         """
-        self.copula = copulas.Copula.make(copula, degrees_of_freedom, tail_stress)
+        self._chosen_copula = copulas.Copula.make(copula, degrees_of_freedom, tail_stress)
         return self.copula_info()
 
     def copula_info(self) -> Dict[str, Any]:
@@ -525,6 +548,11 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
                         low = float(spec["value"]) if dist is None else float(dist.ppf(0.001))
                         if low < 0:
                             raise ValueError(f"{label} cannot be negative")
+                share = e.outage_share
+                if isinstance(share, bool) or not isinstance(share, (int, float)) or not 0 < float(share) <= 1:
+                    raise ValueError("outage_share is the share of the events that take services down: above 0 "
+                                     "and at most 1")
+                e.outage_share = float(share)
             except (ValueError, TypeError, AttributeError, KeyError, ArithmeticError) as ex:
                 raise ValidationError(f"Risk '{e.name}': {ex}") from ex
         elif isinstance(e, Control):
@@ -877,8 +905,10 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
     @staticmethod
     def _use_current_method(method: Optional[str], data: Dict[str, Any], stored: Optional[Risk] = None) -> None:
         """
-        New assessments, and stored ones whose inputs are changed, use the current version of a
-        method. Saving anything else on a risk leaves the version (and so the figures) alone.
+        New assessments use the current version of a method. A stored assessment keeps the version
+        it was made with when its inputs are changed, so a small correction does not also change
+        the model under it; only a version whose figures were wrong (outdated) moves to the current
+        one. Upgrading on purpose is update_assessment_method.
         """
         key = method or (stored.method if stored else None)
         inputs = data.get("method_inputs")
@@ -886,6 +916,10 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
             return
         try:
             m = methods.get(key)
+            kept = stored.method_inputs.get("method_version") if stored is not None and stored.method == key else None
+            if kept and stored is not None and "method_version" not in inputs and not m.outdated(stored.method_inputs):
+                data["method_inputs"] = {**inputs, "method_version": kept}
+                return
             if not m.outdated(inputs) and not (stored and stored.method == key and m.outdated(stored.method_inputs)):
                 return
             if stored is not None and stored.method == key and m.outdated(stored.method_inputs):
@@ -912,7 +946,7 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
                 why = m.outdated(risk.method_inputs)
                 if not why:
                     continue
-                inputs = m.validate({k: v for k, v in risk.method_inputs.items() if k != "method_version"})
+                inputs = m.validate(m.upgraded(risk.method_inputs))
                 new = decisions.adjust_specs(m.to_specs(inputs, self.scoring), risk.method_adjustments)
             except ValueError:  # e.g. a plugin that is not installed
                 continue
@@ -944,7 +978,8 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         basis = (f"{row['method']} method version {row['version']} -> {row['current_version']}: expected annual loss "
                  f"{part['now']['mean']:,.0f} -> {part['updated']['mean']:,.0f}, "
                  f"P99 {part['now']['p99']:,.0f} -> {part['updated']['p99']:,.0f}")
-        inputs = {k: v for k, v in self.get_risk(risk_id).method_inputs.items() if k != "method_version"}
+        risk = self.get_risk(risk_id)
+        inputs = methods.get(risk.method).upgraded(risk.method_inputs)
         with self.context(reason=f"{self.reason} - {basis}" if self.reason else basis):
             return self._update(Risk, risk_id, {"method_inputs": inputs})
 
@@ -1171,18 +1206,21 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         c = self.get_customer(cs[1])
         if not c.own_loss_per_outage_hour:
             raise ValidationError(f"Set {c.name}'s own loss per outage hour to see the customer's perspective.")
-        term = {"key": f"customer-own:{c.id}", "kind": "customer", "id": c.id, "name": f"{c.name} (own loss)",
-                "per_hour": c.own_loss_per_outage_hour, "grace": 0.0, "cap": None}
+        g = self._graph()
+        by_id = {r.id: r for r in risks}
         out = {}
         for rid, d in engine.items():
             if not (d.get("outage_hours") or d.get("residual_outage_hours")):
                 continue
+            terms = self._own_loss_terms(by_id[rid], c, g)
+            if not terms:   # a backup takes over at once, and always works
+                continue
             zero = {"dist": "fixed", "value": 0}
             out[rid] = {**d, "impact": zero, "residual_impact": zero if d.get("residual_impact") else None,
-                        "consequences": {"terms": [term]}}
+                        "consequences": {"terms": terms}}
         if not out:
-            raise ValidationError(f"None of the risks to {c.name}'s services has an outage duration, so the "
-                                  "customer's own loss cannot be estimated.")
+            raise ValidationError(f"None of the risks to {c.name}'s services has an outage duration that takes "
+                                  "them down, so the customer's own loss cannot be estimated.")
         return out
 
     def simulate(self, n_trials: int = 10_000, seed: Optional[int] = None,
@@ -1299,6 +1337,7 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         """
         from ..domain import conditional
         from .memo import MEMO
+        copula = self.copula   # read once: the key and the calculation must agree
         risks = self._scoped_risks(unit_id)
         engine = self._scoped_engine(risks, unit_id) if risks else {}
         key = audit.sha256({
@@ -1309,8 +1348,12 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
             "objectives": self.objective_specs(), "categories": {rid: d.get("category") for rid, d in engine.items()},
             "versions": [analytic.ENGINE_VERSION, analytic.DEFAULT_POINTS, risk_model.ENGINE_VERSION, risk_model.SAMPLING,
                          risk_model.STATISTICS, conditional.VERSION, _package_version()],
-            "copula": self.copula.as_dict()})
-        return MEMO.get(key, calculate)
+            "copula": copula.as_dict()})
+
+        def pinned() -> Any:
+            with self._with_copula(copula):
+                return calculate()
+        return MEMO.get(key, pinned)
 
     def prepare_figures(self) -> List[str]:
         """
@@ -1490,7 +1533,10 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         share["judgement"] = share.get("judgement", 0.0) + share.get("none", 0.0)
         methods: Dict[str, int] = {}
         for r in risks:
-            methods[r.method or "quantitative"] = methods.get(r.method or "quantitative", 0) + 1
+            label = r.method or "quantitative"
+            if r.method and (r.method_inputs or {}).get("method_version"):
+                label += f" v{r.method_inputs['method_version']}"
+            methods[label] = methods.get(label, 0) + 1
         cutoff = (datetime.now(timezone.utc) - timedelta(days=modelcard.OLD_ESTIMATE_DAYS)).isoformat()
         old = sum(1 for r in risks if (r.updated_at or r.created_at or cutoff) < cutoff)
 
@@ -1961,7 +2007,8 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         if engine not in ("analytic", "monte_carlo"):
             raise ValidationError("engine must be 'analytic' or 'monte_carlo'.")
         vary_drivers = vary_drivers and engine == "analytic"
-        params = self._run_params(mode, engine, n_trials, seed, residual, unit_id, vary_drivers, self.copula)
+        copula = self.copula
+        params = self._run_params(mode, engine, n_trials, seed, residual, unit_id, vary_drivers, copula)
         fingerprint = self.analysis_fingerprint(params)
         repeatable = not (engine == "monte_carlo" and seed is None)
 
@@ -1975,11 +2022,12 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
 
         for _ in range(3):
             started = datetime.now(timezone.utc)
-            if mode == "compare":
-                report = self.compare_inherent_residual(n_trials, seed if seed is not None else 42, unit_id, engine,
-                                                        vary_drivers)
-            else:
-                report = self.simulation_report(n_trials, seed, residual, unit_id, engine, vary_drivers)
+            with self._with_copula(copula):   # the one in the run's settings
+                if mode == "compare":
+                    report = self.compare_inherent_residual(n_trials, seed if seed is not None else 42, unit_id, engine,
+                                                            vary_drivers)
+                else:
+                    report = self.simulation_report(n_trials, seed, residual, unit_id, engine, vary_drivers)
             duration = (datetime.now(timezone.utc) - started).total_seconds() * 1000
             new = self._store_run(fingerprint, mode, engine, params, report, round(duration, 1), label)
             if new is not None:
@@ -1988,7 +2036,8 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         raise ConflictError("The data was changed while the analysis was running. Run it again.")
 
     def _store_run(self, fingerprint: str, mode: str, engine: str, params: Dict[str, Any],
-                   report: Dict[str, Any], duration_ms: float, label: Optional[str]) -> Optional[AnalysisRun]:
+                   report: Dict[str, Any], duration_ms: float, label: Optional[str],
+                   inputs: Optional[Dict[str, Any]] = None) -> Optional[AnalysisRun]:
         """
         Writes the run (under the write lock; the calculation itself ran outside it). Returns None if
         the data has changed since: the report would be stored, and reused, for data it does not fit.
@@ -2000,7 +2049,8 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         run = AnalysisRun(number=(last.number if last else 0) + 1, fingerprint=fingerprint,
                           mode=mode, engine=engine, params=params, report=report, created_by=self.actor,
                           package_version=_package_version(), audit_seq=head_seq, audit_hash=head_hash,
-                          duration_ms=duration_ms, label=label or None, currency=self.currency_code)
+                          duration_ms=duration_ms, label=label or None, currency=self.currency_code,
+                          inputs=inputs)
         run.created_at = run.updated_at = _now()
         self.repo.save(run)
         self._audit("RUN", run.kind, run.id,
@@ -2012,7 +2062,8 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
                   fingerprint: Optional[str] = None) -> Dict[str, Any]:
         """Run information without the (large) report."""
         current = fingerprint or self.analysis_fingerprint(run.params)
-        meta = {k: v for k, v in run.to_dict().items() if k != "report"}
+        meta = {k: v for k, v in run.to_dict().items() if k not in ("report", "inputs")}
+        meta["inputs_kept"] = run.inputs is not None
         meta["stale"] = current != run.fingerprint  # the data changed since this run
         if cached is not None:
             meta["cached"] = cached
@@ -2059,16 +2110,13 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
                     "message": "The data has changed since this run, so it cannot be recalculated from the "
                                "current data. The stored report is still what was reported at the time."}
         p = run.params
-        chosen, self.copula = self.copula, copulas.Copula.from_dict(p.get("copula"))  # the run's own copula
-        try:
+        with self._with_copula(copulas.Copula.from_dict(p.get("copula"))):   # the run's own
             if p["mode"] == "compare":
                 fresh = self.compare_inherent_residual(p.get("n_trials", 10_000), p.get("seed") or 42,
                                                        p.get("unit_id"), p["engine"], bool(p.get("vary_drivers")))
             else:
                 fresh = self.simulation_report(p.get("n_trials", 10_000), p.get("seed"), p.get("residual", True),
                                                p.get("unit_id"), p["engine"], bool(p.get("vary_drivers")))
-        finally:
-            self.copula = chosen
         same = audit.sha256(fresh) == audit.sha256(run.report)
         return {"run": meta, "reproducible": same,
                 "message": "Recalculation gives exactly the stored result." if same else
@@ -2375,9 +2423,25 @@ WRITE_METHODS = (
      + SHEET_IMPORT_WRITE_METHODS + FRAMEWORK_WRITE_METHODS + ASSURANCE_WRITE_METHODS)
 
 
+# What needs more than the editor's role, as in the API: users, tokens and anchors, closing and reopening
+# periods, and replacing or removing everything. Storing an analysis only needs to see the data.
+ADMIN_WRITES = frozenset(USER_WRITE_METHODS + ANCHOR_WRITE_METHODS + REPORTING_WRITE_METHODS + CLOSING_WRITE_METHODS
+                         + ("reset_all", "mark_dataset", "rebuild_vulnerabilities"))
+VIEWER_WRITES = frozenset(("_store_run",))
+
+
+def _role_for(method: str, args: tuple, kwargs: Dict[str, Any]) -> str:
+    """The role a write needs when someone is signed in (ServiceCore.role)."""
+    if method == "import_data":  # (data, replace=True): replacing deletes what is not in the file
+        return "admin" if kwargs.get("replace", args[1] if len(args) > 1 else True) else "editor"
+    return "admin" if method in ADMIN_WRITES else "viewer" if method in VIEWER_WRITES else "editor"
+
+
 def _write(method):
     @functools.wraps(method)
     def wrapper(self, *args, **kwargs):
+        if self.role is not None:
+            self.need_role(_role_for(method.__name__, args, kwargs))
         if self._tx_depth:  # already inside a write (nested call)
             self._check_writable(method.__name__, nested=True)  # e.g. inside as_one_change
             return method(self, *args, **kwargs)

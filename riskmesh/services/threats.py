@@ -48,6 +48,7 @@ class Threats(ServiceCore):
         def _descendant_ids(self, unit_id: str, units: Optional[List[BusinessUnit]] = None) -> List[str]: ...
         def engine_risks(self, risks: List[Risk]) -> Dict[str, Dict[str, Any]]: ...
         def get_business_unit(self, unit_id: str) -> BusinessUnit: ...
+        def control_failure_rates(self, years: float = 3.0, by_reference: bool = False) -> List[Dict[str, Any]]: ...
 
     _attack_cache: Optional[Tuple[Tuple[str, ...], Dict[str, Any]]] = None
     _import_threats: Optional[Dict[str, Threat]] = None
@@ -311,10 +312,31 @@ class Threats(ServiceCore):
         controls = [c for c in self.repo.list(Control) if c.implementation_status != "RETIRED"
                     and (units is None or c.business_unit_id in units or in_scope & set(c.risk_ids))]
 
+        # a control without a stored failure rate, but with tests or findings: the failure rate they suggest
+        suggested = {r["id"]: r["failure_rate"] for r in self.control_failure_rates()
+                     if r["evidence"] > 0} if controls else {}
+
+        def failure(c: Control) -> Tuple[float, str]:
+            if c.failure_rate is not None:
+                return c.failure_rate, "stored"
+            if c.id in suggested:
+                return suggested[c.id], "suggested by its tests and findings"
+            return 0.0, "none"
+
         def in_place(c: Control) -> float:
-            """How much of the time the control stops what it covers: in place, and working (its tests)."""
+            """How much of the time the control is there to act: in place, and working (its tests)."""
             share = 1.0 if c.implementation_status == "IMPLEMENTED" else max(0.0, min(1.0, c.in_place or 0.0))
-            return share * (1.0 - (c.failure_rate or 0.0))
+            return share * (1.0 - failure(c)[0])
+
+        def effect(c: Control) -> Tuple[float, str]:
+            """How much of what it covers it stops when it acts: its frequency reduction. A control that only
+            reduces the loss (impact) does not stop the technique; one with no effect stated is taken as stopping
+            all of it, and the row says so."""
+            if c.frequency_reduction is not None:
+                return float(c.frequency_reduction), "stated"
+            if c.impact_reduction is not None:
+                return 0.0, "reduces the loss only"
+            return 1.0, "not stated"
 
         def stops(c: Control) -> Dict[str, str]:
             """technique -> how this control stops it."""
@@ -331,12 +353,16 @@ class Threats(ServiceCore):
             for c in controls:
                 how = reach[c.id].get(tech) or reach[c.id].get(attack.parent(tech))
                 if how:
+                    e, e_basis = effect(c)
+                    fr, fr_basis = failure(c)
                     found.append({"id": c.id, "name": c.name, "status": c.implementation_status,
-                                  "in_place": in_place(c), "how": how})
-            # several controls on one technique: it gets through only when each of them fails
+                                  "in_place": in_place(c), "effect": e, "effect_basis": e_basis,
+                                  "failure_rate": fr, "failure_basis": fr_basis,
+                                  "stops": in_place(c) * e, "how": how})
+            # several controls on one technique: it gets through only when each of them lets it through
             degree = 1.0
             for f in found:
-                degree *= 1.0 - f["in_place"]
+                degree *= 1.0 - f["stops"]
             degree = 1.0 - degree if found else 0.0
             info = techniques.get(tech) or techniques.get(attack.parent(tech)) or {}
             tactics = sorted(info.get("tactics") or [], key=attack.tactic_rank)
@@ -346,8 +372,10 @@ class Threats(ServiceCore):
                 "in_place": round(degree, 4),
                 "expected_loss": sum(eal.get(rid, 0.0) for rid in u["risks"]),
                 "risks": [{"id": rid, "name": name} for rid, name in sorted(u["risks"].items(), key=lambda x: x[1])],
-                "threats": sorted(u["threats"]), "controls": sorted(found, key=lambda f: (-f["in_place"], f["name"])),
+                "threats": sorted(u["threats"]), "controls": sorted(found, key=lambda f: (-f["stops"], f["name"])),
                 "planned": [f["name"] for f in found if f["in_place"] < 1],
+                "effect_not_stated": [f["name"] for f in found if f["effect_basis"] == "not stated"],
+                "mitigated_only": [f["name"] for f in found if f["effect_basis"] == "reduces the loss only"],
             })
         order = {"gap": 0, "partly": 1, "covered": 2}
         rows.sort(key=lambda x: (order[x["coverage"]], -x["expected_loss"], x["id"]))

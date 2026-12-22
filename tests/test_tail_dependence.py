@@ -18,6 +18,7 @@ from scipy import integrate, stats
 from riskmesh.domain import analytic, conditional, dependence, risk_model
 from riskmesh.domain.dependence import GAUSSIAN, STRESSED_YEARS, Copula
 from riskmesh.domain.errors import ValidationError
+from riskmesh.domain.models import AnalysisRun
 from riskmesh.services import RiskService
 from riskmesh.storage import MemoryRepository
 
@@ -283,6 +284,39 @@ def test_a_closing_records_a_copula_other_than_the_default():
     svc.set_copula("t", 4)
     assert svc.closing_params()["copula"]["copula"] == "t"
     assert svc.analysis_fingerprint(svc.closing_params()) != svc.analysis_fingerprint(before)
+
+
+def test_a_choice_made_during_a_calculation_does_not_reach_it(monkeypatch):
+    """The API's requests share the service: a result must never be stored under another copula than its own."""
+    svc = make_service()
+    svc.set_copula("t", 4)
+    want = svc.run_analysis(mode="single", engine="monte_carlo", n_trials=5_000, seed=1, use_cache=False)
+    other = make_service()
+    other.set_copula("t", 4)
+
+    def meanwhile(*args, **kwargs):
+        other.set_copula()   # another request chooses the default just before the years are drawn
+        return RiskService.simulate(other, *args, **kwargs)
+    monkeypatch.setattr(other, "simulate", meanwhile)
+    got = other.run_analysis(mode="single", engine="monte_carlo", n_trials=5_000, seed=1)
+    assert got["correlation"]["copula"] == want["correlation"]["copula"]
+    assert other.copula == GAUSSIAN
+    stored = other.repo.list(AnalysisRun)[0]
+    assert stored.params["copula"]["copula"] == "t"
+
+
+def test_a_closing_run_is_reproduced_with_its_own_copula(monkeypatch):
+    from riskmesh.domain import closing
+    monkeypatch.setattr(closing, "BLOCK_YEARS", 2_000)
+    monkeypatch.setattr(closing, "STAGES", (2,))
+    monkeypatch.setattr(closing, "CONTROL_BLOCKS", 2)
+    svc = make_service()
+    svc.set_copula("t", 4)
+    run = svc.prepare_closing()
+    assert run.params["copula"]["copula"] == "t" and run.report["closing"]["copula"]["copula"] == "t"
+    svc.set_copula()
+    assert svc.closing_run() is None   # the default needs a run of its own
+    assert svc.reproduce_closing_run(run.id)["reproducible"] is True
 
 
 # -- configuration, API and CLI ---------------------------------------------------------------------

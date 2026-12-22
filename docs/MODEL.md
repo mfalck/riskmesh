@@ -95,6 +95,14 @@ event: it says neither how often events happen nor what one costs.
 - **Several consequences per event** (`consequences`) happen together: the
   event's loss is their sum (`sum`), never separate events. The expected loss
   is the same either way, but the bad years are worse.
+- **A consequence in a share of the events only** (`probability`, above 0 and
+  at most 1): e.g. ransomware where 30% of the attacks also leak data. In each
+  event the consequence happens with that probability, independently of the
+  other consequences; its amount is then 0 or its loss. The analytic engine
+  thins its points (`Part.thinned`), Monte Carlo draws it, so both are exact
+  for the same model. With a Poisson rate the events with the consequence are
+  again a Poisson number (rate times probability), which is what the
+  known-answer test checks.
 
 ### Assessment methods
 
@@ -111,7 +119,10 @@ A method translates its own inputs into the same frequency and loss
   each other. The number of loss events is a Poisson with the uncertain rate
   TEF x vulnerability, represented as a negative binomial with its exact mean
   and variance. Each event has the primary loss and, with probability
-  P(secondary), also the secondary loss, each a PERT.
+  P(secondary), also the secondary loss. In version 3 each loss is a lognormal
+  that starts at the minimum, peaks at the most likely value and has the
+  maximum as its 95th percentile (a PERT when the most likely value is at an
+  end of the range, or on request); in version 2 each is a PERT.
 
 ## 3. Controls: before and after
 
@@ -208,6 +219,14 @@ with **one** D per event, shared by every service and customer it hits,
 including through suppliers and subcontractors. That is a common shock: the
 penalties of three customers of the same supplier come together in one event,
 and the tail shows the concentration instead of averaging it away.
+
+A service that fails over to a backup is down min(D, failover hours). With a
+chance q that the failover fails, one more number U, uniform on [0, 1), is drawn
+per event: the service is down for the whole of D when U < q. U is shared by
+the services of the event, so their failovers fail together as far as their
+chances allow (the lower chance implies the higher). That is the cautious end:
+each service's own chance is exact, and the tail is the heaviest of the joint
+distributions with those chances. Independent failures would make it lighter.
 
 ## 6. Dependence between risks
 
@@ -323,10 +342,23 @@ are added up the same way.
   compounded like any loss; so the net and the recovered annual loss have the
   accuracy of the gross. Aggregate terms on a policy without per-event terms
   map the covered risks' annual loss (their exact sum) point by point. A
-  policy with terms per event *and* per year needs the joint distribution of
-  what is kept and what is recovered, which this engine does not have: that
-  report's insurance figures are simulated (100,000 years, seed 42) and say so,
-  as are they when the report includes the dependence between the risks.
+  policy with terms per event *and* per year needs what is kept and what is
+  recovered in the same year together. An event is below the deductible d, in
+  the layer, or through it (above d + L); given how many of each risk's events
+  are in the layer and how many go through it, what is kept and what is
+  recovered are independent sums, so the net is a mixture over those counts of
+  exact sums, with g(y) = y - min(max(y - D, 0), A) applied to the layer
+  amounts point by point. A Poisson number of events splits into independent
+  Poisson numbers of each kind; given its counts above d, a negative binomial
+  is a negative binomial below d (its gamma rate given the counts is gamma
+  again); one event at most has four states. Combinations less likely than
+  10^-10 together are left out, and the mean is exact (gross less what the
+  insurer pays, whose distribution is the annual terms applied to the exact
+  recovered loss). Where there are too many events above the deductible to
+  count in a few seconds (more than 200 sums of layer amounts or 60 states of
+  what is kept), that report's insurance figures are simulated (100,000 years,
+  seed 42) and say so, as are they when the report includes the dependence
+  between the risks.
 
 ### Analytic with dependence (`riskmesh/domain/conditional.py`)
 
@@ -408,7 +440,7 @@ scores, so the default draws exactly as before.
 ## 9. Closing a period
 
 Closed figures are frozen and must stand up later, so nobody chooses the
-engine, the number of years or the random numbers (`closing-3`):
+engine, the number of years or the random numbers (`closing-4`):
 
 - Monte Carlo with the correlations and the drivers' variation gives P50-P99
   and TVaR, from 1 million years before and after controls, more (up to 5
@@ -465,7 +497,12 @@ in a known direction.
   estimates exactly (analytic) or with a stated sampling error (Monte Carlo).
   Neither says whether the estimates are right. The intervals in a closing are
   about the simulation only. Calibration against observed events and public
-  benchmarks is available (README, *Data and calibration*) but optional.
+  benchmarks is available (README, *Data and calibration*) but optional. A
+  risk whose observed events put its frequency estimate outside the
+  calibrated 90% interval (which includes the estimate itself as a prior, so
+  a few years of data never flag it), or whose largest losses have a heavier
+  tail than its estimate, is put on a review list; nothing changes until
+  someone applies the calibrated value or keeps the estimate, with a reason.
 - **Parameter uncertainty is partial.** An uncertain rate (`negbin`, FAIR) is
   included in the distribution. Uncertainty about a loss distribution's
   parameters is not: a lognormal's P10 and P90 are taken as known.
@@ -489,10 +526,12 @@ in a known direction.
   Omin example, P99 is within about 4% and TVaR 99 within 6-7% (90%
   intervals). Correlations act among years of similar driver shocks only, which
   weakens them slightly in a driver's most extreme years.
-- **Insurance is in the reports, not in a closing.** A closed period's figures
-  are gross. A policy's terms are certain (no insurer default, no exclusions or
-  disputed claims), and terms per event and per year together are simulated
-  even by the analytic engine.
+- **Insurance is as good as its terms.** A closed period has its figures both
+  gross and net of the insurance in force (net from `closing-4`). A policy's terms are certain (no insurer default, no exclusions or
+  disputed claims). Terms per event and per year together are simulated even
+  by the analytic engine when many events a year exceed the deductible (in
+  practice a frequent risk with a low deductible, or a negative binomial risk
+  together with others).
 - **Figures closed with earlier versions keep what was reported.** Known
   errors in earlier versions, and which periods they affect, are listed in the
   README (`analytic-3`, `closing-3`, FAIR version 2, and the reference cases'
@@ -556,9 +595,12 @@ with another version is not reused.
 |---|---|
 | `analytic-3` | a series of grids instead of one per risk; earlier small losses could be rounded to 0 or up |
 | `monte_carlo-3`, `closing-3` | correlated risks reordered only among years with almost the same driver shock; earlier a correlation removed the dependence a shared driver gives |
+| `closing-4` | a closed period also has the total and units net of the insurance in force; the gross figures are those of `closing-3` |
 | `stratified-1` | stratified draws in Monte Carlo |
 | `worst-share-1` | Monte Carlo percentiles are losses that can occur (no interpolation) and TVaR is exactly the worst 1%; earlier, with many equal years, P99 could be an impossible amount and TVaR too high or too low |
 | `insurance-1` | gross, net and premium in the reports (risk transfer); runs with policies in force record it, runs without keep their fingerprints |
+| `insurance-2` | the analytic engine calculates terms per event and per year together exactly (they were simulated) |
 | `conditional-3` | the analytic engine splits the shocks of a driver that scales the loss as finely as the risk needs; earlier, with a narrow loss, P99 could be 15% too low |
 | `monte_carlo-4`, `conditional-4` | the t-copula and tail stress of the correlations; with the Gaussian copula (the default) the figures are those of `monte_carlo-3` and `conditional-3`, so stored runs are only recalculated |
 | FAIR version 2 | primary and secondary loss kept apart, and the frequency's uncertainty included; earlier the mean could be too high and the tail too low |
+| FAIR version 3 | a lognormal loss tail by default (from the minimum, peaking at the most likely value, the maximum as its 95th percentile); version 2 assessments keep the bounded PERT, also when corrected |

@@ -294,7 +294,7 @@ def test_coverage_in_the_api_and_on_the_command_line(tmp_path, capsys, monkeypat
     assert run(args, svc) in (0, None)
     text = capsys.readouterr().out
     assert "1 covered, 1 partly, 1 gaps" in text and "GAP     T1486 Data Encrypted for Impact" in text
-    assert "Mail filtering (50% in place)" in text and "Controls whose ATT&CK techniques no threat" in text
+    assert "Mail filtering (stops 50%)" in text and "Controls whose ATT&CK techniques no threat" in text
     assert json.loads(out.read_text(encoding="utf-8"))["techniques"]
     args.unit = "Nowhere"
     assert run(args, svc) == 1
@@ -320,3 +320,29 @@ def test_a_control_that_often_fails_covers_only_partly():
     assert row["coverage"] == "covered" and row["in_place"] == pytest.approx(1 - 0.3 * 0.2)
     svc.update_control(backup.id, failure_rate=0.0)
     assert svc.threat_coverage()["techniques"][0]["in_place"] == pytest.approx(1.0)
+
+
+def test_coverage_weighs_what_a_control_stops():
+    """A banner that stops 5% does not cover; a loss-only control does not stop; tests suggest a failure rate."""
+    from riskmesh.services import RiskService
+    from riskmesh.storage import MemoryRepository
+    svc = RiskService(MemoryRepository())
+    bu = svc.create_business_unit("IT")
+    t = svc.create_threat("Phishing", technique_ids=["T1566"])
+    r = svc.create_risk(bu.id, "R", {"type": "poisson", "rate": 1.0}, {"dist": "fixed", "value": 1000},
+                        threat_ids=[t.id])
+    banner = svc.create_control(bu.id, "Banner on external mail", risk_ids=[r.id], technique_ids=["T1566"],
+                                implementation_status="IMPLEMENTED", frequency_reduction=0.05)
+    row = svc.threat_coverage()["techniques"][0]
+    assert row["coverage"] == "partly" and row["in_place"] == pytest.approx(0.05)
+    assert row["controls"][0]["effect_basis"] == "stated"
+    svc.update_control(banner.id, frequency_reduction=None, impact_reduction=0.5)
+    row = svc.threat_coverage()["techniques"][0]
+    assert row["coverage"] == "gap" and row["mitigated_only"] == ["Banner on external mail"]
+    svc.update_control(banner.id, impact_reduction=None)
+    row = svc.threat_coverage()["techniques"][0]
+    assert row["coverage"] == "covered" and row["effect_not_stated"] == ["Banner on external mail"]
+    # a failed test and no stored failure rate: the rate the tests suggest is used, and said
+    svc.create_control_event(banner.id, "2026-12-01", event_type="TEST", status="FAILED")
+    c = svc.threat_coverage()["techniques"][0]["controls"][0]
+    assert c["failure_basis"].startswith("suggested") and c["failure_rate"] > 0.1 and c["in_place"] < 0.9

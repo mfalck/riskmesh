@@ -119,23 +119,28 @@ def test_a_closed_period_is_refused_before_a_long_calculation(demo, monkeypatch)
         demo.close_period("2026-11")
 
 
-def test_period_facts_have_the_same_fields_as_before():
+def test_period_facts_keep_the_hash_they_were_given():
     """
     They are hashed field by field: a new field would make every closed period look changed, unless the
-    hash leaves it out (as `superseded`, set when a period is reopened).
+    hash leaves it out (as `superseded`, set when a period is reopened, and the figures after insurance where
+    a period has none, as those closed before closing-4).
     """
     assert sorted(PeriodFact.field_names()) == [
         "actual_loss", "business_unit_id", "category", "control_effectiveness", "controls", "created_at",
-        "eal_inherent", "eal_residual", "entity_id", "events", "high_risk_count", "id", "impact_inherent",
+        "eal_inherent", "eal_net", "eal_residual", "entity_id", "events", "high_risk_count", "id", "impact_inherent",
         "impact_residual", "level", "likelihood_inherent", "likelihood_residual", "name", "p50", "p90",
-        "p99", "p99_inherent", "period_end", "period_key", "risk_count", "score_inherent", "score_residual",
-        "superseded", "tvar99", "updated_at",
+        "p99", "p99_inherent", "p99_net", "period_end", "period_key", "premium", "risk_count", "score_inherent",
+        "score_residual", "superseded", "tvar99", "tvar99_net", "updated_at",
     ]
     from riskmesh.services.reporting import _facts_hash
     fact = PeriodFact(period_key="2026", period_end="2026-12-31", level="total", eal_residual=1.0)
     plain = _facts_hash([fact])
+    assert plain == "dabb9b177b1f7beda84b261e5b470956b2f8b2e0b3281fe451d4aab18561ad39"  # from closing-3
     fact.superseded = 2
     assert _facts_hash([fact]) == plain
+    for field in ("eal_net", "p99_net", "tvar99_net", "premium"):  # where there is a figure, it is covered: also a 0
+        assert _facts_hash([PeriodFact(period_key="2026", period_end="2026-12-31", level="total", eal_residual=1.0,
+                                       **{field: 0.0})]) != plain
 
 
 # -- the job ------------------------------------------------------------------------------------------
@@ -334,10 +339,20 @@ def test_closing_runs_in_the_register(demo, monkeypatch):
     report = demo.get_run(run.id)
     assert report["closing"]["control"]["checks"] and report["residual"]["total"]["interval"]["p99"][1] > 0
     assert demo.reproduce_run(run.id)["reproducible"] is True
+    real = risk_model.ENGINE_VERSION
     monkeypatch.setattr(risk_model, "ENGINE_VERSION", "monte_carlo-test")
     result = demo.reproduce_run(run.id)
     assert result["reproducible"] is None and "monte_carlo_version" in result["message"]
+    monkeypatch.setattr(risk_model, "ENGINE_VERSION", real)
     change(demo)
+    # the run kept what it was calculated from: it is recalculated from that, whatever has changed since
+    result = demo.reproduce_run(run.id)
+    assert result["reproducible"] is True and "from the inputs the run kept" in result["message"]
+    assert demo.list_runs()[0]["inputs_kept"] is True
+    # a run made before the inputs were kept cannot be recalculated after a change
+    old = demo.repo.get(AnalysisRun, run.id)
+    old.inputs = None
+    demo.repo.save(old)
     assert "data has changed" in demo.reproduce_run(run.id)["message"]
 
 
@@ -510,7 +525,7 @@ def test_the_command_line(tmp_path, capsys, monkeypatch):
     code, out, _ = run("close", "2026-11", "--accept", "2", "--reason", REASON)
     assert code == 0 and "Closed 2026-11" in out
     out = run("list")[1]
-    assert out.count("[closing-3]") == 2 and out.count("UNCERTAIN FIGURES ACCEPTED") == 1 and REASON in out
+    assert out.count("[closing-4]") == 2 and out.count("UNCERTAIN FIGURES ACCEPTED") == 1 and REASON in out
     assert "(uncertain)" in run("compare", "2026-10", "2026-11")[1]
     out = run("trend", "--metric", "p99")[1]
     assert "99.9%:" in out and out.count("UNCERTAIN") >= 1
@@ -543,7 +558,7 @@ def test_old_periods_are_untouched_and_the_change_of_method_is_separated(demo):
 
     demo.close_period("2026-11")                      # the same data: only the method changes
     c = demo.compare_periods("2026-10", "2026-11")
-    assert (c["method"]["a"], c["method"]["b"], c["method"]["changed"]) == (version, "closing-3", True)
+    assert (c["method"]["a"], c["method"]["b"], c["method"]["changed"]) == (version, "closing-4", True)
     assert "cannot be separated" not in c["method"]["note"]
     for row in (c["total"], *c["units"], *c["risks"]):
         assert row["p99_split"]["risk"] == pytest.approx(0, abs=1e-6)
@@ -561,7 +576,7 @@ def test_old_periods_are_untouched_and_the_change_of_method_is_separated(demo):
     assert backwards["method"] == pytest.approx(-total["p99_split"]["method"])
 
     same = demo.compare_periods("2026-11", "2026-12")
-    assert same["method"] == {"a": "closing-3", "b": "closing-3", "changed": False, "note": None}
+    assert same["method"] == {"a": "closing-4", "b": "closing-4", "changed": False, "note": None}
     assert "p99_split" not in same["total"]
 
     assert [f.to_dict() for f in demo.period_facts("2026-10")] == before
@@ -582,7 +597,7 @@ def test_a_missing_run_is_no_problem(demo):
     demo.repo.delete(AnalysisRun, demo.get_period("2026-11").run_id)
     c = demo.compare_periods("2026-10", "2026-11")
     assert c["method"]["b"] is None and "not stored" in c["method"]["note"] and c["total"]["p99_split"] is None
-    assert [r["method"] for r in demo.trend("p99")] == ["closing-3", None]
+    assert [r["method"] for r in demo.trend("p99")] == ["closing-4", None]
     assert demo.trend("p99")[1]["uncertain"] is None
 
 
@@ -601,7 +616,7 @@ def test_uncertain_figures_are_marked_everywhere(uncertain):
         assert (low is None or low <= new["value"]) and (high is None or new["value"] <= high)
     assert svc.trend("p99")[1]["uncertain"] is svc.trend("p99_inherent")[1]["uncertain"] is True
     assert "uncertain" not in svc.trend("eal_residual")[1]
-    assert svc.trend("eal_residual")[1]["method"] == "closing-3"
+    assert svc.trend("eal_residual")[1]["method"] == "closing-4"
     c = svc.compare_periods("2026-10", "2026-11")
     assert c["total"]["p99_uncertain"] == {"a": None, "b": True}
     assert all(set(r["p99_uncertain"]) == {"a", "b"} for r in (*c["units"], *c["risks"]))
@@ -609,20 +624,20 @@ def test_uncertain_figures_are_marked_everywhere(uncertain):
     rows = [line.split(",") for line in
             facts_to_csv(facts, details, svc.facts_certainty(facts)).lstrip("\ufeff").split("\r\n")]
     level, period = rows[0].index("level"), rows[0].index("period_key")
-    assert rows[0][-6:] == ["method", "p50_uncertain", "p90_uncertain", "p99_uncertain", "tvar99_uncertain",
-                            "p99_inherent_uncertain"]
-    marked = {(r[period], r[level], r[-3].lower()) for r in rows[1:] if len(r) > 3}
+    assert rows[0][-8:] == ["method", "p50_uncertain", "p90_uncertain", "p99_uncertain", "tvar99_uncertain",
+                            "p99_inherent_uncertain", "p99_net_uncertain", "tvar99_net_uncertain"]
+    marked = {(r[period], r[level], r[-5].lower()) for r in rows[1:] if len(r) > 3}
     assert ("2026-11", "total", "true") in marked and ("2026-10", "total", "") in marked
     assert ("2026-11", "category", "") in marked and ("2026-11", "category", "true") not in marked
     assert any(m[:2] == ("2026-11", "risk") and m[2] in ("true", "false") for m in marked)
     with TestClient(create_app(svc, Settings(backend="memory"))) as client:
         period = next(p for p in client.get("/api/periods").json() if p["key"] == "2026-11")
-        assert period["method"] == "closing-3" and period["accepted"][0]["reason"] == REASON
+        assert period["method"] == "closing-4" and period["accepted"][0]["reason"] == REASON
         assert period["uncertain_count"] > 0
         assert "tvar99_uncertain" in client.get("/api/reports/facts.csv").text
         (total,) = client.get("/api/periods/2026-11/facts?level=total").json()
         assert total["uncertain"]["p99"] is True and set(total["uncertain"]) == {
-            "p50", "p90", "p99", "tvar99", "p99_inherent"}
+            "p50", "p90", "p99", "tvar99", "p99_inherent", "p99_net", "tvar99_net"}
         old = client.get("/api/periods/2026-10/facts?level=total").json()[0]
         assert set(old["uncertain"].values()) == {None}
         status = client.get("/api/periods/2026-12/preparation").json()
@@ -687,7 +702,7 @@ def test_closing_1_runs_are_never_used_for_a_closing(demo):
     with pytest.raises(ConflictError, match="Prepare the closing first"):
         demo.close_period("2026-11", prepare=False)
     new = demo.prepare_closing()
-    assert new.id != old.id and new.params["method"] == "closing-3" and old.params["method"] == "closing-1"
+    assert new.id != old.id and new.params["method"] == "closing-4" and old.params["method"] == "closing-1"
 
 
 def test_closing_1_periods_stay_readable_and_comparable(demo):
@@ -874,10 +889,10 @@ def test_a_preparation_and_a_reproduction_exclude_each_other(demo, monkeypatch):
 def test_a_reproduction_that_cannot_finish_leaves_no_lock(demo, monkeypatch, how):
     run = demo.prepare_closing()
     before = demo.repo.get(AnalysisRun, run.id).to_dict()
-    if how == "changed":  # meanwhile: then the comparison would mean nothing
+    if how == "changed":  # meanwhile: recalculated from the inputs the run kept, so the change does not matter
         during(monkeypatch, lambda: change(demo))
         result = demo.reproduce_run(run.id)
-        assert result["reproducible"] is None and "data has changed" in result["message"]
+        assert result["reproducible"] is True and "from the inputs the run kept" in result["message"]
     else:
         stop = (lambda: True) if how == "stopped" else None
         if how == "failed":
@@ -978,6 +993,9 @@ def test_only_administrators_reproduce_closing_runs():
             time.sleep(0.05)
         assert status["reproducible"] is True and status["job"]["started_by"] == "admin"
         change(svc)
+        old = svc.repo.get(AnalysisRun, run.id)
+        old.inputs = None  # as a run made before the inputs were kept
+        svc.repo.save(old)
         r = c.post(f"/api/runs/{run.id}/reproduce", headers=headers["admin"])
         assert r.status_code == 200 and "data has changed" in r.json()["message"]
 

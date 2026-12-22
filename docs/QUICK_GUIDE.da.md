@@ -73,7 +73,11 @@ fraud*. Det forventede tab falder fra ca. 177.000 til 88.500 kr. om året, for
 *Beslutninger* rangordner de planlagte kontroller efter, hvad de fjerner, målt
 mod hvad de koster. *Planlæg inden for budget* vælger det bedste sæt til et
 budget. I demoen er *Call-back verification of new payees* den første, der
-skal gøres.
+skal gøres. Med *Også forsikring* kan planen også vælge en foreslået police.
+
+Står der, at kontrollerne modsiger et estimat efter kontroller, så ret det ene
+eller det andet. Er estimatet rigtigt alligevel, så skriv hvorfor med
+*Begrund et estimat*.
 
 ## 5. Organisationen, også på tværs
 

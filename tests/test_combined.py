@@ -81,7 +81,7 @@ def test_the_starting_point_has_all_of_it(svc, world):
     s = state(svc, world)
     assert [x[0] for x in s["outdated"]] == ["Old FAIR"] and s["lost"][0][:2] == ("Backup", "Outage (ISO)")
     assert s["figures"]["Old FAIR"][5]["method_version"] == "1"
-    assert s["figures"]["Breach (FAIR)"][5]["method_version"] == "2"
+    assert s["figures"]["Breach (FAIR)"][5]["method_version"] == "3"
     assert all(world["edr"].id in s["figures"][n][6] for n in ("Breach (FAIR)", "Outage (ISO)", "Old FAIR"))
     assert s["matrix"]["risk_count"] == 4 and s["matrix"] == s["matrix_total"]
 

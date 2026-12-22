@@ -90,6 +90,16 @@ currency = "DKK"
 significant_loss = 3750000
 # significant_outage_hours = 24      # optionally also an outage longer than this
 
+[dora]
+# A major ICT-related incident affects a critical service and meets at least two other criteria (DORA art. 18,
+# Delegated Regulation (EU) 2024/1772, as RiskMesh reads it; have it confirmed). The modelled ones:
+# perspective = "entity"             # "entity": we are the financial entity; "provider": an ICT provider to them
+# economic_loss = 750000             # economic impact above this, in the workspace's currency (default
+#                                    # EUR 100,000 in EUR, 750,000 in DKK; other currencies must set it)
+# client_share = 0.10                # more than this share of the clients affected
+# hours = 24                         # longer than this, or a critical service down longer than:
+# critical_downtime_hours = 2
+
 [branding]
 logo = ""                           # PNG or JPEG (max 1 MB) shown on customer reports, Excel workbooks and the
                                     # web app's charts; relative to this file; "" = none
@@ -98,7 +108,7 @@ logo = ""                           # PNG or JPEG (max 1 MB) shown on customer r
 language = "en"                     # the desktop application: en | da (each user can choose another in Help)
 
 [user]
-name = ""                           # name recorded in the audit log by the GUI/CLI (default: login name)
+name = ""                           # name recorded in the audit log by the GUI/CLI, with the login name when it differs
                                     # and by the API without login (default: "anonymous")
 
 [reference]
@@ -116,6 +126,9 @@ anchor_on_period_close = true
 # Segregation of duties: who records a control's test result cannot change it, who records a finding cannot
 # close it, and who reopens a closed period cannot close it again. Needs more than one user.
 segregation_of_duties = false
+# Estimates after controls that the implemented controls contradict: "warn" shows them wherever the figures are
+# used; "require" also refuses to close a period until each is corrected or explained (riskmesh residual-check).
+residual_check = "warn"
 # What `verify` trusts. Keep these outside the database (and ideally outside the server's reach):
 # without them a verification only shows that an anchor agrees with the key and certificate stored in it.
 # tsa_ca_file = "tsa-ca.pem"        # the authority's CA certificate(s), PEM; relative to this file
@@ -205,6 +218,8 @@ class Settings:
     # NIS2: a single incident above this loss (or longer outage) counts as significant; ~EUR 500,000 in DKK
     significant_loss: Optional[float] = 3_750_000
     significant_outage_hours: Optional[float] = None
+    dora: Dict[str, float] = field(default_factory=dict)   # [dora] thresholds of a major incident
+    dora_perspective: str = "entity"                         # [dora] perspective: "entity" or "provider"
     user_name: Optional[str] = None
     language: str = "en"               # [ui] language of the desktop application (en, da)
     logo: Optional[str] = None         # [branding] logo (or the workspace's): a PNG/JPEG file, see domain/branding.py
@@ -214,6 +229,7 @@ class Settings:
     audit_trusted_keys: List[str] = field(default_factory=list)
     anchor_on_period_close: bool = True
     segregation_of_duties: bool = False
+    residual_check: str = "warn"       # warn | require
     reference_urls: Dict[str, str] = field(default_factory=dict)   # [reference] epss_url, kev_url
     auth_mode: str = "none"            # none | local | oidc | local+oidc
     session_hours: float = 12
@@ -551,6 +567,16 @@ def load_settings(path: Optional[str] = None) -> Settings:
         nis2 = data.get("nis2", {})
         s.significant_loss = nis2.get("significant_loss", s.significant_loss)
         s.significant_outage_hours = nis2.get("significant_outage_hours", s.significant_outage_hours)
+        dora = data.get("dora", {})
+        known = ("perspective", "economic_loss", "client_share", "hours", "critical_downtime_hours",
+                 "minimum_criteria")
+        unknown = sorted(set(dora) - set(known))
+        if unknown:
+            raise ValueError(f"[dora] does not know {', '.join(unknown)}; it knows {', '.join(known)}.")
+        s.dora_perspective = str(dora.get("perspective", s.dora_perspective))
+        if s.dora_perspective not in ("entity", "provider"):
+            raise ValueError("[dora] perspective must be \"entity\" or \"provider\".")
+        s.dora = {k: float(v) for k, v in dora.items() if k != "perspective"}
         s.user_name = data.get("user", {}).get("name") or None
         s.language = str(data.get("ui", {}).get("language") or s.language)
         if data.get("branding", {}).get("logo"):
@@ -570,6 +596,9 @@ def load_settings(path: Optional[str] = None) -> Settings:
         s.audit_trusted_keys = [_check_fingerprint(k) for k in keys if str(k).strip()]
         s.anchor_on_period_close = bool(audit_cfg.get("anchor_on_period_close", True))
         s.segregation_of_duties = bool(audit_cfg.get("segregation_of_duties", False))
+        s.residual_check = str(audit_cfg.get("residual_check", s.residual_check))
+        if s.residual_check not in ("warn", "require"):
+            raise ValueError(f"[audit] residual_check must be \"warn\" or \"require\" (got {s.residual_check!r}).")
         auth = data.get("auth", {})
         oidc = auth.get("oidc", {})
         s.auth_mode = auth.get("mode", s.auth_mode)

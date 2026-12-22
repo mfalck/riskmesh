@@ -689,45 +689,73 @@ class KrisFindings(ServiceCore):
 
     # -- control failure rates --------------------------------------------------------------------
 
-    def control_failure_rates(self, years: float = 3.0) -> List[Dict[str, Any]]:
+    def control_failure_rates(self, years: float = 3.0, by_reference: bool = False) -> List[Dict[str, Any]]:
         """
         Per control: tests (passed / partial / failed) and findings against it over the last
         `years`, and the share of the time it fails. A finding counts as a failed check; a
         partial test as half a failure. The prior comes from the effectiveness rating.
+
+        A finding counts for the control named on it. With by_reference, a finding without a
+        control also counts by its ISO reference, shared by the controls with that reference (each
+        1/n of it), except detective controls: finding things is what they are for. Without it, such
+        findings are only reported on the row. A finding on a supplier (e.g. a deviation in its
+        assurance report) is about the supplier's controls, never ours.
         """
         since = (date.today() - timedelta(days=int(365.25 * years))).isoformat()
         tests: Dict[str, List[ControlEvent]] = {}
         for ev in self.repo.list(ControlEvent):
             if ev.date[:10] >= since and ev.status in ("PASSED", "FAILED", "PARTIAL"):
                 tests.setdefault(ev.control_id, []).append(ev)
-        findings = [f for f in self.repo.list(Finding) if f.found_at >= since]
+        findings = [f for f in self.repo.list(Finding)
+                    if f.found_at >= since and not (f.supplier_id and not f.control_id)]
+        controls = sorted(self.repo.list(Control), key=lambda c: c.name.lower())
+        refs_of = {c.id: {k.iso_control(r) for r in c.iso_refs if r} for c in controls}
+        takes = {c.id: by_reference and c.control_type != "DETECTIVE" for c in controls}
+        sharing: Dict[str, int] = {}
+        for f in findings:
+            if not f.control_id and f.iso_control:
+                sharing[f.id] = sum(1 for c in controls if takes[c.id] and f.iso_control in refs_of[c.id])
         out = []
-        for c in sorted(self.repo.list(Control), key=lambda c: c.name.lower()):
-            refs = {k.iso_control(r) for r in c.iso_refs if r}
-            mine = [f for f in findings if f.control_id == c.id or (f.iso_control and f.iso_control in refs)]
+        for c in controls:
+            refs = refs_of[c.id]
+            named = [f for f in findings if f.control_id == c.id]
+            matching = [f for f in findings if not f.control_id and f.iso_control and f.iso_control in refs]
+            by_ref = matching if takes[c.id] else []
+            mine = named + by_ref
+            weight = len(named) + sum(1.0 / sharing[f.id] for f in by_ref)
             t = tests.get(c.id, [])
             failed = sum(1 for e in t if e.status == "FAILED") + 0.5 * sum(1 for e in t if e.status == "PARTIAL")
-            estimate, prior = k.failure_rate(failed + len(mine), len(t) + len(mine), c.effectiveness_rating)
+            estimate, prior = k.failure_rate(failed + weight, len(t) + weight, c.effectiveness_rating)
             works = 1.0 - estimate
             out.append({
                 "id": c.id, "name": c.name, "iso_refs": c.iso_refs, "status": c.implementation_status,
                 "tests": len(t), "failed_tests": failed, "findings": len(mine),
+                "findings_by_reference": len(by_ref), "finding_weight": round(weight, 4),
+                "unnamed_with_reference": len(matching) - len(by_ref),
+                "reference_note": (
+                    f"{len(by_ref)} finding(s) are matched by their ISO reference only, shared with the other controls "
+                    "that have it. Name the control on the finding to count it where it belongs." if by_ref else
+                    f"{len(matching)} finding(s) without a control have this control's ISO reference and are not "
+                    "counted" + (" (a detective control: finding things is its job)" if by_reference else
+                                 " (counting them by reference is a choice)") +
+                    ". Name the control on a finding to count it." if matching else None),
                 "finding_titles": [f.title for f in sorted(mine, key=lambda f: f.found_at, reverse=True)][:10],
                 "prior": prior, "failure_rate": round(estimate, 4), "current_failure_rate": c.failure_rate,
                 "frequency_reduction": c.frequency_reduction, "impact_reduction": c.impact_reduction,
                 "effective_frequency_reduction": (c.frequency_reduction or 0) * works
                 if c.frequency_reduction else None,
-                "evidence": len(t) + len(mine),
+                "evidence": round(len(t) + weight, 4),
             })
         return out
 
-    def apply_failure_rate(self, control_id: str, years: float = 3.0) -> Control:
-        row = next((r for r in self.control_failure_rates(years) if r["id"] == control_id), None)
+    def apply_failure_rate(self, control_id: str, years: float = 3.0, by_reference: bool = False) -> Control:
+        row = next((r for r in self.control_failure_rates(years, by_reference) if r["id"] == control_id), None)
         if row is None:
             self._require(Control, control_id, "Control")
             raise ValidationError("No failure rate for this control.")
         basis = (f"failure rate from {row['tests']} tests ({row['failed_tests']:g} failed) and "
-                 f"{row['findings']} findings over {years:g} years")
+                 f"{row['findings']} findings over {years:g} years"
+                 + (" (findings also by ISO reference)" if by_reference else ""))
         with self.context(reason=f"{self.reason} - {basis}" if self.reason else basis):
             return self.update_control(control_id, failure_rate=row["failure_rate"])
 

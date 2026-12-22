@@ -21,6 +21,7 @@ import logging
 import os
 import sys
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -28,7 +29,7 @@ from .. import bootstrap
 from ..bootstrap import make_service
 from ..config import FILE_NAME, load_settings, user_config_dir, write_template
 from ..domain import backtest, closing, files, heatmap, insurance, jsonfile, kri, reference, risk_model
-from ..domain.errors import DomainError, NotFoundError, ValidationError
+from ..domain.errors import AuthenticationError, DomainError, NotFoundError, ValidationError
 from ..domain.models import AnalysisRun
 from ..services import RiskService
 from ..services.closing import describe_uncertain
@@ -336,6 +337,31 @@ def _assurance(svc: Any, args: Any) -> int:
     return 0
 
 
+def print_impact_tolerance(t) -> None:
+    """Per service with a tolerance: how likely an outage beyond it is in a year."""
+    if not t["services"]:
+        print("No service has a tolerance in hours yet (tolerance_hours on the service).")
+        return
+    print(f"Impact tolerance ({'after' if t['residual'] else 'before'} controls)")
+    print(f"{'Service':<32}{'Tolerance':>10}{'Chance/yr':>11}{'Accepted':>10}{'Once in':>10}  Status")
+    for s in t["services"]:
+        accepted = "-" if s["accepted"] is None else f"{s['accepted']:.1%}"
+        once = "-" if s["once_in_years"] is None else f"{s['once_in_years']:.0f} yrs"
+        status = {"breached": "BEYOND", "within": "within"}.get(s["status"] or "", "-")
+        print(f"{s['name'][:31]:<32}{s['tolerance_hours']:>8g} h{s['probability']:>11.1%}{accepted:>10}{once:>10}  {status}")
+        if s["probability_beyond_rto"] is not None:
+            print(f"  beyond its RTO of {s['rto_hours']:g} h: {s['probability_beyond_rto']:.1%} a year")
+        for r in s["risks"][:5]:
+            fo = f", fails over in {r['failover_hours']:g} h" if r["failover_hours"] else ""
+            if r["failover_failure"]:
+                fo += f", the failover fails in {r['failover_failure']:.0%}"
+            print(f"  {r['name'][:40]:<41}{r['events_a_year']:.2f} events/yr, {r['share_beyond']:.0%} of them "
+                  f"beyond{fo}")
+    if t["without_tolerance"]:
+        print("Without a tolerance: " + ", ".join(t["without_tolerance"]))
+    print(t["note"])
+
+
 def print_supplier_concentration(r: Dict[str, Any]) -> None:
     """What each supplier puts at stake."""
     print(f"What each supplier puts at stake (an outage of {r['hours']:g} hours)")
@@ -348,6 +374,8 @@ def print_supplier_concentration(r: Dict[str, Any]) -> None:
               + (f"  saved by backup: {', '.join(x['saved_by_redundancy'])}" if x["saved_by_redundancy"] else ""))
     for p in r["single_points_of_failure"]:
         print(f"Single point of failure: {p['name']}: {'; '.join(p['why'])}")
+    for m in r["tier_mismatches"]:
+        print(f"Tier: {m['name']} is {m['note']}")
     for s in r["shared_subcontractors"]:
         print(f"Shared subcontractor: {s['service']} is backed up by {' and '.join(s['backups'])}, but all depend "
               f"on {s['subcontractor']}")
@@ -462,6 +490,12 @@ def print_report(report: Dict[str, Any], title: str) -> None:
         for kind, label in (("customers", "penalty"), ("services", "own cost")):
             for c in cons[kind]:
                 print(f"{(label + ' ' + c['name'])[:31]:<32}{money(c['mean'])}{money(c['p90'])}{money(c['p99'])}")
+                if c.get("capped"):
+                    k = c["capped"]
+                    print(f"{'  capped at ' + format(c['annual_cap'], ',.0f') + ' a year':<32}{money(k['mean'])}"
+                          f"{money(k['p90'])}{money(k['p99'])}")
+        if cons.get("annual_caps"):
+            print(cons["annual_caps"]["note"])
 
     corr = report.get("correlation")
     if corr and not corr["applied"]:
@@ -532,6 +566,69 @@ def _resolve_run(svc: RiskService, ref: str) -> str:
                 return r["id"]
         raise NotFoundError(f"Run #{ref} not found.")
     return ref
+
+
+TOKEN_VARIABLE = "RISKMESH_TOKEN"
+
+
+def _sign_in(args, settings, svc: RiskService) -> None:
+    """
+    With login turned on ([auth] mode), the command line asks who it is, as the API does: with an API token in
+    RISKMESH_TOKEN, or a user name (--user) and its password. The audit log then records that user alone, and the
+    user's role decides what can be changed. Only while there is no administrator can the first one be made, or a
+    backup be restored, without a login. `svc` is the workspace's own service, where its users are.
+    """
+    first = (args.command == "restore" or (args.command == "users" and args.users_command == "create-admin"))
+    if settings.auth_mode == "none" or (first and not svc.has_admin()):
+        return
+    token = os.environ.get(TOKEN_VARIABLE)
+    if token:
+        user = svc.resolve_token(token)
+        if user is None:
+            raise AuthenticationError(f"The API token in {TOKEN_VARIABLE} is not valid (any more).")
+        if args.user and args.user != user.username:
+            raise AuthenticationError(f"The API token in {TOKEN_VARIABLE} belongs to '{user.username}', not to "
+                                      f"'{args.user}'.")
+    elif not settings.local_login:
+        raise AuthenticationError(f"Login is on with single sign-on only: put an API token in {TOKEN_VARIABLE} (an "
+                                  "administrator makes one).")
+    elif not _terminal():
+        raise AuthenticationError(f"Login is on: put an API token in {TOKEN_VARIABLE}, or run this in a terminal, "
+                                  "where the password can be asked for.")
+    else:
+        name = args.user or bootstrap.default_user(settings)
+        try:
+            user = svc.authenticate(name, getpass.getpass(f"Password for {name}: "))
+        except AuthenticationError as e:
+            raise AuthenticationError(f"{e} (Signing in as '{name}'; --user chooses another user.)") from e
+    svc.actor, svc.role = user.username, user.role
+    own_password = args.command == "users" and args.users_command == "password" and args.username == user.username
+    if own_password and token:
+        svc.authenticate(user.username, getpass.getpass("Your current password: "))
+    if own_password:
+        svc.role = "admin"  # a user's own password is the user's to change
+    elif args.command in ("users", "backup", "restore") or (
+            args.command == "reference" and args.reference_command == "fetch"):
+        svc.need_role("admin")
+
+
+def _terminal() -> bool:
+    return bool(sys.stdin and sys.stdin.isatty())
+
+
+def _open(args, settings) -> RiskService:
+    """The service of the workspace or sandbox, signed in when login is on."""
+    parent = make_service(replace(settings, sandbox=None), actor=args.user, source="cli")
+    try:
+        _sign_in(args, settings, parent)
+        if not settings.sandbox:
+            return parent
+        svc = bootstrap.open_sandbox(parent, settings, settings.sandbox, args.user, "cli")
+    except BaseException:
+        parent.repo.close()
+        raise
+    parent.repo.close()
+    return svc
 
 
 def _ask_password() -> str:
@@ -908,6 +1005,15 @@ def _lost_effects(args, svc: RiskService) -> int:
 
 
 def _residual_check(args, svc: RiskService) -> int:
+    if args.explain:
+        name, why = args.explain
+        risk = _find(svc.list_risks(), name)
+        if risk is None:
+            print(f"Error: no risk called {name!r}", file=sys.stderr)
+            return 1
+        svc.explain_residual(risk.id, why)
+        print(f"Explained: '{risk.name}'. The figures are unchanged; the explanation holds while they are.")
+        return 0
     rows = svc.residual_consistency(args.tolerance)
     if not rows:
         print("The estimates after controls agree with the implemented controls.")
@@ -919,7 +1025,20 @@ def _residual_check(args, svc: RiskService) -> int:
         print(f"{row['risk'][:39]:<40}{money(row['before_controls'])}{money(row['after_controls'])}"
               f"{money(row['implied_by_controls'])}  ")
         print(f"    {row['explanation']}")
+        if row["explained"]:
+            print(f"    Explained by {row['explained']['by']} on {row['explained']['date']}: "
+                  f"{row['explained']['reason']}")
+    print('\nriskmesh residual-check --explain "<risk>" "<why>"   when the estimate stands')
     return 0
+
+
+def print_contradicted(rows: List[Dict[str, Any]]) -> None:
+    """The estimates after controls that the figures just shown rest on although the controls contradict them."""
+    if not rows:
+        return
+    names = ", ".join(r["risk"] for r in rows[:5]) + (f" and {len(rows) - 5} more" if len(rows) > 5 else "")
+    print(f"NOTE: the implemented controls contradict the estimate after controls of {names}, and nobody has "
+          "explained it. The figures above rest on it (riskmesh residual-check).")
 
 
 def _third_party(args, svc: RiskService) -> int:
@@ -1005,12 +1124,16 @@ def _third_party(args, svc: RiskService) -> int:
             print(f"  {what:<9} {row['name'][:30]:<31}{money(row['loss'])}")
         for x in st.get("failing_over", []):
             print(f"  fails over {x['name']} (down {x['failover_hours']:g} hours while it switches)")
+        if st["total_if_failover_fails"] is not None:
+            print(f"  if no failover works:{money(st['total_if_failover_fails'])}")
         if st["notification_deadlines_missed"]:
             print("  Notification deadline shorter than the outage: " + ", ".join(st["notification_deadlines_missed"]))
         if st["customers_without_penalty_terms"]:
             print("  No penalty terms registered for: " + ", ".join(st["customers_without_penalty_terms"]))
     elif cmd == "concentration":
         print_supplier_concentration(svc.supplier_concentration(args.hours))
+    elif cmd == "tolerance":
+        print_impact_tolerance(svc.impact_tolerance(residual=not args.inherent))
     elif cmd == "customer":
         c = _find(svc.list_customers(), args.name)
         if not c:
@@ -1068,6 +1191,7 @@ def _period(args, svc: RiskService) -> int:
             total = svc.period_facts(p.key, "total")
             eal = money(total[0].eal_residual or 0.0).strip() if total else "–"
             print(f"{p.key:<9} {p.status:<7} {(p.closed_at or '')[:10]}  {p.closed_by or '':<12} expected loss {eal}"
+                  + (f"  after insurance {money(total[0].eal_net or 0.0).strip()}" if total and total[0].premium else "")
                   + (f"  [{d['method']}]" if d["method"] else "")
                   + ("  UNCERTAIN FIGURES ACCEPTED" if d["accepted"] else "")
                   + (f"  {d['uncertain_count']} uncertain figures" if d.get("uncertain_count") else "")
@@ -1088,6 +1212,10 @@ def _period(args, svc: RiskService) -> int:
         marks = {s: words[c["total"]["p99_uncertain"][s]] for s in ("a", "b")}
         print(f"\nTotal P99 {c['a']} ({c['method']['a']}) -> {c['b']} ({c['method']['b']}): "
               f"{money(p99['a'] or 0).strip()}{marks['a']} -> {money(p99['b'] or 0).strip()}{marks['b']}")
+        net = c["total"]["p99_net"]
+        if c["total"]["premium"]["a"] or c["total"]["premium"]["b"]:
+            shown = [money(net[s]).strip() if net[s] is not None else "not known" for s in ("a", "b")]
+            print(f"  after insurance        {shown[0]} -> {shown[1]}")
         if split:
             print(f"  change in the risk     {money(split['risk'])}\n  change of method       {money(split['method'])}")
         if c["method"]["note"]:
@@ -1233,6 +1361,35 @@ def _period_backtest(b: Dict[str, Any]) -> None:
     print("The tests assume independent risks; correlated risks make clusters of incidents more likely.")
 
 
+def _print_outage_backtest(o) -> None:
+    """The observed outages against what the model says an outage of that length costs."""
+    if not o:
+        return
+    bt = o["backtest"]
+    if o["duration"]:
+        d, cur = o["duration"], o["current"]
+        print(f"{o['field']}: P10-P90 {cur['p10']:g}-{cur['p90']:g} hours -> {d['suggested']['p10']:g}-"
+              f"{d['suggested']['p90']:g} ({d['observed']['count']} observed outages)")
+    elif o["duration_note"]:
+        print(o["duration_note"])
+    if not o["outages"]:
+        print("Outage backtest: no observations with outage hours yet (record the hours of each outage).")
+        return
+    print(f"\nOutage backtest (mean ordinary loss {o['ordinary_mean']:,.0f} plus {o['terms']} cost(s) per hour)")
+    print(f"{'Date':<12}{'Hours':>7}{'Model':>12}{'Actual':>12}{'Penalty, model':>16}{'Paid':>10}")
+    for r in o["outages"]:
+        actual = "-" if r["observed"] is None else f"{r['observed']:,.0f}"
+        paid = "-" if r["penalties_paid"] is None else f"{r['penalties_paid']:,.0f}"
+        print(f"{r['date']:<12}{r['hours']:>7g}{r['predicted']:>12,.0f}{actual:>12}"
+              f"{r['predicted_penalties']:>16,.0f}{paid:>10}")
+    if bt["count"]:
+        print(f"All {bt['count']}: model {bt['predicted']:,.0f}, actual {bt['observed']:,.0f} "
+              f"(model / actual {bt['ratio']:.2f})" if bt["ratio"] else "")
+    if bt["note"]:
+        print(bt["note"])
+    print(o["loss_note"])
+
+
 def _print_tail_fit(t: Dict[str, Any]) -> None:
     """The GPD fitted to the largest observed losses per event (domain/calibration.fit_tail)."""
     if t["status"] != "fitted":
@@ -1357,7 +1514,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="overrides the configured backend")
     p.add_argument("-v", "--verbose", action="store_true")
     p.add_argument("--reason", help="why you make this change (recorded in the audit log)")
-    p.add_argument("--user", help="name recorded in the audit log (default: [user] name or login name)")
+    p.add_argument("--user", help="name recorded in the audit log (default: [user] name or login name); "
+                                  "the login name is always recorded with a name that differs from it. With "
+                                  "login turned on: the user to sign in as (or an API token in RISKMESH_TOKEN)")
     p.add_argument("--copula", choices=["gaussian", "t"],
                    help="how correlated risks' bad years are joined (default: analysis.copula in the config)")
     p.add_argument("--df", "--degrees-of-freedom", dest="degrees_of_freedom", type=float, metavar="NU",
@@ -1438,6 +1597,8 @@ def build_parser() -> argparse.ArgumentParser:
     tpk = tp_sub.add_parser("concentration", help="what each supplier puts at stake, with redundancy, and the "
                                                   "single points of failure")
     tpk.add_argument("--hours", type=float, default=24.0, help="the outage to cost (default 24)")
+    tpt = tp_sub.add_parser("tolerance", help="per service: the chance a year of an outage beyond its tolerance")
+    tpt.add_argument("--inherent", action="store_true", help="before controls (default: after)")
     tps = tp_sub.add_parser("stress", help="what an outage of N hours costs (own cost and penalties)")
     tps.add_argument("name", help="supplier or service name (or id)")
     tps.add_argument("hours", type=float)
@@ -1471,8 +1632,15 @@ def build_parser() -> argparse.ArgumentParser:
     sigp = sub.add_parser("significance", help="NIS2: how often a single incident would be significant")
     sigp.add_argument("--loss", type=float, help="threshold per incident (default: from the configuration)")
     sigp.add_argument("--hours", type=float, help="also count outages longer than this")
+    sigp.add_argument("--dora", action="store_true", help="DORA: how often an incident would be a major one")
+    sigp.add_argument("--perspective", choices=["entity", "provider"],
+                      help="with --dora: as the financial entity, or per DORA customer as their ICT provider "
+                           "(default: from the configuration)")
+    sub.add_parser("response-times", help="the outage hours the controls' times to detect and respond imply")
     rcp = sub.add_parser("residual-check", help="risks whose estimate after controls their controls do not explain")
     rcp.add_argument("--tolerance", type=float, default=0.25, help="how far off before it is listed (default 0.25)")
+    rcp.add_argument("--explain", nargs=2, metavar=("RISK", "WHY"),
+                     help="say why this risk's estimate after controls stands (kept on the risk and in the audit log)")
     lep = sub.add_parser("lost-effects", help="implemented controls whose effect on an ISO 27005 or FAIR risk was lost")
     which = lep.add_mutually_exclusive_group()
     which.add_argument("--add", nargs=2, metavar=("CONTROL", "RISK"), help="add the control's effect to the risk")
@@ -1620,11 +1788,17 @@ def build_parser() -> argparse.ArgumentParser:
     frp = sub.add_parser("failure-rates", help="how often each control fails, from tests and findings")
     frp.add_argument("--years", type=float, default=3.0)
     frp.add_argument("--apply", metavar="CONTROL", help="store this control's failure rate (weakens its effect)")
+    frp.add_argument("--by-reference", action="store_true",
+                     help="also count findings without a control by their ISO reference (not for detective controls)")
     drvp = sub.add_parser("drivers", help="common causes behind risks, and what changing them would do")
     drvp.add_argument("--what-if", nargs="+", metavar="NAME=LEVEL",
                       help='try driver levels, e.g. --what-if "Patch and access hygiene=0.6"')
     decp = sub.add_parser("decisions", help="what each control is worth, and what to fund within a budget")
     decp.add_argument("--budget", type=float, help="show the investment plan for this first-year budget")
+    decp.add_argument("--for-appetite", action="store_true",
+                      help="spend what is left of the budget on keeping the appetite, even at a net cost")
+    decp.add_argument("--insurance", action="store_true",
+                      help="let the plan choose proposed insurance too; savings and appetites are then net of insurance")
     insp = sub.add_parser("insurance", help="insurance policies on the risks: gross, net and premium")
     ins_sub = insp.add_subparsers(dest="insurance_command", required=True)
     ins_sub.add_parser("list", help="the policies and what they do to the total")
@@ -1649,6 +1823,14 @@ def build_parser() -> argparse.ArgumentParser:
     calp.add_argument("--apply", action="store_true", help="replace the risk's estimate with the suggestion")
     calp.add_argument("--tail", action="store_true", help="with --apply: the loss gets the fitted GPD tail "
                                                          "(needs at least 50 observed losses)")
+    calp.add_argument("--outage", action="store_true",
+                      help="with --apply: also the outage duration calibrated from the observed outages' hours")
+    calp.add_argument("--reason", help="with --apply: why (recorded in the audit log)")
+    calp.add_argument("--keep", metavar="REASON",
+                      help="seen, kept: the estimate stays for this reason, off the review list until new events")
+    calp.add_argument("--review", action="store_true",
+                      help="the review list: risks whose observed events disagree with their estimate")
+    calp.add_argument("--all", action="store_true", help="with --review: also those decided since their last event")
     sub.add_parser("risks", help="list risks with analytical expected annual loss")
 
     sim = sub.add_parser("simulate", help="run a Monte Carlo simulation")
@@ -2163,7 +2345,7 @@ def main(argv=None) -> int:
         args.seed = settings.seed
 
     try:
-        svc = make_service(settings, actor=args.user, source="cli")
+        svc = _open(args, settings)
         global CURRENCY
         CURRENCY = svc.currency_code
         with svc.repo:
@@ -2191,7 +2373,7 @@ def _sandbox(args, settings) -> int:
               file=sys.stderr)
         return 1
     try:
-        svc = make_service(settings, actor=args.user, source="cli")
+        svc = _open(args, settings)
         with svc.repo:
             svc.reason = args.reason
             cmd = args.sandbox_command
@@ -2683,14 +2865,23 @@ def run(args, svc: RiskService) -> int:
             if ctl is None:
                 print(f"Error: no control called {args.apply!r}", file=sys.stderr)
                 return 1
-            print(f"{ctl.name}: failure rate {svc.apply_failure_rate(ctl.id, args.years).failure_rate:.1%}")
+            applied = svc.apply_failure_rate(ctl.id, args.years, args.by_reference)
+            print(f"{ctl.name}: failure rate {applied.failure_rate:.1%}")
             return 0
         print(f"{'Control':<34}{'Tests':>6}{'Failed':>7}{'Findings':>9}{'Fails':>8}  Effect (frequency)")
-        for row in svc.control_failure_rates(args.years):
+        rows = svc.control_failure_rates(args.years, args.by_reference)
+        for row in rows:
             eff = "" if row["frequency_reduction"] is None else \
                 f"-{row['frequency_reduction']:.0%} -> -{row['effective_frequency_reduction']:.0%}"
-            print(f"{row['name'][:33]:<34}{row['tests']:>6}{row['failed_tests']:>7g}{row['findings']:>9}"
+            shared = "*" if row["findings_by_reference"] else ("+" if row["unnamed_with_reference"] else " ")
+            print(f"{row['name'][:33]:<34}{row['tests']:>6}{row['failed_tests']:>7g}{row['findings']:>8}{shared}"
                   f"{row['failure_rate']:>8.0%}  {eff}")
+        if any(r["findings_by_reference"] for r in rows):
+            print("* some findings are matched by their ISO reference only and shared with the other controls that "
+                  "have it: name the control on the finding.")
+        if any(r["unnamed_with_reference"] for r in rows):
+            print("+ findings without a control have its ISO reference and are not counted: name the control on "
+                  "them" + ("" if args.by_reference else ", or use --by-reference") + ".")
     elif args.command == "drivers":
         o = svc.driver_overview()
         print(f"{'Driver':<32}{'Level':>7}{'Drives EAL':>14}{'EAL +-20%':>13}{'P99 +-20%':>13}")
@@ -2732,14 +2923,20 @@ def run(args, svc: RiskService) -> int:
                   f"{money(c['annualised_cost'])[-11:]:>11}{money(c['net_benefit'])[-12:]:>12}{money(p99)[-13:]:>13}")
         for m in v["not_quantified"]:
             print(f"  not quantified: {m['name']} (missing {', '.join(m['missing'])})")
+        for c in v["controls"]:
+            if c.get("limit_note"):
+                print(f"  {c['name']}: {c['limit_note']}")
         if v.get("insurance"):
             print_insurance_values(v["insurance"])
         if args.budget is not None:
-            p = svc.investment_plan(args.budget)
+            p = svc.investment_plan(args.budget, for_appetite=args.for_appetite, include_insurance=args.insurance)
             print(f"\nPlan for a budget of {money(args.budget).strip()} (first-year cost):")
             for s_ in p["chosen"]:
+                why = "  (for the appetite)" if s_.get("reason") == "appetite" else ""
                 print(f"  + {s_['name']:<40}{money(s_['first_year_cost'])}  saves {money(s_['net_benefit']).strip()}"
-                      "/yr net")
+                      f"/yr net{why}" + (f", pays for itself at {s_['break_even']:.0%} of its effect"
+                                         if s_.get("break_even") else "")
+                      + (f", replaces {', '.join(s_['replaces'])}" if s_.get("replaces") else ""))
             if "before" in p:
                 b, a = p["before"], p["after"]
                 print(f"  expected loss {money(b['mean']).strip()} -> {money(a['mean']).strip()}, "
@@ -2747,6 +2944,13 @@ def run(args, svc: RiskService) -> int:
                 for ob, oa in zip(b["objectives"], a["objectives"]):
                     if ob["breached"] != oa["breached"]:
                         print(f"  objective '{oa['name']}' {'back within' if not oa['breached'] else 'now outside'} tolerance")
+            if p.get("half_effect"):
+                h = p["half_effect"]
+                print(f"  if the controls do only half of what is stated: {money(h['net_benefit']).strip()}/yr net, "
+                      f"expected loss {money(h['mean']).strip()}, "
+                      + ("within the appetite" if h["within_appetite"] else "outside the appetite")
+                      + (f"; no longer paying for themselves: {', '.join(h['no_longer_pays'])}"
+                         if h["no_longer_pays"] else ""))
                 print("  within the appetite after the plan" if p["within_appetite_after"] else
                       f"  still outside after the plan: {', '.join(p['still_breached'])}")
             if p.get("insurance"):
@@ -2761,6 +2965,7 @@ def run(args, svc: RiskService) -> int:
                 print(f"  {p['over_budget_but_worth_it']}")
             for x in p["left_out"]:
                 print(f"  - {x['name']}: {x['reason']}")
+        print_contradicted(v["contradicted_residuals"])
     elif args.command == "insurance":
         return _insurance(args, svc)
     elif args.command == "objectives":
@@ -2802,7 +3007,7 @@ def run(args, svc: RiskService) -> int:
             for tid in tac["techniques"]:
                 row = next(r for r in cov["techniques"] if r["id"] == tid)
                 name = f" {row['name']}" if row["name"] else ""
-                ctl = ", ".join(c["name"] + ("" if c["in_place"] >= 1 else f" ({c['in_place']:.0%} in place)")
+                ctl = ", ".join(c["name"] + ("" if c["stops"] >= 1 else f" (stops {c['stops']:.0%})")
                                 for c in row["controls"]) or "no control"
                 print(f"  {cov_label[row['coverage']]:<8}{tid}{name[:40]:<41}{money(row['expected_loss'])[-14:]:>14}  {ctl}")
         if cov["idle_controls"]:
@@ -2862,6 +3067,24 @@ def run(args, svc: RiskService) -> int:
                   "(riskmesh reference attack enterprise-attack.json --import).")
         print("\nATT&CK is a trademark of The MITRE Corporation.")
     elif args.command == "calibrate":
+        if args.review:
+            rows = svc.calibration_reviews(args.expert_years, include_kept=args.all)
+            if not rows:
+                print("No estimate waits for review: the observed events fit them, or a decision has been made "
+                      "since the last event.")
+                return 0
+            print(f"{'Risk':<30}{'Events':>7}{'Years':>7}{'Estimate':>10}{'Calibrated':>12}  90% interval    Status")
+            for row in rows:
+                lo, hi = row["interval"]
+                status = ("to review" if row["needs_review"]
+                          else f"{row['review']['decision']} {row['review']['date']}")
+                print(f"{row['risk'][:29]:<30}{row['events']:>7}{row['years']:>7.1f}{row['current_rate']:>10.3f}"
+                      f"{row['calibrated_rate']:>12.3f}  {lo:.3f} - {hi:.3f}  {status}")
+                for reason in row["reasons"]:
+                    print(f"    {reason['text']}")
+            print("\nEvents per year. Decide: riskmesh calibrate \"<risk>\" --apply --reason \"...\"  or  "
+                  "--keep \"<reason>\"")
+            return 0
         if not args.risk:
             print(f"{'Risk':<26}{'Events':>7}{'Years':>7}{'Estimate':>10}{'Data':>9}{'Suggested':>11}  Loss")
             for cal in svc.calibration_overview(args.expert_years):
@@ -2888,10 +3111,54 @@ def run(args, svc: RiskService) -> int:
                   f"{i['suggested']['p10']:,.0f}-{i['suggested']['p90']:,.0f} ({i['observed']['count']} observed losses)")
         else:
             print(c["impact_note"])
+        if c.get("pooled_note"):
+            print(c["pooled_note"])
         _print_tail_fit(c["tail"])
+        _print_outage_backtest(c.get("outage"))
+        check = svc.calibration_check(risk.id, args.expert_years, _calibration=c)
+        for reason in check["reasons"]:
+            print(f"Disagrees: {reason['text']}")
+        if check["status"] == "kept":
+            rv = check["review"]
+            print(f"Decided on {rv['date']} ({rv['decision']}): {rv.get('reason') or '-'}; no new events since.")
+        if check["incidents_note"]:
+            print(check["incidents_note"])
+        if args.apply and args.keep:
+            print("Error: --apply or --keep, not both", file=sys.stderr)
+            return 1
         if args.apply:
-            svc.apply_calibration(risk.id, expert_years=args.expert_years, tail=args.tail)
+            svc.apply_calibration(risk.id, expert_years=args.expert_years, tail=args.tail, outage=args.outage,
+                                  reason=args.reason)
             print("Applied (recorded in the audit log).")
+        elif args.keep:
+            svc.keep_estimate(risk.id, args.keep, expert_years=args.expert_years)
+            print("Kept (recorded in the audit log); off the review list until new events are recorded.")
+    elif args.command == "significance" and args.dora:
+        major = svc.dora_major_incidents(perspective=args.perspective)
+        if major["perspective"] == "provider":
+            print(f"{'Customer under DORA':<32}{'Incidents/yr':>13}{'Long/yr':>9}{'Major/yr':>10}  Duration threshold")
+            for c in major["customers"]:
+                m = f"{c['major_per_year']:>10.3f}" if c["major_assessable"] else f"{'-':>10}"
+                print(f"{c['name'][:31]:<32}{c['incidents_per_year']:>13.3f}{c['long_per_year']:>9.3f}{m}"
+                      f"  {c['duration_threshold_hours']:g} h")
+                if c["not_assessable"]:
+                    print(f"{'':<4}not assessable (no outage hours): {', '.join(c['not_assessable'])}")
+        else:
+            print(f"{'Risk':<32}{'Clients':>8}{'Share of incidents':>20}{'Per year':>10}{'P(>=1)':>9}  "
+                  "Critical services")
+            for x in major["risks"]:
+                print(f"{x['name'][:31]:<32}{x['client_share']:>8.0%}{x['share_of_events']:>20.1%}"
+                      f"{x['expected_per_year']:>10.3f}{x['prob_at_least_one']:>9.1%}  "
+                      f"{', '.join(x['critical_services'])}")
+            for x in major["not_assessable"]:
+                econ = (f"; {x['economic_share']:.0%} of its incidents above the economic threshold"
+                        if x["economic_share"] is not None else "")
+                print(f"{x['name'][:31]:<32}not assessable: {x['reason']}{econ}")
+            tot = major["total"]
+            once = f", about once in {tot['once_in_years']:.0f} years" if tot["once_in_years"] else ""
+            print(f"\nExpected {tot['expected_per_year']:.3f} major incidents a year{once}; "
+                  f"{tot['prob_at_least_one']:.1%} chance of at least one.")
+        print(f"Not modelled: {', '.join(major['not_modelled'])}.\n{major['note']}")
     elif args.command == "significance":
         report = svc.significance_report(loss=args.loss, hours=args.hours)
         t = report["threshold"]
@@ -2908,8 +3175,26 @@ def run(args, svc: RiskService) -> int:
         once = f", about once in {tot['once_in_years']:.0f} years" if tot["once_in_years"] else ""
         print(f"\nExpected {tot['expected_per_year']:.3f} significant incidents a year{once}; "
               f"{tot['prob_at_least_one']:.1%} chance of at least one.")
+        if report["excluded"]:
+            print(f"Not about network and information systems (left out): {', '.join(report['excluded'])}.")
+        print(report["note"])
     elif args.command == "lost-effects":
         return _lost_effects(args, svc)
+    elif args.command == "response-times":
+        rows = svc.response_times()
+        if not rows:
+            print("No implemented control with a time to detect or respond acts on a risk with an outage.")
+            return 0
+
+        def hours(v):
+            return "-" if v is None else f"{v:.1f}"
+        print(f"{'Risk':<30}{'At most':>9}{'Works':>7}{'Before':>9}{'Implied':>9}{'Estimated':>11}  Verdict")
+        for line in rows:
+            works = "-" if line.get("works") is None else f"{line['works']:.0%}"
+            print(f"{line['risk'][:29]:<30}{hours(line.get('limit_hours')):>9}{works:>7}"
+                  f"{hours(line.get('outage_hours_before')):>9}{hours(line.get('outage_hours_implied')):>9}"
+                  f"{hours(line.get('outage_hours_stated')):>11}  {line['verdict']}")
+        print("Hours of outage per event. " + "; ".join(sorted({x["explanation"] for x in rows if x["verdict"] != "agrees"})))
     elif args.command == "residual-check":
         return _residual_check(args, svc)
     elif args.command == "methods":

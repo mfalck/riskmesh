@@ -11,9 +11,10 @@ review would ask about: overdue reviews, contracts running out, critical
 suppliers without an exit plan, and so on.
 """
 
+import math
 from collections import defaultdict
 from datetime import date, timedelta
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Set, Tuple, Union
 
 from ..domain import consequences, risk_model
 from ..domain.errors import ConflictError, ValidationError
@@ -53,9 +54,14 @@ class ThirdParty(ServiceCore):
         if isinstance(e, Supplier):
             self._name(e, "Supplier")
             self._enum(e.tier, SUPPLIER_TIERS, "tier")
-            for f in ("contract_start", "contract_end", "next_review"):
+            for f in ("contract_start", "contract_end", "next_review", "exit_tested"):
                 if getattr(e, f):
                     self._date(getattr(e, f), f)
+            self._non_negative(e.exit_weeks, "exit_weeks")
+            self._non_negative(e.exit_cost, "exit_cost")
+            e.exit_alternative = (str(e.exit_alternative).strip() or None) if e.exit_alternative else None
+            if (e.exit_weeks is not None or e.exit_alternative or e.exit_tested) and not e.exit_plan:
+                e.exit_plan = True   # its details say there is one
             e.subcontractor_ids = list(dict.fromkeys(e.subcontractor_ids or []))
             if e.id in e.subcontractor_ids:
                 raise ValidationError("A supplier cannot be its own subcontractor.")
@@ -77,7 +83,33 @@ class ThirdParty(ServiceCore):
             if len(e.redundant_supplier_ids) == 1:
                 raise ValidationError(f"Service '{e.name}': a supplier can only be backed up by another one; give "
                                       "at least two that back each other up.")
+            e.redundancy_groups = [list(dict.fromkeys(g)) for g in (e.redundancy_groups or []) if g]
+            seen: Set[str] = set()
+            for group in self._redundancy_groups(e):
+                if len(group) < 2:
+                    raise ValidationError(f"Service '{e.name}': each group of suppliers that back each other up "
+                                          "needs at least two.")
+                if set(group) - set(e.supplier_ids):
+                    raise ValidationError(f"Service '{e.name}': the suppliers that back each other up must be "
+                                          "among its suppliers.")
+                if seen & set(group):
+                    raise ValidationError(f"Service '{e.name}': a supplier can be in only one group of suppliers "
+                                          "that back each other up.")
+                seen |= set(group)
             self._non_negative(e.failover_hours, "failover_hours")
+            if e.failover_failure is not None and (isinstance(e.failover_failure, bool) or not isinstance(
+                    e.failover_failure, (int, float)) or not 0 <= float(e.failover_failure) <= 1):
+                raise ValidationError(f"Service '{e.name}': failover_failure is a chance from 0 to 1.")
+            if e.tolerance_hours is not None and (isinstance(e.tolerance_hours, bool) or not isinstance(
+                    e.tolerance_hours, (int, float)) or not 0 < float(e.tolerance_hours) < 1e6):
+                raise ValidationError(f"Service '{e.name}': the tolerance is the hours it may be down, above 0.")
+            if e.tolerance_probability is not None:
+                if isinstance(e.tolerance_probability, bool) or not isinstance(e.tolerance_probability, (int, float)) \
+                        or not 0 < float(e.tolerance_probability) < 1:
+                    raise ValidationError(f"Service '{e.name}': the accepted chance of an outage beyond the "
+                                          "tolerance is between 0 and 1 a year.")
+                if e.tolerance_hours is None:
+                    raise ValidationError(f"Service '{e.name}': an accepted chance needs the tolerance in hours.")
             e.data_locations = [str(x).strip() for x in e.data_locations or [] if str(x).strip()]
         elif isinstance(e, Customer):
             self._name(e, "Customer")
@@ -89,7 +121,7 @@ class ThirdParty(ServiceCore):
                     self._date(getattr(e, f), f)
             self._non_negative(e.contract_value, "contract_value")
             self._non_negative(e.notification_hours, "notification_hours")
-            for f in ("penalty_per_hour", "penalty_grace_hours", "penalty_cap"):
+            for f in ("penalty_per_hour", "penalty_grace_hours", "penalty_cap", "penalty_annual_cap"):
                 self._non_negative(getattr(e, f), f)
             e.service_ids = list(dict.fromkeys(e.service_ids or []))
 
@@ -199,13 +231,26 @@ class ThirdParty(ServiceCore):
             frontier.extend((up, d + 1) for up in g["contractors_of"].get(sid, ()))
         return dist
 
+    def _failed_with(self, supplier_ids: Iterable[str], g: Dict[str, Any]) -> Dict[str, int]:
+        """Every supplier that is down when these fail in the same event, with the shortest distance."""
+        failed: Dict[str, int] = {}
+        for supplier_id in supplier_ids:
+            for sid, d in self._upstream(supplier_id, g).items():
+                failed[sid] = min(failed.get(sid, d), d)
+        return failed
+
     def _service_ids_hit_by_supplier(self, supplier_id: str, g: Dict[str, Any]) -> Dict[str, int]:
+        """The services that fail if this supplier alone fails (see _service_ids_hit_by)."""
+        return self._service_ids_hit_by([supplier_id], g)
+
+    def _service_ids_hit_by(self, supplier_ids: Iterable[str], g: Dict[str, Any]) -> Dict[str, int]:
         """
-        Services that fail if the supplier fails, with how far down the chain it sits (1 = direct). A
-        service whose failed suppliers are all backed up by one that still works is not hit (see
-        _saved_by_redundancy); one whose backups all fail too (a subcontractor they share) is.
+        Services that fail if these suppliers fail in the same event, with how far down the chain the failure
+        sits (1 = direct). A service whose failed suppliers are all backed up by one that still works is not
+        hit (see _saved_by); one whose backups all fail too (they are all among these, or share a
+        subcontractor that is) is.
         """
-        failed = self._upstream(supplier_id, g)
+        failed = self._failed_with(supplier_ids, g)
         hit: Dict[str, int] = {}
         for sid, d in failed.items():
             for service_id in g["direct_services"].get(sid, ()):
@@ -215,11 +260,27 @@ class ThirdParty(ServiceCore):
         return hit
 
     @staticmethod
-    def _survives(service: Service, failed: Dict[str, int]) -> bool:
-        """Whether the service keeps running: every failed supplier of it is backed up by one that works."""
-        down = [s for s in service.supplier_ids if s in failed]
-        backups = set(service.redundant_supplier_ids or [])
-        return bool(down) and set(down) <= backups and bool(backups - set(down))
+    def _redundancy_groups(service: Service) -> List[List[str]]:
+        """The groups of suppliers that back each other up (redundant_supplier_ids is the first)."""
+        first = [list(service.redundant_supplier_ids)] if service.redundant_supplier_ids else []
+        return first + [list(g) for g in service.redundancy_groups or []]
+
+    @classmethod
+    def _survives(cls, service: Service, failed: Dict[str, int]) -> bool:
+        """
+        Whether the service keeps running: every failed supplier of it is backed up by one of its own group that
+        works. A network provider does not replace a cloud, so two clouds down take the service down even when
+        its network providers work.
+        """
+        down = {s for s in service.supplier_ids if s in failed}
+        if not down:
+            return False
+        groups = cls._redundancy_groups(service)
+        for s in down:
+            group = next((g for g in groups if s in g), None)
+            if group is None or set(group) <= down:
+                return False
+        return True
 
     @staticmethod
     def _failover_of(service_ids, g: Dict[str, Any]) -> Dict[str, float]:
@@ -228,8 +289,12 @@ class ThirdParty(ServiceCore):
                 if (g["services"][sid].failover_hours or 0) > 0}
 
     def _saved_by_redundancy(self, supplier_id: str, g: Dict[str, Any]) -> List[str]:
-        """The services that depend on the supplier but keep running on a backup."""
-        failed = self._upstream(supplier_id, g)
+        """The services that depend on the supplier but keep running on a backup when it alone fails."""
+        return self._saved_by([supplier_id], g)
+
+    def _saved_by(self, supplier_ids: Iterable[str], g: Dict[str, Any]) -> List[str]:
+        """The services that depend on these suppliers, which fail in the same event, but run on a backup."""
+        failed = self._failed_with(supplier_ids, g)
         return sorted({service_id for sid in failed for service_id in g["direct_services"].get(sid, ())
                        if self._survives(g["services"][service_id], failed)})
 
@@ -399,6 +464,19 @@ class ThirdParty(ServiceCore):
                 add("medium", s, "supplier", f"Contract ends {s.contract_end}")
             if s.tier == "CRITICAL" and not s.exit_plan:
                 add("high", s, "supplier", "Critical supplier without an exit plan")
+            if important and s.exit_plan:
+                if not s.exit_tested:
+                    add("medium", s, "supplier", "The exit plan has never been tested")
+                elif d(s.exit_tested) < today - timedelta(days=EXIT_TEST_DAYS):
+                    add("medium", s, "supplier", f"The exit plan was last tested {s.exit_tested}")
+                if s.exit_weeks is None:
+                    add("low", s, "supplier", "The exit plan does not say how long leaving takes")
+                elif d(s.contract_end) and d(s.contract_end) >= today and \
+                        d(s.contract_end) < today + timedelta(weeks=s.exit_weeks):
+                    add("high", s, "supplier", f"The contract ends {s.contract_end}, before an exit taking "
+                                               f"{s.exit_weeks:g} weeks could be completed")
+                if not s.exit_alternative:
+                    add("low", s, "supplier", "The exit plan names no alternative")
             if s.processes_personal_data and not s.data_locations:
                 add("medium", s, "supplier", "Processes personal data but the data location is unknown")
             if important and not s.certifications:
@@ -436,11 +514,28 @@ class ThirdParty(ServiceCore):
     # -- common shock: what an outage costs us and our customers ---------------------------------
 
     def _services_disrupted(self, risk: Risk, g: Dict[str, Any]) -> Set[str]:
-        """Services a risk takes down: the ones named, and those behind each named supplier's chain."""
-        hit = {s for s in risk.service_ids if s in g["services"]}
-        for sup in risk.supplier_ids:
-            hit |= set(self._service_ids_hit_by_supplier(sup, g))
-        return hit
+        """
+        Services every event of a risk takes down: the ones named, and those behind the chains of the named
+        suppliers. All the named suppliers fail in the same event, so a risk on both of two suppliers that
+        back each other up takes the service down.
+        """
+        return {s for s in risk.service_ids if s in g["services"]} | set(self._service_ids_hit_by(risk.supplier_ids, g))
+
+    def _outage_outcomes(self, risk: Risk, g: Dict[str, Any]) -> List[Tuple[float, float, Set[str], Dict[str, float]]]:
+        """
+        What an event of the risk takes down, by its draw U in [0, 1) (domain/consequences.py): (from, to,
+        the services down for the whole outage, those down while they switch to a backup with the hours). A
+        failover fails when U is below the service's failover_failure. One outcome when none can fail.
+        """
+        hit = self._services_disrupted(risk, g)
+        fails = {sid: float(g["services"][sid].failover_failure or 0.0)
+                 for sid in self._saved_by(risk.supplier_ids, g) if sid not in hit}
+        cuts = sorted({0.0, 1.0} | set(fails.values()))
+        out = []
+        for lo, hi in zip(cuts, cuts[1:]):
+            down = {sid for sid, q in fails.items() if q >= hi}
+            out.append((lo, hi, hit | down, self._failover_of(set(fails) - down, g)))
+        return out
 
     def _terms_for_services(self, service_ids, g: Dict[str, Any],
                             failover: Optional[Dict[str, float]] = None) -> List[Dict[str, Any]]:
@@ -475,22 +570,54 @@ class ThirdParty(ServiceCore):
                 if limit == 0.0:
                     continue
                 terms.append({"key": f"customer:{cid}", "kind": "customer", "id": cid, "name": c.name,
-                              "per_hour": c.penalty_per_hour, "grace": grace, "cap": capped(c.penalty_cap, limit)})
+                              "per_hour": c.penalty_per_hour, "grace": grace, "cap": capped(c.penalty_cap, limit),
+                              **({"annual_cap": c.penalty_annual_cap} if c.penalty_annual_cap is not None else {})})
         return terms
 
     def consequence_terms(self, risk: Risk, g: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
-        """What one event of the risk costs per hour of outage, per service and customer (empty without outage_hours)."""
+        """
+        What one event of the risk costs per hour of outage, per service and customer (empty without
+        outage_hours). A term with `when` [from, to] holds only in that share of the events: a service that
+        fails over has one for when the failover works and one for when it fails.
+        """
         if not (risk.outage_hours or risk.residual_outage_hours):
             return []
         g = g or self._graph()
-        hit = self._services_disrupted(risk, g)
-        failover: Dict[str, float] = {}
-        for sup in risk.supplier_ids:
-            for sid in self._saved_by_redundancy(sup, g):
-                hours = g["services"][sid].failover_hours or 0.0
-                if sid not in hit and hours > 0:
-                    failover[sid] = max(failover.get(sid, 0.0), hours)
-        return self._terms_for_services(hit, g, failover)
+        return self._terms_by_outcome([(lo, hi, self._terms_for_services(hit, g, failover))
+                                       for lo, hi, hit, failover in self._outage_outcomes(risk, g)])
+
+    def _own_loss_terms(self, risk: Risk, customer: Customer, g: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """The customer's own loss per hour in one event: the whole outage, or at most a failover's hours."""
+        used = set(customer.service_ids)
+        outcomes = []
+        for lo, hi, hit, failover in self._outage_outcomes(risk, g):
+            brief = max((h for sid, h in failover.items() if sid in used), default=0.0)
+            if not hit & used and not brief:
+                continue
+            per_hour = float(customer.own_loss_per_outage_hour or 0.0)
+            outcomes.append((lo, hi, [{
+                "key": f"customer-own:{customer.id}", "kind": "customer", "id": customer.id,
+                "name": f"{customer.name} (own loss)", "per_hour": customer.own_loss_per_outage_hour, "grace": 0.0,
+                "cap": None if hit & used else per_hour * brief}]))
+        return self._terms_by_outcome(outcomes)
+
+    @staticmethod
+    def _terms_by_outcome(outcomes: Iterable[Tuple[float, float, List[Dict[str, Any]]]]) -> List[Dict[str, Any]]:
+        """The terms of every outcome (from, to, terms), with `when` on those that do not hold in all of them."""
+        out: List[Dict[str, Any]] = []
+        for lo, hi, terms in outcomes:
+            for term in terms:
+                # the same term in the outcome before: it holds for both
+                same = next((t for t in out if t["when"][1] == lo and {**t, "when": None} == {**term, "when": None}),
+                            None)
+                if same:
+                    same["when"][1] = hi
+                else:
+                    out.append({**term, "when": [lo, hi]})
+        for term in out:
+            if term["when"] == [0.0, 1.0]:   # always: no condition
+                del term["when"]
+        return out
 
     @staticmethod
     def _check_usable(risk: Risk) -> None:
@@ -532,6 +659,66 @@ class ThirdParty(ServiceCore):
         sev = consequences.Severity.from_risk(self.engine_risk(risk, g), residual)
         return sev if sev.has_consequences else sev.impact
 
+    def impact_tolerance(self, residual: bool = True, service_id: Optional[str] = None) -> Dict[str, Any]:
+        """
+        Per service with a tolerance in hours: the risks that take it down, and how likely an outage beyond
+        the tolerance (and beyond its RTO) is in a year (domain/tolerance.py). Risks are independent here
+        and the stored estimates are used (drivers and correlations are not), so it is a first view.
+        """
+        from ..domain import tolerance as tol
+        g = self._graph()
+        services = [s for s in g["services"].values() if s.tolerance_hours and (not service_id or s.id == service_id)]
+        if service_id and not services:
+            raise ValidationError("The service has no tolerance in hours.")
+        rows = []
+        for s in sorted(services, key=lambda x: x.name):
+            risks = []
+            for r in g["risks"]:
+                spec = (residual and r.residual_outage_hours) or r.outage_hours
+                if not spec:
+                    continue
+                freq = (residual and r.residual_frequency) or r.frequency
+                cap, fails = None, 0.0
+                if s.id not in self._services_disrupted(r, g):
+                    fails = float(s.failover_failure or 0.0)
+                    if s.id not in self._saved_by(r.supplier_ids, g) or not (s.failover_hours or fails):
+                        continue
+                    cap = float(s.failover_hours or 0.0)
+                share = r.outage_share if r.outage_share is not None else 1.0
+
+                def mixed(measure: Callable[..., float], hours: float, spec: Dict[str, Any] = spec,
+                          cap: Optional[float] = cap, fails: float = fails) -> float:
+                    """Per outage: at most the failover's hours, or the full outage when the failover fails."""
+                    full = measure(spec, hours)
+                    return full if cap is None else (1.0 - fails) * measure(spec, hours, cap) + fails * full
+                q = share * mixed(tol.exceed, s.tolerance_hours)
+                q_rto = share * mixed(tol.exceed, s.rto_hours) if s.rto_hours else None
+                n = tol.events_a_year(freq)
+                risks.append({"id": r.id, "name": r.name, "events_a_year": n, "failover_hours": cap,
+                              "failover_failure": fails if cap is not None else None,
+                              "share_beyond": q, "breaches_a_year": n * q,
+                              "no_breach": tol.no_breach(freq, q),
+                              "share_beyond_rto": q_rto,
+                              "no_breach_rto": tol.no_breach(freq, q_rto) if q_rto is not None else None,
+                              "excess_hours_a_year": n * share * mixed(tol.excess_hours, s.tolerance_hours)})
+            risks.sort(key=lambda x: -x["breaches_a_year"])
+            p = 1.0 - math.prod(x["no_breach"] for x in risks)
+            rto = (1.0 - math.prod(x["no_breach_rto"] for x in risks)) if s.rto_hours else None
+            breaches = sum(x["breaches_a_year"] for x in risks)
+            accepted = s.tolerance_probability
+            rows.append({"id": s.id, "name": s.name, "criticality": s.criticality,
+                         "tolerance_hours": s.tolerance_hours, "rto_hours": s.rto_hours,
+                         "accepted": accepted, "probability": p, "breaches_a_year": breaches,
+                         "once_in_years": 1 / breaches if breaches > 0 else None,
+                         "excess_hours_a_year": sum(x["excess_hours_a_year"] for x in risks),
+                         "probability_beyond_rto": rto,
+                         "status": None if accepted is None else ("breached" if p > accepted else "within"),
+                         "customers": len(g["customers_of"].get(s.id, ())), "risks": risks})
+        return {"residual": residual, "services": rows,
+                "without_tolerance": sorted(x.name for x in g["services"].values() if not x.tolerance_hours),
+                "note": "Risks are taken as independent and their stored estimates are used: drivers and "
+                        "correlations are not included."}
+
     def stress_test(self, hours: float, supplier_id: Optional[str] = None,
                     service_id: Optional[str] = None) -> Dict[str, Any]:
         """
@@ -545,10 +732,12 @@ class ThirdParty(ServiceCore):
         g = self._graph()
         source: Union[Supplier, Service]
         backed: Dict[str, float] = {}
+        saved: List[str] = []
         if supplier_id:
             source = self.get_supplier(supplier_id)
             services = set(self._service_ids_hit_by_supplier(supplier_id, g))
-            backed = self._failover_of(self._saved_by_redundancy(supplier_id, g), g)
+            saved = self._saved_by_redundancy(supplier_id, g)
+            backed = self._failover_of(saved, g)
         else:
             assert service_id is not None
             source = self.get_service(service_id)
@@ -567,12 +756,17 @@ class ThirdParty(ServiceCore):
             "own_cost": sum(r["loss"] for r in rows if r["kind"] == "service"),
             "penalties": sum(r["loss"] for r in rows if r["kind"] == "customer"),
             "total": sum(r["loss"] for r in rows),
+            # the same outage when no failover works (None: nothing fails over)
+            "total_if_failover_fails": self._stress_total(services | set(saved), g, hours) if saved else None,
             "customers_without_penalty_terms": no_terms,
             "notification_deadlines_missed": sorted(
                 g["customers"][c].name for c in affected
                 if g["customers"][c].notification_hours is not None and g["customers"][c].notification_hours < hours),
         }
 
+
+    def _stress_total(self, service_ids: Iterable[str], g: Dict[str, Any], hours: float) -> float:
+        return float(sum(r["loss"] for r in consequences.stress(self._terms_for_services(set(service_ids), g), hours)))
 
     def supplier_concentration(self, hours: float = 24.0) -> Dict[str, Any]:
         """
@@ -604,6 +798,9 @@ class ThirdParty(ServiceCore):
             backed = self._failover_of(saved, g)
             stress = consequences.stress(self._terms_for_services(set(hit), g, backed), hours) if hit or backed \
                 else []
+            # what it supports with the redundancy taken away: the tier is about what it carries, not what saves it
+            supports = set(hit) | set(saved)
+            gross = self._impact_summary(supports, g)
             rows.append({
                 "id": sup.id, "name": sup.name, "tier": sup.tier, "country": sup.country,
                 "direct": any(sup.id in svc.supplier_ids for svc in g["services"].values()),
@@ -617,7 +814,33 @@ class ThirdParty(ServiceCore):
                 "expected_loss_of_services_hit": sum(eal_of(r) for r in at_stake),
                 "outage_cost": sum(r["loss"] for r in stress),
                 "of_which_failover": sum(r["loss"] for r in stress if r["kind"] == "service" and r["id"] in backed),
+                "outage_cost_if_failover_fails": self._stress_total(supports, g, hours) if saved else None,
+                "_supports": {"critical": any(x in critical for x in supports), "any": bool(supports),
+                              "share": gross["contract_value"] / total_value if total_value else None,
+                              "critical_function": gross["critical_function_customers"]},
             })
+        rank = {"STANDARD": 0, "IMPORTANT": 1, "CRITICAL": 2}
+        for r in rows:
+            # the tier its exposure calls for, before redundancy (a redundant supplier of a critical service is
+            # still critical to it): critical when it supports a critical service, a large share of the contract
+            # value or customers' critical functions; important when it supports anything
+            s = r.pop("_supports")
+            if s["critical"] or (s["share"] or 0) >= SINGLE_POINT_SHARE or s["critical_function"]:
+                suggested = "CRITICAL"
+            elif s["any"] or r["own_expected_loss"] > 0:
+                suggested = "IMPORTANT"
+            else:
+                suggested = "STANDARD"
+            r["suggested_tier"] = suggested
+            r["tier_note"] = None
+            if rank[suggested] > rank.get(r["tier"], 0):
+                r["tier_note"] = (f"tiered {r['tier'].lower()}, but its exposure calls for {suggested.lower()}: the "
+                                  "reviews, exit plan and assurance it gets may be too light")
+            elif rank[suggested] < rank.get(r["tier"], 0):
+                r["tier_note"] = f"tiered {r['tier'].lower()}, though its exposure would only call for {suggested.lower()}"
+            sup = g["suppliers"][r["id"]]
+            r["exit"] = {"plan": sup.exit_plan, "weeks": sup.exit_weeks, "cost": sup.exit_cost,
+                         "alternative": sup.exit_alternative, "tested": sup.exit_tested}
         rows.sort(key=lambda r: (-r["outage_cost"], -r["contract_value"], r["name"]))
         single = [{"id": r["id"], "name": r["name"], "direct": r["direct"],
                    "why": ([f"takes down the critical service(s) {', '.join(r['critical_services_hit'])}"]
@@ -627,29 +850,39 @@ class ThirdParty(ServiceCore):
                   for r in rows if r["critical_services_hit"] or (r["share_of_contract_value"] or 0) >= SINGLE_POINT_SHARE]
         shared = []
         for svc in g["services"].values():
-            backups = [b for b in svc.redundant_supplier_ids or [] if b in g["suppliers"]]
-            if len(backups) < 2:
-                continue
-            behind = [set(self._chain([b], g["suppliers"])) - {b} for b in backups]
-            common = set.intersection(*behind)
-            for sub in sorted(common, key=lambda x: g["suppliers"][x].name):
-                shared.append({"service": svc.name, "subcontractor": g["suppliers"][sub].name,
-                               "backups": sorted(g["suppliers"][b].name for b in backups)})
+            for group in self._redundancy_groups(svc):
+                backups = [b for b in group if b in g["suppliers"]]
+                if len(backups) < 2:
+                    continue
+                behind = [set(self._chain([b], g["suppliers"])) - {b} for b in backups]
+                common = set.intersection(*behind)
+                for sub in sorted(common, key=lambda x: g["suppliers"][x].name):
+                    shared.append({"service": svc.name, "subcontractor": g["suppliers"][sub].name,
+                                   "backups": sorted(g["suppliers"][b].name for b in backups)})
         largest = max((r["share_of_contract_value"] or 0 for r in rows), default=0)
         notes = []
         if shared:
             notes.append(f"{len(shared)} backup arrangement(s) share a subcontractor: its failure takes down the "
                          "service with all its backups, so the redundancy does not hold.")
+        unjudged = sorted(s.name for s in g["services"].values()
+                          if self._redundancy_groups(s) and s.failover_failure is None)
+        if unjudged:
+            notes.append("The failover is taken to always work for " + ", ".join(unjudged) + ": give the chance that "
+                         "it fails (failover_failure on the service).")
         if not total_value:
             notes.append("No customer has a contract value, so the shares of contract value cannot be shown.")
         notes.append("The expected losses of the services hit are of risks that can also happen for other reasons; "
                      "they overlap between suppliers and cannot be added up.")
-        return {"hours": hours, "suppliers": rows, "single_points_of_failure": single,
+        mismatches = [{"id": r["id"], "name": r["name"], "tier": r["tier"], "suggested_tier": r["suggested_tier"],
+                       "note": r["tier_note"]} for r in rows
+                      if rank[r["suggested_tier"]] > rank.get(r["tier"], 0)]
+        return {"hours": hours, "suppliers": rows, "single_points_of_failure": single, "tier_mismatches": mismatches,
                 "shared_subcontractors": shared, "largest_share_of_contract_value": largest if total_value else None,
                 "contract_value": total_value, "notes": notes}
 
 
 SINGLE_POINT_SHARE = 0.25   # a supplier carrying this share of the contract value is a single point of failure
+EXIT_TEST_DAYS = 365        # an exit plan of an important supplier is tested at least this often
 
 THIRD_PARTY_WRITE_METHODS = (
     "create_supplier", "update_supplier", "delete_supplier", "create_service", "update_service",

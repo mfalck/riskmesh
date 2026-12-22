@@ -30,8 +30,8 @@ RELATIONSHIPS = [(src, prop, rel, dst, is_list) for src, prop, dst, is_list, rel
 
 
 def _dict_fields(cls: Type[Entity]) -> List[str]:
-    """Fields typed as Dict -> stored as JSON strings."""
-    return [f.name for f in fields(cls) if "Dict" in str(f.type)]
+    """Fields typed as Dict, or as lists of lists (which Neo4j cannot store as a property) -> JSON strings."""
+    return [f.name for f in fields(cls) if "Dict" in str(f.type) or "List[typing.List" in str(f.type)]
 
 
 class Neo4jRepository(Repository):

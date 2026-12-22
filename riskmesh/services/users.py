@@ -83,6 +83,9 @@ class UserAdmin(ServiceCore):
     def _active_admins(self) -> List[User]:
         return [u for u in self.repo.list(User) if u.active and u.role == "admin"]
 
+    def has_admin(self) -> bool:
+        return bool(self._active_admins())
+
     def _keep_an_admin(self, user: User, becomes_admin: bool) -> None:
         if not becomes_admin and [a.id for a in self._active_admins()] == [user.id]:
             raise ConflictError("This is the last active administrator; create or promote another one first.")
@@ -251,6 +254,11 @@ class UserAdmin(ServiceCore):
         d.pop("password_hash", None)
         d["has_password"] = bool(user.password_hash)
         return d
+
+    def need_role(self, required: str) -> None:
+        """Refuses what the one signed in (ServiceCore.role) may not do. Without a login everything is allowed."""
+        if self.role is not None and not role_at_least(self.role, required):
+            raise PermissionDenied(f"This needs the role '{required}' (you are '{self.role}').")
 
     @staticmethod
     def require_role(user: Optional[User], required: str) -> None:

@@ -5,7 +5,7 @@ whole chain (estimate -> risk -> unit -> total), for every method and engine.
 Each case is built through the service, as a user would enter it, and every engine must give the
 formula's answer: the analytic engine (FFT, also with drivers that vary and correlations, see
 domain/conditional.py) to its stated accuracy, Monte Carlo within its sampling error, and the
-closing method (closing-3) exactly where the loss can only take whole amounts, otherwise within
+closing method (closing-4) exactly where the loss can only take whole amounts, otherwise within
 its 99.9% interval. The formulas are written out here, independently of the engines.
 
 Percentiles: P90 is the smallest loss that at least 90% of the years do not exceed (where the
@@ -131,10 +131,16 @@ def test_a_rare_event_with_a_lognormal_loss():
         # upwards (+15% in one run of a thousand; each risk draws from a stream of its own id, so runs differ):
         # 0.25 is six standard errors. The mean itself has about 3.6% with 400,000 years
         # (sqrt((exp(sigma^2)/p - 1)/n)): 4 standard errors
-        sampled = {"tvar99": 0.25, "mean": 4 * math.sqrt((math.exp(sigma ** 2) / p - 1) / TRIALS)}.get(key, 0.03)
+        # P99 is where F = 0.8, far out: its standard error is sigma * sqrt(0.99 * 0.01 / n) / (p * phi(z)),
+        # about 2% here, so 3% failed now and then; four standard errors
+        z = stats.norm.ppf(0.8)
+        p99_error = 4 * sigma * math.sqrt(0.99 * 0.01 / TRIALS) / (p * stats.norm.pdf(z))
+        sampled = {"tvar99": 0.25, "mean": 4 * math.sqrt((math.exp(sigma ** 2) / p - 1) / TRIALS),
+                   "p99": p99_error}.get(key, 0.03)
         assert a[key] == pytest.approx(value, rel=2e-3, abs=1e-6), key
         assert m[key] == pytest.approx(value, rel=sampled, abs=1e-6), key
-        assert c[key] == pytest.approx(value, rel=sampled, abs=1e-6), key
+        if key != "p99":   # the closing's P99 is checked against its own interval below
+            assert c[key] == pytest.approx(value, rel=sampled, abs=1e-6), key
     low, high = c["interval"]["p99"]
     assert low <= p99 <= high and "p99" not in c["uncertain"]
 
@@ -275,7 +281,7 @@ def test_fair():
     primary, secondary, p_sec = {"min": 1e4, "mode": 5e4, "max": 4e5}, {"min": 1e5, "mode": 2e5, "max": 1e6}, 0.25
     svc, _ = portfolio({"name": "R", "method": "fair", "method_inputs": {
         "tef": tef, "vulnerability": vuln, "primary_loss": primary,
-        "secondary_probability": p_sec, "secondary_loss": secondary}})
+        "secondary_probability": p_sec, "secondary_loss": secondary, "loss_tail": "pert"}})
     (t1, t2), (v1, v2) = _pert_moments(tef), _pert_moments(vuln)
     (x1, x2), (s1, s2) = _pert_moments(primary), _pert_moments(secondary)
     rate, rate_var = t1 * v1, t2 * v2 - (t1 * v1) ** 2           # TEF and vulnerability independent
@@ -294,6 +300,8 @@ def test_nis2_significant_incidents():
     rate, p10, p90, threshold = 3.0, 1e4, 1e6, 5e5
     mu, sigma = lognormal(p10, p90)
     svc, _ = portfolio(("R", {"type": "poisson", "rate": rate}, {"dist": "lognorm_p10_p90", "p10": p10, "p90": p90}))
+    for r in svc.list_risks():
+        svc.update_risk(r.id, category="cyber")   # NIS2 counts incidents of network and information systems
     share = stats.norm.sf((math.log(threshold) - mu) / sigma)    # an event's chance to cost more
     report = svc.significance_report(loss=threshold)["total"]
     error = 4 * math.sqrt(share * (1 - share) / 20_000)           # its share is from 20,000 drawn events
@@ -397,3 +405,139 @@ def test_an_annual_deductible_and_limit_on_whole_numbers_of_events(engine):
         order = np.argsort(paid, kind="stable")
         at = order[np.searchsorted(np.cumsum(pmf[order]), q / 100 - 1e-12)]
         assert recovered[f"p{q}"] == pytest.approx(float(paid[at]), abs=1e-6), q
+
+
+@pytest.mark.parametrize("engine", ["analytic", "monte_carlo"])
+def test_terms_per_event_and_per_year_together(engine):
+    """
+    Events of 40, 120 and 300 (probabilities 0.5, 0.3, 0.2), a Poisson number of them (rate 2), a
+    deductible of 50 and a limit of 100 per event, then an annual deductible of 150 and limit of 200. Of
+    each event the organisation keeps 40, 50 and 200 and the per-event terms recover 0, 70 and 100, so
+    with independent Poisson numbers A, B and C of each kind the net is 40 A + 50 B + 200 C + g(70 B +
+    100 C), where g(y) = y - min(max(y - 150, 0), 200): every year can be counted.
+    """
+    impact = {"dist": "mixture", "parts": [{"weight": w, "impact": {"dist": "fixed", "value": v}}
+                                           for v, w in ((40, 0.5), (120, 0.3), (300, 0.2))]}
+    svc, ids = portfolio(("R", {"type": "poisson", "rate": 2.0}, impact))
+    svc.create_policy("Layer", ids, deductible=50, limit=100, aggregate_deductible=150, aggregate_limit=200)
+    block = insured(svc, engine)
+    assert block["engine"] == engine
+    n = np.arange(0, 40)
+    a, b, c = (stats.poisson(2.0 * share).pmf(n) for share in (0.5, 0.3, 0.2))
+    A, B, C = np.meshgrid(n, n, n, indexing="ij")
+    pmf = (a[:, None, None] * b[None, :, None] * c[None, None, :]).ravel()
+    recovered = (70 * B + 100 * C).ravel()
+    paid = np.clip(recovered - 150, 0, 200)
+    net = (40 * A + 50 * B + 200 * C).ravel() + recovered - paid
+    sampled = engine == "monte_carlo"
+    kept, insurer = block["total"]["net"], block["policies"][0]["recovered"]
+    assert kept["mean"] == pytest.approx(float(net @ pmf), rel=0.01 if sampled else 1e-6)
+    assert insurer["mean"] == pytest.approx(float(paid @ pmf), rel=0.02 if sampled else 1e-6)
+    assert kept["std"] == pytest.approx(float(np.sqrt((net - net @ pmf) ** 2 @ pmf)), rel=0.01 if sampled else 1e-6)
+    order = np.argsort(net, kind="stable")
+    cdf = np.cumsum(pmf[order])
+    for q in PERCENTILES:
+        if sampled:  # the losses are 10 apart: a sampled percentile is right where the exact cdf crosses q
+            value, slack = kept[f"p{q}"], 5 * math.sqrt(q / 100 * (1 - q / 100) / TRIALS)
+            assert float(pmf[net < value].sum()) <= q / 100 + slack, q
+            assert float(pmf[net <= value].sum()) >= q / 100 - slack, q
+            continue
+        exact = float(net[order][np.searchsorted(cdf, q / 100 - 1e-12)])
+        assert kept[f"p{q}"] == pytest.approx(exact, abs=1e-6), q
+
+
+# -- Several outcomes of one event: a consequence in a share of the events only --------------------------------
+@pytest.mark.parametrize("engine", ["analytic", "monte_carlo"])
+def test_a_consequence_in_a_share_of_the_events(engine):
+    """
+    Ransomware a Poisson number of times a year (rate 2): every attack costs 100 to recover, 30% of them also
+    leak data for 1000. Thinning splits the attacks into K ~ Poisson(0.6) with a leak and M ~ Poisson(1.4)
+    without, independent, so the annual loss is exactly 1100 K + 100 M. As two separate risks (recovery and
+    leak) the leaks would be counted as attacks of their own; here the frequency is counted once.
+    """
+    rate, share = 2.0, 0.3
+    svc, _ = portfolio({"name": "Ransomware", "events": [{
+        "name": "Attack", "frequency": {"type": "poisson", "rate": rate},
+        "consequences": [{"name": "Recovery", "impact": {"dist": "fixed", "value": 100}},
+                         {"name": "Data leak", "impact": {"dist": "fixed", "value": 1000}, "probability": share}]}]})
+    total = analytic(svc) if engine == "analytic" else monte_carlo(svc)
+    k, m = np.meshgrid(np.arange(40), np.arange(40), indexing="ij")
+    pmf = (stats.poisson(rate * share).pmf(k) * stats.poisson(rate * (1 - share)).pmf(m)).ravel()
+    loss = (1100 * k + 100 * m).ravel()
+    mean = float(loss @ pmf)
+    assert mean == pytest.approx(rate * (100 + share * 1000))
+    sampled = engine == "monte_carlo"
+    assert total["mean"] == pytest.approx(mean, rel=0.01 if sampled else 1e-9)
+    assert total["std"] == pytest.approx(math.sqrt(float((loss - mean) ** 2 @ pmf)), rel=0.01 if sampled else 1e-6)
+    order = np.argsort(loss, kind="stable")
+    cumulative = np.cumsum(pmf[order])
+    for q in PERCENTILES:
+        exact = float(loss[order][np.searchsorted(cumulative, q / 100 - 1e-12)])
+        assert total[f"p{q}"] == pytest.approx(exact, abs=1e-6 if not sampled else 101), q
+
+
+@pytest.mark.parametrize("engine", ["analytic", "monte_carlo"])
+def test_an_outage_in_a_share_of_the_events(engine):
+    """
+    A compromised supplier, a Poisson number of times a year (rate 2): every case costs 100, 40% of them also
+    take the portal down for 3 hours at 1000 an hour. The cases with an outage are Poisson(0.8) and the others
+    Poisson(1.2), independent, so the annual loss is exactly 3100 K + 100 M.
+    """
+    svc = RiskService(MemoryRepository())
+    unit = svc.create_business_unit(name="Unit")
+    supplier = svc.create_supplier("SaaS")
+    svc.create_service(unit.id, "Portal", supplier_ids=[supplier.id], outage_cost_per_hour=1_000)
+    svc.create_risk(unit.id, "Supplier compromised", {"type": "poisson", "rate": 2.0}, {"dist": "fixed", "value": 100},
+                    supplier_ids=[supplier.id], outage_hours={"dist": "fixed", "value": 3}, outage_share=0.4)
+    total = analytic(svc) if engine == "analytic" else monte_carlo(svc)
+    k, m = np.meshgrid(np.arange(40), np.arange(40), indexing="ij")
+    pmf = (stats.poisson(0.8).pmf(k) * stats.poisson(1.2).pmf(m)).ravel()
+    loss = (3100 * k + 100 * m).ravel()
+    mean = float(loss @ pmf)
+    assert mean == pytest.approx(2 * (100 + 0.4 * 3000))
+    sampled = engine == "monte_carlo"
+    assert total["mean"] == pytest.approx(mean, rel=0.01 if sampled else 1e-9)
+    assert total["std"] == pytest.approx(math.sqrt(float((loss - mean) ** 2 @ pmf)), rel=0.01 if sampled else 1e-6)
+    order = np.argsort(loss, kind="stable")
+    cumulative = np.cumsum(pmf[order])
+    for q in PERCENTILES:
+        exact = float(loss[order][np.searchsorted(cumulative, q / 100 - 1e-12)])
+        assert total[f"p{q}"] == pytest.approx(exact, abs=1e-6 if not sampled else 101), q
+
+
+@pytest.mark.parametrize("engine", ["analytic", "monte_carlo"])
+def test_a_customer_s_annual_penalty_cap_over_two_risks(engine):
+    """
+    Two risks, each a Poisson number of outages a year (rate 1), each 4 hours long, take the customer's service
+    down; the penalty is 100 an hour, at most 1000 a year. The outages are Poisson(2), the penalties 400 N, so the
+    capped penalties are min(400 N, 1000): 0, 400, 800, then 1000.
+    """
+    svc = RiskService(MemoryRepository())
+    unit = svc.create_business_unit(name="Unit")
+    portal = svc.create_service(unit.id, "Portal")
+    svc.create_customer("Customer", service_ids=[portal.id], penalty_per_hour=100, penalty_annual_cap=1_000)
+    for name in ("A", "B"):
+        svc.create_risk(unit.id, name, {"type": "poisson", "rate": 1.0}, {"dist": "fixed", "value": 0},
+                        service_ids=[portal.id], outage_hours={"dist": "fixed", "value": 4})
+    report = (svc.simulation_report(engine="analytic") if engine == "analytic"
+              else svc.simulation_report(TRIALS, SEED, engine="monte_carlo"))
+    row = report["consequences"]["customers"][0]
+    n = np.arange(60)
+    pmf = POISSON.pmf(n)
+    gross, capped = 400 * n, np.minimum(400 * n, 1_000)
+    sampled = engine == "monte_carlo"
+    assert row["annual_cap"] == 1_000
+    assert row["mean"] == pytest.approx(float(gross @ pmf), rel=0.01 if sampled else 1e-9)
+    assert row["capped"]["mean"] == pytest.approx(float(capped @ pmf), rel=0.01 if sampled else 1e-8)
+    assert row["capped"]["p99"] == pytest.approx(1_000) and row["p99"] > 1_000
+    reduction = report["consequences"]["annual_caps"]["expected_reduction"]
+    assert reduction == pytest.approx(float((gross - capped) @ pmf), rel=0.02 if sampled else 1e-8)
+    total = report["total"]
+    if sampled:   # the simulation takes the cap off the totals: they are the capped penalties
+        assert report["consequences"]["annual_caps"]["totals_capped"]
+        assert total["mean"] == pytest.approx(float(capped @ pmf), rel=0.01)
+        assert total["p99"] == pytest.approx(1_000) and total["max"] <= 1_000 + 1e-6
+        assert sum(r["mean"] for r in report["risks"]) == pytest.approx(total["mean"])
+    else:   # the exact engine says its totals are an upper bound
+        assert not report["consequences"]["annual_caps"]["totals_capped"]
+        assert total["mean"] == pytest.approx(float(gross @ pmf), rel=1e-6)

@@ -30,10 +30,16 @@ In the desktop application: *Reports > Management report…*. In the API:
 6. **Who causes the bad years**: each risk's share of the worst 1% of years.
 7. **Controls worth doing next**: the planned controls with a cost and an
    effect, by net benefit a year.
-8. **Since the last closed period**: the expected loss and P99 then and now.
-9. **How far the figures can be relied on**: the conditions from the model
-   card (what the figures are fit for, and what to be careful with).
-10. **About the figures**: whether the dependence is included, and the data
+8. **Insurance** (when there is any in force): the premiums, what the policies
+   recover, and the figures with and without them.
+9. **Since the last closed period**: the expected loss and P99 then and now, also
+   after insurance.
+10. **Estimates after controls that the controls contradict** (when there are
+    any): the estimate, what the implemented controls imply, and the reason
+    given, or that there is none. The summary says so too when a reason is missing.
+11. **How far the figures can be relied on**: the conditions from the model
+    card (what the figures are fit for, and what to be careful with).
+12. **About the figures**: whether the dependence is included, and the data
     fingerprint and audit log position the report was made from.
 
 ## The figures

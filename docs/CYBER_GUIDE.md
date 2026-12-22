@@ -30,6 +30,39 @@ These are invented examples. Use your own incidents, industry data or
 calibrated experts, and say which in *Source of the estimates*: it decides how
 uncertain the figures are.
 
+With the FAIR method, a loss per event has a tail beyond its maximum: the
+loss is a lognormal that starts at the minimum, peaks at the most likely value
+and has the maximum as its 95th percentile, so one loss in twenty is above the
+maximum. That is what cyber losses look like. Choose the
+bounded PERT (`loss_tail: "pert"`) only when the maximum really is a ceiling.
+
+### One attack, several outcomes
+
+Ransomware with double extortion is one attack with more than one outcome:
+every attack costs recovery and downtime, and some of them also leak data,
+with notification, a possible fine and lost customers. Do not make the leak a
+risk of its own: then each leak counts as an extra attack, and the two never
+hit in the same year more often than chance. Make it one event with several
+consequences instead (*Risks > New risk > Events > Add event > Add
+consequence*), and say in *Happens in* how big a share of the attacks each
+consequence comes with:
+
+| Consequence | Loss (P10 / P90) | Happens in |
+|---|---|---|
+| Recovery and downtime | 200,000 / 4m DKK | 100% |
+| Data leak: notification, fine, lost customers | 500,000 / 15m DKK | 30% |
+
+The attack's frequency is counted once. The expected loss is recovery plus 30%
+of the leak, and the bad years have both. Both engines calculate it exactly.
+
+**A compromised supplier** works the same way: a risk that *Comes from
+suppliers* (the hosting or SaaS supplier) with an event *Supplier compromised*.
+If the supplier also goes down, tick *An event takes services down*, and say
+in *Takes them down in* how big a share of the compromises take it down: each
+of those then costs its outage hours to you and your customers. The
+consequences add what the outage does not cover, such as your data leaked from
+the supplier in 40% of the compromises.
+
 ### Who, how and why: *Threats*
 
 - **Threat actors**: who could do it, such as a ransomware affiliate, an
@@ -65,20 +98,70 @@ For each control in *Controls*:
 - **the effect**: the share of events it prevents or the share of the loss it
   removes (MFA on remote access might prevent 60-80% of the events that come in
   through stolen logins);
+- **how soon it detects and responds**, for detective and corrective controls
+  (*Detects within*, *Responds within*, in hours). With both, an outage lasts at
+  most the fastest detection plus the fastest response of the controls that
+  work in that incident (each fails by its failure rate);
+  *Controls > Detection and response…* (`riskmesh response-times`) shows the
+  outage hours that implies and whether the risk's hours after controls agree;
 - **an owner**, and its cost.
+
+Name the control on a finding: a finding with only an ISO reference counts for
+no control unless you choose to count findings by reference, and a supplier's
+findings never count against your own controls.
 
 ### Suppliers
 
 *Third parties*: the suppliers and services you depend on (hosting, cloud,
-payment), how long an outage costs, and their findings. This is also what a
+payment), how long an outage costs, and their findings. A supplier that is
+compromised rather than only down is a risk with several outcomes, see above. This is also what a
 DORA customer's register of information needs (`riskmesh third-party dora`).
+
+**How long may it be down?** Give each critical service its *Impact tolerance*
+in hours (the maximum tolerable disruption) and the *Accepted chance a year
+beyond it*. *Third parties > Impact tolerance…* (`riskmesh third-party
+tolerance`) then shows, per service, the chance a year of an outage that lasts
+longer, about how often, the chance of an outage beyond its RTO, and which
+risks it comes from. A backup supplier caps the outage at the failover time.
+State in *Failover fails in* how often the switch does not work when it is
+needed: an untested failover, or a cause that hits both sides, gives the whole
+outage. Not set, it is taken to always work.
+
+**What a customer can claim.** A customer's *Penalty cap* is per outage; its
+*Penalty cap a year* limits all its penalties in a year. The consequences per
+customer are shown with and without it, and the reports' totals and appetite
+take it off.
+
+**Leaving a supplier.** For critical and important suppliers, record the exit
+plan as data: how many weeks leaving takes, what it costs, to what, and when
+it was last tested. The supplier review points out an untested plan and a
+contract that ends before an exit could be completed. *Supplier
+concentration* gives the tier each supplier's exposure calls for and lists
+those tiered too low.
+
+**Would it be a major incident?** *Third parties > DORA major incidents…*
+(`riskmesh significance --dora`) shows how often one incident would be a
+major ICT-related incident: it affects a critical service and meets at least
+two other criteria. Choose the perspective: as the financial entity it is per
+risk; as an ICT provider to financial entities it is per customer under DORA,
+since each of them classifies an incident with its own clients and costs: how
+often an incident takes its services down, longer than the duration
+threshold, and major by its own loss per outage hour if you know it. Three of
+the six criteria are modelled (clients affected, duration, economic impact),
+and a risk without outage hours is shown as not assessable rather than 0. The
+economic threshold follows the workspace's currency. The thresholds are our
+reading of Delegated Regulation (EU) 2024/1772, set in `[dora]` in the
+configuration: have them confirmed legally.
 
 ## 2. Is something missing? The coverage view
 
 *Threats > Coverage* lists the ATT&CK techniques your threats use and whether
 a control in place stops them, with the gaps first and ordered by the expected
-loss behind them. A control counts as fully covering only when it is in place
-and works at least 90% of the time (its failure rate from tests). The amount
+loss behind them. A technique counts as covered only when the controls on it
+stop it at least 90% of the time: in place, working (their failure rates) and
+by how much they cut how often it happens (their frequency reduction). A
+control that only reduces the loss, like backups, does not stop a technique.
+The amount
 with the gaps is the whole expected loss of the risks that have a gap: where to
 look first, not what the gaps cost.
 

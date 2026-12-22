@@ -319,3 +319,37 @@ def test_scenarios_and_drivers_keep_working_on_events():
     assert scaled["frequency"]["rate"] == pytest.approx(5.0)
     controlled = dec.apply_effect(scaled, 0.5, 0.0, event_ids=[risk.events[1]["id"]])
     assert controlled["residual_frequency"]["rate"] == pytest.approx(4 + 0.5)
+
+
+RANSOMWARE = {"name": "Ransomware", "frequency": {"type": "poisson", "rate": 0.4}, "consequences": [
+    {"name": "Recovery", "impact": {"dist": "lognorm_p10_p90", "p10": 50_000, "p90": 800_000}},
+    {"name": "Data leak", "impact": {"dist": "lognorm_p10_p90", "p10": 200_000, "p90": 5_000_000},
+     "probability": 0.3}]}
+
+
+def test_a_consequence_in_a_share_of_the_events_only():
+    """Double extortion: every attack costs recovery, 30% also leak data. One frequency, both outcomes."""
+    svc, unit = service()
+    risk = svc.create_risk(unit.id, "Ransomware", events=[RANSOMWARE], category="cyber")
+    event = risk.events[0]
+    assert [c.get("probability") for c in event["consequences"]] == [None, 0.3]   # 100% is not stored
+    assert event["impact"]["parts"][1]["probability"] == 0.3
+    recovery, leak = (risk_model.build_impact_distribution(c["impact"]).mean() for c in RANSOMWARE["consequences"])
+    assert risk_model.expected_annual_loss(risk.frequency, risk.impact) == pytest.approx(0.4 * (recovery + 0.3 * leak))
+    exact = analytic.aggregate([(risk.frequency, risk.impact)]).statistics()
+    mc = svc.simulate(200_000, 5).risk_losses[risk.id]
+    assert exact["mean"] == pytest.approx(mc.mean(), rel=0.03)
+    assert exact["p99"] == pytest.approx(np.percentile(mc, 99), rel=0.05)
+    # a consequence alone, in a share of the events: still a sum, so the share is kept
+    only = svc.create_risk(unit.id, "Leak only", events=[{**RANSOMWARE, "consequences": RANSOMWARE["consequences"][1:]}])
+    assert risk_model.expected_annual_loss(only.frequency, only.impact) == pytest.approx(0.4 * 0.3 * leak)
+    for bad in (0, 1.5, True, "half"):
+        cons = [RANSOMWARE["consequences"][0], {**RANSOMWARE["consequences"][1], "probability": bad}]
+        with pytest.raises(ValidationError, match="chance of consequence"):
+            svc.create_risk(unit.id, "Bad", events=[{**RANSOMWARE, "consequences": cons}])
+    with pytest.raises(ValueError, match="probability of a part"):
+        risk_model.build_impact_distribution({"dist": "sum", "parts": [
+            {"name": "x", "impact": {"dist": "fixed", "value": 1}, "probability": 2}]})
+    # controls that reduce the loss keep the share
+    scaled = risk_events.check([{**RANSOMWARE, "residual_impact": None}])[0]
+    assert scaled["consequences"][1]["probability"] == 0.3

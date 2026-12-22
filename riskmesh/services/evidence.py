@@ -15,15 +15,22 @@ entry in the sources those observations come from (or of those categories
 when no source is given) - to today, unless `since` is given. A benchmark is
 evidence when its category matches. See domain/calibration.py for the maths;
 nothing changes until apply_calibration is called.
+
+The review list (calibration_check, calibration_reviews): a risk whose observed events disagree with
+its estimate says so - its estimate outside the calibrated 90% interval of the frequency, or a fitted
+loss tail heavier than its own. Someone then decides: apply the calibrated value, or keep the estimate
+("seen, kept"), each with a reason in the audit log. Either keeps the risk off the list until new events
+are recorded for it.
 """
 
+import math
 from datetime import date
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence
 
 from ..domain import calibration as cal
 from ..domain.errors import ValidationError
 from ..domain.methods import QUANTITATIVE
-from ..domain.models import Benchmark, BusinessUnit, Observation, Risk, Supplier
+from ..domain.models import Benchmark, BusinessUnit, Incident, Observation, Risk, RiskEvent, Supplier
 from .core import ServiceCore
 
 MAX_POINTS_PER_ROW = 1000
@@ -38,6 +45,7 @@ class Evidence(ServiceCore):
         def _descendant_ids(self, unit_id: str, units: Optional[List[BusinessUnit]] = None) -> List[str]: ...
         def get_risk(self, risk_id: str) -> Risk: ...
         def update_risk(self, risk_id: str, **changes: Any) -> Risk: ...
+        def engine_risk(self, risk: Risk, g: Optional[Dict[str, Any]] = None) -> Dict[str, Any]: ...
 
 
     # -- validation (called from RiskService._validate) --------------------------------
@@ -54,6 +62,14 @@ class Evidence(ServiceCore):
                 raise ValidationError("count must be a whole number (0 or more).")
             e.count = int(e.count)
             self._non_negative(e.loss, "loss")
+            self._non_negative(e.penalties_paid, "penalties_paid")
+            if e.outage_hours is not None:
+                if isinstance(e.outage_hours, bool) or not isinstance(e.outage_hours, (int, float)) \
+                        or not 0 < float(e.outage_hours) < 1e6:
+                    raise ValidationError("outage_hours must be above 0: the hours the outage lasted per event.")
+                e.outage_hours = float(e.outage_hours)
+            if e.penalties_paid is not None and e.loss is not None and e.penalties_paid > e.loss:
+                raise ValidationError("penalties_paid is part of the loss, so it cannot be more than the loss.")
             if e.business_unit_id and e.supplier_id:
                 raise ValidationError("An observation is at a business unit or at a supplier, not both.")
             return True
@@ -202,10 +218,29 @@ class Evidence(ServiceCore):
         frequency = cal.calibrate_frequency(
             getattr(risk, freq_field), events, years,
             [(b.events_per_year, b.weight) for b in benchmarks if b.events_per_year is not None], expert_years)
+        outage = self._outage_backtest(risk, in_window, expert_events)
         losses: List[float] = []
+        pooled_rows = pooled_events = 0
         for o in in_window:
+            if o.loss is not None and o.count > 1:
+                # a row with several events gives their total only: n copies of the average would hide how
+                # much the events differ (the spread and the tail), so it counts for the rate, not the loss
+                pooled_rows += 1
+                pooled_events += o.count
+                continue
             if o.loss is not None and o.count > 0:
-                losses += [o.loss / o.count] * min(o.count, MAX_POINTS_PER_ROW)
+                own = o.loss / o.count
+                if outage:
+                    # the observed loss includes the outage's cost: what is left of it is the ordinary loss.
+                    # Without the outage's length that cannot be told apart, so it is left out.
+                    if o.outage_hours is None:
+                        continue
+                    own -= outage["cost_at"](o.outage_hours)
+                    if own <= 0:
+                        continue
+                losses.append(own)
+        if outage:
+            outage.pop("cost_at")
         impact = cal.calibrate_impact(
             getattr(risk, impact_field), losses,
             [(b.loss_p10, b.loss_p90, b.weight) for b in benchmarks
@@ -232,15 +267,81 @@ class Evidence(ServiceCore):
             "This risk is assessed with a method, so its estimates follow from the method's inputs. Use the "
             "suggestion to change the inputs, or change the method to 'quantitative' first.",
             "frequency_field": freq_field, "frequency": frequency,
-            "impact_field": impact_field, "impact": impact, "tail": tail,
+            "impact_field": impact_field, "impact": impact, "tail": tail, "outage": outage,
             "impact_note": None if impact else "The loss is not a lognormal range (low P10 / high P90): "
                                                "compare it with the observed losses by hand.",
+            "pooled_note": (f"{pooled_rows} row(s) with {pooled_events} events give only a total loss: they count "
+                            "for the rate but not for the loss per event, whose spread they cannot show. Record "
+                            "events one per row to use their losses.") if pooled_rows else None,
             "observations": [{"id": o.id, "date": o.date, "category": o.category, "count": o.count, "loss": o.loss,
                               "level": self.observation_level(o), "source": o.source} for o in in_window],
             "benchmarks": [{"id": b.id, "name": b.name, "source": b.source, "year": b.year,
                             "events_per_year": b.events_per_year, "loss_p10": b.loss_p10, "loss_p90": b.loss_p90,
                             "weight": b.weight} for b in benchmarks],
             "settings": {"expert_years": expert_years, "expert_events": expert_events},
+        }
+
+    def _outage_backtest(self, risk: Risk, observations: Sequence[Observation],
+                         expert_events: float) -> Optional[Dict[str, Any]]:
+        """
+        For a risk whose events take services down: the outage duration calibrated from the observed
+        outages' hours, and a backtest of each observed outage: what the model says an outage of exactly
+        that length costs (the mean ordinary loss plus every service's and customer's cost for those hours)
+        against what it cost, and the penalties it predicts against those paid. None without outage hours.
+        """
+        field = "residual_outage_hours" if risk.residual_outage_hours else "outage_hours"
+        spec = getattr(risk, field)
+        if not spec:
+            return None
+        from ..domain.consequences import Severity
+        residual = field == "residual_outage_hours" or bool(risk.residual_impact)
+        sev = Severity.from_risk(self.engine_risk(risk), residual)
+        terms = sev.terms
+        ordinary = sev.impact_mean()
+
+        def cost_at(hours: float) -> float:
+            return sev.expected_at(hours)
+
+        def penalties_at(hours: float) -> float:
+            return sev.expected_at(hours, "customer")
+
+        rows, durations = [], []
+        for o in observations:
+            if o.outage_hours is None or o.count <= 0:
+                continue
+            durations += [o.outage_hours] * min(o.count, MAX_POINTS_PER_ROW)
+            row: Dict[str, Any] = {"id": o.id, "date": o.date, "count": o.count, "hours": o.outage_hours,
+                                   "predicted": ordinary + cost_at(o.outage_hours),
+                                   "predicted_penalties": penalties_at(o.outage_hours),
+                                   "observed": o.loss / o.count if o.loss is not None else None,
+                                   "penalties_paid": (o.penalties_paid / o.count
+                                                      if o.penalties_paid is not None else None)}
+            row["ratio"] = (row["predicted"] / row["observed"]) if row["observed"] else None
+            rows.append(row)
+        with_loss = [r for r in rows if r["observed"] is not None]
+        predicted = sum(r["predicted"] * r["count"] for r in with_loss)
+        observed = sum(r["observed"] * r["count"] for r in with_loss)
+        with_pen = [r for r in rows if r["penalties_paid"] is not None]
+        ratio = predicted / observed if observed > 0 else None
+        note = None
+        if ratio is not None and len(with_loss) >= 3 and not 0.5 <= ratio <= 2:
+            note = (f"The model puts the observed outages at {ratio:.1f} times what they cost. Check the cost "
+                    "per hour of the services, the customers' penalties and the ordinary loss of the risk.")
+        calibrated = cal.calibrate_impact(spec, durations, [], expert_events) if durations else None
+        return {
+            "field": field, "current": spec, "duration": calibrated,
+            "duration_note": None if calibrated or not durations else
+            "The outage duration is not a lognormal range (low P10 / high P90): compare it with the observed "
+            "hours by hand.",
+            "ordinary_mean": ordinary, "terms": len(terms), "outages": rows,
+            "backtest": {"count": len(with_loss), "predicted": predicted, "observed": observed, "ratio": ratio,
+                         "predicted_penalties": sum(r["predicted_penalties"] * r["count"] for r in with_pen),
+                         "penalties_paid": sum(r["penalties_paid"] * r["count"] for r in with_pen),
+                         "penalties_count": len(with_pen), "note": note},
+            "loss_note": "The observed losses include the outage's cost: the loss per event is calibrated on "
+                         "what is left after the modelled cost of the observed hours, and only from outages "
+                         "with their hours.",
+            "cost_at": cost_at,
         }
 
     def calibration_overview(self, expert_years: float = 2.0, expert_events: float = 5.0) -> List[Dict[str, Any]]:
@@ -260,11 +361,15 @@ class Evidence(ServiceCore):
 
     def apply_calibration(self, risk_id: str, frequency: bool = True, impact: bool = True,
                           expert_years: float = 2.0, expert_events: float = 5.0, uncertain: bool = False,
-                          tail: bool = False) -> Risk:
+                          tail: bool = False, reason: Optional[str] = None, outage: bool = False) -> Risk:
         """
-        Replaces the risk's (residual) frequency and/or loss with the suggestion; recorded with its basis.
-        tail: the loss becomes the spliced one (calibrated lognormal body, GPD tail) instead.
+        Replaces the risk's (residual) frequency and/or loss with the suggestion; recorded with its basis
+        and the reason given (or the reason of the context). tail: the loss becomes the spliced one
+        (calibrated lognormal body, GPD tail) instead. outage: the outage duration becomes the one
+        calibrated from the observed outages' hours. The decision is kept with the risk
+        (calibration_review), so it leaves the review list until new events are recorded.
         """
+        reason = (reason or "").strip() or self.reason
         c = self.calibrate_risk(risk_id, expert_years, expert_events)
         if c["apply_blocked"]:
             raise ValidationError(c["apply_blocked"])
@@ -280,8 +385,15 @@ class Evidence(ServiceCore):
             changes[c["impact_field"]] = c["tail"]["suggested"]
         elif impact and c["impact"]:
             changes[c["impact_field"]] = c["impact"]["suggested"]
+        if outage:
+            o = c["outage"]
+            if not (o and o["duration"]):
+                raise ValidationError("There is no calibrated outage duration to apply: it needs observed outages "
+                                      "with their hours and a duration given as a lognormal range.")
+            changes[o["field"]] = o["duration"]["suggested"]
         if not changes:
             raise ValidationError("Nothing to apply.")
+        changes["calibration_review"] = self._review_record("applied", reason, c)
         f = c["frequency"]
         basis = (f"calibrated from {f['events']} observed events over {c['years']:g} years and "
                  f"{len(c['benchmarks'])} benchmarks (expert weight {f['weights']['expert_years']:g} years / "
@@ -289,13 +401,126 @@ class Evidence(ServiceCore):
         if c["not_counted_at_start"]:
             basis += (f"; {c['not_counted_at_start']} event(s) on {c['since']} only mark when recording began "
                       "and are not counted")
+        if outage:
+            basis += f"; outage duration from {c['outage']['duration']['observed']['count']} observed outages"
         if tail:
             t = c["tail"]
             basis += (f"; loss tail: GPD xi {t['xi']:.2f} over {t['threshold']:,.0f} fitted to the largest "
                       f"{t['exceedances']} of {t['count']} observed losses")
-        with self.context(reason=f"{self.reason} - {basis}" if self.reason else basis):
+        with self.context(reason=f"{reason} - {basis}" if reason else basis):
             return self.update_risk(risk_id, **changes)
+
+    # -- the review list: where the data disagrees with the estimate ------------------------------
+
+    def _review_record(self, decision: str, reason: Optional[str], c: Dict[str, Any]) -> Dict[str, Any]:
+        f = c["frequency"]
+        return {"decision": decision, "reason": reason or None, "date": date.today().isoformat(),
+                "by": self.actor, "events": f["events"],
+                "last_event": max((o["date"] for o in c["observations"]), default=None),
+                "current_rate": round(f["current_rate"], 6), "interval": [round(x, 6) for x in f["interval"]]}
+
+    def calibration_check(self, risk_id: str, expert_years: float = 2.0, expert_events: float = 5.0,
+                          today: Optional[date] = None, _calibration: Optional[Dict[str, Any]] = None
+                          ) -> Dict[str, Any]:
+        """
+        Whether the risk's observed events disagree with its estimate (domain/calibration.disagreement),
+        with the calibrated value and its interval. `needs_review`: it disagrees and no decision has been
+        made since the last event was recorded. Only reads.
+
+        status: no_data (no events of our own over a period), fits, disagrees (to review) or kept (it
+        disagrees, but a decision was made and no events have been recorded since).
+        """
+        risk = self.get_risk(risk_id)
+        c = _calibration or self.calibrate_risk(risk_id, expert_years, expert_events, today=today)
+        f = c["frequency"]
+        reasons = cal.disagreement(f, c["tail"]) if c["years"] > 0 else []
+        backtest = (c.get("outage") or {}).get("backtest") or {}
+        if c["years"] > 0 and backtest.get("note"):
+            reasons.append({"kind": "outage_cost", "text": backtest["note"]})
+        last_event = max((o["date"] for o in c["observations"]), default=None)
+        review = risk.calibration_review
+        new_events = review is not None and (
+            f["events"] > int(review.get("events") or 0)
+            or (last_event or "") > (review.get("last_event") or ""))
+        if not c["years"]:
+            status = "no_data"
+        elif not reasons:
+            status = "fits"
+        elif review and not new_events:
+            status = "kept"
+        else:
+            status = "disagrees"
+        # incidents recorded elsewhere for this risk: calibration counts the observations
+        since = c["since"] or ""
+        register = sum(1 for i in self.repo.list(Incident) if i.risk_id == risk.id and i.detected_at[:10] >= since)
+        logged = sum(1 for e in self.repo.list(RiskEvent)
+                     if e.risk_id == risk.id and e.event_type == "INCIDENT" and e.date[:10] >= since)
+        note = None
+        if register or logged:
+            note = (f"Since {since or 'the start'} the incident register has {register} and the risk events "
+                    f"{logged} incident(s) for this risk. Calibration counts only the observations "
+                    f"({f['events']}): an incident that is not also recorded as an observation is not counted.")
+        impact = c["impact"]
+        return {
+            "risk_id": risk.id, "risk": risk.name, "business_unit_id": risk.business_unit_id,
+            "owner_id": risk.owner_id, "status": status, "needs_review": status == "disagrees",
+            "reasons": reasons, "since": c["since"], "years": c["years"], "events": f["events"],
+            "last_event": last_event, "frequency_field": c["frequency_field"],
+            "current_rate": f["current_rate"], "observed_rate": f["observed_rate"],
+            "calibrated_rate": f["calibrated_rate"], "interval": f["interval"],
+            "suggested_frequency": f["suggested"],
+            "impact_field": c["impact_field"],
+            "suggested_impact": impact["suggested"] if impact else None,
+            "current_impact": impact["current"] if impact else None,
+            "tail_verdict": c["tail"].get("verdict"),
+            # risks that take services down: the observed outages against what the model says they cost
+            "outage": {"field": c["outage"]["field"], "backtest": c["outage"]["backtest"],
+                       "current_duration": c["outage"]["current"],
+                       "suggested_duration": (c["outage"]["duration"] or {}).get("suggested")}
+            if c.get("outage") else None,
+            "apply_blocked": c["apply_blocked"], "window_note": c["window_note"], "incidents_note": note,
+            "review": review, "new_events_since_review": bool(new_events),
+            "settings": c["settings"],
+        }
+
+    def calibration_reviews(self, expert_years: float = 2.0, expert_events: float = 5.0,
+                            include_kept: bool = False, today: Optional[date] = None) -> List[Dict[str, Any]]:
+        """
+        The risks whose observed events disagree with their estimate and that wait for a decision (with
+        include_kept also those kept or applied since their last event), the largest gap first.
+        """
+        rows = []
+        for risk in self.repo.list(Risk):
+            check = self.calibration_check(risk.id, expert_years, expert_events, today)
+            if check["needs_review"] or (include_kept and check["status"] == "kept"):
+                rows.append(check)
+
+        def gap(r: Dict[str, Any]) -> float:
+            """How many times the estimate is beyond the nearer end of the interval."""
+            low, high = r["interval"]
+            rate = r["current_rate"]
+            if rate > high > 0:
+                return rate / high
+            if rate < low:
+                return low / rate if rate > 0 else math.inf
+            return 1.0
+        rows.sort(key=lambda r: (not r["needs_review"], -gap(r), r["risk"].lower()))
+        return rows
+
+    def keep_estimate(self, risk_id: str, reason: str, expert_years: float = 2.0,
+                      expert_events: float = 5.0) -> Risk:
+        """
+        Seen, kept: the estimate stays as it is, for the reason given (required, in the audit log). The
+        risk leaves the review list until new events are recorded for it. Nothing else changes.
+        """
+        reason = (reason or "").strip()
+        if not reason:
+            raise ValidationError("Give a reason for keeping the estimate: it is recorded in the audit log.")
+        c = self.calibrate_risk(risk_id, expert_years, expert_events)
+        record = self._review_record("kept", reason, c)
+        with self.context(reason=f"Estimate kept against the calibration: {reason}"):
+            return self._update(Risk, risk_id, {"calibration_review": record})
 
 
 EVIDENCE_WRITE_METHODS = ("create_observation", "update_observation", "delete_observation", "create_benchmark",
-                          "update_benchmark", "delete_benchmark", "apply_calibration")
+                          "update_benchmark", "delete_benchmark", "apply_calibration", "keep_estimate")
