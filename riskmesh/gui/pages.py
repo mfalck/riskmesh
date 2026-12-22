@@ -740,9 +740,14 @@ class ControlsPage(Page):
 
     def delete_test(self):
         eid = self.tests.selected_key()
-        if eid and QMessageBox.question(self, "Delete test", "Delete this test of the control?") == QMessageBox.Yes:
-            if guarded(self, lambda: self.svc.delete_control_event(eid)) is not None:
-                self.changed()
+        if not eid:
+            return
+        reason, ok = QInputDialog.getText(self, "Delete test", "Delete this test of the control?"
+                                          "\n\nReason (recorded in the audit log):")
+        if ok:
+            with self.svc.context(reason=reason or None):
+                if guarded(self, lambda: self.svc.delete_control_event(eid)) is not None:
+                    self.changed()
 
     def use_failure_rate(self):
         cid = self.table.selected_key()
@@ -1223,7 +1228,9 @@ class ReportsPage(Page):
                for r in self.svc.trend("p99")}
         self.periods.fill([[p.key, p.status, (p.closed_at or "")[:10], p.closed_by or "",
                             money(totals[p.key].eal_residual) if p.key in totals else "–", method.get(p.key, ""),
-                            "yes" if p.anchor_id else "", p.note or ""] for p in periods],
+                            "yes" if p.anchor_id else "",
+                            " · ".join([p.note] * bool(p.note) + details.get(p.key, {}).get("remarks", []))]
+                           for p in periods],
                           keys=[p.key for p in periods])
         closed = sorted((p for p in periods if p.status == "closed"), key=lambda p: p.end)
 
@@ -2529,6 +2536,7 @@ class InsurancePage(Page):
 
 
 ACCEPTANCE_STATUS = {"VALID": "Valid", "LOSS_HIGHER": "Loss has risen: decide again",
+                     "TAIL_HIGHER": "The worst years are worse: decide again",
                      "EXPIRED": "Expired: decide again", "REPLACED": "Replaced by a later one", "WITHDRAWN": "Withdrawn"}
 ACCEPTANCE_PARTY = {"INTERNAL": "Us", "CUSTOMER": "A customer", "REGULATOR": "A regulator"}
 
@@ -2557,8 +2565,9 @@ class AcceptancesPage(Page):
             self.edit_buttons.append(b)
             bar.addWidget(b)
         self.layout_.addLayout(bar)
-        self.table = Table(["Risk", "Status", "Accepted by", "Name", "Accepted on", "Valid until", "Loss /yr then",
-                            "Loss /yr now", "Scope"], numeric=[6, 7])
+        self.table = Table(["Risk", "Status", "Accepted by", "Name", "Accepted on", "Recorded", "Valid until",
+                            "Loss /yr then", "Loss /yr now", "Worst 1% then", "Worst 1% now", "Reference", "Scope"],
+                           numeric=[7, 8, 9, 10])
         self.table.doubleClicked.connect(lambda *_: self.edit())
         self.layout_.addWidget(self.table, 1)
         self.layout_.addWidget(QLabel("Risks to accept that nobody here has accepted (double-click to record it)"))
@@ -2571,8 +2580,10 @@ class AcceptancesPage(Page):
         reviews = self.svc.acceptance_reviews()
         self.table.fill([[a["risk"], tr(ACCEPTANCE_STATUS[a["status"]]),
                           a["customer"] or tr(ACCEPTANCE_PARTY[a["party"]]), a["accepted_by"], a["accepted_on"],
-                          a["valid_until"] or "", money(a["accepted_loss"]) if a["accepted_loss"] is not None else "",
-                          money(a["loss_now"]) if a["loss_now"] is not None else "", a["scope"] or ""]
+                          a["recorded_on"] or "", a["valid_until"] or "",
+                          *(money(a[k]) if a[k] is not None else ""
+                            for k in ("accepted_loss", "loss_now", "accepted_tail", "tail_now")),
+                          a["reference"] or "", a["scope"] or ""]
                          for a in rows], keys=[a["id"] for a in rows])
         for i, a in enumerate(rows):
             item = self.table.item(i, 0)
@@ -2590,8 +2601,9 @@ class AcceptancesPage(Page):
             def create():
                 v = {k: x for k, x in dialog.values().items() if x is not None}
                 return self.svc.create_acceptance(v.pop("risk_id", ""), v.pop("justification"), **v)
-            if guarded(self, create):
-                self.changed()
+            with self.svc.context(reason=dialog.change_reason()):
+                if guarded(self, create):
+                    self.changed()
 
     def edit(self):
         key = self.table.selected_key()
@@ -2616,10 +2628,14 @@ class AcceptancesPage(Page):
 
     def delete(self):
         key = self.table.selected_key()
-        if key and QMessageBox.question(self, "Delete", "Delete this acceptance? Only for one recorded by mistake; "
-                                        "withdraw one that no longer holds.") == QMessageBox.Yes:
-            if guarded(self, lambda: self.svc.delete_acceptance(key)) is not None:
-                self.changed()
+        if not key:
+            return
+        reason, ok = QInputDialog.getText(self, "Delete", "Delete this acceptance? Only for one recorded by mistake; "
+                                          "withdraw one that no longer holds.\n\nReason (recorded in the audit log):")
+        if ok:
+            with self.svc.context(reason=reason or None):
+                if guarded(self, lambda: self.svc.delete_acceptance(key)) is not None:
+                    self.changed()
 
 
 DEPENDENCY_KIND = {
@@ -3793,10 +3809,14 @@ class FindingsPage(Page):
 
     def delete(self):
         key = self.table.selected_key()
-        if key and QMessageBox.question(self, "Delete", f"Delete the finding '{self.svc.get_finding(key).title}'?"
-                                        ) == QMessageBox.Yes:
-            if guarded(self, lambda: self.svc.delete_finding(key)) is not None:
-                self.changed()
+        if not key:
+            return
+        reason, ok = QInputDialog.getText(self, "Delete", f"Delete the finding '{self.svc.get_finding(key).title}'?"
+                                          "\n\nReason (recorded in the audit log):")
+        if ok:
+            with self.svc.context(reason=reason or None):
+                if guarded(self, lambda: self.svc.delete_finding(key)) is not None:
+                    self.changed()
 
     def import_list(self):
         path, _ = QFileDialog.getOpenFileName(self, "Import a findings list", "", "Findings list (*.csv *.xlsx)")

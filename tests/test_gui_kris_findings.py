@@ -230,7 +230,8 @@ def test_the_finding_dialog_round_trips_a_finding(window):
     assert v == {"title": "Supplier without a contingency plan", "reference": "SR-12", "source_type": "SUPPLIER",
                  "severity": "MEDIUM", "status": "IN_PROGRESS", "found_at": "2026-03-02", "due_at": "2026-09-30",
                  "closed_at": None, "iso_control": "A.5.30", "control_id": None, "business_unit_id": None,
-                 "supplier_id": supplier.id, "owner_id": None, "description": None}
+                 "supplier_id": supplier.id, "owner_id": None, "description": None,
+                 "accepted_by": None, "accepted_until": None, "acceptance_reason": None}
     new = FindingDialog(svc).values()
     assert new["found_at"] == date.today().isoformat() and new["status"] == "OPEN" and new["source_type"] == "AUDIT"
 
@@ -262,7 +263,7 @@ def test_new_close_and_delete_a_finding_through_the_page(window, monkeypatch):
     closed = svc.get_finding(made.id)
     assert closed.status == "CLOSED" and closed.closed_at == date.today().isoformat()
 
-    monkeypatch.setattr(QtWidgets.QMessageBox, "question", lambda *a, **k: QtWidgets.QMessageBox.Yes)
+    monkeypatch.setattr(QtWidgets.QInputDialog, "getText", lambda *a, **k: ("Recorded twice", True))
     page.refresh()
     select(page.table, 1, "Logging not enabled on the file server")
     page.delete()

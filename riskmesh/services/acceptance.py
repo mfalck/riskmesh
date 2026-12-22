@@ -6,21 +6,26 @@ decision itself: who accepted the risk, when, how much of it, why, and until whe
 regulator can each accept a risk; none stands for another. Only a person records an acceptance: RiskMesh never
 makes or renews one, and no figure depends on it.
 
-An acceptance keeps the expected loss the risk had when it was accepted. When the risk's loss has since risen
-by more than RISEN, it was given for something smaller and is up for a new decision.
+An acceptance keeps the expected loss the risk had when it was accepted, and its average loss in the worst 1%
+of years. When either has since risen by more than RISEN, it was given for something smaller and is up for a new
+decision: a rare catastrophe can take the place of a frequent small loss without moving the expected loss.
+What was decided is locked (see duties.py): a later date or another name is a new decision.
 """
 
 from datetime import date
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
+from ..domain import analytic
 from ..domain.errors import ValidationError
 from ..domain.models import ACCEPTANCE_PARTIES, TREATMENTS, Customer, Person, Risk, RiskAcceptance
 from .core import ServiceCore
 
-RISEN = 0.05   # an acceptance holds while the expected loss is at most 5% above what was accepted
+RISEN = 0.05   # an acceptance holds while the figures are at most 5% above what was accepted
+TAIL = 0.99    # the tail that is watched: the average loss in the worst 1% of years
 LONGEST = 5000
 # in the order they are judged; all but VALID need someone to look
-STATUSES = ("WITHDRAWN", "REPLACED", "EXPIRED", "LOSS_HIGHER", "VALID")
+STATUSES = ("WITHDRAWN", "REPLACED", "EXPIRED", "LOSS_HIGHER", "TAIL_HIGHER", "VALID")
+DECIDE_AGAIN = ("EXPIRED", "LOSS_HIGHER", "TAIL_HIGHER")
 
 
 class RiskTreatment(ServiceCore):
@@ -28,6 +33,7 @@ class RiskTreatment(ServiceCore):
 
     if TYPE_CHECKING:  # members of other service areas this one uses
         def _graph(self) -> Dict[str, Any]: ...
+        def engine_risk(self, r: Risk, graph: Optional[Dict[str, Any]] = None) -> Dict[str, Any]: ...
         def risk_scores(self, risk: Risk, graph: Optional[Dict[str, Any]] = None) -> Dict[str, Any]: ...
 
     # -- validation (called from RiskService._validate; no repository access) ------------------
@@ -69,6 +75,7 @@ class RiskTreatment(ServiceCore):
         if e.customer_id and e.party != "CUSTOMER":
             raise ValidationError("Only a customer's acceptance names a customer.")
         self._non_negative(e.accepted_loss, "accepted_loss")
+        self._non_negative(e.accepted_tail, "accepted_tail")
         return True
 
     @staticmethod
@@ -89,15 +96,17 @@ class RiskTreatment(ServiceCore):
     def create_acceptance(self, risk_id: str, justification: str, **optional: Any) -> RiskAcceptance:
         """
         Records that someone accepted a risk. Give `accepted_by` (a name) or `accepted_by_id` (a person here).
-        The risk's expected loss is kept with it as it is now.
+        `valid_until` and `reference` (where the decision is written down) are required. The risk's expected
+        loss, and its loss in the worst 1% of years, are kept with it as they are now.
         """
         risk = self._require(Risk, risk_id, "Risk")
-        if "accepted_loss" in optional:
+        if "accepted_loss" in optional or "accepted_tail" in optional:
             raise ValidationError("The accepted loss is the risk's own figure: it is not entered.")
         optional["accepted_by"] = self._acceptor(optional)
         optional["accepted_on"] = optional.get("accepted_on") or date.today().isoformat()
         return self._create(RiskAcceptance, risk_id=risk_id, justification=justification,
-                            accepted_loss=self._accepted_figure(risk), **optional)
+                            accepted_loss=self._accepted_figure(risk), accepted_tail=self._tail_figure(risk),
+                            **optional)
 
     def _acceptor(self, given: Dict[str, Any]) -> Optional[str]:
         """The name of who accepted: as given, else the person's, so it stays when the person is deleted."""
@@ -108,21 +117,26 @@ class RiskTreatment(ServiceCore):
     def _accepted_figure(self, risk: Risk, graph: Optional[Dict[str, Any]] = None) -> float:
         return round(float(self.risk_scores(risk, graph)["residual"]["expected_annual_loss"] or 0.0), 2)
 
+    def _tail_figure(self, risk: Risk, graph: Optional[Dict[str, Any]] = None) -> Optional[float]:
+        """The risk's average loss in the worst 1% of years; None when the analytic engine cannot calculate it."""
+        try:
+            engine = self.engine_risk(risk, graph or self._graph())
+            return round(float(analytic.annual_loss(analytic._specs(engine, True)).tvar(TAIL)), 2)
+        except ValidationError:
+            return None
+
     def get_acceptance(self, acceptance_id: str) -> RiskAcceptance:
         return self._require(RiskAcceptance, acceptance_id, "Acceptance")
 
     def update_acceptance(self, acceptance_id: str, **changes: Any) -> RiskAcceptance:
-        """Corrects an acceptance or withdraws it (withdrawn_on). A new decision is a new acceptance."""
-        stored = self.get_acceptance(acceptance_id)
-        for name in ("risk_id", "accepted_loss"):
-            if name in changes and changes[name] != getattr(stored, name):
-                raise ValidationError("What was accepted cannot be changed: withdraw it and record a new acceptance.")
-        if changes.get("accepted_by_id") and changes["accepted_by_id"] != stored.accepted_by_id:
-            changes["accepted_by"] = self._acceptor(changes)
+        """
+        Withdraws an acceptance (withdrawn_on) or says where the decision is written down (reference). Everything
+        else is what was decided: a new decision is a new acceptance.
+        """
         return self._update(RiskAcceptance, acceptance_id, changes)
 
     def delete_acceptance(self, acceptance_id: str) -> None:
-        """For one recorded by mistake; one that no longer holds is withdrawn, so it can still be seen."""
+        """For one recorded by mistake, with the reason; one that no longer holds is withdrawn, so it can be seen."""
         entity = self.get_acceptance(acceptance_id)
         risk = self.repo.get(Risk, entity.risk_id)
         self._remove(entity, f"{risk.name if risk else entity.risk_id}: accepted by {entity.accepted_by}")
@@ -131,7 +145,10 @@ class RiskTreatment(ServiceCore):
 
     def list_acceptances(self, risk_id: Optional[str] = None, status: Optional[str] = None,
                          today: Optional[date] = None) -> List[Dict[str, Any]]:
-        """Each acceptance with its status, and the risk's expected loss then (accepted_loss) and now."""
+        """
+        Each acceptance with its status, when it was recorded, and the risk's expected loss and its loss in the
+        worst 1% of years, then (accepted_loss, accepted_tail) and now (loss_now, tail_now).
+        """
         if status is not None:
             self._enum(status, STATUSES, "status")
         day = (today or date.today()).isoformat()
@@ -144,6 +161,8 @@ class RiskTreatment(ServiceCore):
         customers = {c.id: c.name for c in self.repo.list(Customer)}
         graph = self._graph()
         now = {rid: self._accepted_figure(risks[rid], graph) for rid in {a.risk_id for a in found} if rid in risks}
+        tails = {rid: self._tail_figure(risks[rid], graph)
+                 for rid in {a.risk_id for a in found if a.accepted_tail is not None} if rid in risks}
         # the latest one from each party for a risk (and customer) takes the place of the earlier ones
         latest: Dict[Tuple[str, str, Optional[str]], RiskAcceptance] = {}
         for a in sorted(found, key=lambda a: (a.accepted_on, a.created_at or "")):
@@ -151,7 +170,7 @@ class RiskTreatment(ServiceCore):
                 latest[(a.risk_id, a.party, a.customer_id)] = a
         out = []
         for a in found:
-            loss = now.get(a.risk_id)
+            loss, tail = now.get(a.risk_id), tails.get(a.risk_id)
             if a.withdrawn_on and a.withdrawn_on <= day:
                 state = "WITHDRAWN"
             elif latest.get((a.risk_id, a.party, a.customer_id), a).id != a.id:
@@ -160,11 +179,14 @@ class RiskTreatment(ServiceCore):
                 state = "EXPIRED"
             elif a.accepted_loss is not None and loss is not None and loss > a.accepted_loss * (1 + RISEN) + 0.01:
                 state = "LOSS_HIGHER"
+            elif a.accepted_tail is not None and tail is not None and tail > a.accepted_tail * (1 + RISEN) + 0.01:
+                state = "TAIL_HIGHER"
             else:
                 state = "VALID"
             if status in (None, state):
                 risk = risks.get(a.risk_id)
-                out.append({**a.to_dict(), "status": state, "loss_now": loss, "risk": risk.name if risk else a.risk_id,
+                out.append({**a.to_dict(), "status": state, "loss_now": loss, "tail_now": tail,
+                            "recorded_on": (a.created_at or "")[:10] or None, "risk": risk.name if risk else a.risk_id,
                             "customer": customers.get(a.customer_id or "")})
         return sorted(out, key=lambda r: (STATUSES.index(r["status"]) < 2, r["risk"].lower(), r["party"],
                                           r["accepted_on"]))
@@ -177,12 +199,14 @@ class RiskTreatment(ServiceCore):
         rows = self.list_acceptances(today=today)
         out = [{"risk_id": r["risk_id"], "risk": r["risk"], "acceptance_id": r["id"], "party": r["party"],
                 "problem": r["status"], "valid_until": r["valid_until"], "accepted_loss": r["accepted_loss"],
-                "loss_now": r["loss_now"]} for r in rows if r["status"] in ("EXPIRED", "LOSS_HIGHER")]
+                "loss_now": r["loss_now"], "accepted_tail": r["accepted_tail"], "tail_now": r["tail_now"]}
+               for r in rows if r["status"] in DECIDE_AGAIN]
         ours = {r["risk_id"] for r in rows if r["party"] == "INTERNAL" and r["status"] not in ("WITHDRAWN", "REPLACED")}
         for risk in sorted(self.repo.list(Risk), key=lambda r: r.name.lower()):
             if risk.treatment == "ACCEPT" and risk.id not in ours:
                 out.append({"risk_id": risk.id, "risk": risk.name, "acceptance_id": None, "party": "INTERNAL",
-                            "problem": "NOT_ACCEPTED", "valid_until": None, "accepted_loss": None, "loss_now": None})
+                            "problem": "NOT_ACCEPTED", "valid_until": None, "accepted_loss": None, "loss_now": None,
+                            "accepted_tail": None, "tail_now": None})
         return out
 
 

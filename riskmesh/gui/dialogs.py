@@ -12,6 +12,7 @@ from datetime import date
 from typing import Any, Dict, List, Optional, Tuple
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QIntValidator
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -1478,6 +1479,9 @@ class FindingDialog(BaseDialog):
         self.owner = _person_combo(svc, f.owner_id if f else None)
         self.description = QPlainTextEdit((f.description or "") if f else "")
         self.description.setFixedHeight(60)
+        self.accepted_by = QLineEdit((f.accepted_by or "") if f else "")
+        self.accepted_until = _date_edit(f.accepted_until if f else None, "YYYY-MM-DD; then it is decided again")
+        self.why = QLineEdit((f.acceptance_reason or "") if f else "")
         hint = QLabel("A finding mapped to a control counts as a failed check of it in its failure rate (Data). One "
                       "with only an ISO control does not count by default.")
         hint.setWordWrap(True)
@@ -1486,12 +1490,24 @@ class FindingDialog(BaseDialog):
                          ("Severity", self.severity), ("Status", self.status), ("Found", self.found),
                          ("Due", self.due), ("Closed", self.closed), ("ISO control", self.iso),
                          ("Control", self.control), ("Organisation", self.unit), ("Supplier", self.supplier),
-                         ("Owner", self.owner), ("Description", self.description), ("", hint)):
+                         ("Owner", self.owner), ("Description", self.description),
+                         ("Accepted by", self.accepted_by), ("Accepted until", self.accepted_until),
+                         ("Why accepted", self.why), ("", hint)):
             self.form.addRow(label, w)
+        self.status.currentIndexChanged.connect(self._shown)
+        self._shown()
         self.finish()
 
+    def _shown(self) -> None:
+        for w in (self.accepted_by, self.accepted_until, self.why):
+            self.form.setRowVisible(w, self.status.currentData() == "ACCEPTED")
+
     def values(self) -> Dict[str, Any]:
-        return {"title": self.title_.text(), "reference": self.reference.text().strip() or None,
+        accepted = self.status.currentData() == "ACCEPTED"
+        return {"accepted_by": (self.accepted_by.text().strip() or None) if accepted else None,
+                "accepted_until": (self.accepted_until.text().strip() or None) if accepted else None,
+                "acceptance_reason": (self.why.text().strip() or None) if accepted else None,
+                "title": self.title_.text(), "reference": self.reference.text().strip() or None,
                 "source_type": self.source.currentData(), "severity": self.severity.currentData(),
                 "status": self.status.currentData(), "found_at": self.found.text().strip(),
                 "due_at": self.due.text().strip() or None, "closed_at": self.closed.text().strip() or None,
@@ -1702,6 +1718,18 @@ class AssetDialog(BaseDialog):
                 "value": _float(self.value), "description": self.description.toPlainText().strip() or None}
 
 
+def _count_edit(value: Optional[int], hint: str) -> QLineEdit:
+    w = QLineEdit("" if value is None else str(value))
+    w.setValidator(QIntValidator(0, 1_000_000_000, w))
+    w.setPlaceholderText(hint)
+    return w
+
+
+def _count(w: QLineEdit) -> Optional[int]:
+    text = w.text().strip()
+    return int(text) if text.isdigit() else None
+
+
 class ControlTestDialog(BaseDialog):
     """A test, review or audit of a control: its result counts in the control's failure rate."""
 
@@ -1722,19 +1750,31 @@ class ControlTestDialog(BaseDialog):
         self.description = QPlainTextEdit((e.description or "") if e else "")
         self.description.setFixedHeight(60)
         self.recorded = e.status if e else None
+        self.tester = QLineEdit((e.tester or "") if e else "")
+        self.method = QLineEdit((e.method or "") if e else "")
+        self.method.setPlaceholderText("e.g. re-performance, inspection, inquiry")
+        self.sample = _count_edit(e.sample_size if e else None, "how many items were tested")
+        self.exceptions = _count_edit(e.exceptions if e else None, "how many of them failed")
+        self.evidence = QLineEdit((e.evidence or "") if e else "")
+        self.evidence.setPlaceholderText("where the evidence is kept")
         hint = QLabel("Passed, failed and partial results count in the control's failure rate (a partial one as half "
                       "a failure; a finding against the control counts as a failure); one in progress does not "
                       "count yet.")
         hint.setWordWrap(True)
         role(hint, "muted")
         for label, w in (("Control", self.control), ("Date", self.date), ("Kind", self.event_type),
-                         ("Result", self.status), ("Description", self.description), ("", hint)):
+                         ("Result", self.status), ("Description", self.description), ("Tester", self.tester),
+                         ("Method", self.method), ("Sample size", self.sample), ("Exceptions", self.exceptions),
+                         ("Evidence", self.evidence), ("", hint)):
             self.form.addRow(label, w)
         self.finish()
 
     def values(self) -> Dict[str, Any]:
         out = {"date": self.date.text().strip(), "event_type": self.event_type.currentData(),
-               "status": self.status.currentData(), "description": self.description.toPlainText().strip() or None}
+               "status": self.status.currentData(), "description": self.description.toPlainText().strip() or None,
+               "tester": self.tester.text().strip() or None, "method": self.method.text().strip() or None,
+               "sample_size": _count(self.sample), "exceptions": _count(self.exceptions),
+               "evidence": self.evidence.text().strip() or None}
         if not self.editing:
             out["control_id"] = self.control.currentData()
         return out
@@ -1742,8 +1782,7 @@ class ControlTestDialog(BaseDialog):
     def accept(self) -> None:
         from ..services.risk_service import RECORDED_RESULTS
         # a recorded result is evidence: changing it needs a reason (asked here, so nothing typed is lost)
-        if (self.recorded in RECORDED_RESULTS and self.status.currentData() != self.recorded
-                and not self.change_reason()):
+        if self.recorded in RECORDED_RESULTS and not self.change_reason():
             QMessageBox.information(self, "Reason for change", "The result was recorded as "
                                     f"{self.recorded}: give the reason for changing it.")
             self.reason.setFocus()
@@ -2199,7 +2238,7 @@ class AcceptanceDialog(BaseDialog):
         self.person.setItemText(0, "(someone else: write the name)")
         self.by = QLineEdit(a.accepted_by if a else "")
         self.on = _date_edit(a.accepted_on if a else date.today().isoformat(), "YYYY-MM-DD")
-        self.until = _date_edit(a.valid_until if a else None, "YYYY-MM-DD; empty: no end date")
+        self.until = _date_edit(a.valid_until if a else None, "YYYY-MM-DD; then it is decided again")
         self.withdrawn = _date_edit(a.withdrawn_on if a else None, "YYYY-MM-DD, when it no longer holds")
         self.scope = QLineEdit((a.scope or "") if a else "")
         self.scope.setPlaceholderText("what of the risk is accepted, and on which conditions")
@@ -2207,8 +2246,10 @@ class AcceptanceDialog(BaseDialog):
         self.justification.setFixedHeight(70)
         self.reference = QLineEdit((a.reference or "") if a else "")
         self.reference.setPlaceholderText("where the decision is written down, e.g. minutes")
-        hint = QLabel("Record a decision someone has made. The risk's expected loss is kept with it; when the loss "
-                      "has risen by more than 5% since, the acceptance is up for a new decision.")
+        hint = QLabel("Record a decision someone has made: until when it holds and where it is written down are "
+                      "required, and it cannot be changed afterwards. The risk's expected loss and its loss in the "
+                      "worst 1% of years are kept with it; when either has risen by more than 5% since, the "
+                      "acceptance is up for a new decision.")
         hint.setWordWrap(True)
         role(hint, "muted")
         for label, w in (("Risk", self.risk), ("Accepted by", self.party), ("Customer", self.customer),
@@ -2217,6 +2258,14 @@ class AcceptanceDialog(BaseDialog):
                          ("Justification", self.justification), ("Reference", self.reference), ("", hint)):
             self.form.addRow(label, w)
         self.form.setRowVisible(self.withdrawn, a is not None)
+        self.reason.setPlaceholderText("Recorded in the audit log")
+        if a is None:
+            self.form.addRow("If more than a month old: why now", self.reason)
+        else:   # what was decided is locked: another date or name is a new decision
+            for w in (self.party, self.customer, self.person, self.by, self.on, self.until, self.scope):
+                w.setEnabled(False)
+            self.justification.setReadOnly(True)
+            self.withdrawn.setEnabled(a.withdrawn_on is None)
         self.party.currentIndexChanged.connect(self._shown)
         self.person.currentIndexChanged.connect(self._shown)
         self._shown()
@@ -2227,13 +2276,15 @@ class AcceptanceDialog(BaseDialog):
         self.form.setRowVisible(self.by, self.person.currentData() is None)
 
     def values(self) -> Dict[str, Any]:
+        if self.editing:
+            return {"reference": self.reference.text().strip() or None,
+                    "withdrawn_on": self.withdrawn.text().strip() or None}
         out = {"risk_id": self.risk.currentData(), "party": self.party.currentData(),
                "customer_id": self.customer.currentData() if self.party.currentData() == "CUSTOMER" else None,
                "accepted_by_id": self.person.currentData(), "accepted_on": self.on.text().strip() or None,
                "valid_until": self.until.text().strip() or None, "scope": self.scope.text().strip() or None,
                "justification": self.justification.toPlainText().strip(),
-               "reference": self.reference.text().strip() or None,
-               "withdrawn_on": self.withdrawn.text().strip() or None}
+               "reference": self.reference.text().strip() or None}
         if self.person.currentData() is None:
             out["accepted_by"] = self.by.text().strip()
         return out

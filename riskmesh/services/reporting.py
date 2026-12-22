@@ -224,6 +224,9 @@ class Reporting(ServiceCore):
         @property
         def currency_code(self) -> str: ...
         def anchoring_enabled(self) -> bool: ...
+        require_anchor: bool
+        def _check_closing_time(self, key: str, start: date, end: date, note: Optional[str]) -> List[str]: ...
+        def _check_closer(self, run: AnalysisRun) -> List[str]: ...
         def control_effectiveness(self) -> Optional[float]: ...
         def create_anchor(self, reason: Optional[str] = None) -> AuditAnchor: ...
         def list_risk_views(self, **filters: Any) -> List[Dict[str, Any]]: ...
@@ -267,7 +270,7 @@ class Reporting(ServiceCore):
         if prepare:
             self.prepare_closing()
         period = self._close_prepared(key, note, accept)
-        if self.anchoring_enabled() and self.anchor_on_period_close:
+        if self.anchoring_enabled() and (self.anchor_on_period_close or self.require_anchor):
             anchor = self.create_anchor(reason=f"period {period.key} closed")
             period = self._set_period_anchor(period.id, anchor.id)
         return period
@@ -277,7 +280,15 @@ class Reporting(ServiceCore):
         Raises if the key is not a period, the period is already closed, or (with [audit] residual_check =
         "require") an estimate after controls is contradicted by the implemented controls and not explained.
         """
-        self._parse_open_period(key, self._periods_like(key))
+        name, _, start, _ = self._parse_open_period(key, self._periods_like(key))
+        if start > date.today():
+            self._check_closing_time(name, start, start, None)
+        if self.require_anchor and not self.anchoring_enabled():
+            raise ConflictError(
+                "The period cannot be closed: where users sign in, a closing must be anchored, and anchoring is not set "
+                "up. Make a key with 'riskmesh audit keygen', set [audit] signing_key to it (or tsa_url to a "
+                "time-stamp authority), and keep a copy of the anchors outside the database ('riskmesh audit anchors "
+                "--export'). [audit] require_anchor = false closes without.")
         self._check_residuals_explained()
 
     def _check_residuals_explained(self) -> None:
@@ -301,12 +312,13 @@ class Reporting(ServiceCore):
         if run is None:
             raise ConflictError("The figures have not been prepared, or something has changed since (data, method "
                                 "or package versions). Prepare the closing first.")
+        remarks = self._check_closing_time(key, start, end, note) + self._check_closer(run)
         accepted = self._check_accepted(run, accept)
         run = self.label_run(run.id, f"Period {key}")
         facts = self._build_facts(key, start, end, run.report)
         card = self._closing_card(run.id)
         period = self._store_period(existing[0] if existing else None, key, ptype, start, end, run.id, facts, note,
-                                    card)
+                                    card, remarks)
         if accepted:
             self._record_accepted(run, period, accepted)
         return period
@@ -336,7 +348,7 @@ class Reporting(ServiceCore):
         return {**card, "period": period.key, "markdown": modelcard.markdown(card)}
 
     def _store_period(self, existing, key, ptype, start, end, run_id, facts, note,
-                      card: Optional[Dict[str, Any]] = None) -> ReportingPeriod:
+                      card: Optional[Dict[str, Any]] = None, remarks: Sequence[str] = ()) -> ReportingPeriod:
         before = ReportingPeriod.from_dict(existing.to_dict()) if existing else None
         period = existing or ReportingPeriod(key=key, period_type=ptype, start=start.isoformat(), end=end.isoformat())
         period.status = "closed"
@@ -347,6 +359,8 @@ class Reporting(ServiceCore):
         period.anchor_id = None
         period.facts_hash = _facts_hash(facts)
         period.model_card = card or {}
+        period.remarks = list(remarks)
+        period.settings = self._closing_settings()
         run = self.repo.get(AnalysisRun, run_id) if run_id else None
         period.currency = (run.currency if run else None) or self.currency_code
         for fact in facts:
@@ -354,8 +368,14 @@ class Reporting(ServiceCore):
         total = next(f for f in facts if f.level == "total")
         self._save(period, "UPDATE" if before else "CREATE", before,
                    details=f"period {key} closed: {total.risk_count} risks, expected loss "
-                           f"{total.eal_residual:,.0f}, {len(facts)} facts")
+                           f"{total.eal_residual:,.0f}, {len(facts)} facts" + "".join(f". {r}" for r in remarks))
         return period
+
+    def _closing_settings(self) -> Dict[str, Any]:
+        """The scale the scores were given on and which controls held, to keep with the period."""
+        return {"likelihood_bands": list(self.scoring.likelihood_bands), "impact_bands": list(self.scoring.impact_bands),
+                "segregation_of_duties": self.segregation_of_duties, "residual_check": self.residual_check,
+                "require_anchor": self.require_anchor}
 
     def _set_period_anchor(self, period_id: str, anchor_id: str) -> ReportingPeriod:
         period = self._require(ReportingPeriod, period_id, "Period")
@@ -378,6 +398,7 @@ class Reporting(ServiceCore):
         period = self.get_period(key)
         if period.status != "closed":
             raise ConflictError(f"Period {period.key} is not closed.")
+        self._check_duties(f"reopening period {period.key}", period.closed_by)
         before = ReportingPeriod.from_dict(period.to_dict())
         version = len(period.versions or []) + 1
         for fact in self._current_facts(period_key=period.key):
@@ -387,11 +408,13 @@ class Reporting(ServiceCore):
             "version": version, "closed_at": period.closed_at, "closed_by": period.closed_by,
             "run_id": period.run_id, "facts_hash": period.facts_hash, "note": period.note,
             "currency": period.currency, "anchor_id": period.anchor_id, "model_card": period.model_card,
+            "remarks": period.remarks, "settings": period.settings,
             "reopened_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "reopened_by": self.actor,
             "reason": reason}]
         period.status = "open"
         period.facts_hash = None
         period.model_card = {}
+        period.remarks, period.settings = [], {}
         with self.context(reason=reason):
             self._save(period, "UPDATE", before,
                        details=f"period {period.key} reopened; the figures of closing {version} are kept")
@@ -803,7 +826,10 @@ class Reporting(ServiceCore):
                     frozen = set(CERTAINTY.values())
                     count = sum(1 for u in closing.all_uncertain(run.report) if (u["basis"], u["figure"]) in frozen)
                 out[p.key] = {"method": method, "accepted": self._accepted_in(run, p), "uncertain_count": count,
-                              "currency": p.currency or (run.currency if run else None)}
+                              "currency": p.currency or (run.currency if run else None),
+                              "remarks": list(p.remarks or []) + (
+                                  [f"Closed again: closing {len(p.versions) + 1} of the period. The earlier figures "
+                                   "are kept."] if p.versions else [])}
         return out
 
     def facts_certainty(self, facts: List[PeriodFact]) -> List[Dict[str, Optional[bool]]]:
@@ -983,8 +1009,15 @@ class Reporting(ServiceCore):
             elif len(engines) > 1:
                 note += (" They used different versions of the analytic engine, so its corrections are part of "
                          "the change in the risk as well. They cannot be separated.")
+        scales = [{k: (p.settings or {}).get(k) for k in ("likelihood_bands", "impact_bands")} for p in (pa, pb)]
+        scale_changed = None if not all(s["impact_bands"] for s in scales) else scales[0] != scales[1]
+        if scale_changed:
+            note = ((note + " ") if note else "") + (
+                "The 1-5 scales were changed between the two closings, so scores and places in the heat map cannot be "
+                "compared: a move can come from the scale alone. The amounts are not affected.")
+        remarks = {p.key: self.period_details()[p.key]["remarks"] for p in (pa, pb)}
         return {
-            "a": pa.key, "b": pb.key,
+            "a": pa.key, "b": pb.key, "scale_changed": scale_changed, "remarks": remarks,
             "method": {"a": methods[0], "b": methods[1], "changed": changed, "note": note},
             "total": diff_rows("total")[0],
             "bridge": {k: v + 0.0 for k, v in (  # + 0.0 turns -0.0 into 0.0

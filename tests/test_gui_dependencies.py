@@ -64,7 +64,8 @@ def test_only_direct_links_and_an_item_that_is_deleted(window):
     page.direct.setChecked(True)
     assert 0 < page.affects.rowCount() < everything
     page.follow(customer.id)
-    svc.delete_control(control.id)
+    with svc.context(reason="Replaced"):   # its recorded tests go with it
+        svc.delete_control(control.id)
     while page.earlier:
         page.go_back()                       # the deleted control is passed over
     page.refresh()

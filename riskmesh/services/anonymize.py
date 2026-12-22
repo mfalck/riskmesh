@@ -36,7 +36,7 @@ NUMBER_TEXT = re.compile(r"^[\s\d.,%+\-]*$")
 ALWAYS = {"lei", "code", "number", "email", "external_id", "cvr", "vat", "iban", "phone", "website", "url",
           "address", "host", "hostname", "ip", "filename", "username", "display_name", "content_b64",
           "source", "actor", "contact", "registration_number", "insurer", "policy_number", "auditor",
-          "auditor_contact", "accepted_by",
+          "auditor_contact", "accepted_by", "tester", "acceptance_reason", "evidence",
           "subservice_organisations", "report_name"}
 # keys whose values are a fixed list of the data model with spaces or digits in them: kept as they are
 FIXED = {"standard": ("ISAE 3402", "ISAE 3000", "SOC 1", "SOC 2", "SOC 3", "OTHER")}

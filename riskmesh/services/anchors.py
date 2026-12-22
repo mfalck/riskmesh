@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from ..domain import anchoring, audit
 from ..domain.errors import ValidationError
 from ..domain.models import AuditAnchor, AuditEntry
-from .core import ServiceCore
+from .core import ServiceCore, _now
 
 
 class AnchorAdmin(ServiceCore):
@@ -16,6 +16,7 @@ class AnchorAdmin(ServiceCore):
     tsa_ca_file: Optional[str] = None       # set from [audit] tsa_ca_file: the authorities we trust
     trusted_keys: Optional[List[str]] = None  # set from [audit] trusted_keys: fingerprints of trusted signing keys
     anchor_on_period_close: bool = True
+    require_anchor: bool = False            # [audit] require_anchor (default: when login is on): no closing without
 
     def _trusted_cas(self) -> Optional[List[Any]]:
         return anchoring.load_ca_bundle(self.tsa_ca_file) if self.tsa_ca_file else None
@@ -66,6 +67,38 @@ class AnchorAdmin(ServiceCore):
 
     def list_anchors(self) -> List[AuditAnchor]:
         return sorted(self.repo.list(AuditAnchor), key=lambda a: (a.seq, a.created_at or ""), reverse=True)
+
+    def export_anchors(self) -> Dict[str, Any]:
+        """The anchors, to keep outside the database: verify_audit(against=...) holds the chain against them."""
+        return {"format": "riskmesh-anchors", "exported_at": _now(),
+                "anchors": [a.to_dict() for a in reversed(self.list_anchors())]}
+
+    @staticmethod
+    def read_anchors(kept: Any) -> List[Dict[str, Any]]:
+        """The anchors of an exported copy; an empty or unreadable one is refused, since it would prove nothing."""
+        rows = kept.get("anchors") if isinstance(kept, dict) and kept.get("format") == "riskmesh-anchors" else None
+        if not isinstance(rows, list) or not rows or not all(
+                isinstance(a, dict) and isinstance(a.get("seq"), int) and isinstance(a.get("head_hash"), str)
+                for a in rows):
+            raise ValidationError("Not a copy of RiskMesh's anchors, or an empty one (riskmesh audit anchors --export).")
+        return rows
+
+    def missing_anchors(self, kept: List[Dict[str, Any]], entries_by_seq: Dict[int, AuditEntry]) -> List[Dict[str, Any]]:
+        """Which anchors kept elsewhere this chain does not contain: it was rewritten, shortened or replaced."""
+        here = {a.id for a in self.repo.list(AuditAnchor)}
+        errors = []
+        for a in kept:
+            entry = entries_by_seq.get(a["seq"])
+            error = None
+            if entry is None:
+                error = f"entry #{a['seq']} is in the copy of the anchors but not in the log: entries were removed"
+            elif entry.hash != a["head_hash"]:
+                error = f"entry #{a['seq']} is not the one in the copy of the anchors: the log was rewritten"
+            elif a.get("id") and a["id"] not in here:
+                error = f"the anchor of entry #{a['seq']} is in the copy but no longer here: its record was removed"
+            if error:
+                errors.append({"seq": a["seq"], "anchor_id": a.get("id"), "error": error})
+        return errors
 
     def check_anchors(self, entries_by_seq: Dict[int, AuditEntry]) -> Dict[str, Any]:
         """

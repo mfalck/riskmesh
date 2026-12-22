@@ -51,7 +51,10 @@ def test_deleting_risk_removes_events_and_unlinks_controls(setup):
 def test_deleting_control_removes_its_tests(setup):
     svc, _, _, control = setup
     svc.create_control_event(control.id, "2026-11-24", status="PASSED")
-    svc.delete_control(control.id)
+    with pytest.raises(ValidationError, match="reason"):   # a recorded result would disappear with it
+        svc.delete_control(control.id)
+    with svc.context(reason="Made by mistake"):
+        svc.delete_control(control.id)
     assert svc.repo.list(ControlEvent) == []
 
 

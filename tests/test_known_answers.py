@@ -294,6 +294,29 @@ def test_fair():
     assert a["std"] == pytest.approx(std, rel=1e-3) and m["std"] == pytest.approx(std, rel=0.02)
 
 
+def test_fair_with_the_default_tail():
+    """Version 3: a lognormal from the minimum, with its mode at the most likely value and its P95 at the maximum."""
+    lo, mode, hi = 1e4, 5e4, 4e5
+    rate = 1.5
+    svc, _ = portfolio({"name": "R", "method": "fair", "method_inputs": {
+        "tef": rate, "vulnerability": 1, "primary_loss": {"min": lo, "mode": mode, "max": hi}}})
+    # ln((hi-lo)/(mode-lo)) = z*s + s^2, from the definitions of the mode and the P95
+    z, gap = stats.norm.ppf(0.95), math.log((hi - lo) / (mode - lo))
+    s = (-z + math.sqrt(z * z + 4 * gap)) / 2
+    mu = math.log(mode - lo) + s * s
+    m1, m2 = math.exp(mu + s * s / 2), math.exp(2 * mu + 2 * s * s)
+    mean = rate * (lo + m1)
+    std = math.sqrt(rate * (lo * lo + 2 * lo * m1 + m2))         # a compound Poisson: rate * E[X^2]
+    a, m = analytic(svc), monte_carlo(svc)
+    assert a["mean"] == pytest.approx(mean, rel=2e-3) and m["mean"] == pytest.approx(mean, rel=0.02)
+    assert a["std"] == pytest.approx(std, rel=0.01)
+    # the tail: a simulation of its own, straight from the definition (standard error of the P99 below 0.5%)
+    rng = np.random.default_rng(2026)
+    n = rng.poisson(rate, 1_000_000)
+    year = np.bincount(np.repeat(np.arange(n.size), n), weights=lo + rng.lognormal(mu, s, n.sum()), minlength=n.size)
+    assert a["p99"] == pytest.approx(np.percentile(year, 99), rel=0.02)
+
+
 # -- 7. NIS2: how often one incident is significant ---------------------------------------------------------
 
 def test_nis2_significant_incidents():

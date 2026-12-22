@@ -34,6 +34,7 @@ services:
     environment:
       PGPASSWORD: ${POSTGRES_PASSWORD}
       RISKMESH_DB_PASSWORD: ${RISKMESH_DB_PASSWORD:?set RISKMESH_DB_PASSWORD in .env}
+      RISKMESH_PROTECT_AUDIT: ${RISKMESH_PROTECT_AUDIT:-true}
     volumes:
       - ./docker/db-setup.sh:/db-setup.sh:ro
     entrypoint: ["/bin/sh", "/db-setup.sh"]
@@ -64,6 +65,13 @@ services:
       - "${RISKMESH_BIND:-127.0.0.1}:${RISKMESH_PORT:-8000}:8000"
     volumes:
       - ./config:/config:ro
+
+  # The API makes the audit log on its first start; this then takes it out of the API's hands (db-setup again).
+  db-protect:
+    extends: db-setup
+    depends_on:
+      api:
+        condition: service_healthy
 
   # Daily database dump; keeps 30 days and always the newest 7 complete ones (see docker/backup.sh).
   # "docker compose ps" shows it as unhealthy when there has been no successful backup for 26 hours.

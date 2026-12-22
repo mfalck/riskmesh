@@ -128,6 +128,7 @@ def test_control_tests_and_the_failure_rate(window, monkeypatch):
     page.table.selectRow(next(i for i in range(page.table.rowCount()) if page.table.item(i, 0).text() == control.name))
     page.tests.selectRow(next(i for i in range(page.tests.rowCount())
                               if page.tests.item(i, 3).text().startswith("Restore test")))
+    monkeypatch.setattr(QtWidgets.QInputDialog, "getText", lambda *a, **k: ("Recorded twice", True))
     page.delete_test()
     assert len(svc.list_control_events(control.id)) == before
 

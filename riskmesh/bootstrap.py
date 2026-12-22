@@ -1,6 +1,7 @@
 """One place that turns Settings into a ready RiskService (used by the CLI, API and GUI)."""
 
 import getpass
+import json
 import os
 import threading
 from dataclasses import replace
@@ -13,7 +14,7 @@ from .domain import audit
 from .domain.errors import ConflictError, NotFoundError, PermissionDenied, ValidationError
 from .domain.models import BusinessUnit, SandboxRecord
 from .services import RiskService
-from .services.core import _now
+from .services.core import _now, _package_version, build_hash
 from .services.currency import CurrencyDefaults
 from .services.integration import owned_elsewhere
 from .services.risk_service import ScoringScale
@@ -82,6 +83,18 @@ def make_service(settings: Settings, actor: Optional[str] = None, source: str = 
         if "minimum_criteria" in values:
             values["minimum_criteria"] = int(values["minimum_criteria"])
         svc.dora_thresholds = DoraThresholds(**values)  # type: ignore[arg-type]
+    svc.require_anchor = settings.auth_mode != "none" if settings.require_anchor is None else settings.require_anchor
+    svc.model_governance = dict(settings.model_governance)
+    svc.effective_settings = json.loads(json.dumps({
+        "program": f"{_package_version()} (build {build_hash()})",
+        "likelihood_bands": settings.likelihood_bands, "impact_bands": settings.impact_bands,
+        "copula": svc.copula.as_dict(), "calculation": svc.calculation, "login": settings.auth_mode,
+        "segregation_of_duties": svc.segregation_of_duties, "residual_check": svc.residual_check,
+        "require_anchor": svc.require_anchor, "anchor_on_period_close": svc.anchor_on_period_close,
+        "anchoring": svc.anchoring_enabled(), "trusted_keys": sorted(svc.trusted_keys),
+        "significant_loss": settings.significant_loss, "significant_outage_hours": settings.significant_outage_hours,
+        "dora": {**settings.dora, "perspective": settings.dora_perspective}, "owned_elsewhere": sorted(svc.owned),
+        "model": svc.model_governance}))
     if any(not u.number for u in repo.list(BusinessUnit)):  # data from before department numbers
         with svc.context(actor="system", source="upgrade"):
             svc.register_organisation()
@@ -113,7 +126,7 @@ def _sandbox_settings(settings: Settings, record: SandboxRecord) -> Settings:
         raise ConflictError(f"Sandbox '{record.slug}': its file is outside the sandboxes folder.")
     # the storage of the sandbox itself (sandbox=None: these settings open the file, not the register)
     return replace(settings, backend="sql", sql_url="sqlite:///" + path.as_posix(), sandbox=None,
-                   workspace_title=record.title, audit_signing_key=None, anchor_on_period_close=False,
+                   workspace_title=record.title, audit_signing_key=None, anchor_on_period_close=False, require_anchor=False,
                    contractmesh_url=None, assurancemesh_url=None)   # a sandbox may try changes to anything
 
 

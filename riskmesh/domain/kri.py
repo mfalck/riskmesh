@@ -426,8 +426,10 @@ def _open_vuln_at(v: Dict[str, Any], day: str) -> bool:
 
 
 def _open_finding_at(f: Dict[str, Any], day: str) -> bool:
-    if f["found_at"] > day or f["status"] == "ACCEPTED":
+    if f["found_at"] > day:
         return False
+    if f["status"] == "ACCEPTED":     # open until the day it was accepted (not known for the older ones)
+        return bool(f.get("accepted_on")) and f["accepted_on"] > day
     if f.get("closed_at"):
         return f["closed_at"] > day
     return f["status"] not in ("CLOSED",)

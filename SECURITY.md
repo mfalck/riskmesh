@@ -80,9 +80,10 @@ RiskMesh is safe only when it is set up as the README describes:
   TLS-terminating reverse proxy in front of it before it can be reached from
   the internet.
 - **Use the database role the setup makes.** With `docker-compose.yml` the API
-  logs in to PostgreSQL as `riskmesh_app`, which is not a superuser. With your own
-  PostgreSQL, give RiskMesh a role of its own that owns its database and nothing
-  more, never a superuser.
+  logs in to PostgreSQL as `riskmesh_app`, which is not a superuser and can only
+  read the audit log and add to it. With your own PostgreSQL, give RiskMesh a
+  role of its own, never a superuser, and let another role own the database, the
+  schema and the table `audit_entrys` (see `docker/db-setup.sh`).
 - **Keep the packages up to date.** Versions are locked, so take in
   Dependabot's proposals and run `python tools/lock.py` regularly.
 - **Name the audit trust outside the database.** With anchors on, set
@@ -96,7 +97,9 @@ RiskMesh is safe only when it is set up as the README describes:
   fingerprints.
   Deleting or emptying an anchor is found from its `ANCHOR` entry in the
   chain; rewriting the whole chain is not, so keep a copy of the anchors
-  (e.g. `riskmesh audit anchors`) somewhere the database writer cannot reach.
+  (`riskmesh audit anchors --export`) somewhere the database writer cannot reach,
+  and hold the log against it: `riskmesh audit verify --against`. A scheduled
+  check must look at the exit code: 0 proven, 3 not proven, 2 failed.
   `tsa_url` must be https (plain http only for a TSA on the same computer).
 - **Files only their owner can read.** The JSON data and its lock file, SQLite
   databases (also sandboxes), backups made with `riskmesh backup`, the audit

@@ -686,6 +686,7 @@ class RiskAcceptance(Entity):
     reference: Optional[str] = None              # where the decision is written down
     withdrawn_on: Optional[str] = None
     accepted_loss: Optional[float] = None        # the risk's expected loss a year after controls when accepted
+    accepted_tail: Optional[float] = None        # and its average loss in the worst 1% of years (TVaR 99)
 
 
 @dataclass
@@ -711,6 +712,12 @@ class ControlEvent(Entity):
     event_type: str = "TEST"
     status: str = "IN_PROGRESS"
     description: Optional[str] = None
+    # what an auditor asks of a test: who did it, how, on how many items, with how many exceptions, and the proof
+    tester: Optional[str] = None
+    method: Optional[str] = None                 # e.g. re-performance, inspection, inquiry
+    sample_size: Optional[int] = None
+    exceptions: Optional[int] = None
+    evidence: Optional[str] = None               # where it is kept
 
 
 @dataclass
@@ -768,6 +775,7 @@ class AnalysisRun(Entity):
     # a closing run: what it was calculated from (risks, units, correlations), so it can be recalculated after
     # the data has changed; covered by the run's state hash in the audit log (None: made before they were kept)
     inputs: Optional[Dict[str, Any]] = None
+    build: Optional[str] = None      # hash of the program's own source: tells two builds of one version apart
 
 
 ROLES = ("viewer", "editor", "admin")  # each role includes the rights of the ones before it
@@ -876,6 +884,11 @@ class ReportingPeriod(Entity):
     # "facts_hash", "note", "currency", "model_card", "reopened_at", "reopened_by", "reason"}. Their facts are
     # kept with `superseded` set to the version
     versions: List[Dict[str, Any]] = field(default_factory=list)
+    # what a reader of the figures must know about the closing itself: closed before the period ended or long
+    # after, or by someone whose account was made by the one they check
+    remarks: List[str] = field(default_factory=list)
+    # the settings that decide what the figures look like and which controls held, as they were (ServiceCore)
+    settings: Dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -993,6 +1006,11 @@ class Finding(Entity):
     service_id: Optional[str] = None
     customer_id: Optional[str] = None
     auditor_contact: Optional[str] = None     # who at the audit firm to ask about it
+    # when status is ACCEPTED: since when (it counts as open until then), by whom, until when and why
+    accepted_on: Optional[str] = None
+    accepted_by: Optional[str] = None
+    accepted_until: Optional[str] = None
+    acceptance_reason: Optional[str] = None
 
 
 @dataclass

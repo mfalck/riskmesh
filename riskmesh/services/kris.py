@@ -48,6 +48,7 @@ from ..domain.models import (
     Vulnerability,
 )
 from .core import ServiceCore, _now
+from .duties import from_archived_list
 
 MAX_FILE_BYTES = files.MAX_UPLOAD_BYTES
 
@@ -122,7 +123,7 @@ class KrisFindings(ServiceCore):
             self._enum(e.source_type, FINDING_SOURCES, "source_type")
             self._enum(e.severity, SEVERITIES, "severity")
             self._enum(e.status, FINDING_STATUSES, "status")
-            for f in ("found_at", "due_at", "closed_at"):
+            for f in ("found_at", "due_at", "closed_at", "accepted_on", "accepted_until"):
                 v = getattr(e, f)
                 if v is not None:
                     self._date(v, f)
@@ -453,10 +454,7 @@ class KrisFindings(ServiceCore):
         return sorted(out, key=lambda f: (f.found_at, f.title), reverse=True)
 
     def update_finding(self, finding_id: str, **changes: Any) -> Finding:
-        """With segregation of duties a finding is closed by someone other than who recorded it."""
-        finding = self.get_finding(finding_id)
-        if changes.get("status") == "CLOSED" and finding.status != "CLOSED":
-            self._check_duties("closing a finding", self.last_set_by("finding", finding_id, "title"))
+        """With segregation of duties a finding is closed or accepted by someone other than who recorded it."""
         return self._update(Finding, finding_id, changes)
 
     def delete_finding(self, finding_id: str) -> None:
@@ -554,6 +552,7 @@ class KrisFindings(ServiceCore):
         self._record_rows(file, len(rows))
         stored = self.repo.list(Finding)
         created = updated = unchanged = 0
+        by_title: List[str] = []
         for r in rows:
             owner = r["owner"]
             owner_id = lookups["owner"].get((owner or "").strip().lower())
@@ -569,14 +568,22 @@ class KrisFindings(ServiceCore):
                     "supplier_id": lookups["supplier"].get((r["supplier"] or "").lower()),
                     "owner_id": owner_id, "auditor_contact": r.get("auditor_contact"), **report}
             # the same reference in another report (or year) is another finding
+            # without one, or where one side has none, the title and date decide; never across two references
+            # or two reports, where the same title is another finding
             match = next((f for f in stored if r["reference"] and f.reference == r["reference"]
                           and f.source_type == r["source_type"] and f.report_name == report["report_name"]
                           and f.report_year == report["report_year"]), None) or \
-                next((f for f in stored if f.title.lower() == r["title"].lower() and f.found_at == r["found_at"]),
+                next((f for f in stored if f.title.lower() == r["title"].lower() and f.found_at == r["found_at"]
+                      and not (r["reference"] and f.reference and f.reference != r["reference"])
+                      and not (report["report_name"] and f.report_name and f.report_name != report["report_name"])
+                      and not (report["report_year"] and f.report_year and f.report_year != report["report_year"])),
                      None)
+            if match is not None and (not r["reference"] or match.reference != r["reference"]):
+                by_title.append(r["title"][:60])
             if match is None:
                 new = {key: v for key, v in data.items() if v is not None}  # the model's defaults for the rest
-                stored.append(self.create_finding(**new))
+                with from_archived_list():
+                    stored.append(self.create_finding(**new))
                 created += 1
                 continue
             # keep what the list does not say (e.g. a control set by hand)
@@ -587,6 +594,9 @@ class KrisFindings(ServiceCore):
                 updated += 1
             else:
                 unchanged += 1
+        if by_title:
+            warnings.append(f"{len(by_title)} matched by title and date alone, without a common reference; check "
+                            f"that they are the same findings: {'; '.join(by_title[:10])}")
         return {"file": {key: v for key, v in file.to_dict().items() if key != "content_b64"},
                 "rows": len(rows), "created": created, "updated": updated, "unchanged": unchanged,
                 **report, "closed_by_colour": info.get("closed_by_colour", 0), "warnings": warnings}

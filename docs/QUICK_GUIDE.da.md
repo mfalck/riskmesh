@@ -87,7 +87,8 @@ den eller acceptér den, hvorfor, og hvornår den næste gang skal gennemgås.
 *Risikoaccepter* viser, hvem der har besluttet at leve med en risiko, hvorfor,
 hvor meget af den og hvor længe. Vi, en kunde og en myndighed accepterer hver
 for sig: ingen af dem gælder for en anden. En accept skal besluttes igen, når
-den udløber, eller når det forventede tab siden er steget med mere end 5 %.
+den udløber, eller når det forventede tab eller tabet i de værste 1 % af årene
+siden er steget med mere end 5 %.
 RiskMesh accepterer aldrig noget selv, og ingen tal afhænger af det.
 
 *Forsikring* rummer policerne med selvrisiko, limit og præmie og

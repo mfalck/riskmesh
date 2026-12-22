@@ -101,7 +101,8 @@ def test_each_workspace_has_its_own_data_and_audit_log(tmp_path):
         names = {w: [u.name for u in ws.service(w).list_business_units()] for w in ws.ids()}
         assert names == {"default": [], "acme": ["ACME IT"], "bank": ["Bank IT"]}
         assert ws.service("acme") is ws.service("acme")  # opened once
-        assert len(ws.service("acme").list_audit()) == 2 and ws.service("default").list_audit() == []
+        logged = [e for e in ws.service("acme").list_audit() if e.action != "SETTINGS"]
+        assert len(logged) == 2 and ws.service("default").list_audit() == []
         with pytest.raises(NotFoundError):
             ws.service("nope")
     finally:

@@ -25,8 +25,45 @@
   role it needs and fails when one is added or changed, so an administrator's
   route cannot come in with the default role unnoticed.
 
+- **The audit log belongs to another database role** (Docker setup): the API can
+  read it and add to it, but not change, empty or drop it. `db-setup` and the
+  new `db-protect` do it on the next `docker compose up -d`. See docs/DOCKER.md
+  for upgrades that change the table and for `restore --force`.
+- **`audit verify` no longer calls an unproven log OK.** Without anchors, or with
+  newest entries they do not cover, it says NOT PROVEN with exit code 3 (0 is
+  proven, 2 failed). **Check scheduled jobs that look at the exit code.**
+  `--against` holds the log against a copy of the anchors kept elsewhere
+  (`audit anchors --export`), which finds a log that was rewritten as a whole.
+- **A key put in the storage is found.** `verify` reports an API key that was not
+  issued by RiskMesh, or whose owner, secret or expiry was changed.
+- **A restore is logged**, and one that would lose anchors is refused unless
+  `--accept-lost-anchors` says so.
+- **Segregation of duties covers the ways around it**: deleting, importing,
+  creating a finding already closed, accepting a finding, recording an
+  acceptance, and preparing, closing and reopening a period.
+
 ### Changed
 
+- **Closing a period.** Not before it has begun; early or more than two months
+  late only with a reason, and marked. Where users sign in, a closing needs an
+  anchor (`[audit] require_anchor`). The scales are kept with the period, and a
+  comparison says when they changed.
+- **An acceptance needs an end date and a reference**, cannot be rewritten, and
+  is also up for a new decision when the loss in the worst 1% of years has risen
+  by more than 5%. `riskmesh acceptances add` needs `--until` and `--reference`.
+- **Deleting a recorded control test, a finding or an acceptance needs a reason**,
+  also a control whose tests would go with it.
+- **A method's version is changed on its own, with a reason**
+  (`riskmesh methods --update`), also when the earlier version was not wrong. A
+  changed `method_version` in an ordinary update is refused.
+- **Numbers given as text** in an estimate (`"1e3"`) are refused.
+- **An old closing is recalculated by a newer program** when the method is the
+  same, and the largest difference is shown; it used to be refused.
+- **An imported finding is not matched by title and date** to one with another
+  reference or from another report, and the import says which were matched so.
+- **A finding that is accepted** counts as open until the day it was accepted, so
+  the history of a KRI no longer changes. An accepted finding keeps who, why and
+  until when.
 - **The shared parts are in CoreMesh**, a library RiskMesh now depends on: the
   hash chain and anchoring of the audit log, single sign-on, the HTTP guards
   (security headers, host check, body limit, sign-in attempts), private files and
@@ -34,6 +71,16 @@
 
 ### Added
 
+- **Settings and builds in the audit log.** The first change under other settings
+  or another version of RiskMesh records them, and a stored run keeps a hash of
+  the program that made it.
+- **The model card** names the model's owner and validator (`[model]`), estimates
+  that look like a slip, risks without an owner, and when data was last fetched
+  from ContractMesh and AssuranceMesh. An estimate no longer looks new because
+  its description was changed.
+- **Control tests** say who tested, how, on how many items, how many failed and
+  where the evidence is; they are fetched from AssuranceMesh too.
+- **Filters in the audit log** by user, action and days.
 - **Dependencies: what an item is linked to.** From a control, supplier, service,
   customer, risk or finding, RiskMesh follows the relations already registered
   and lists what it touches and what stands behind it, with the number of steps

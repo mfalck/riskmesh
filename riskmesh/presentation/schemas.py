@@ -866,19 +866,12 @@ class AcceptanceCreate(_In):
     customer_id: Optional[str] = Field(None, description="whose acceptance, for a customer's")
     accepted_on: Optional[str] = Field(None, description="YYYY-MM-DD; default today")
     scope: Optional[str] = None
-    valid_until: Optional[str] = Field(None, description="YYYY-MM-DD; to be decided again after it")
-    reference: Optional[str] = Field(None, description="where the decision is written down")
+    valid_until: str = Field(..., description="YYYY-MM-DD; to be decided again after it")
+    reference: str = Field(..., min_length=1, description="where the decision is written down")
 
 
 class AcceptanceUpdate(_In):
-    justification: Optional[str] = None
-    party: Optional[AcceptanceParty] = None
-    accepted_by: Optional[str] = None
-    accepted_by_id: Optional[str] = None
-    customer_id: Optional[str] = None
-    accepted_on: Optional[str] = None
-    scope: Optional[str] = None
-    valid_until: Optional[str] = None
+    """What was decided is locked: withdraw it and record a new acceptance instead."""
     reference: Optional[str] = None
     withdrawn_on: Optional[str] = Field(None, description="YYYY-MM-DD: it no longer holds")
 
@@ -899,7 +892,10 @@ class AcceptanceOut(_Out):
     withdrawn_on: Optional[str] = None
     accepted_loss: Optional[float] = Field(None, description="the risk's expected loss a year when it was accepted")
     loss_now: Optional[float] = None
-    status: str = Field(..., description="VALID, LOSS_HIGHER, EXPIRED, REPLACED or WITHDRAWN")
+    accepted_tail: Optional[float] = Field(None, description="its average loss in the worst 1% of years, then")
+    tail_now: Optional[float] = None
+    recorded_on: Optional[str] = Field(None, description="the day it was recorded here")
+    status: str = Field(..., description="VALID, LOSS_HIGHER, TAIL_HIGHER, EXPIRED, REPLACED or WITHDRAWN")
 
 
 class ObservationCreate(_In):
@@ -1221,6 +1217,11 @@ class ControlEventCreate(_In):
     event_type: ControlEventType = "TEST"
     status: ControlEventStatus = "IN_PROGRESS"
     description: Optional[str] = None
+    tester: Optional[str] = None
+    method: Optional[str] = Field(None, description="e.g. re-performance, inspection, inquiry")
+    sample_size: Optional[int] = Field(None, ge=0)
+    exceptions: Optional[int] = Field(None, ge=0)
+    evidence: Optional[str] = Field(None, description="where the evidence is kept")
 
 
 class ControlEventUpdate(_In):
@@ -1229,6 +1230,11 @@ class ControlEventUpdate(_In):
     event_type: Optional[ControlEventType] = None
     status: Optional[ControlEventStatus] = None
     description: Optional[str] = None
+    tester: Optional[str] = None
+    method: Optional[str] = Field(None, description="e.g. re-performance, inspection, inquiry")
+    sample_size: Optional[int] = Field(None, ge=0)
+    exceptions: Optional[int] = Field(None, ge=0)
+    evidence: Optional[str] = Field(None, description="where the evidence is kept")
 
 
 class ControlEventOut(_Out):
@@ -1237,6 +1243,11 @@ class ControlEventOut(_Out):
     event_type: str
     status: str
     description: Optional[str] = None
+    tester: Optional[str] = None
+    method: Optional[str] = Field(None, description="e.g. re-performance, inspection, inquiry")
+    sample_size: Optional[int] = Field(None)
+    exceptions: Optional[int] = Field(None)
+    evidence: Optional[str] = Field(None, description="where the evidence is kept")
 
 
 # -- Audit ------------------------------------------------------------------
@@ -1387,6 +1398,9 @@ class FindingCreate(_In):
     supplier_id: Optional[str] = None
     owner_id: Optional[str] = None
     description: Optional[str] = None
+    accepted_by: Optional[str] = Field(None, description="who accepted it, when the status is ACCEPTED")
+    accepted_until: Optional[str] = None
+    acceptance_reason: Optional[str] = None
 
 
 class FindingUpdate(_In):
@@ -1404,6 +1418,9 @@ class FindingUpdate(_In):
     supplier_id: Optional[str] = None
     owner_id: Optional[str] = None
     description: Optional[str] = None
+    accepted_by: Optional[str] = Field(None, description="who accepted it, when the status is ACCEPTED")
+    accepted_until: Optional[str] = None
+    acceptance_reason: Optional[str] = None
 
 
 class KriCreate(_In):

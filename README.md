@@ -1807,14 +1807,19 @@ is written down. We, a customer and a regulator accept apart, and none stands
 for another. RiskMesh never accepts or renews anything itself, and no figure
 depends on any of this.
 
-The risk's expected loss after controls is kept with the acceptance. It is up
-for a new decision when its date has passed, or when that loss has risen by
-more than 5% since. A new decision is a new acceptance, which takes the place
+Until when it holds and where it is written down are required, and a decision
+more than a month old needs a reason for being recorded now. What was accepted
+cannot be changed afterwards; only the reference can, with a reason.
+
+The risk's expected loss after controls and its loss in the worst 1% of years
+(TVaR 99) are kept with the acceptance. It is up for a new decision when its
+date has passed, or when either has risen by more than 5% since. A new decision is a new acceptance, which takes the place
 of the same party's earlier one for that risk; the earlier one can still be
 seen. One that no longer holds is withdrawn, not deleted.
 
 ```
 riskmesh acceptances add "Ransomware" --by "The board" --until 2027-12-31 \
+    --reference "Board minutes 12/2026" \
     --justification "Costs more to remove than to carry"
 riskmesh acceptances list                      # each one, and whether it still holds
 riskmesh acceptances withdraw ID --reason "The loss is no longer small"
@@ -2586,18 +2591,41 @@ The JSON and Neo4j backends cannot block edits, but `verify` detects them.
 
 `verify` also says what it cannot show: without anchors (below), or for the
 entries after the newest anchor, a removal of the newest entries leaves an
-intact chain. It then says *OK* only "as far as it goes" and notes how many
-entries are not covered.
+intact chain. It then says *NOT PROVEN* and notes how many entries are not
+covered. For a scheduled job the exit code tells them apart: 0 intact and
+shown to be complete, 3 nothing wrong found but not proven, 2 failed. An API
+key in the storage that the log does not know, or that was changed since it
+was issued, is an error too.
+
+The log also records what is not data: a `SETTINGS` entry with the first
+change made under other settings than before (scales, copula, segregation,
+anchoring, the program's version and build), a `RESTORE` entry when a backup
+is restored, and a `SYNC` entry for each fetch from ContractMesh or
+AssuranceMesh. `riskmesh audit log` and `GET /api/audit-log` filter by user
+(`--by`), action, and days (`--since`, `--until`).
 
 ### Evidence and segregation of duties
 
 A control test's recorded result (passed, failed, partial) is evidence:
-changing it needs a reason (the *Reason* field of the dialog, the
-`X-Change-Reason` header in the API), and neither a result nor the closing of
-a finding can be dated in the future. With `segregation_of_duties = true` in
-`[audit]`, who records a test result cannot change it, who records a finding
-cannot close it, and who reopens a closed period cannot close it again: each
-needs a second person. It is off by default, because it needs more than one
+changing or deleting it needs a reason (the *Reason* field of the dialog, the
+`X-Change-Reason` header in the API), also when it would disappear with its
+control. So does deleting a finding or an acceptance. Neither a result nor the
+closing of a finding can be dated in the future. A test also says who did it,
+how, on how many items, how many failed, and where the evidence is.
+
+With `segregation_of_duties = true` in `[audit]` a second person is needed:
+
+- who records a test result cannot change or delete it;
+- who records a finding cannot close, accept or delete it, nor create it closed;
+- who records an acceptance is not the one who accepts, and for our own
+  acceptances the risk's owner does not accept their own risk;
+- who prepared a period's figures cannot close it, who closed it cannot reopen
+  it, and who reopened it cannot close it again. If the closer's account was
+  made by the one who prepared the figures, the period says so.
+
+The rules hold on every way in: the applications, the API, the workbook and
+imports that add to the data. They do not stop an administrator who makes a
+second account; the log and the remark show it. It is off by default, because it needs more than one
 user. Without a login, two names stated on the same computer login count as one
 person; turn login on (`[auth] mode`) for names that have been checked.
 
@@ -2663,11 +2691,21 @@ the audit log at all, an anchor with neither a signature nor a time stamp, and
 a `key_id` that is not that of the stored key. Anchors made before the entry
 kept the fingerprint are held to the entry's anchored entry and hash. Someone
 who can rewrite the whole chain can also remove the `ANCHOR` entry: only a copy
-of the anchors kept outside the database (e.g. the time stamps, or the output
-of `riskmesh audit anchors`) stops that.
+of the anchors kept outside the database stops that:
+
+```
+riskmesh audit anchors --export anchors.json   # keep it where the database's writers cannot change it
+riskmesh audit verify --against anchors.json   # the log must contain every anchor in the copy
+```
+
+A backup that lacks anchors the storage has is older than they are, or was
+rewritten. `restore --force` refuses it unless you add `--accept-lost-anchors`,
+which the log records.
 
 Anchors are made with `riskmesh audit anchor` / `POST /api/audit-log/anchor`
-and automatically when a period is closed. `verify` then also reports removed
+and automatically when a period is closed. Where users sign in (`[auth] mode`),
+a period cannot be closed without one, until anchoring is set up;
+`[audit] require_anchor` overrides that. `verify` then also reports removed
 newest entries, anchors signed by a key that is not trusted, and time stamps
 that are unsigned, from an authority that is not trusted, or for another hash.
 `riskmesh demo` and `reset_all()` start a new chain.
@@ -2734,6 +2772,12 @@ delete what was reported: the facts, the model card and who closed it are kept
 as an earlier version of the period (`versions`; `period_facts(key,
 version=1)`), `verify` checks that they are unchanged, and the reason is in the
 audit log.
+
+A period that has not begun cannot be closed. Closing one before it has ended,
+or more than two months after, needs a reason (the note), and the period is
+marked with it, since the figures are those of the day it is closed. The 1-5
+scales are kept with the period; a comparison of two periods says when they
+were changed in between, and when a period was reopened.
 
 ### Backtesting the forecast
 
@@ -3181,11 +3225,13 @@ delays that worker's other requests. If the data changes during an analysis, it 
 run again, so a stored run always fits its data.
 
 **The database role.** The API does not log in to PostgreSQL as the superuser
-the image creates (`riskmesh`), but as `riskmesh_app`: it owns the riskmesh
-database and RiskMesh's tables, and can create no roles or databases, nor run
-commands on the database server. The one-off service `db-setup`
-(`docker/db-setup.sh`) sets it up before the API starts, on every `up`; the
-superuser is only used by it and by the backups. **A setup from before this**
+the image creates (`riskmesh`), but as `riskmesh_app`: it owns RiskMesh's
+tables, and can create no roles or databases, nor run commands on the database
+server. The audit log is the exception: it belongs to the superuser, and
+`riskmesh_app` can only read it and add to it. The one-off service `db-setup`
+(`docker/db-setup.sh`) sets this up before the API starts, on every `up`, and
+`db-protect` runs the same script after the API has made its tables; the
+superuser is only used by them and by the backups. **A setup from before this**
 needs `RISKMESH_DB_PASSWORD` in `.env`; the next `docker compose up -d` then
 moves the existing tables to the new role.
 

@@ -30,8 +30,8 @@ CTL, TST, FND = "22222222-0000-4000-8000-000000000001", "22222222-0000-4000-8000
 
 
 class Answer:
-    def __init__(self, body):
-        self.status_code, self._body = 200, body
+    def __init__(self, body, code=200):
+        self.status_code, self._body = code, body
 
     def json(self):
         return self._body
@@ -47,6 +47,8 @@ class FakeApp:
 
     def get(self, path):
         self.asked.append(path)
+        if path == "/api/v1/audit-log/verify" and path not in self.routes:
+            return Answer(None, 404)            # an older version, or one that does not say
         return Answer(self.routes[path])
 
 
@@ -385,3 +387,38 @@ def test_the_integration_addresses_must_be_https(tmp_path):
                    encoding="utf-8")
     with pytest.raises(ValueError, match="Did you mean 'assurancemesh_url'"):
         load_settings(str(cfg))
+
+
+def test_each_sync_is_recorded_with_the_state_it_read(svc):
+    from riskmesh.services.integration import last_syncs
+    am = assurancemesh()
+    am.routes["/api/v1/audit-log/verify"] = {"ok": True, "entries": 7, "head_seq": 7, "head_hash": "ab" * 32}
+    _sync(svc, am=am)
+    _sync(svc, am=am)                                           # changes nothing, but says how fresh the copy is
+    entries = [e for e in svc.list_audit(action="SYNC") if e.changes["owner"][1] == "AssuranceMesh"]
+    assert len(entries) == 2 and entries[0].details == "AssuranceMesh: 0 created, 0 updated"
+    assert entries[0].changes["source"][1]["head_hash"] == "ab" * 32
+    assert set(last_syncs(svc)) == {"ContractMesh", "AssuranceMesh"} and svc.verify_audit()["ok"]
+
+
+def test_a_control_in_place_in_some_of_its_places_is_not_implemented(svc):
+    am = assurancemesh()
+    am.routes[f"/api/v1/controls/{CTL}"]["implementations"] = [{"state": "IMPLEMENTED"}, {"state": "PLANNED"}]
+    _sync(svc, am=am)
+    assert svc.repo.get(Control, CTL).implementation_status == "IN_PROGRESS"
+    am.routes[f"/api/v1/controls/{CTL}"]["implementations"][1]["state"] = "RETIRED"
+    _sync(svc, am=am)
+    assert svc.repo.get(Control, CTL).implementation_status == "IMPLEMENTED"
+
+
+def test_the_sync_brings_how_a_test_was_done_and_who_accepted_a_finding(svc):
+    am = assurancemesh()
+    am.routes[f"/api/v1/controls/{CTL}"]["tests"][0].update(performed_by="Test Person", sample_size=25, exceptions=2,
+                                                            evidence_ids=["ev-1"])
+    am.routes["/api/v1/findings"][0].update(state="RISK_ACCEPTED", acceptance={
+        "decided_by": "Example Director", "decided_on": "2026-03-01", "until": "2027-03-01", "justification": "Small"})
+    _sync(svc, am=am)
+    t, f = svc.repo.get(ControlEvent, TST), svc.repo.get(Finding, FND)
+    assert (t.tester, t.method, t.sample_size, t.exceptions, t.evidence) == ("Test Person", "reperformance", 25, 2, "ev-1")
+    assert (f.status, f.accepted_on, f.accepted_by, f.accepted_until, f.acceptance_reason) == \
+        ("ACCEPTED", "2026-03-01", "Example Director", "2027-03-01", "Small")

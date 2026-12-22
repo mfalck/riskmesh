@@ -1588,13 +1588,18 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
 
     @api.get("/audit-log", response_model=List[s.AuditEntryOut], tags=["audit"])
     async def audit_log(limit: int = 1000, entity_type: Optional[str] = None, action: Optional[str] = None,
-                        entity_id: Optional[str] = None):
-        return [a.to_dict() for a in svc.list_audit(limit, entity_type, action, entity_id)]
+                        entity_id: Optional[str] = None, user: Optional[str] = None,
+                        since: Optional[str] = None, until: Optional[str] = None):
+        """Newest first. `user`: part of the name; `since` and `until`: days (UTC), both included."""
+        return [a.to_dict() for a in svc.list_audit(limit, entity_type, action, entity_id, user, since, until)]
 
     @api.get("/audit-log/verify", tags=["audit"])
     @figures
     def verify_audit(check_data: bool = True):
-        """Checks the hash chain and that stored data matches the last audited state."""
+        """
+        Checks the hash chain and that stored data matches the last audited state. `ok`: nothing is wrong;
+        `proven`: it was also shown that nothing is missing (see `coverage_warnings` and `anchor_warnings`).
+        """
         return svc.verify_audit(check_data)
 
     # -- analysis -----------------------------------------------------------

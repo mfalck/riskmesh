@@ -85,7 +85,8 @@ or accept it, why, and when it is next reviewed.
 *Acceptances* records who has decided to live with a risk, why, how much of it,
 and until when. We, a customer and a regulator accept apart: none stands for
 another. An acceptance is up for a new decision when it expires, or when the
-expected loss has risen by more than 5% since. RiskMesh never accepts anything
+expected loss, or the loss in the worst 1% of years, has risen by more than 5%
+since. RiskMesh never accepts anything
 itself, and no figure depends on it.
 
 *Insurance* holds the policies, with their deductible, limit and premium, and shows

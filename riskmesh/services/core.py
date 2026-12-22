@@ -7,6 +7,7 @@ split out of RiskService; either way this is the only place that writes.
 """
 
 import copy
+import hashlib
 import re
 import threading
 import typing
@@ -14,12 +15,15 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
+from functools import lru_cache
+from pathlib import Path
 from typing import Any, Dict, Iterable, Optional, Set, Tuple, Type, cast
 
 from ..domain import audit, risk_model
 from ..domain.errors import NotFoundError, PermissionDenied, ValidationError
 from ..domain.models import NESTED_REFERENCES, REFERENCES, AuditEntry, BusinessUnit, Entity, nested_ids, without_nested
 from ..storage.base import E, Repository
+from .duties import EvidenceRules
 from .integration import OwnedElsewhere
 
 
@@ -68,6 +72,20 @@ def _package_version() -> str:
     return __version__
 
 
+@lru_cache(maxsize=1)
+def build_hash() -> str:
+    """
+    A hash of the program's own source files: two builds with the same version number can calculate differently.
+    Line endings do not count, so the same commit gives the same hash on every system.
+    """
+    root = Path(__file__).resolve().parent.parent
+    digest = hashlib.sha256()
+    for path in sorted(root.rglob("*.py"), key=lambda p: p.relative_to(root).as_posix()):
+        digest.update(path.relative_to(root).as_posix().encode() + b"\0")
+        digest.update(path.read_bytes().replace(b"\r\n", b"\n") + b"\0")
+    return digest.hexdigest()[:16]
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -82,16 +100,21 @@ def person_behind(actor: str) -> str:
     return (m.group(1) if m else actor).strip().casefold()
 
 
-class ServiceCore(OwnedElsewhere):
+class ServiceCore(OwnedElsewhere, EvidenceRules):
     """Repository, audit chain and generic persistence. Subclasses provide _validate."""
 
-    # [governance] segregation_of_duties: who records a control's test result cannot change it, who creates a
-    # finding cannot close it, and who reopens a period cannot close it again (see _check_duties)
+    # [audit] segregation_of_duties: who records a control's test result cannot change it, who creates a finding
+    # cannot close it, and who reopens a period cannot close it again (see _check_duties and duties.py)
     segregation_of_duties: bool = False
 
     # [audit] residual_check: "warn", or "require": no period is closed while an estimate after controls that the
     # implemented controls contradict has no explanation (see Decisions.explain_residual)
     residual_check: str = "warn"
+
+    # the settings outside the data that decide figures and controls; set where a service is made from a
+    # configuration (bootstrap.py). The audit log then says when they changed (see _note_settings)
+    effective_settings: Optional[Dict[str, Any]] = None
+    _settings_noted = False
 
     # the role of the one signed in on the command line or in the desktop app: every write is checked against it
     # (see _check_role). None: no login, or the API, which checks each request itself.
@@ -237,9 +260,28 @@ class ServiceCore(OwnedElsewhere):
         self._head = (entry.seq, entry.hash)
         return entry
 
+    def _note_settings(self) -> None:
+        """
+        Before the first write with these settings: one entry in the audit log, if they differ from the last
+        ones recorded. Only reading writes nothing, so a change shows from the first change of data under it.
+        """
+        if self.effective_settings is None or self._settings_noted:
+            return
+        noted = max(self.repo.list(AuditEntry, action="SETTINGS"), key=lambda e: e.seq, default=None)
+        before = ((noted.changes or {}).get("settings") or [None, None])[1] if noted else None
+        if before != self.effective_settings:
+            now = self.effective_settings
+            what = "first recorded" if before is None else "changed: " + ", ".join(
+                sorted(k for k in {*before, *now} if before.get(k) != now.get(k)))
+            self._audit("SETTINGS", "settings", None, what, changes={"settings": [before, now]})
+        self._settings_noted = True
+
     def _save(self, entity: Entity, action: str, before: Optional[Entity] = None,
-              details: Optional[str] = None, stamp: bool = True) -> None:
+              details: Optional[str] = None, stamp: bool = True, cascade: bool = False) -> None:
+        """cascade: a reference is cleared because what it pointed to is deleted (nobody edits the entity)."""
         self.check_owner(entity, action, before)
+        if not cascade and not self._syncing:
+            self._check_evidence(entity, action, before)
         if stamp:
             now = _now()
             entity.created_at = entity.created_at or now
@@ -252,6 +294,8 @@ class ServiceCore(OwnedElsewhere):
 
     def _remove(self, entity: Entity, details: Optional[str] = None) -> None:
         self.check_owner(entity, "DELETE")
+        if not self._syncing:
+            self._check_evidence(entity, "DELETE")
         self.repo.delete(type(entity), entity.id)
         self._audit("DELETE", entity.kind, entity.id, details or getattr(entity, "name", None),
                     changes=audit.diff(entity, None), state=None)
@@ -294,11 +338,13 @@ class ServiceCore(OwnedElsewhere):
                 before = copy.deepcopy(ref)
                 if is_list and entity_id in value:
                     setattr(ref, field_name, [v for v in value if v != entity_id])
-                    self._save(ref, "UPDATE", before, f"removed reference to deleted {cls.kind} {entity_id}")
+                    self._save(ref, "UPDATE", before, f"removed reference to deleted {cls.kind} {entity_id}",
+                               cascade=True)
                 elif not is_list and value == entity_id:
                     if _is_optional(src, field_name):
                         setattr(ref, field_name, None)
-                        self._save(ref, "UPDATE", before, f"cleared {field_name} (deleted {cls.kind})")
+                        self._save(ref, "UPDATE", before, f"cleared {field_name} (deleted {cls.kind})",
+                                   cascade=True)
                     else:
                         self._delete(src, ref.id)
         for src, field_name, where, dst in NESTED_REFERENCES:
@@ -309,7 +355,8 @@ class ServiceCore(OwnedElsewhere):
                 if entity_id in nested_ids(value, where):
                     before = copy.deepcopy(ref)
                     setattr(ref, field_name, without_nested(value, where, entity_id))
-                    self._save(ref, "UPDATE", before, f"removed {field_name} entry of deleted {cls.kind} {entity_id}")
+                    self._save(ref, "UPDATE", before, f"removed {field_name} entry of deleted {cls.kind} {entity_id}",
+                               cascade=True)
         self._remove(entity)
 
     def _check_refs(self, entity: Entity, known_ids: Optional[Dict[type, Set[str]]] = None) -> None:

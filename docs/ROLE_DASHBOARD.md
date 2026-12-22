@@ -25,8 +25,8 @@ What needs doing in the register, as a list with the item it is about:
 - risks due for review: past their *Next review* date or, without one, not
   reassessed for a year (counted from *Last reviewed*, else from an imported
   risk's assessment, else from the last change);
-- acceptances to decide on again: expired, or the risk's expected loss has
-  risen by more than 5% since; and risks whose treatment is to accept them
+- acceptances to decide on again: expired, or the risk's expected loss or its
+  loss in the worst 1% of years has risen by more than 5% since; and risks whose treatment is to accept them
   though nobody here has;
 - controls whose last test failed or partly failed, and implemented controls
   not tested for a year;

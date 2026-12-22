@@ -123,9 +123,13 @@ class _Story:
         run = svc.prepare_closing()
         figures = [u["id"] for u in run.report["closing"]["uncertain"]]
         for key in keys:
-            svc.close_period(key, note="Demo data", prepare=False,
-                             accept={"run_id": run.id, "figures": figures, "reason": ACCEPT_REASON}
-                             if figures else None)
+            required, svc.require_anchor = svc.require_anchor, False   # invented figures: nobody relies on them
+            try:
+                svc.close_period(key, note="Demo data", prepare=False,
+                                 accept={"run_id": run.id, "figures": figures, "reason": ACCEPT_REASON}
+                                 if figures else None)
+            finally:
+                svc.require_anchor = required
 
     def finish(self) -> None:
         self.on(self.today + timedelta(days=1))

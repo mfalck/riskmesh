@@ -279,6 +279,8 @@ class RoleDashboard:
             return "To be accepted, but nobody has"
         if row["problem"] == "EXPIRED":
             return f"Acceptance expired {row['valid_until']}"
+        if row["problem"] == "TAIL_HIGHER":
+            return "The worst years have become worse since it was accepted"
         return "Expected loss has risen since it was accepted"
 
     # -- owner ----------------------------------------------------------------------------------

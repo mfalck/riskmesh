@@ -61,6 +61,11 @@ def _acceptances(args, svc: RiskService) -> int:
             if a["accepted_loss"] is not None:
                 print(f"  expected loss a year: {money(a['accepted_loss']).strip()} then, "
                       f"{money(a['loss_now'] or 0).strip()} now")
+            if a["accepted_tail"] is not None and a["tail_now"] is not None:
+                print(f"  in the worst 1% of years: {money(a['accepted_tail']).strip()} then, "
+                      f"{money(a['tail_now']).strip()} now")
+            if a["recorded_on"] and a["recorded_on"] != a["accepted_on"]:
+                print(f"  recorded {a['recorded_on']}")
             print(f"  {a['justification']}")
             print(f"  id: {a['id']}")
         if not rows:
@@ -1293,6 +1298,8 @@ def _period(args, svc: RiskService) -> int:
                   + (f"  {d['uncertain_count']} uncertain figures" if d.get("uncertain_count") else "")
                   + ("  (uncertainty not known)" if d["method"] and d.get("uncertain_count") is None else "")
                   + (f"  ({p.note})" if p.note else ""))
+            for remark in d.get("remarks", []):
+                print(f"          {remark}")
             for a in d["accepted"]:
                 print(f"          by {a['by']}: {a['reason']}")
     elif cmd == "compare":
@@ -1316,6 +1323,9 @@ def _period(args, svc: RiskService) -> int:
             print(f"  change in the risk     {money(split['risk'])}\n  change of method       {money(split['method'])}")
         if c["method"]["note"]:
             print(f"  {c['method']['note']}")
+        for key, remarks in c["remarks"].items():
+            for remark in remarks:
+                print(f"  {key}: {remark}")
         print(f"\n{'Risk':<30}{'Status':<10}{c['a']:>14}{c['b']:>14}{'Change':>14}")
         for r in c["risks"]:
             e = r["eal_residual"]
@@ -1927,9 +1937,9 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--party", type=str.upper, choices=["INTERNAL", "CUSTOMER", "REGULATOR"], help="default: internal")
     x.add_argument("--customer", help="whose acceptance, for a customer's")
     x.add_argument("--on", dest="accepted_on", metavar="DATE", help="default: today")
-    x.add_argument("--until", dest="valid_until", metavar="DATE", help="to be decided again after it")
+    x.add_argument("--until", dest="valid_until", metavar="DATE", required=True, help="to be decided again after it")
     x.add_argument("--scope", help="what of the risk is accepted, and on which conditions")
-    x.add_argument("--reference", help="where the decision is written down")
+    x.add_argument("--reference", required=True, help="where the decision is written down, e.g. the minutes")
     x = acc_sub.add_parser("withdraw", help="an acceptance that no longer holds")
     x.add_argument("id")
     x.add_argument("--reason", required=True, help="kept in the audit log")
@@ -2090,6 +2100,8 @@ def build_parser() -> argparse.ArgumentParser:
     rs.add_argument("--force", action="store_true", help="delete existing data first")
     rs.add_argument("--accept-failed-verification", action="store_true",
                     help="restore a backup whose audit chain or data do not verify (to recover a damaged system)")
+    rs.add_argument("--accept-lost-anchors", action="store_true",
+                    help="restore a backup that lacks anchors the storage has (it is older than they are)")
 
     syn = sub.add_parser("sync", help="bring in what ContractMesh and AssuranceMesh own ([integration] in the config)")
     syn.add_argument("--remove-missing", action="store_true",
@@ -2107,15 +2119,22 @@ def build_parser() -> argparse.ArgumentParser:
     aud_sub = aud.add_subparsers(dest="audit_command", required=True)
     ver = aud_sub.add_parser("verify", help="check the hash chain and the data against it")
     ver.add_argument("--chain-only", action="store_true", help="do not compare the stored data")
+    ver.add_argument("--against", metavar="FILE",
+                     help="a copy of the anchors kept elsewhere (audit anchors --export): the log must contain them")
     kg = aud_sub.add_parser("keygen", help="create a key for signing anchors (Ed25519 and ML-DSA-65)")
     kg.add_argument("path", nargs="?", default="riskmesh-audit-key.pem")
     kg.add_argument("--force", action="store_true")
     an = aud_sub.add_parser("anchor", help="sign and/or time-stamp the current chain head")
     an.add_argument("--reason")
-    aud_sub.add_parser("anchors", help="list anchors")
+    al = aud_sub.add_parser("anchors", help="list anchors")
+    al.add_argument("--export", metavar="FILE", help="write them to a file, to keep away from the database")
     log_ = aud_sub.add_parser("log", help="show the newest audit entries")
     log_.add_argument("--limit", type=int, default=20)
     log_.add_argument("--entity", help="history of one entity id")
+    log_.add_argument("--by", metavar="USER", help="only this user's (part of the name is enough)")
+    log_.add_argument("--action", type=str.upper, help="only this action, e.g. DELETE, IMPORT, RESTORE")
+    log_.add_argument("--since", metavar="DATE", help="from this day (YYYY-MM-DD, UTC)")
+    log_.add_argument("--until", metavar="DATE", help="to and including this day (YYYY-MM-DD, UTC)")
 
     srv = sub.add_parser("serve", help="start the REST API")
     srv.add_argument("--host", help="default: [api] host")
@@ -2783,7 +2802,8 @@ def run(args, svc: RiskService) -> int:
     elif args.command == "restore":
         raw = files.read_at_most(args.file, files.MAX_IMPORT_BYTES)
         result = svc.restore_data(jsonfile.loads_object(raw, "The backup file"), force=args.force,
-                                  accept_failed_verification=args.accept_failed_verification)
+                                  accept_failed_verification=args.accept_failed_verification,
+                                  accept_lost_anchors=args.accept_lost_anchors)
         print("Restored:", ", ".join(f"{v} {k}" for k, v in result["restored"].items() if v))
         if result["tokens_not_restored"]:
             print(f"Not restored: {result['tokens_not_restored']} login sessions and API keys. "
@@ -3374,7 +3394,8 @@ def run(args, svc: RiskService) -> int:
             if hit is None:
                 print(f"Error: no risk called {args.update!r}", file=sys.stderr)
                 return 1
-            svc.update_assessment_method(hit.id)
+            with svc.context(reason=args.reason or svc.reason):
+                svc.update_assessment_method(hit.id)
             print(f"{hit.name} now uses the current version of its method (recorded in the audit log).")
             return 0
         print("quantitative  Frequency and loss distributions, entered directly")
@@ -3477,13 +3498,24 @@ def run(args, svc: RiskService) -> int:
 
     elif args.command == "audit" and args.audit_command == "anchors":
         from ..domain import anchoring
+        if args.export:
+            kept = svc.export_anchors()
+            if not kept["anchors"]:
+                print("Error: there are no anchors to export yet (riskmesh audit anchor)", file=sys.stderr)
+                return 1
+            Path(args.export).write_text(json.dumps(kept, indent=1), encoding="utf-8")
+            print(f"Wrote {len(kept['anchors'])} anchors to {args.export}. Keep it where those who can write to the "
+                  "database cannot change it, and use it with: riskmesh audit verify --against")
+            return 0
         for a in svc.list_anchors():
             print(f"{(a.created_at or '')[:19]}  {anchoring.describe(a.to_dict())}  {a.reason or ''}")
             if a.public_key:
                 print(f"{'':21}key fingerprint {anchoring.key_fingerprint(a.public_key)}")
 
     elif args.command == "audit" and args.audit_command == "verify":
-        result = svc.verify_audit(check_data=not args.chain_only)
+        against = jsonfile.loads_object(files.read_at_most(args.against, files.MAX_IMPORT_BYTES), "The copy") \
+            if args.against else None
+        result = svc.verify_audit(check_data=not args.chain_only, against=against)
         print(f"Entries: {result['entries']}   head: #{result['head_seq']} {result['head_hash']}")
         for err in result["chain_errors"]:
             print(f"  CHAIN  #{err['seq']}: {err['error']}")
@@ -3497,18 +3529,22 @@ def run(args, svc: RiskService) -> int:
             print(f"Anchors: {len(result['anchors'])}, newest covers #{max(a['seq'] for a in result['anchors'])}")
         for warn in result.get("coverage_warnings", []):
             print(f"  NOTE   {warn}")
+        if result["compared_with"]:
+            print(f"Compared with {result['compared_with']} anchors kept in {args.against}")
         if result["ok"] and result.get("anchor_warnings"):
-            print("OK - audit log intact; the anchors' proofs were not all checked against trust kept outside "
+            print("NOT PROVEN - audit log intact; the anchors' proofs were not all checked against trust kept outside "
                   "the database (see WARN)")
         elif result["ok"] and result.get("coverage_warnings"):
-            print("OK - audit log intact as far as it goes; its newest entries are not covered by an anchor "
+            print("NOT PROVEN - audit log intact as far as it goes; its newest entries are not covered by an anchor "
                   "(see NOTE)")
         else:
             print("OK - audit log intact" if result["ok"] else "FAILED - see errors above")
-        return 0 if result["ok"] else 2
+        # a job that only looks at the exit code must not take "nothing found wrong" for "shown to be complete"
+        return 0 if result["proven"] else 3 if result["ok"] else 2
 
     elif args.command == "audit" and args.audit_command == "log":
-        for entry in svc.list_audit(args.limit, entity_id=args.entity):
+        for entry in svc.list_audit(args.limit, action=args.action, entity_id=args.entity, user=args.by,
+                                    since=args.since, until=args.until):
             print(f"#{entry.seq:<5} {entry.timestamp[:19]}  {entry.user_id:<12} {entry.action:<7} "
                   f"{entry.entity_type:<13} {(entry.details or '')[:30]:<30} [{entry.source}]"
                   + (f"  reason: {entry.reason}" if entry.reason else ""))

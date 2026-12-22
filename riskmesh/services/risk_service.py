@@ -62,7 +62,7 @@ from .anchors import ANCHOR_WRITE_METHODS, AnchorAdmin
 from .assurance import ASSURANCE_WRITE_METHODS, AssuranceReports
 from .branding import Branding
 from .closing import CLOSING_WRITE_METHODS, Closing
-from .core import ScoringScale, _is_optional, _now, _package_version  # noqa: F401
+from .core import ScoringScale, _is_optional, _now, _package_version, build_hash  # noqa: F401
 from .currency import Currencies
 from .customer_report import CustomerReport
 from .decisions import DECISION_WRITE_METHODS, Decisions
@@ -74,6 +74,7 @@ from .excel import ExcelExchange
 from .frameworks import FRAMEWORK_WRITE_METHODS, ControlFrameworks
 from .incidents import INCIDENT_WRITE_METHODS, Incidents
 from .insurance import INSURANCE_WRITE_METHODS, Insurance
+from .integration import last_syncs
 from .kris import KRI_WRITE_METHODS, KrisFindings
 from .management_report import ManagementReport
 from .objectives import OBJECTIVE_WRITE_METHODS, Objectives
@@ -90,7 +91,7 @@ from .significance import Significance
 from .third_party import THIRD_PARTY_WRITE_METHODS, ThirdParty
 from .threats import THREAT_WRITE_METHODS, Threats
 from .tour import Tour
-from .users import USER_WRITE_METHODS, UserAdmin
+from .users import USER_WRITE_METHODS, UserAdmin, token_state
 
 log = logging.getLogger(__name__)
 
@@ -115,6 +116,30 @@ def _finite(e: Entity) -> None:
 
 # the copula of the calculation this thread is in (None: the one chosen), see RiskService._with_copula
 _PINNED_COPULA: ContextVar[Optional[copulas.Copula]] = ContextVar("riskmesh_copula", default=None)
+
+
+# what an estimate is made of: a change of anything else does not make it newer (the model card's "old" estimates)
+ESTIMATE_FIELDS = frozenset(("frequency", "impact", "residual_frequency", "residual_impact", "events", "method",
+                             "method_inputs"))
+MANY_A_YEAR = 1_000        # more events a year than this looks like a wrong unit
+LARGE_LOSS_BANDS = 1_000   # so does an average loss this many times the highest band of the scale
+
+
+def _no_numbers_as_text(value: Any, name: str) -> None:
+    """Refuses "1e3" or "1.000" in an estimate: as text, what was meant is a guess (a thousand or one?)."""
+    if isinstance(value, dict):
+        for k, v in value.items():
+            if k not in ("name", "id", "note", "description", "method_version"):
+                _no_numbers_as_text(v, f"{name}.{k}")
+    elif isinstance(value, (list, tuple)):
+        for v in value:
+            _no_numbers_as_text(v, name)
+    elif isinstance(value, str):
+        try:
+            float(value)
+        except ValueError:
+            return
+        raise ValidationError(f"{name}: {value[:40]!r} is text; give it as a number (without quotes).")
 
 
 class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfolio, Incidents, DoraExtract, Evidence,
@@ -183,10 +208,15 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         self.repo.clear()
         self._head = None
         self._last_audit_ts = None
+        self._settings_noted = False   # the new chain starts without them
         for t in tokens:
             self.repo.save(t)
         for u in users:
             self._save(u, "CREATE", details=f"{u.username} (kept when the data was reset)", stamp=False)
+        for t in tokens:
+            if t.token_type == "api":   # an API key the log does not know is an error (check_tokens)
+                self._audit("TOKEN", t.kind, t.id, f"API token '{t.name}' (kept when the data was reset)",
+                            state=token_state(t))
 
     # =====================================================================
     # Example data: marked as such wherever it goes (riskmesh demo)
@@ -259,13 +289,13 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         }
 
     def restore_data(self, backup: Dict[str, Any], force: bool = False,
-                     accept_failed_verification: bool = False) -> Dict[str, Any]:
+                     accept_failed_verification: bool = False, accept_lost_anchors: bool = False) -> Dict[str, Any]:
         """A backup brought back as it was, also what ContractMesh or AssuranceMesh owns: see _restore_data."""
         with self.syncing():
-            return self._restore_data(backup, force, accept_failed_verification)
+            return self._restore_data(backup, force, accept_failed_verification, accept_lost_anchors)
 
     def _restore_data(self, backup: Dict[str, Any], force: bool = False,
-                      accept_failed_verification: bool = False) -> Dict[str, Any]:
+                      accept_failed_verification: bool = False, accept_lost_anchors: bool = False) -> Dict[str, Any]:
         """
         Restores a backup into this (empty) storage exactly as it was. With force=True existing
         data is deleted first.
@@ -277,12 +307,20 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         can compute it again. accept_failed_verification=True keeps a backup that fails (to
         recover a system whose own verification already failed) and reports the failure.
 
+        The restored log ends with a RESTORE entry: what was restored, over what. A backup that lacks anchors
+        the storage has is older than they are, or was rewritten; it is refused unless
+        accept_lost_anchors=True, which is recorded too.
+
         Login sessions and API keys are never restored, also not from older backups that contain
         them: users log in again and create new API keys. The audit trail does not record them in
         a form verify_audit() can compare, so a backup rewritten with a token whose secret the
         writer knows would otherwise be restored as valid.
         """
         content = self._backup_content(backup)
+        replaced = self.repo.latest(AuditEntry, "seq")
+        known = [a.to_dict() for a in self.list_anchors()]
+        lost: List[Dict[str, Any]] = []
+        self._settings_noted = False   # the restored log may have others
         try:
             with self.repo.transaction():
                 if any(self.repo.list(cls) for cls in ENTITY_TYPES):
@@ -312,10 +350,24 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
                     raise ValidationError(
                         "The backup failed verification and was not restored; the storage is unchanged. "
                         + "; ".join(problems[:5]) + (f" (and {len(problems) - 5} more)" if len(problems) > 5 else ""))
+                lost = self.missing_anchors(known, {e.seq: e for e in self.repo.list(AuditEntry)})
+                if lost and not accept_lost_anchors:
+                    raise ConflictError(
+                        f"The backup does not contain {len(lost)} of the {len(known)} anchors that are here (the "
+                        f"newest at entry #{max(a['seq'] for a in lost)}): it is older than them, or its log was "
+                        "rewritten. Nothing was restored. To go back to it anyway, accept losing them "
+                        "(--accept-lost-anchors); that is recorded in the log.")
+                self._audit("RESTORE", "data", None,
+                            f"backup of {backup.get('created_at')} restored"
+                            + (f" over a log of {replaced.seq} entries" if replaced else "")
+                            + (f"; {len(lost)} anchors were lost" if lost else "")
+                            + ("" if result["ok"] else "; it did not pass verification"),
+                            changes={"head": [replaced.hash if replaced else None, result["head_hash"]],
+                                     "content_sha256": [None, backup.get("content_sha256")]})
         finally:
             self._head = None  # a refused restore leaves the chain as it was; read its head again
             self._last_audit_ts = None
-        return {"restored": counts, "verification": result,
+        return {"restored": counts, "verification": result, "lost_anchors": lost,
                 "tokens_not_restored": len(content.get(ApiToken.kind) or [])}
 
     def _check_runs(self, entries: List[AuditEntry]) -> List[Dict[str, Any]]:
@@ -382,7 +434,7 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
     # Audit verification
     # =====================================================================
 
-    def verify_audit(self, check_data: bool = True) -> Dict[str, Any]:
+    def verify_audit(self, check_data: bool = True, against: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """
         Checks that the audit chain is intact and (optionally) that the stored
         data matches the last audited state of every entity.
@@ -390,8 +442,11 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         Detects: altered entries, removed or inserted entries, reordering, and
         data changed or deleted outside RiskMesh. It cannot detect removal of
         the newest entries unless the returned head hash is kept somewhere else
-        and compared later ("anchoring").
+        and compared later ("anchoring"). `against` is such a copy (export_anchors()): the chain must contain
+        every anchor in it. `proven` is false when the log is intact as far as it goes, but its completeness or
+        the anchors' proofs could not be shown.
         """
+        kept = self.read_anchors(against) if against is not None else None
         entries = sorted(self.repo.list(AuditEntry), key=lambda e: e.seq)
         chain_errors = verify_chain(entries, audit.entry_hash)
 
@@ -426,6 +481,9 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         if check_data:
             data_errors.extend(self.check_periods())
             data_errors.extend(self.check_archive(entries))
+            data_errors.extend(self.check_tokens(entries))
+        if kept is not None:
+            anchors["anchor_errors"].extend(self.missing_anchors(kept, {e.seq: e for e in entries}))
         # what the chain alone cannot show: the newest entries removed, from the end, leave a chain that is intact
         coverage: List[str] = []
         newest = max((a["seq"] for a in anchors["anchors"]), default=0)
@@ -437,8 +495,11 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         elif uncovered := [e for e in entries if e.seq > newest and e.action != "ANCHOR"]:  # not the anchor's own
             coverage.append(f"{len(uncovered)} entries after the newest anchor (#{newest}) are not covered: their "
                             "removal from the end could not be detected. Anchor again (riskmesh audit anchor).")
+        ok = not chain_errors and not data_errors and not anchors["anchor_errors"]
         return {
-            "ok": not chain_errors and not data_errors and not anchors["anchor_errors"],
+            "ok": ok,
+            "proven": ok and not coverage and not anchors["anchor_warnings"],
+            "compared_with": len(kept) if kept is not None else None,
             "coverage_warnings": coverage,
             **anchors,
             "entries": len(entries),
@@ -452,6 +513,9 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
 
     def _validate(self, e: Entity) -> None:
         _finite(e)
+        if isinstance(e, Risk):
+            for name in ("frequency", "impact", "residual_frequency", "residual_impact", "events", "method_inputs"):
+                _no_numbers_as_text(getattr(e, name), name)
         if isinstance(e, CurrencySetting):
             self._validate_currency(e)
         elif isinstance(e, BusinessUnit):
@@ -588,6 +652,12 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
             if e.status in RECORDED_RESULTS and str(e.date)[:10] > date.today().isoformat():
                 raise ValidationError(f"A result ({e.status}) cannot be dated in the future ({e.date}); a test that "
                                       "is planned is IN_PROGRESS.")
+            for name in ("sample_size", "exceptions"):
+                n = getattr(e, name)
+                if n is not None and (isinstance(n, bool) or not isinstance(n, int) or n < 0):
+                    raise ValidationError(f"{name} must be a whole number, 0 or more.")
+            if e.sample_size is not None and (e.exceptions or 0) > e.sample_size:
+                raise ValidationError("A test cannot have more exceptions than items in its sample.")
         elif not (self._validate_portfolio(e) or self._validate_incident(e) or self._validate_evidence(e)
                      or self._validate_objective(e) or self._validate_insurance(e) or self._validate_acceptance(e)
                      or self._validate_threat(e) or self._validate_driver(e)
@@ -921,6 +991,13 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         """
         key = method or (stored.method if stored else None)
         inputs = data.get("method_inputs")
+        if stored is not None and stored.method == key and isinstance(inputs, dict) and inputs.get("method_version") \
+                and stored.method_inputs.get("method_version") \
+                and str(inputs["method_version"]) != str(stored.method_inputs["method_version"]):
+            raise ValidationError(
+                f"The assessment of '{stored.name}' was made with version {stored.method_inputs['method_version']} of "
+                "its method. Another version can give other figures, so it is not changed along with the inputs: use "
+                f"'riskmesh methods --update \"{stored.name}\"' (POST /risks/<id>/update-method), with the reason.")
         if not key or key == methods.QUANTITATIVE or not isinstance(inputs, dict):
             return
         try:
@@ -940,11 +1017,12 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
             pass  # _validate reports what is wrong
         data["method_inputs"] = {k: v for k, v in inputs.items() if k != "method_version"}
 
-    def outdated_assessments(self) -> List[Dict[str, Any]]:
+    def outdated_assessments(self, every: bool = False) -> List[Dict[str, Any]]:
         """
         Risks assessed with an earlier version of a method whose figures have since been
         corrected, with the figures as they are and as the current version gives them. Each is
-        the risk's own annual loss, before drivers and outages. Nothing is changed.
+        the risk's own annual loss, before drivers and outages. Nothing is changed. every: also
+        those made with an earlier version that is not wrong, only replaced (`reason` is then None).
         """
         out = []
         for risk in self.list_risks():
@@ -953,7 +1031,8 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
             try:
                 m = methods.get(risk.method)
                 why = m.outdated(risk.method_inputs)
-                if not why:
+                version = risk.method_inputs.get("method_version")
+                if not why and not (every and version and str(version) != str(m.version)):
                     continue
                 inputs = m.validate(m.upgraded(risk.method_inputs))
                 new = decisions.adjust_specs(m.to_specs(inputs, self.scoring), risk.method_adjustments)
@@ -978,11 +1057,17 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         return {f: stats[f] for f in ("mean", "p50", "p80", "p90", "p99")}
 
     def update_assessment_method(self, risk_id: str) -> Risk:
-        """Recalculates one risk with the current version of its method; recorded with the old and new figures."""
-        row = next((r for r in self.outdated_assessments() if r["id"] == risk_id), None)
+        """
+        Recalculates one risk with the current version of its method; recorded with the old and new figures.
+        A version that is not known to be wrong is only replaced for a reason.
+        """
+        row = next((r for r in self.outdated_assessments(every=True) if r["id"] == risk_id), None)
         if row is None:
             self.get_risk(risk_id)
             raise ValidationError("This risk already uses the current version of its method.")
+        if not row["reason"]:
+            self._need_reason(f"Version {row['version']} of the {row['method']} method is not wrong, only replaced, and "
+                              "another version can give other figures")
         part = row["residual"] or row["inherent"]
         basis = (f"{row['method']} method version {row['version']} -> {row['current_version']}: expected annual loss "
                  f"{part['now']['mean']:,.0f} -> {part['updated']['mean']:,.0f}, "
@@ -1150,15 +1235,8 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
     def update_control_event(self, event_id: str, **changes: Any) -> ControlEvent:
         """
         A recorded result (passed, failed, partial) is evidence: changing it needs a reason, and with
-        segregation of duties someone other than who recorded it.
+        segregation of duties someone other than who recorded it (see duties.py).
         """
-        event = self.get_control_event(event_id)
-        if "status" in changes and changes["status"] != event.status and event.status in RECORDED_RESULTS:
-            if not (self.reason or "").strip():
-                raise ValidationError(f"The test result was recorded as {event.status}: give the reason for "
-                                      "changing it (recorded in the audit log).")
-            self._check_duties("changing a recorded test result", self.last_set_by("control_event", event_id,
-                                                                                   "status"))
         return self._update(ControlEvent, event_id, changes)
 
     def delete_control_event(self, event_id: str) -> None:
@@ -1169,11 +1247,21 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
     # =====================================================================
 
     def list_audit(self, limit: int = 1000, entity_type: Optional[str] = None,
-                   action: Optional[str] = None, entity_id: Optional[str] = None) -> List[AuditEntry]:
-        """Newest first. With entity_id: the full history of one entity."""
+                   action: Optional[str] = None, entity_id: Optional[str] = None, user: Optional[str] = None,
+                   since: Optional[str] = None, until: Optional[str] = None) -> List[AuditEntry]:
+        """
+        Newest first. With entity_id: the full history of one entity. `user`: part of the name is enough;
+        `since` and `until`: days (UTC), both included.
+        """
+        for name, day in (("since", since), ("until", until)):
+            if day:
+                self._date(day, name)
         filters = {k: v for k, v in (("entity_type", entity_type), ("action", action),
                                      ("entity_id", entity_id)) if v}
-        entries = sorted(self.repo.list(AuditEntry, **filters), key=lambda a: a.seq, reverse=True)
+        entries = sorted((e for e in self.repo.list(AuditEntry, **filters)
+                          if (not user or user.strip().casefold() in e.user_id.casefold())
+                          and (not since or e.timestamp[:10] >= since[:10])
+                          and (not until or e.timestamp[:10] <= until[:10])), key=lambda a: a.seq, reverse=True)
         return entries[:max(1, min(limit, 10_000))]
 
     # =====================================================================
@@ -1478,6 +1566,43 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         return self._remembered("uncertainty", {"draws": draws, "seed": seed, "common": common, "shared": shared},
                                 unit_id, calculate)
 
+    # [model]: who owns the model, who validated its use here, and when; shown on the model card
+    model_governance: Dict[str, Any] = {}
+
+    def _estimates_changed(self) -> Dict[str, str]:
+        """When each risk's estimates last changed, from the audit log: a new description does not make them newer."""
+        out: Dict[str, str] = {}
+        for e in self.repo.list(AuditEntry, entity_type=Risk.kind):
+            if e.entity_id and (e.action == "CREATE" or ESTIMATE_FIELDS & set(e.changes or {})):
+                out[e.entity_id] = max(out.get(e.entity_id, ""), e.timestamp)
+        return out
+
+    def _implausible(self, risk: Risk) -> List[str]:
+        """Estimates that are allowed but look like a slip: a wrong unit, or before and after swapped."""
+        found: List[str] = []
+        try:
+            before, after = self._own_events_and_loss(risk, ""), self._own_events_and_loss(risk, "residual_")
+        except (ValueError, TypeError, KeyError, ArithmeticError):
+            return found
+        if before[0] > MANY_A_YEAR:
+            found.append(f"'{risk.name}': {before[0]:,.0f} events a year.")
+        if before[1] > LARGE_LOSS_BANDS * max(self.scoring.impact_bands):
+            found.append(f"'{risk.name}': an average loss of {before[1]:,.0f} per event, more than {LARGE_LOSS_BANDS} "
+                         "times the highest band of the scale.")
+        for i, what in enumerate(("events a year", "average loss per event")):
+            if after[i] > before[i] * 1.001:
+                found.append(f"'{risk.name}': the {what} is higher after controls ({after[i]:,.2f}) than before "
+                             f"({before[i]:,.2f}).")
+        return found
+
+    @staticmethod
+    def _own_events_and_loss(risk: Risk, prefix: str) -> Tuple[float, float]:
+        frequency = getattr(risk, prefix + "frequency") or risk.frequency
+        impact = getattr(risk, prefix + "impact") or risk.impact
+        events = risk_model.expected_annual_loss(frequency, {"dist": "fixed", "value": 1.0})
+        loss = risk_model.build_impact_distribution(impact)
+        return events, float(loss.mean()) if loss is not None else float(impact["value"])
+
     def model_card(self, unit_id: Optional[str] = None, run_id: Optional[str] = None, checks: bool = False,
                    stop: Optional[Callable[[], bool]] = None,
                    progress: Optional[Callable[[int, str], None]] = None) -> Dict[str, Any]:
@@ -1548,7 +1673,10 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
                 label += f" v{r.method_inputs['method_version']}"
             methods[label] = methods.get(label, 0) + 1
         cutoff = (datetime.now(timezone.utc) - timedelta(days=modelcard.OLD_ESTIMATE_DAYS)).isoformat()
-        old = sum(1 for r in risks if (r.updated_at or r.created_at or cutoff) < cutoff)
+        estimated = self._estimates_changed()
+        old = sum(1 for r in risks if max(estimated.get(r.id) or r.created_at or r.updated_at or cutoff,
+                                          r.last_reviewed or "") < cutoff)
+        implausible = [line for r in risks for line in self._implausible(r)]
 
         closed = [p for p in self.list_periods() if p.status == "closed" and p.run_id]
         last_check = None
@@ -1610,7 +1738,11 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
             "inputs": {"risks": len(risks), "by_source": by_source,
                        "share_of_expected_loss": share,
                        "share_by_source": dict(share),
-                       "with_evidence": with_evidence, "calibrated": calibrated, "methods": methods, "old": old},
+                       "with_evidence": with_evidence, "calibrated": calibrated, "methods": methods, "old": old,
+                       "without_owner": sum(1 for r in risks if not r.owner_id),
+                       "implausible": implausible[:20]},
+            "governance": {k: self.model_governance.get(k) or None for k in ("owner", "validator", "validated_on")},
+            "sources": last_syncs(self),
             "outcomes": {"closed_periods": len(closed), "last_check": last_check},
             "checks": found, "check_lines": lines,
             "non_monetary": sum(1 for r in risks if r.non_monetary),
@@ -2077,7 +2209,7 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
                           mode=mode, engine=engine, params=params, report=report, created_by=self.actor,
                           package_version=_package_version(), audit_seq=head_seq, audit_hash=head_hash,
                           duration_ms=duration_ms, label=label or None, currency=self.currency_code,
-                          inputs=inputs)
+                          inputs=inputs, build=build_hash())
         run.created_at = run.updated_at = _now()
         self.repo.save(run)
         self._audit("RUN", run.kind, run.id,
@@ -2272,7 +2404,13 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
                 **{cls.collection: [e.to_dict() for e in self.repo.list(cls)] for cls in DATA_TYPES}}
 
     def import_data(self, data: Dict[str, Any], replace: bool = True) -> Dict[str, int]:
-        """An export brought back, also what ContractMesh or AssuranceMesh owns: see _import_data."""
+        """
+        An export brought back: see _import_data. Only one that replaces everything (for administrators) is
+        taken as it is; a merge follows the same rules as changing the entities one by one, both for what
+        ContractMesh or AssuranceMesh owns and for evidence (duties.py).
+        """
+        if not replace:
+            return self._import_data(data, replace)
         with self.syncing():
             return self._import_data(data, replace)
 
@@ -2482,9 +2620,12 @@ def _write(method):
         with self.repo.transaction():
             self._tx_depth += 1
             self._head = None  # another process may have appended: re-read under the lock
+            noted = self._settings_noted
             try:
+                self._note_settings()
                 return method(self, *args, **kwargs)
             except BaseException:
+                self._settings_noted = noted
                 self._head = None  # the transaction is rolled back, so is our view of the chain
                 raise
             finally:

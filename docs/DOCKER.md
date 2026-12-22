@@ -14,11 +14,24 @@ What you get from `docker-compose.yml`:
 | --- | --- |
 | `db` | PostgreSQL 16, data in the Docker volume `pgdata` |
 | `db-setup` | runs once on every start: gives the API its own database role without superuser rights |
+| `db-protect` | the same script again, after the API has made its tables: takes the audit log out of the API's hands |
 | `api` | the RiskMesh API on port 8000, login on, two worker processes |
 | `backup` | a daily `pg_dump` into `./backups`, kept for 30 days |
 
 The web app is a separate project and is not part of this setup. The API and
 its command line work without it.
+
+The audit log belongs to the database's superuser, and the API can only read it
+and add to it. Two things need it given back for a moment: an upgrade that adds
+a column to it (RiskMesh then stops and says so), and replacing all data with
+`riskmesh restore --force`:
+
+```
+docker compose stop api
+docker compose run --rm -e RISKMESH_PROTECT_AUDIT=false db-setup
+# upgrade or restore, then protect it again:
+docker compose run --rm db-setup
+```
 
 ## 1. Install Docker
 

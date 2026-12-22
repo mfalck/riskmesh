@@ -31,6 +31,7 @@ import os
 import re
 import sys
 from dataclasses import asdict, dataclass, field, replace
+from datetime import date
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -137,10 +138,19 @@ segregation_of_duties = false
 # Estimates after controls that the implemented controls contradict: "warn" shows them wherever the figures are
 # used; "require" also refuses to close a period until each is corrected or explained (riskmesh residual-check).
 residual_check = "warn"
+# Refuse to close a period without an anchor. Default: true where users sign in ([auth] mode), else false.
+# require_anchor = true
 # What `verify` trusts. Keep these outside the database (and ideally outside the server's reach):
 # without them a verification only shows that an anchor agrees with the key and certificate stored in it.
 # tsa_ca_file = "tsa-ca.pem"        # the authority's CA certificate(s), PEM; relative to this file
 # trusted_keys = ["<64 hex digits>"]  # fingerprints of the signing keys (riskmesh audit keygen prints it)
+
+[model]
+# Shown on the model card: who answers for the model, and who, independent of its owner, checked that it fits
+# what it is used for here. Empty: the card says that it is not recorded.
+owner = ""
+validator = ""
+validated_on = ""                   # YYYY-MM-DD
 
 [auth]
 # none       = no login (single user on your own machine; the API is open to anyone who can reach it)
@@ -240,6 +250,8 @@ class Settings:
     anchor_on_period_close: bool = True
     segregation_of_duties: bool = False
     residual_check: str = "warn"       # warn | require
+    require_anchor: Optional[bool] = None  # no closing without an anchor; None: only when users sign in
+    model_governance: Dict[str, str] = field(default_factory=dict)   # [model] owner, validator, validated_on
     reference_urls: Dict[str, str] = field(default_factory=dict)   # [reference] epss_url, kev_url
     # [integration]: the applications that own suppliers, services and customers (ContractMesh) and controls,
     # tests and findings (AssuranceMesh); empty: RiskMesh owns them itself
@@ -494,7 +506,8 @@ KNOWN_KEYS: Dict[str, Any] = _keys(
     reference=_keys("epss_url", "kev_url"),
     integration=_keys("contractmesh_url", "assurancemesh_url"),
     audit=_keys("signing_key", "tsa_url", "tsa_ca_file", "trusted_keys", "anchor_on_period_close",
-                "segregation_of_duties", "residual_check"),
+                "segregation_of_duties", "residual_check", "require_anchor"),
+    model=_keys("owner", "validator", "validated_on"),
     auth=_keys("mode", "session_hours",
                oidc=_keys("issuer", "session_hours", "client_id", "client_secret", "client_secret_env", "redirect_uri",
                           "frontend_url", "scopes", "username_claim", "role_claim", "default_role", role_map={})),
@@ -614,6 +627,15 @@ def load_settings(path: Optional[str] = None) -> Settings:
         s.residual_check = str(audit_cfg.get("residual_check", s.residual_check))
         if s.residual_check not in ("warn", "require"):
             raise ValueError(f"[audit] residual_check must be \"warn\" or \"require\" (got {s.residual_check!r}).")
+        if audit_cfg.get("require_anchor") is not None:
+            s.require_anchor = bool(audit_cfg["require_anchor"])
+        s.model_governance = {k: str(v).strip() for k, v in data.get("model", {}).items() if str(v).strip()}
+        if s.model_governance.get("validated_on"):
+            try:
+                date.fromisoformat(s.model_governance["validated_on"])
+            except ValueError:
+                raise ValueError("[model] validated_on must be a date (YYYY-MM-DD), not "
+                                 f"{s.model_governance['validated_on']!r}.") from None
         auth = data.get("auth", {})
         oidc = auth.get("oidc", {})
         s.auth_mode = auth.get("mode", s.auth_mode)

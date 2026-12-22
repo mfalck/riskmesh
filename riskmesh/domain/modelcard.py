@@ -51,6 +51,13 @@ def conditions(facts: Dict[str, Any]) -> Dict[str, List[str]]:
     if inputs["old"]:
         cautions.append(f"{inputs['old']} of {inputs['risks']} risks have estimates not changed for more than a "
                         "year: review them before the figures are used for a decision.")
+    if inputs.get("implausible"):
+        cautions.append("Some estimates look like a slip; check them first: " + " ".join(inputs["implausible"][:5]))
+    if inputs.get("without_owner"):
+        cautions.append(f"{inputs['without_owner']} of {inputs['risks']} risks have no owner: nobody answers for "
+                        "their estimates.")
+    if "governance" in facts and not facts["governance"].get("validator"):
+        cautions.append("No independent validation of the model for this use is recorded ([model] validator).")
 
     method = facts["method"]
     if method["dependence"] and not method["dependence_included"]:
@@ -144,8 +151,17 @@ def markdown(card: Dict[str, Any]) -> str:
     lines.append(f"- Closed periods: {o['closed_periods']}. " + (
         f"Last forecast check: {last['period']}, {last['summary']}." if last else
         "No forecast check with a complete test year yet."))
-    lines.append("- The engines are tested against known answers and against each other at every closing "
-                 "(docs/MODEL.md §12).")
+    lines.append("- RiskMesh's own tests hold the engines against known answers (docs/MODEL.md §12). They are run by "
+                 "its developers, not by this installation, and are not an independent validation.")
+    lines.append(f"- In this installation the two engines were held against each other at {o['closed_periods']} "
+                 "closed periods; a closing is refused when they disagree.")
+    if "governance" in card:
+        g = card["governance"]
+        lines += [f"- Model owner: {g.get('owner') or 'not recorded'}.",
+                  f"- Independent validation: {g.get('validator') or 'not recorded'}"
+                  + (f", {g['validated_on']}" if g.get("validated_on") else "") + "."]
+    for name, sync in (card.get("sources") or {}).items():
+        lines.append(f"- From {name}, last fetched {sync['at'][:16].replace('T', ' ')} UTC by {sync['by']}.")
     for line in card.get("check_lines", []):
         lines.append(f"- {line}")
     lines += ["", "## Fit for", ""] + [f"- {x}" for x in card["conditions"]["fit_for"]]

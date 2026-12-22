@@ -1,7 +1,7 @@
 """The desktop GUI's Acceptances page and a risk's treatment and review dates (offscreen). Invented data only."""
 
 import os
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 
@@ -44,6 +44,8 @@ def test_record_and_withdraw_an_acceptance(window, monkeypatch):
         dialog.person.setCurrentIndex(dialog.person.findData(person.id))
         assert dialog.by.isHidden() and dialog.customer.isHidden()
         dialog.justification.setPlainText("Cheaper to carry")
+        dialog.until.setText((date.today() + timedelta(days=300)).isoformat())
+        dialog.reference.setText("Minutes 12")
         return True
     monkeypatch.setattr(pages.AcceptanceDialog, "exec", fill)
     page.missing.selectRow(0)
@@ -52,16 +54,15 @@ def test_record_and_withdraw_an_acceptance(window, monkeypatch):
     assert stored["accepted_by"] == person.name and stored["status"] == "VALID"
     assert page.table.item(0, 1).text() == "Valid" and page.missing.rowCount() == 0
 
-    def someone_else(dialog):
-        dialog.person.setCurrentIndex(0)
-        dialog.by.setText("The board")
-        dialog.reason.setText("Decided there") if hasattr(dialog, "reason") else None
+    def another_reference(dialog):                      # what was decided stands; only where it is written changes
+        dialog.reference.setText("Minutes 13")
+        dialog.reason.setText("The number was wrong")
         return True
-    monkeypatch.setattr(pages.AcceptanceDialog, "exec", someone_else)
+    monkeypatch.setattr(pages.AcceptanceDialog, "exec", another_reference)
     page.table.selectRow(0)
     page.edit()
     changed = svc.get_acceptance(stored["id"])
-    assert changed.accepted_by == "The board" and changed.accepted_by_id is None
+    assert changed.reference == "Minutes 13" and changed.accepted_by == person.name
 
     monkeypatch.setattr(pages.QInputDialog, "getText", lambda *a, **k: ("No longer small", True))
     page.table.selectRow(0)

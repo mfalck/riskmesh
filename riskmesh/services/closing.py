@@ -21,20 +21,43 @@ The other uncertain figures are marked wherever they are shown.
 """
 
 import copy
+import json
 import time
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import TYPE_CHECKING, Any, Callable, ContextManager, Dict, List, Optional
 
 from ..domain import analytic, audit, closing, pooled, risk_model
 from ..domain.dependence import Copula
 from ..domain.errors import ConflictError, ValidationError
-from ..domain.models import AnalysisRun, ClosingJob, ReportingPeriod, Risk, new_id
+from ..domain.models import AnalysisRun, ClosingJob, ReportingPeriod, Risk, User, new_id
 from ..domain.periods import parse_period
 from .core import ServiceCore, _now, _package_version
 
 JOB_ID = "closing"
 STALE_SECONDS = 900    # no sign of life for this long: the job can be taken over
 BEAT_SECONDS = 2.0     # how often a job reports at most (it can do so many times during a block)
+# settings of a run that do not decide its method: with others it is recalculated, and a difference is shown
+SURROUNDINGS = frozenset(("package_version", "versions"))
+LATE_DAYS = 62         # a period closed longer after its end than this (two months) is closed late
+ODD_TIMES_NEED_A_REASON = True
+
+
+def _said(package: str, versions: Optional[Dict[str, str]]) -> str:
+    return ", ".join([f"RiskMesh {package or 'unknown'}"] + [f"{k} {v}" for k, v in sorted((versions or {}).items())])
+
+
+def _largest_deviation(old: Any, new: Any, path: str = "") -> Optional[Dict[str, Any]]:
+    """The figure that differs most, as a share of the old one; None if something else than figures differs."""
+    if isinstance(old, dict) and isinstance(new, dict) and old.keys() == new.keys():
+        pairs = [(old[k], new[k], f"{path}.{k}" if path else str(k)) for k in old]
+    elif isinstance(old, list) and isinstance(new, list) and len(old) == len(new):
+        pairs = [(a, b, f"{path}[{i}]") for i, (a, b) in enumerate(zip(old, new))]
+    elif all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (old, new)):
+        return {"figure": path, "stored": old, "now": new, "share": abs(new - old) / max(abs(old), abs(new), 1e-300)}
+    else:
+        return None
+    found = [_largest_deviation(a, b, p) for a, b, p in pairs if a != b]
+    return None if not found or None in found else max((f for f in found if f), key=lambda f: f["share"])
 
 
 class PreparationStopped(ConflictError):
@@ -234,12 +257,12 @@ class Closing(ServiceCore):
                     "message": "The data has changed since this run, so it cannot be recalculated from the "
                                "current data. The stored report is still what was reported at the time."}
         now = self.closing_params()
-        if run.params != now:
-            changed = sorted(k for k in {*run.params, *now} if run.params.get(k) != now.get(k))
+        changed = sorted(k for k in {*run.params, *now} if run.params.get(k) != now.get(k))
+        if set(changed) - SURROUNDINGS:
             return {"reproducible": None,
-                    "message": "This run was made with another method or other package versions "
-                               f"({', '.join(changed)}), which can give other figures. The stored report is "
-                               "still what was reported at the time."}
+                    "message": f"This run was made with another method ({', '.join(changed)}), which gives other "
+                               "figures. The stored report is still what was reported at the time. To recalculate "
+                               "it, use the program it was made with (docs/MODEL.md, Recalculating an old closing)."}
         return None
 
     def begin_reproduction(self, run_id: str) -> str:
@@ -262,19 +285,31 @@ class Closing(ServiceCore):
             kept = self._require(AnalysisRun, run_id, "Analysis run").inputs
             if result is None:
                 # from what the run was calculated from, when it kept that; else from the (unchanged) data
-                fresh = audit.sha256(self.calculate_closing(self._signs_of_life(token, stop, report_progress), kept))
+                report = json.loads(audit.canonical(
+                    self.calculate_closing(self._signs_of_life(token, stop, report_progress), kept)))
                 # only if it is still about the same data
                 result = self.reproduction_impossible(run_id)
             if result is None:
                 run = self._require(AnalysisRun, run_id, "Analysis run")
                 stored = copy.deepcopy(run.report)
                 stored["closing"].pop("accepted", None)  # added when a period was closed; not a result
-                same = fresh == audit.sha256(stored)
+                stored = json.loads(audit.canonical(stored))
+                old, new = (r["closing"].pop("versions", None) for r in (stored, report))
+                same = report == stored
                 source = ("from the inputs the run kept" if kept is not None and
                           self.analysis_fingerprint(run.params) != run.fingerprint else "from the current data")
                 result = {"reproducible": same,
                           "message": (f"Recalculation {source} gives exactly the stored result." if same else
                                       f"Recalculation {source} differs from the stored result.")}
+                if not same:
+                    result["deviation"] = worst = _largest_deviation(stored, report)
+                    if worst is not None:
+                        result["message"] += (f" The largest difference is {worst['share']:.2g} of the figure "
+                                              f"({worst['figure']}).")
+                program = (run.package_version, old), (_package_version(), new)
+                if program[0] != program[1]:
+                    result["message"] += (" The method is the same, but the run was made with other versions of the "
+                                          f"program or its libraries ({_said(*program[0])}; now {_said(*program[1])}).")
             self._end_closing_job(token, run_id, None, result["reproducible"], result["message"])
             return result
         except BaseException as e:
@@ -415,6 +450,35 @@ class Closing(ServiceCore):
                     f"Reason: {accepted['reason']}",
                     changes={"accepted": [None, [f["id"] for f in accepted["figures"]]]},
                     state=audit.state_hash(run))
+
+    def _check_closing_time(self, key: str, start: date, end: date, note: Optional[str]) -> List[str]:
+        """
+        A period's figures are those of the day it is closed. So one that has not begun has none, and closing
+        before it is over, or long after, needs a reason (the note, or the reason for the change) and is marked.
+        """
+        today = date.today()
+        if start > today:
+            raise ValidationError(f"Period {key} has not begun (it starts {start.isoformat()}): there is nothing to "
+                                  "close yet.")
+        if end > today:
+            remark = f"Closed {today.isoformat()}, before the period ended ({end.isoformat()})."
+        elif (today - end).days > LATE_DAYS:
+            remark = (f"Closed {today.isoformat()}, {(today - end).days} days after the period ended: the figures are "
+                      "those of the day it was closed, not of the period.")
+        else:
+            return []
+        if ODD_TIMES_NEED_A_REASON and not ((note or "").strip() or (self.reason or "").strip()):
+            raise ValidationError(f"{remark} Give the reason as the note; it is kept with the period.")
+        return [remark]
+
+    def _check_closer(self, run: AnalysisRun) -> List[str]:
+        """With segregation of duties someone else than who prepared the figures closes the period."""
+        self._check_duties("closing a period", run.created_by)
+        if not self.segregation_of_duties or not self.actor_id:
+            return []
+        maker = self.created_by(User.kind, self.actor_id)
+        return [f"The account of {self.actor}, who closed the period, was created by {maker}, who prepared the "
+                "figures."] if maker and maker == run.created_by else []
 
     @staticmethod
     def _parse_open_period(key: str, existing: List[ReportingPeriod]):

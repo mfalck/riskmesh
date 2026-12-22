@@ -480,6 +480,23 @@ engine, the number of years or the random numbers (`closing-4`):
 - A closing run can be calculated again from its stored settings and compared
   with what was closed.
 
+**Recalculating an old closing.** A run keeps its inputs, its settings, the
+versions of RiskMesh, Python, numpy and scipy, and a hash of the program's
+source (`build`). With the same method it is recalculated by a newer program
+too; the answer then says which versions differ, and if the figures do, the
+largest difference. With another method (`closing-4` against a later one) it is
+refused. Then recreate the program: take a backup, check out the tag or commit
+of the run's version, install `requirements.lock` in a new environment with the
+run's Python version, restore the backup there into an empty storage, and
+recalculate.
+
+**The same data in another installation.** The random numbers of a risk follow
+from the seed and the risk's id. The same estimates entered again get other
+ids, and so another sample: with 10,000 years the P99 can differ by a few
+percent, as between two seeds; the exact figures do not. To reproduce a
+simulated figure elsewhere, move the data with a backup or an export, which
+keep the ids.
+
 ## 10. Assumptions
 
 Each of these is a modelling choice. Where it is wrong, the figures are wrong
@@ -568,7 +585,7 @@ in a known direction.
   CI): small portfolios whose figures follow from formulas in the test
   (fixed losses with Poisson, negative binomial and Bernoulli counts, a rare
   lognormal event, controls, a driver's level, a driver varying frequency or
-  loss, correlated rare events, ISO 27005, FAIR, NIS2, and insurance: a
+  loss, correlated rare events, ISO 27005, FAIR with both tails, NIS2, and insurance: a
   deductible on exponential losses, a layer of lognormal losses and an annual
   deductible and limit on whole numbers of events). The analytic engine,
   Monte Carlo and the closing method must each give the formula's answer within
@@ -592,7 +609,13 @@ in a known direction.
 - **What the figures may be used for** (`riskmesh model-card`,
   `riskmesh/domain/modelcard.py`). The model card states the facts a set of
   figures rests on and derives the conditions for using it by fixed rules, so
-  the same data always gives the same card; the tests check each rule.
+  the same data always gives the same card; the tests check each rule. It names
+  the model's owner and who validated it (`[model]` in riskmesh.toml), or says
+  that it is not recorded; counts an estimate as old from when the estimate
+  itself changed or was reviewed, not its description; and lists estimates that
+  look like a slip (over 1,000 events a year, a very large loss, or a higher
+  frequency or loss after controls than before). The tests above are run by
+  RiskMesh's developers: they are not an independent validation of your use.
 - **How uncertain the figures are from the estimates** (`riskmesh uncertainty`,
   `riskmesh/domain/uncertainty.py`). Each risk's frequency and loss get a
   lognormal factor with median 1 and a 90% interval from the source of the
@@ -628,4 +651,5 @@ with another version is not reused.
 | `conditional-3` | the analytic engine splits the shocks of a driver that scales the loss as finely as the risk needs; earlier, with a narrow loss, P99 could be 15% too low |
 | `monte_carlo-4`, `conditional-4` | the t-copula and tail stress of the correlations; with the Gaussian copula (the default) the figures are those of `monte_carlo-3` and `conditional-3`, so stored runs are only recalculated |
 | FAIR version 2 | primary and secondary loss kept apart, and the frequency's uncertainty included; earlier the mean could be too high and the tail too low |
+| Changing version | an assessment keeps its version when its inputs are corrected; another version is chosen on its own (`riskmesh methods --update RISK`), with a reason, and the audit log keeps the expected loss and P99 before and after |
 | FAIR version 3 | a lognormal loss tail by default (from the minimum, peaking at the most likely value, the maximum as its 95th percentile); version 2 assessments keep the bounded PERT, also when corrected |

@@ -68,8 +68,10 @@ def everything():
                 service_ids=[service.id])
     svc._create(Kri, name="Patched in time", business_unit_id=unit.id)
     svc._create(Observation, date="2026-01-01", category="phishing", risk_id=risk.id)
-    svc.create_acceptance(risk.id, "Cheaper to carry", accepted_by_id=person.id)
+    svc.create_acceptance(risk.id, "Cheaper to carry", accepted_by_id=person.id,
+                          valid_until="2099-12-31", reference="Minutes 4")
     svc.create_acceptance(risk.id, "Known to them", party="CUSTOMER", accepted_by="Their CISO",
+                          valid_until="2099-12-31", reference="Letter 2",
                           customer_id=svc.repo.list(Customer)[0].id)
     svc.create_scenario("Service down", outage_service_id=service.id, outage_hours=8)
     function = svc.create_org_dimension("Function", accountable=True)

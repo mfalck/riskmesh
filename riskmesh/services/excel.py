@@ -378,12 +378,14 @@ SHEETS: List[Tuple[str, Type[Entity], List[Col]]] = [
         Col("Person", "accepted_by_id", "ref", ref=Person, width=20, note="when it is one of ours"),
         Col("Customer", "customer_id", "ref", ref=Customer, width=22, note="only for a customer's acceptance"),
         Col("Accepted on", "accepted_on", "date", required=True, width=12),
-        Col("Valid until", "valid_until", "date", width=12),
+        Col("Valid until", "valid_until", "date", width=12, note="required for a new one"),
         Col("Withdrawn on", "withdrawn_on", "date", width=12),
         Col("Expected loss when accepted", "accepted_loss", "number", width=14,
             note="kept by RiskMesh when it is recorded there; empty: later rises are not flagged"),
+        Col("Worst 1% of years when accepted", "accepted_tail", "number", width=14, note="kept in the same way"),
         Col("Scope", "scope", width=30), Col("Justification", "justification", required=True, width=40),
-        Col("Reference", "reference", width=26)]),
+        Col("Reference", "reference", width=26,
+            note="where the decision is written down; required for a new one")]),
     ("Risk events", RiskEvent, [
         Col("Name", "name", required=True, width=28),
         Col("Risk", "risk_id", "ref", required=True, ref=Risk, width=26),
@@ -425,7 +427,10 @@ SHEETS: List[Tuple[str, Type[Entity], List[Col]]] = [
         Col("Date", "date", "date", required=True, width=12),
         Col("Type", "event_type", "enum", values=CONTROL_EVENT_TYPES, width=12),
         Col("Status", "status", "enum", values=CONTROL_EVENT_STATUSES, width=12),
-        Col("Description", "description", width=40)]),
+        Col("Description", "description", width=40),
+        Col("Tester", "tester", width=18), Col("Method", "method", width=16),
+        Col("Sample size", "sample_size", "int", width=9), Col("Exceptions", "exceptions", "int", width=9),
+        Col("Evidence", "evidence", width=30, note="where it is kept")]),
     ("Findings", Finding, [
         Col("Title", "title", required=True, width=36),
         Col("Found", "found_at", "date", required=True, width=12),
@@ -438,7 +443,10 @@ SHEETS: List[Tuple[str, Type[Entity], List[Col]]] = [
         Col("Organisation", "business_unit_id", "ref", ref=BusinessUnit, width=20),
         Col("Supplier", "supplier_id", "ref", ref=Supplier, width=20),
         Col("Owner", "owner_id", "ref", ref=Person, width=20),
-        Col("Description", "description", width=40)]),
+        Col("Description", "description", width=40),
+        Col("Accepted on", "accepted_on", "date", width=12, note="when the status is ACCEPTED"),
+        Col("Accepted by", "accepted_by", width=20), Col("Accepted until", "accepted_until", "date", width=12),
+        Col("Why accepted", "acceptance_reason", width=30)]),
     ("KRIs", Kri, [
         Col("Name", "name", required=True, width=32),
         Col("Measures", "metric", "enum", values=KRI_METRICS, width=22),
@@ -900,7 +908,10 @@ class ExcelExchange(ServiceCore):
             from ..storage import MemoryRepository
             scratch = type(self)(MemoryRepository())
             scratch.import_data(self.export_data(), replace=True)
-            scratch.import_data(data, replace=replace)
+            # who may change what: as here, except that the copy has no history to see who recorded it
+            scratch.owned = self.owned
+            with scratch.context(actor=self.actor, reason=self.reason):
+                scratch.import_data(data, replace=replace)
         else:
             self.import_data(data, replace=replace)
         return {"changes": changes, "sheets": sheets, "replace": replace, "applied": not dry_run}

@@ -18,8 +18,9 @@ import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
+from ..domain import audit
 from ..domain.errors import AuthenticationError, ConflictError, PermissionDenied, ValidationError
-from ..domain.models import ROLES, ApiToken, User
+from ..domain.models import ROLES, ApiToken, AuditEntry, User
 from .core import ServiceCore
 
 SCRYPT_N, SCRYPT_R, SCRYPT_P = 2 ** 14, 8, 1
@@ -28,6 +29,7 @@ SESSION_HOURS = 12
 # A user who signs in with single sign-on can be closed at the identity provider, and RiskMesh does not learn of
 # it: a session or API token of theirs works until it expires. So their API tokens last at most this long.
 SSO_TOKEN_DAYS = 30
+LONGEST_SESSION_DAYS = 366   # no login lasts longer, whatever [auth] session_hours says
 USERNAME_RE = re.compile(r"^[A-Za-z0-9._@\-]{2,100}$")
 
 
@@ -59,6 +61,11 @@ def role_at_least(role: str, required: str) -> bool:
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def token_state(record: ApiToken) -> str:
+    """What must not change of a token, as one hash: verify then sees one that was inserted or swapped."""
+    return audit.sha256({f: getattr(record, f) for f in ("id", "user_id", "token_hash", "token_type", "expires_at")})
 
 
 class UserAdmin(ServiceCore):
@@ -206,7 +213,8 @@ class UserAdmin(ServiceCore):
         record.created_at = record.updated_at = _now().isoformat(timespec="seconds")
         self.repo.save(record)
         if token_type == "api":  # sessions (logins) are not audited one by one; API keys are
-            self._audit("TOKEN", record.kind, record.id, f"API token '{record.name}' for {user.username}")
+            self._audit("TOKEN", record.kind, record.id, f"API token '{record.name}' for {user.username}",
+                        state=token_state(record))
         return token, record
 
     def resolve_token(self, token: Optional[str]) -> Optional[User]:
@@ -227,6 +235,31 @@ class UserAdmin(ServiceCore):
             record.last_used_at = _now().isoformat(timespec="seconds")
             self.repo.save(record)
         return user
+
+    def check_tokens(self, entries: List[AuditEntry]) -> List[Dict[str, Any]]:
+        """
+        For verify_audit(): an API key that is not in the audit log, or not as it was issued, was put in the
+        storage by someone else. Login sessions are not logged one by one, so of them only one that lasts longer
+        than any login does can be told.
+        """
+        issued: Dict[str, AuditEntry] = {}
+        for e in entries:
+            if e.action == "TOKEN" and e.entity_type == ApiToken.kind and e.entity_id:
+                issued.setdefault(e.entity_id, e)
+        errors = []
+        for t in self.repo.list(ApiToken):
+            made, error = issued.get(t.id), None
+            if t.token_type == "api":
+                if made is None:
+                    error = "an API key that is not in the audit log: it was not issued by RiskMesh"
+                elif made.state_hash and made.state_hash != token_state(t):
+                    error = "an API key that was changed outside RiskMesh (another owner, secret or expiry)"
+            elif not t.revoked and (not t.expires_at or datetime.fromisoformat(t.expires_at)
+                                    > _now() + timedelta(days=LONGEST_SESSION_DAYS)):
+                error = "a login session that lasts longer than any login does: it was not issued by RiskMesh"
+            if error:
+                errors.append({"entity_type": t.kind, "entity_id": t.id, "error": error})
+        return errors
 
     def list_tokens(self, user_id: Optional[str] = None) -> List[ApiToken]:
         tokens = self.repo.list(ApiToken, **({"user_id": user_id} if user_id else {}))

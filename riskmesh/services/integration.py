@@ -116,6 +116,33 @@ def _get(client: Any, path: str) -> Any:
         raise ValidationError(f"{client.base_url}{path} did not answer with JSON.") from None
 
 
+def _source_head(client: Any) -> Optional[Dict[str, Any]]:
+    """The end of the other application's audit log, when it says: which state of its data was read."""
+    try:
+        said = _get(client, "/api/v1/audit-log/verify")
+    except ValidationError:
+        return None
+    return {k: said[k] for k in ("ok", "entries", "head_seq", "head_hash") if k in said} \
+        if isinstance(said, dict) else None
+
+
+def _record(svc: Any, owner: str, client: Any, head: Optional[Dict[str, Any]], counts: Dict[str, int],
+            missing: int) -> None:
+    """One entry in the audit log for each sync, also one that changed nothing: how fresh the copy is."""
+    svc._audit("SYNC", "data", None, f"{owner}: {counts['created']} created, {counts['updated']} updated"
+               + (f", {missing} no longer there" if missing else ""),
+               changes={"owner": [None, owner], "address": [None, str(client.base_url)], "source": [None, head]})
+
+
+def last_syncs(svc: Any) -> Dict[str, Dict[str, Any]]:
+    """Each application's latest sync: when, by whom and what it brought."""
+    from ..domain.models import AuditEntry
+    out: Dict[str, Dict[str, Any]] = {}
+    for e in sorted(svc.repo.list(AuditEntry, action="SYNC"), key=lambda e: e.seq):
+        out[(e.changes or {})["owner"][1]] = {"at": e.timestamp[:19], "by": e.user_id, "details": e.details}
+    return out
+
+
 def _upsert(svc: Any, cls: Any, entity_id: str, fields: Dict[str, Any], counts: Dict[str, int],
             unit_id: Optional[str] = None) -> None:
     """
@@ -271,6 +298,7 @@ def sync(svc: Any, contractmesh_url: Optional[str], assurancemesh_url: Optional[
         counts: Dict[str, Any] = {"created": 0, "updated": 0}
         suppliers, services = _get(c, "/api/v1/suppliers"), _get(c, "/api/v1/services")
         customers, agreements = _get(c, "/api/v1/customers"), _get(c, "/api/v1/agreements")
+        head_c = _source_head(c)
 
         ended = _ended_contracts(c, agreements)
         in_force = [a for a in agreements if a.get("contract_id") not in ended]
@@ -304,6 +332,7 @@ def sync(svc: Any, contractmesh_url: Optional[str], assurancemesh_url: Optional[
                 _upsert(svc, Customer, cu["id"], {**fields, **customer_terms(mine)}, counts)
             missing.extend(_missing(svc, {Customer: [x["id"] for x in customers], Service: [x["id"] for x in services],
                                           Supplier: [x["id"] for x in suppliers]}, remove_missing))
+            _record(svc, "ContractMesh", c, head_c, counts, len(missing))
         before = _losses(svc)
         with svc.syncing(), svc.context(source="sync:contractmesh", reason="From ContractMesh"):
             svc.as_one_change(pull_contractmesh)
@@ -319,6 +348,7 @@ def sync(svc: Any, contractmesh_url: Optional[str], assurancemesh_url: Optional[
         reports = [r for r in _get(a, "/api/v1/reports")
                    if (r.get("subject") or {}).get("type") == "supplier"]   # RiskMesh's reports are on suppliers
         details = {c["id"]: _get(a, f"/api/v1/controls/{c['id']}") for c in controls}
+        head = _source_head(a)
 
         def pull_assurancemesh() -> None:
             for c in controls:
@@ -327,6 +357,8 @@ def sync(svc: Any, contractmesh_url: Optional[str], assurancemesh_url: Optional[
                 states = {i.get("state") for i in d.get("implementations") or []}
                 status = next((s for s in ("IMPLEMENTED", "IN_PROGRESS", "PLANNED", "RETIRED") if s in states),
                               "PLANNED")
+                if status == "IMPLEMENTED" and states - {"IMPLEMENTED", "RETIRED"}:
+                    status = "IN_PROGRESS"             # in place in some of its places only
                 if c.get("state") == "RETIRED":            # whatever its implementations still say
                     status = "RETIRED"
                 refs = [r["ref"] for r in c.get("framework_refs") or [] if r.get("framework") == "ISO/IEC 27001"]
@@ -343,8 +375,14 @@ def sync(svc: Any, contractmesh_url: Optional[str], assurancemesh_url: Optional[
                         "event_type": known.event_type if known and known.event_type in types else types[0],
                         "status": {"PASSED": "PASSED", "FAILED": "FAILED", "PASSED_WITH_EXCEPTIONS": "PARTIAL"}.get(
                             t.get("result"), "IN_PROGRESS"),
-                        "description": t.get("description")}, counts)
+                        "description": t.get("description"), "tester": t.get("performed_by"),
+                        "method": (t.get("method") or "").replace("_", " ").lower() or None,
+                        "sample_size": t.get("sample_size"),
+                        # none counted without a sample: AssuranceMesh then says 0, which is not a result
+                        "exceptions": t.get("exceptions") if t.get("sample_size") is not None else None,
+                        "evidence": ", ".join(t.get("evidence_ids") or []) or None}, counts)
             for f in findings:
+                accepted = (f.get("acceptance") or {}) if f.get("state") == "RISK_ACCEPTED" else {}
                 _upsert(svc, Finding, f["id"], {
                     "title": f["title"], "description": f.get("description"), "control_id": f.get("control_id"),
                     "severity": f.get("severity"), "reference": f.get("key"),
@@ -355,7 +393,10 @@ def sync(svc: Any, contractmesh_url: Optional[str], assurancemesh_url: Optional[
                                     "PENETRATION_TEST": "PENTEST", "INTERNAL_AUDIT": "INTERNAL"}.get(
                                         f.get("source"), "OTHER"),
                     "found_at": f.get("found_on"), "due_at": f.get("due"), "closed_at": f.get("closed_on"),
-                    "owner_id": _person_id(svc, f.get("owner"))}, counts)
+                    "owner_id": _person_id(svc, f.get("owner")),
+                    "accepted_on": accepted.get("decided_on"), "accepted_by": accepted.get("decided_by"),
+                    "accepted_until": accepted.get("until"),
+                    "acceptance_reason": accepted.get("justification")}, counts)
             for r in reports:
                 if r["subject"]["id"] not in {s.id for s in svc.repo.list(Supplier)}:
                     continue    # a supplier RiskMesh does not have (yet): comes with the next sync of ContractMesh
@@ -375,6 +416,7 @@ def sync(svc: Any, contractmesh_url: Optional[str], assurancemesh_url: Optional[
                 Finding: [x["id"] for x in findings], AssuranceReport: [x["id"] for x in reports],
                 ControlEvent: [t["id"] for d in details.values() for t in d.get("tests") or []],
                 Control: [x["id"] for x in controls]}, remove_missing))
+            _record(svc, "AssuranceMesh", a, head, counts, len(gone))
         before = _losses(svc)
         with svc.syncing(), svc.context(source="sync:assurancemesh", reason="From AssuranceMesh"):
             svc.as_one_change(pull_assurancemesh)

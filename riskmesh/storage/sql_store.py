@@ -62,7 +62,7 @@ LONG_TEXT = {"description", "details", "impact_description",
              "reason",                                              # a reason can quote its basis at length
              # written by people, and longer than 255 characters without anything being wrong
              "justification", "rationale", "notes", "root_cause", "report_name", "title",
-             "treatment_reason", "scope", "reference"}
+             "treatment_reason", "scope", "reference", "acceptance_reason", "evidence"}
 
 
 def _column(name: str, hint: Any) -> Column:
@@ -222,11 +222,28 @@ class SqlRepository(Repository):
             existing = {c["name"] for c in inspector.get_columns(table.name)}
             for col in table.columns:
                 if col.name not in existing:
+                    if table is AUDIT and not self._owns_audit(conn):
+                        raise StorageError(
+                            "This version adds a column to the audit log, which another database role owns. Give the "
+                            "table to the program for the upgrade: RISKMESH_PROTECT_AUDIT=false docker compose run "
+                            "--rm db-setup, start RiskMesh, and run db-setup again without it (docs/DOCKER.md).")
                     ddl = f'ALTER TABLE {table.name} ADD COLUMN "{col.name}" {col.type.compile(conn.dialect)}'
                     log.info("Adding column %s.%s", table.name, col.name)
                     conn.execute(text(ddl))
 
+    def _owns_audit(self, conn: Connection) -> bool:
+        """
+        With PostgreSQL the audit table can belong to another role (docker/db-setup.sh): then this one can only read
+        it and add to it, and nothing the program does, or someone does through it, changes or removes an entry.
+        """
+        if conn.dialect.name != "postgresql":
+            return True
+        return bool(conn.execute(text("SELECT pg_get_userbyid(relowner) = current_user FROM pg_class "
+                                      "WHERE oid = to_regclass(:t)"), {"t": AUDIT.name}).scalar())
+
     def _protect_audit(self, conn: Connection) -> None:
+        if not self._owns_audit(conn):
+            return   # protected by its owner
         for sql in _PROTECT.get(conn.dialect.name, []):
             conn.execute(text(sql))
 
@@ -306,6 +323,11 @@ class SqlRepository(Repository):
     def clear(self) -> None:
         """Deletes everything. The append-only audit table can only be emptied by dropping it."""
         with self._write() as conn:
+            if not self._owns_audit(conn):
+                raise StorageError(
+                    "The audit log belongs to another database role, so RiskMesh cannot empty it. To replace all "
+                    "data on purpose (restore --force), give it the table first: RISKMESH_PROTECT_AUDIT=false docker "
+                    "compose run --rm db-setup, and run db-setup again without it afterwards (docs/DOCKER.md).")
             for table in TABLES.values():
                 if table is not AUDIT:
                     conn.execute(delete(table))

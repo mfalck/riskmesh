@@ -34,6 +34,13 @@ def quick_closing(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def close_any_period(request, monkeypatch):
+    """Most tests close fixed periods whatever the date is; closing early or late asks for no reason there."""
+    from riskmesh.services import closing
+    monkeypatch.setattr(closing, "ODD_TIMES_NEED_A_REASON", getattr(request.module, "ODD_TIMES", False))
+
+
+@pytest.fixture(autouse=True)
 def testclient_is_local(monkeypatch):
     """Starlette's TestClient sends Host: testserver; the open API answers only to localhost (host_check.py)."""
     from coremesh.http import host_check
