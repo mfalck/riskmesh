@@ -1,37 +1,21 @@
 """
-Hashing for the tamper-evident audit chain.
+Hashing for the tamper-evident audit chain. The general part (canonical JSON, the chain) is in
+coremesh.audit; what knows RiskMesh's entities is here.
 
 Everything is hashed as canonical JSON (sorted keys, no whitespace) so the
 result is identical whichever backend stored the data. Integral floats are
 written as integers because some backends return 400000 as 400000.0.
 """
 
-import hashlib
-import json
 from dataclasses import MISSING, fields
 from typing import Any, Dict, Optional
 
+from coremesh.audit import GENESIS, canonical, record_hash, sha256
+
 from .models import AuditEntry, Entity
 
-GENESIS = "0" * 64  # prev_hash of the first entry
-
-
-def _normalise(value: Any) -> Any:
-    if isinstance(value, float) and value.is_integer():
-        return int(value)
-    if isinstance(value, dict):
-        return {str(k): _normalise(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_normalise(v) for v in value]
-    return value
-
-
-def canonical(value: Any) -> str:
-    return json.dumps(_normalise(value), sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
-
-
-def sha256(value: Any) -> str:
-    return hashlib.sha256(canonical(value).encode("utf-8")).hexdigest()
+__all__ = ["GENESIS", "HASHED_FIELDS", "HASHED_FIELDS_V1", "HASHED_FIELDS_V2", "HASH_VERSION", "canonical", "diff", "entry_hash", "legacy_state_hash", "sha256",
+           "state_hash"]
 
 
 def _without_defaults(entity: Entity) -> Dict[str, Any]:
@@ -69,10 +53,20 @@ HASHED_FIELDS_V1 = ("id", "created_at", "updated_at", "action", "entity_type", "
                     "user_id", "timestamp", "seq", "source", "reason", "changes", "state_hash", "prev_hash")
 
 
+# Version 2 also covers who the user was by id: a user name can be given to someone else after a user is
+# deleted, the id cannot.
+HASHED_FIELDS_V2 = HASHED_FIELDS_V1 + ("actor_id", "hash_version")
+HASH_VERSION = 2
+HASHED_FIELDS = {1: HASHED_FIELDS_V1, 2: HASHED_FIELDS_V2}
+
+
 def entry_hash(entry: AuditEntry) -> str:
-    """Hash of an audit entry over HASHED_FIELDS_V1 (everything except `hash` itself)."""
-    data: Dict[str, Any] = entry.to_dict()
-    return sha256({k: data.get(k) for k in HASHED_FIELDS_V1})
+    """Hash of an audit entry over the fields of its hash version (everything except `hash` itself)."""
+    covered = HASHED_FIELDS.get(entry.hash_version or 1)
+    if covered is None:
+        raise ValueError(f"Audit entry {entry.seq} has hash version {entry.hash_version}, which this RiskMesh "
+                         "does not know; update RiskMesh to check it.")
+    return record_hash(entry.to_dict(), covered)
 
 
 IGNORED_IN_DIFF = {"updated_at"}

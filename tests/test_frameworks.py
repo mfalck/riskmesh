@@ -132,9 +132,10 @@ def test_the_command_line(tmp_path, monkeypatch, capsys):
 
 
 def test_the_api(demo, monkeypatch):
+    from coremesh.http import host_check
     from fastapi.testclient import TestClient
 
-    from riskmesh.presentation import api, host_check
+    from riskmesh.presentation import api
     monkeypatch.setattr(host_check, "LOCAL_NAMES", host_check.LOCAL_NAMES | {"testserver"})
     client = TestClient(api.create_app(demo))
     assert client.get("/api/frameworks").json() == []
@@ -350,9 +351,10 @@ def test_the_statement_of_applicability_on_the_command_line_and_api(tmp_path, mo
 
 
 def test_the_statement_of_applicability_api(iso, monkeypatch):
+    from coremesh.http import host_check
     from fastapi.testclient import TestClient
 
-    from riskmesh.presentation import api, host_check
+    from riskmesh.presentation import api
     monkeypatch.setattr(host_check, "LOCAL_NAMES", host_check.LOCAL_NAMES | {"testserver"})
     client = TestClient(api.create_app(iso))
     body = {"framework": "ISO/IEC 27001:2022", "control": "A.7.1", "applicable": False}
@@ -410,9 +412,10 @@ def test_the_risks_of_your_own_statement_are_read_by_name(iso):
 
 
 def test_risks_on_the_command_line_and_api(iso, tmp_path, monkeypatch, capsys):
+    from coremesh.http import host_check
     from fastapi.testclient import TestClient
 
-    from riskmesh.presentation import api, host_check
+    from riskmesh.presentation import api
     monkeypatch.setattr(host_check, "LOCAL_NAMES", host_check.LOCAL_NAMES | {"testserver"})
     a = iso.list_risks()[0]
     client = TestClient(api.create_app(iso))

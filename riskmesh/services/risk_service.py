@@ -14,6 +14,8 @@ from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, cast
 
+from coremesh.audit import verify_chain
+
 from ..domain import analytic, audit, decisions, methods, risk_model
 from ..domain import events as risk_events
 from ..domain.consequences import Severity
@@ -209,6 +211,12 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
 
     def restore_data(self, backup: Dict[str, Any], force: bool = False,
                      accept_failed_verification: bool = False) -> Dict[str, Any]:
+        """A backup brought back as it was, also what ContractMesh or AssuranceMesh owns: see _restore_data."""
+        with self.syncing():
+            return self._restore_data(backup, force, accept_failed_verification)
+
+    def _restore_data(self, backup: Dict[str, Any], force: bool = False,
+                      accept_failed_verification: bool = False) -> Dict[str, Any]:
         """
         Restores a backup into this (empty) storage exactly as it was. With force=True existing
         data is deleted first.
@@ -330,17 +338,7 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         and compared later ("anchoring").
         """
         entries = sorted(self.repo.list(AuditEntry), key=lambda e: e.seq)
-        chain_errors: List[Dict[str, Any]] = []
-        prev = audit.GENESIS
-        for expected_seq, e in enumerate(entries, start=1):
-            if e.seq != expected_seq:
-                chain_errors.append({"seq": e.seq,
-                                     "error": f"expected entry {expected_seq}: entries missing or inserted"})
-            if e.prev_hash != prev:
-                chain_errors.append({"seq": e.seq, "error": "prev_hash does not match the previous entry"})
-            if audit.entry_hash(e) != e.hash:
-                chain_errors.append({"seq": e.seq, "error": "entry content was altered (hash mismatch)"})
-            prev = e.hash
+        chain_errors = verify_chain(entries, audit.entry_hash)
 
         data_errors: List[Dict[str, Any]] = []
         if check_data:
@@ -2164,6 +2162,11 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
                 **{cls.collection: [e.to_dict() for e in self.repo.list(cls)] for cls in DATA_TYPES}}
 
     def import_data(self, data: Dict[str, Any], replace: bool = True) -> Dict[str, int]:
+        """An export brought back, also what ContractMesh or AssuranceMesh owns: see _import_data."""
+        with self.syncing():
+            return self._import_data(data, replace)
+
+    def _import_data(self, data: Dict[str, Any], replace: bool = True) -> Dict[str, int]:
         """
         Imports an export (or any subset of its lists). Everything is parsed
         and validated before anything is written; references must point to

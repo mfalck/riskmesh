@@ -76,9 +76,9 @@ def test_bad_choices_are_refused(world):
 
 
 def test_the_api_and_the_command_line(world, monkeypatch, capsys):
+    from coremesh.http import host_check
     from fastapi.testclient import TestClient
 
-    from riskmesh.presentation import host_check
     from riskmesh.presentation.api import create_app
     from riskmesh.presentation.cli import run
     svc, product, a, b = world

@@ -70,6 +70,9 @@ def _changes(model) -> Dict[str, Any]:
 
 
 log = logging.getLogger(__name__)
+# Sign-ins and refused requests, with who and from where (never a password, token or body). Send it to the
+# organisation's log system: `riskmesh serve` logs it to standard error.
+security_log = logging.getLogger("riskmesh.security")
 MAX_UPLOAD_BYTES = files.MAX_UPLOAD_BYTES   # the same as the command line and the desktop app
 MAX_IMPORT_BYTES = files.MAX_IMPORT_BYTES   # JSON import: includes the raw archive
 
@@ -291,12 +294,21 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     async def _conflict(_: Request, exc: ConflictError):
         return JSONResponse(status_code=409, content={"detail": str(exc)})
 
+    def _who(request: Request) -> str:
+        """The caller, for the security log: address, method and path (never a token or a body)."""
+        address = request.client.host if request.client else "-"
+        return f"address={address} workspace={current_ws.get()} {request.method} {request.url.path}"
+
     @app.exception_handler(AuthenticationError)
-    async def _unauthenticated(_: Request, exc: AuthenticationError):
+    async def _unauthenticated(request: Request, exc: AuthenticationError):
+        security_log.warning("Refused, not signed in: %s (%s)", _who(request), exc)
         return JSONResponse(status_code=401, content={"detail": str(exc)}, headers={"WWW-Authenticate": "Bearer"})
 
     @app.exception_handler(PermissionDenied)
-    async def _forbidden(_: Request, exc: PermissionDenied):
+    async def _forbidden(request: Request, exc: PermissionDenied):
+        user = getattr(request.state, "user", None)
+        security_log.warning("Refused, not allowed: user=%s %s (%s)", user.username if user else svc.actor or "-",
+                             _who(request), exc)
         return JSONResponse(status_code=403, content={"detail": str(exc)})
 
     def _token_from(authorization: Optional[str], x_api_key: Optional[str]) -> Optional[str]:
@@ -317,10 +329,11 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
             svc.actor = local_actor
             return None
         user = people.resolve_token(_token_from(authorization, x_api_key))
+        request.state.user = user
         people.require_role(user, required_role(request.method, request.scope.get("endpoint")))
         assert user is not None  # require_role refuses anonymous callers
         svc.actor = user.username
-        request.state.user = user
+        svc.actor_id = user.id
         return user
 
     def _may_replace(request: Request, replace: bool) -> None:
@@ -359,10 +372,19 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     async def login(body: s.LoginRequest, request: Request):
         if not settings.local_login:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Password login is not enabled")
-        attempt = attempts.begin(workspaces.split(current_ws.get())[0], body.username, request.client.host if request.client else "")
-        user = people.authenticate(body.username, body.password)
+        try:
+            attempt = attempts.begin(workspaces.split(current_ws.get())[0], body.username, request.client.host if request.client else "")
+        except HTTPException:
+            security_log.warning("Sign-in refused, too many attempts: user=%r %s", body.username[:100], _who(request))
+            raise
+        try:
+            user = people.authenticate(body.username, body.password)
+        except AuthenticationError:
+            security_log.warning("Sign-in failed: user=%r %s", body.username[:100], _who(request))
+            raise
         attempts.succeeded(attempt)
-        with people.context(actor=user.username, source="api"):
+        security_log.info("Signed in with a password: user=%s %s", user.username, _who(request))
+        with people.context(actor=user.username, source="api", actor_id=user.id):
             token, record = people.issue_token(user.id, "session", hours=settings.session_hours)
         return {"token": token, "expires_at": record.expires_at, "user": people.user_view(user)}
 
@@ -393,7 +415,7 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         attempt = attempts.begin(workspaces.split(current_ws.get())[0], user.username, request.client.host if request.client else "")
         people.authenticate(user.username, body.current_password)
         attempts.succeeded(attempt)
-        with people.context(actor=user.username, source="api"):
+        with people.context(actor=user.username, source="api", actor_id=user.id):
             left = people.set_password(user.id, body.new_password, body.revoke_api_tokens)
         return {"ok": True, "api_tokens_active": left}
 
@@ -436,11 +458,16 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
             here = workspaces.settings_for(wid)
             if not here.workspace_sso:
                 raise AuthenticationError("Single sign-on is not enabled for this workspace.")
-            ident = oidc.identity(oidc.complete(code or "", pending), here)
+            try:
+                ident = oidc.identity(oidc.complete(code or "", pending), here)
+            except AuthenticationError as e:
+                security_log.warning("Single sign-on failed: %s (%s)", _who(request), e)
+                raise
             with people.context(actor=ident["username"], source="api:oidc"):
                 user = people.upsert_external_user(ident["external_id"], ident["username"], ident["role"],
                                                 ident["display_name"], ident["email"])
-                token, _ = people.issue_token(user.id, "session", hours=settings.session_hours)
+                token, _ = people.issue_token(user.id, "session", hours=here.oidc_session_hours)
+            security_log.info("Signed in with single sign-on: user=%s %s", user.username, _who(request))
         except AuthenticationError as e:
             return back(error=str(e), **own)
         finally:

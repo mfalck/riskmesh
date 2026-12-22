@@ -145,9 +145,9 @@ def test_a_sandbox_of_a_unit_takes_the_threats_of_its_risks(svc):
 
 
 def test_the_api(svc, monkeypatch):
+    from coremesh.http import host_check
     from fastapi.testclient import TestClient
 
-    from riskmesh.presentation import host_check
     from riskmesh.presentation.api import create_app
     monkeypatch.setattr(host_check, "LOCAL_NAMES", host_check.LOCAL_NAMES | {"testserver"})
     with TestClient(create_app(svc, Settings(backend="memory", api_key=None))) as c:

@@ -25,6 +25,8 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from coremesh.urls import without_password
+
 from .. import bootstrap
 from ..bootstrap import make_service
 from ..config import FILE_NAME, load_settings, user_config_dir, write_template
@@ -599,8 +601,9 @@ def _sign_in(args, settings, svc: RiskService) -> None:
         try:
             user = svc.authenticate(name, getpass.getpass(f"Password for {name}: "))
         except AuthenticationError as e:
+            logging.getLogger("riskmesh.security").warning("Sign-in failed on the command line: user=%r", name[:100])
             raise AuthenticationError(f"{e} (Signing in as '{name}'; --user chooses another user.)") from e
-    svc.actor, svc.role = user.username, user.role
+    svc.act_as(user)
     own_password = args.command == "users" and args.users_command == "password" and args.username == user.username
     if own_password and token:
         svc.authenticate(user.username, getpass.getpass("Your current password: "))
@@ -1967,6 +1970,8 @@ def build_parser() -> argparse.ArgumentParser:
     rs.add_argument("--accept-failed-verification", action="store_true",
                     help="restore a backup whose audit chain or data do not verify (to recover a damaged system)")
 
+    syn = sub.add_parser("sync", help="bring in what ContractMesh and AssuranceMesh own ([integration] in the config)")
+    syn.add_argument("--unit", help="the unit to put new services and controls in (can be changed afterwards)")
     exp = sub.add_parser("export", help="export all data to a JSON file")
     exp.add_argument("file")
     imp = sub.add_parser("import", help="import a JSON export (replaces data)")
@@ -2240,6 +2245,8 @@ def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     logging.basicConfig(level=logging.INFO if args.verbose else logging.WARNING,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    if args.command == "serve":   # a server logs every sign-in, also the ones that succeed
+        logging.getLogger("riskmesh.security").setLevel(logging.INFO)
     if args.command == "config" and args.config_command == "init":
         target = Path(args.path) if args.path else (
             user_config_dir() / FILE_NAME if args.user_dir else Path.cwd() / FILE_NAME)
@@ -2272,7 +2279,7 @@ def main(argv=None) -> int:
     if args.command == "workspaces":
         for ws in settings.workspace_info():
             here = settings.for_workspace(ws["id"])
-            where = {"json": here.json_path, "sql": here.sql_url, "neo4j": f"{here.neo4j_uri} "
+            where = {"json": here.json_path, "sql": without_password(here.sql_url), "neo4j": f"{here.neo4j_uri} "
                      f"database {here.neo4j_database}"}.get(here.backend, "in memory")
             mark = "*" if ws["id"] == settings.workspace else " "
             print(f"{mark} {ws['id']:<16} {ws['title']:<32} {here.backend:<6} {where}")
@@ -2332,6 +2339,7 @@ def main(argv=None) -> int:
     if args.command == "sandbox":
         return _sandbox(args, settings)
 
+    args.integration = (settings.contractmesh_url, settings.assurancemesh_url)
     args.engine = getattr(args, "engine", None) or settings.engine
     args.trials = getattr(args, "trials", None) or settings.n_trials
     if getattr(args, "seed", None) is None:
@@ -2599,6 +2607,16 @@ def run(args, svc: RiskService) -> int:
 
     elif args.command == "overlap":
         return _overlap(args, svc)
+
+    elif args.command == "sync":
+        from ..services import integration
+        if svc.is_sandbox or not any(args.integration):
+            raise ValidationError("Nothing to sync: name ContractMesh or AssuranceMesh under [integration] "
+                                  "(a sandbox is not synced).")
+        for app, counts in integration.sync(svc, args.integration[0], args.integration[1], unit_id=args.unit).items():
+            print(f"{app}: {counts['created']} new, {counts['updated']} changed")
+        for owned in integration.describe(svc.owned):
+            print(f"  kept there: {owned}")
 
     elif args.command == "export":
         with open(args.file, "w", encoding="utf-8") as f:
