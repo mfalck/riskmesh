@@ -67,11 +67,14 @@ _EXCEPT = r"\b(?:except for|with the exception of|bortset fra|med undtagelse af)
 _OUR_OPINION = r"\b(?:in our opinion|vores opfattelse)\b"
 RESERVED_OPINIONS = {
     "adverse": r"adverse opinion|afkræftende konklusion",
-    "disclaimer": r"do not express an opinion|disclaimer of opinion|afstår fra at (?:give|udtrykke) en konklusion",
+    "disclaimer": r"disclaimer of opinion|manglende konklusion",
     "qualified": (r"(?<!un)(?<!un-)(?<!un- )qualified opinion|konklusion med forbehold"
                   rf"|{_OUR_OPINION}{_SENTENCE}{_EXCEPT}|{_EXCEPT}{_SENTENCE}{_OUR_OPINION}")}
 CLEAN_OPINION = {"unqualified": (r"un(?:- ?)?qualified opinion|konklusion uden forbehold|in our opinion"
                                  r"|efter vores opfattelse|det er vores opfattelse")}
+# also said in a clean report, of a part that was not examined: a disclaimer only when no opinion is given
+NO_OPINION = {"disclaimer": (r"do(?:es)? not express an opinion|afstår fra at (?:give|udtrykke) en konklusion"
+                             r"|udtrykker (?:derfor |således )?ingen konklusion")}
 OBJECTIVE = re.compile(r"^\s*(?:control objective|kontrolmål)\b[\s:.-]*(.*)$", re.I)
 BULLET = re.compile(r"^\s*(?:[•·▪◦*–-]|\d{1,2}[.)]|[a-z][.)])\s+")
 
@@ -312,8 +315,14 @@ def extract(content: bytes, filename: str = "report.pdf") -> Dict[str, Any]:
     # "in our opinion" is in every opinion; any qualifying wording wins over it
     opinion, page, sure = _count(pages, RESERVED_OPINIONS)
     clean, clean_page, clean_sure = _count(pages, CLEAN_OPINION)
-    if opinion is None:
-        opinion, page, sure = clean, clean_page, clean_sure
+    withheld, withheld_page, _ = _count(pages, NO_OPINION)
+    if opinion is None and clean:
+        opinion, page, sure = clean, clean_page, clean_sure and not withheld
+        if withheld:
+            notes.append(f"The auditor gives an opinion, but expresses none on something (page {withheld_page}): "
+                         "check that it is only a part that was not examined.")
+    elif opinion is None:
+        opinion, page, sure = withheld, withheld_page, False
     elif clean:
         sure = False
     keep("opinion", page, sure)

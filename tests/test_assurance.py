@@ -136,6 +136,27 @@ def test_the_opinion_is_qualified_only_by_its_own_words(lines, opinion, sure):
     assert (d["opinion"], d["found"]["opinion"]["sure"]) == (opinion, sure)
 
 
+@pytest.mark.parametrize("lines, opinion, noted", [
+    (["In our opinion, the controls operated effectively.",
+      "Section V was not examined and, accordingly, we do not express an opinion on it."], "unqualified", True),
+    (["Det er vores opfattelse, at kontrollerne har fungeret effektivt.",
+      "Afsnit 5 er ikke omfattet, og vi udtrykker derfor ingen konklusion herom."], "unqualified", True),
+    (["Basis for qualified opinion", "In our opinion, the controls operated effectively.",
+      "We do not express an opinion on Section V.", "We do not express an opinion on Section VI."], "qualified", False),
+    (["Disclaimer of opinion", "We do not express an opinion on the controls."], "disclaimer", False),
+    (["Accordingly, we do not express an opinion."], "disclaimer", False),
+    (["Disclaimer of opinion", "In our opinion, the evidence was not sufficient."], "disclaimer", False),
+    (["Grundlag for manglende konklusion", "Vi afstår fra at udtrykke en konklusion."], "disclaimer", False),
+    (["Vi udtrykker ingen konklusion om kontrollerne."], "disclaimer", False),
+])
+def test_a_part_that_was_not_examined_is_not_a_disclaimer(lines, opinion, noted):
+    d = asr.extract(make_pdf([lines]))
+    assert d["opinion"] == opinion
+    assert any("expresses none on something (page 1)" in n for n in d["notes"]) == noted
+    if opinion != "disclaimer":
+        assert not d["found"]["opinion"]["sure"]
+
+
 def test_what_is_not_a_readable_pdf_is_refused(svc):
     with pytest.raises(ValidationError, match="not a PDF"):
         svc.extract_assurance_report(b"hello", "x.pdf")
