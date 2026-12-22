@@ -8,8 +8,10 @@ English text to its translation; a text with `{}` is a pattern whose parts are k
 "of" in "Approval of payments", which is somebody's own name for a control. Once a language is chosen, every window is translated
 when it is shown and after each click or key, by walking its widgets: labels, buttons, group boxes,
 tabs, table and tree headers and cells, combo items, placeholders, tool tips, menus and message boxes.
-A text that is not in the file stays as it is, so data (names of risks, units, people) is never
-changed. Stored values, API fields, the audit log and exported files are never translated.
+A text that is not in the file stays as it is. A name that is the same as one of the application's
+texts, such as a unit called "Suppliers", is kept where data is shown (cells, lists, choices and the
+parts of patterns): the window says with `own_names` where the names come from. A list one can also
+write in is not translated, because its text is what is stored. Stored values, API fields, the audit log and exported files are never translated.
 
 tests/test_gui_i18n.py checks that every text the application shows with the demo data has a
 translation, so a new text without one fails CI.
@@ -18,7 +20,7 @@ translation, so a new text without one fails CI.
 import json
 import re
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 LANGUAGES = {"en": "English", "da": "Dansk"}
 LOCALE = Path(__file__).with_name("locale")
@@ -29,6 +31,8 @@ _filter: Any = None
 _originals: Dict[str, Callable[..., Any]] = {}
 _cache: Dict[str, str] = {}        # what each text became: a window is walked after every click
 CACHE_LIMIT = 100_000
+_own: Set[str] = set()             # the names in the data that would otherwise be translated
+_own_source: Optional[Callable[[], Iterable[str]]] = None   # where to read them, when they may have changed
 PART = re.compile(r"\{#?\}")
 # digits and signs, with a currency code and the short units of amounts: "1,0 mio. DKK – 20,0 mio. DKK", "25%", "–"
 NUMBER = r"((?:[\W\d]|\b(?:[A-Z]{3}|t|mio)\b)+?)"
@@ -55,13 +59,14 @@ def _regex(text: str) -> "re.Pattern[str]":
 
 def set_language(code: Optional[str]) -> str:
     """Chooses the language (an unknown one is English) and translates windows from now on."""
-    global _language, _table, _patterns
+    global _language, _table, _patterns, _own, _own_source
     code = (code or "en").strip().lower()[:2]
     if code not in LANGUAGES:
         code = "en"
     _language = code
     _table = {} if code == "en" else load(code)
     _patterns = []
+    _own, _own_source = set(), None
     _cache.clear()
     for key, value in _table.items():
         if PART.search(key):
@@ -71,8 +76,30 @@ def set_language(code: Optional[str]) -> str:
     return code
 
 
-def tr(text: Any) -> Any:
-    """The text in the chosen language, or as it is."""
+def own_names(source: Callable[[], Iterable[str]]) -> None:
+    """The data may have changed: `source` gives the names in it, read when a window is next translated."""
+    global _own_source
+    _own_source = source
+
+
+def _read_own_names() -> None:
+    global _own, _own_source
+    if _own_source is None:
+        return
+    source, _own_source = _own_source, None
+    names = {name.strip() for name in source() if name}
+    _own, before = set(), _own
+    if before:
+        _cache.clear()         # its texts were made with the names of before
+    _own = {name for name in names if _translate(name) != name}
+    if _own:
+        _cache.clear()
+
+
+def tr(text: Any, data: bool = False) -> Any:
+    """The text in the chosen language, or as it is. `data`: it is shown where names are, so a name is kept."""
+    if data and isinstance(text, str) and text.strip() in _own:
+        return text
     if _language == "en" or not isinstance(text, str) or not text.strip():
         return text
     hit = _cache.get(text)
@@ -94,7 +121,7 @@ def _translate(text: str) -> str:
     for regex, value in _patterns:
         m = regex.match(text)
         if m:
-            parts = iter(tr(g) for g in m.groups())
+            parts = iter(tr(g, data=True) for g in m.groups())
             return PART.sub(lambda _, parts=parts: next(parts), value)
     if "\n" in text:
         lines = text.split("\n")
@@ -144,6 +171,7 @@ def translate(root: Any) -> None:
         widgets = [root, *root.findChildren(QWidget)]
     except RuntimeError:     # the window is gone
         return
+    _read_own_names()
     for w in widgets:
         try:
             _set(w.toolTip, w.setToolTip)
@@ -156,8 +184,10 @@ def translate(root: Any) -> None:
             elif isinstance(w, (QLineEdit, QPlainTextEdit)):
                 _set(w.placeholderText, w.setPlaceholderText)
             elif isinstance(w, QComboBox):
-                for i in range(w.count()):
-                    _set(lambda i=i, w=w: w.itemText(i), lambda t, i=i, w=w: w.setItemText(i, t))
+                for i in range(0 if w.isEditable() else w.count()):
+                    # a person, unit or risk to choose has its id with it; the application's own choices often not
+                    _set(lambda i=i, w=w: w.itemText(i), lambda t, i=i, w=w: w.setItemText(i, t),
+                         data=w.itemData(i) is not None)
             elif isinstance(w, QTabWidget):
                 for i in range(w.count()):
                     _set(lambda i=i, w=w: w.tabText(i), lambda t, i=i, w=w: w.setTabText(i, t))
@@ -170,8 +200,9 @@ def translate(root: Any) -> None:
                     for c in range(w.columnCount()):
                         item = w.item(r, c)
                         if item is not None:
-                            _set(item.text, item.setText)
+                            _set(item.text, item.setText, data=True)
             elif isinstance(w, QTreeWidget):
+                data = w.objectName() != "Nav"     # the sidebar shows only the application's own pages
                 head = w.headerItem()
                 for c in range(head.columnCount()):
                     _set(lambda c=c, h=head: h.text(c), lambda t, c=c, h=head: h.setText(c, t))
@@ -179,12 +210,13 @@ def translate(root: Any) -> None:
                 while stack:
                     item = stack.pop()
                     for c in range(item.columnCount()):
-                        _set(lambda c=c, item=item: item.text(c), lambda t, c=c, item=item: item.setText(c, t))
+                        _set(lambda c=c, item=item: item.text(c), lambda t, c=c, item=item: item.setText(c, t),
+                             data=data)
                     stack.extend(item.child(i) for i in range(item.childCount()))
             elif isinstance(w, QListWidget):
                 for i in range(w.count()):
                     item = w.item(i)
-                    _set(item.text, item.setText)
+                    _set(item.text, item.setText, data=True)
             if isinstance(w, QMainWindow):
                 for action in w.menuBar().actions():
                     _set(action.text, action.setText)
@@ -196,10 +228,10 @@ def translate(root: Any) -> None:
             continue
 
 
-def _set(get: Callable[[], str], put: Callable[[str], Any]) -> None:
+def _set(get: Callable[[], str], put: Callable[[str], Any], data: bool = False) -> None:
     text = get()
     if text:
-        new = tr(text)
+        new = tr(text, data)
         if new != text:
             put(new)
 

@@ -487,7 +487,14 @@
 - **The desktop application in Danish changed your own names on the screen.**
   "Four-eyes approval of payments" was shown as "Four-eyes approval af
   payments", because the pattern for "3 of 7" matched it. Patterns for numbers
-  now match only numbers, amounts and dates. Stored data was never changed.
+  now match only numbers, amounts and dates. A name that is the same as one of
+  the application's own texts, such as a unit called "Suppliers", is kept too.
+- **In Danish, choosing a sector, asset type or risk category from the list
+  could store the Danish word**, e.g. "offentlig" instead of "public". These
+  lists are now shown as they are stored. **Check these fields if you have used
+  the desktop application in Danish.**
+- **In Danish, the page Third parties showed customers when suppliers were
+  chosen**, and suppliers and customers could not be added, changed or deleted.
 - **An export with a statement of applicability or a CUEC could not be read into
   an empty workspace.** A decision that named a risk or a person, or an
   assurance report's CUEC that named a control, was refused as "not found". The
