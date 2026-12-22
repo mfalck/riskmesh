@@ -31,6 +31,7 @@ from ..bootstrap import make_service
 from ..config import Settings, load_settings
 from ..domain import files, jsonfile
 from ..domain.errors import DomainError
+from ..domain.models import ENTITY_TYPES, PeriodFact, Vulnerability
 from ..services.datasets import DATASETS
 from ..services.datasets import seed as seed_dataset
 from . import widgets
@@ -152,6 +153,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(body, 1)
         self.setCentralWidget(central)
         self.nav.currentRowChanged.connect(self._show_page)
+        self._names_changed()
         self._build_menu()
         self._build_status()
         self._apply_role()
@@ -209,12 +211,25 @@ class MainWindow(QMainWindow):
         from PySide6.QtCore import QSettings
         QSettings("RiskMesh", "RiskMesh").setValue("sidebar/open", "|".join(groups))
 
+    def _names_changed(self) -> None:
+        """People's own names are kept as they are when the application is in another language."""
+        from . import i18n
+        if i18n.language() != "en":
+            i18n.own_names(self._own_names)
+
+    def _own_names(self) -> set:
+        # not the thousands of scan results, nor the copies in closed periods
+        kinds = [cls for cls in ENTITY_TYPES if cls not in (PeriodFact, Vulnerability)]
+        return {name for cls in kinds for field in ("name", "title") if field in cls.__dataclass_fields__
+                for entity in self.svc.repo.list(cls) if (name := getattr(entity, field))}
+
     def _show_page(self, index: int) -> None:
         self.stack.setCurrentIndex(index)
         guarded(self, self.pages[index].refresh)
 
     def refresh_all(self) -> None:
         """After a change: refresh the visible page now; others refresh when opened."""
+        self._names_changed()
         self._show_demo()  # an import or loading an example can change it
         guarded(self, self.stack.currentWidget().refresh)
 

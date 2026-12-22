@@ -1619,7 +1619,7 @@ class ThirdPartyPage(Page):
         self.layout_.addWidget(split, 1)
 
     def _tab(self) -> str:
-        return self.kind.currentText()
+        return self.TABS[max(self.kind.currentIndex(), 0)]   # not its text, which can be translated
 
     def refresh(self) -> None:
         o = self.svc.third_party_overview()
