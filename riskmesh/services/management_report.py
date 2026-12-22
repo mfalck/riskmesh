@@ -50,6 +50,10 @@ TEXT: Dict[str, Dict[str, str]] = {
                 "da": "Estimaterne er usikre: med 90% sandsynlighed ligger det forventede tab mellem {} og {}, og "
                       "året ud af hundrede mellem {} og {}."},
     "range": {"en": "{} (90%: {} to {})", "da": "{} (90%: {} til {})"},
+    "s_appetite_unassessed": {"en": "Kept at the estimates, but how uncertain that is could not be calculated: {}.",
+                              "da": "Overholdt ved estimaterne, men det kunne ikke beregnes, hvor usikkert det er: "
+                                    "{}."},
+    "not_assessed": {"en": "within, uncertainty not assessed", "da": "inden for, usikkerhed ikke vurderet"},
     "uncertain": {"en": "UNCERTAIN ({})", "da": "USIKKER ({})"},
     "m_range": {"en": "The ranges are from the uncertainty of the estimates (each risk's own factors, its source or "
                       "calibration, with the errors of estimates of the same basis taken as shared); amounts are "
@@ -279,8 +283,10 @@ class ManagementReport:
         in_scope = {r["id"] for r in residual["risks"]}
         # only controls that pay for themselves: the expected loss they remove is more than they cost a year
         # (what the investment plan would choose too); the rest are no recommendation
-        next_controls = sorted((c for c in values.get("controls", []) if c.get("status") != "IMPLEMENTED"
-                                and (c.get("net_benefit") or 0) > 0 and any(x["id"] in in_scope for x in c["risks"])),
+        # (after the insurance in force: a control does not save what the insurer would have paid)
+        next_controls = sorted(({**c, "benefit": c["benefit_after_insurance"], "net_benefit": c["net_after_insurance"]}
+                                for c in values.get("controls", []) if c.get("status") != "IMPLEMENTED"
+                                and c["net_after_insurance"] > 0 and any(x["id"] in in_scope for x in c["risks"])),
                                key=lambda c: -(c.get("net_benefit") or 0))[:5]
         # the estimates after controls that the implemented controls contradict: every figure here rests on them
         contradicted = sorted((r for r in self.residual_consistency() if r["risk_id"] in in_scope),
@@ -304,7 +310,9 @@ class ManagementReport:
             share = shares.get(a.get("id") or "")
             if a["breached"]:
                 return "outside"
-            return "uncertain" if share is not None and share >= UNCERTAIN_SHARE else "within"
+            if share is None:   # the ranges could not be calculated: kept at the estimates, but not relied on
+                return "not_assessed"
+            return "uncertain" if share >= UNCERTAIN_SHARE else "within"
         appetite = [{"name": a["name"], "statement": a.get("statement"), "breached": a["breached"],
                      "share_breached": shares.get(a.get("id") or ""), "status": status(a),
                      "points": [{k: p[k] for k in ("loss", "tolerance", "actual", "breached")} for p in a["points"]]}
@@ -342,11 +350,14 @@ class ManagementReport:
                                f.rough(bands["p99"]["low"]), f.rough(bands["p99"]["high"])))
         outside = [a["name"] for a in appetite if a["status"] == "outside"]
         uncertain = [a for a in appetite if a["status"] == "uncertain"]
+        unassessed = [a["name"] for a in appetite if a["status"] == "not_assessed"]
         if outside:
             summary.append(f.t("s_appetite_out", ", ".join(outside)))
         for a in uncertain:
             summary.append(f.t("s_appetite_uncertain", a["name"], f.pct(a["share_breached"])))
-        if appetite and not outside and not uncertain:
+        if unassessed:
+            summary.append(f.t("s_appetite_unassessed", ", ".join(unassessed)))
+        if appetite and not outside and not uncertain and not unassessed:
             summary.append(f.t("s_appetite_ok"))
         if tail_rows:
             summary.append(f.t("s_tail", half or len(tail_rows), tail_rows[0]["name"], f.pct(tail_rows[0]["share"])))
@@ -413,7 +424,7 @@ class ManagementReport:
                     rows.append([a["name"], f.money(p["loss"]), f.pct(p["tolerance"], 1), f.pct(p["actual"], 1),
                                  self._verdict(f, a, p)])
                     colors.append(ooxml.RED if p["breached"] else
-                                  ooxml.AMBER if a["status"] == "uncertain" else ooxml.GREEN)
+                                  ooxml.GREEN if a["status"] == "within" else ooxml.AMBER)
             doc.table(rows, right=[1, 2, 3], colors=colors)
         else:
             doc.paragraph(f.t("a_none"))
@@ -481,6 +492,8 @@ class ManagementReport:
             return f.t("outside")
         if a["status"] == "uncertain":
             return f.t("uncertain", f.pct(a["share_breached"]))
+        if a["status"] == "not_assessed":
+            return f.t("not_assessed")
         return f.t("within")
 
     @staticmethod

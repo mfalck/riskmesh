@@ -344,6 +344,12 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
             else:
                 continue
             errors.append({"entity_type": AnalysisRun.kind, "entity_id": run.id, "error": error})
+        # a run is never deleted: one that is only in the audit trail was removed in the storage
+        stored = {run.id for run in self.repo.list(AnalysisRun)}
+        for run_id, e in latest.items():
+            if run_id not in stored and e.action != "DELETE":
+                errors.append({"entity_type": AnalysisRun.kind, "entity_id": run_id,
+                               "error": "missing from the data, but not deleted in the audit log"})
         return errors
 
     @staticmethod
@@ -829,14 +835,15 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
             e = dict(e)
             e["residual_frequency"] = e.get("residual_frequency") or e["frequency"]
             e["residual_impact"] = e.get("residual_impact") or e["impact"]
-            kf = ki = 1.0
+            kf, before = 1.0, e["residual_impact"]
             for c in controls:
                 if e["id"] in risk_events.chosen(risk.events, c.event_ids):
                     fr, ir = self._effect(c)
-                    kf, ki = kf * (1 - fr), ki * (1 - ir)
+                    kf = kf * (1 - fr)
+                    before = decisions.change_loss(before, ir, remove=True, control=c.id) or before
             e["frequency"] = decisions.scale_frequency(e["residual_frequency"], 1 / kf)
             # (an event's consequences stay as they were given: the parts of today's loss)
-            e["impact"] = decisions.scale_impact(e["residual_impact"], 1 / ki) or e["residual_impact"]
+            e["impact"] = before
             out.append(e)
         return out
 
@@ -1457,7 +1464,8 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
             try:
                 out = uncertainty.propagate(engine, factors, self.appetites_for(unit_id), draws, seed, tick,
                                             common=uncertainty.COMMON if common is None else common,
-                                            shared=uncertainty.SHARED if shared is None else shared)
+                                            shared=uncertainty.SHARED if shared is None else shared,
+                                            units={u.id: u.to_dict() for u in self.repo.list(BusinessUnit)})
             except analytic.AccuracyError as e:
                 raise ValidationError(str(e)) from e
             except ValueError as e:
@@ -1647,6 +1655,7 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         exact, why = None, ""
         if dependent:
             try:
+                self._joint(risks, unit_id)
                 exact = analytic.analyse(engine, units, residual=residual, vary_drivers=True,
                                          correlations=pairs, copula=self.copula)["total"]
             except (analytic.AccuracyError, ValueError) as e:  # the simulation stands in for it
@@ -1695,24 +1704,22 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
 
     def _dependence_exactly(self, unit_id: Optional[str] = None) -> bool:
         """Whether the analytic engine can include the dependence (drivers that vary, correlations)."""
-        from ..domain.conditional import Joint
         risks = self._scoped_risks(unit_id)
         if not risks:
             return False
         try:
-            Joint(self._scoped_engine(risks, unit_id), True, self.correlation_pairs([r.id for r in risks]), self.copula)
+            self._joint(risks, unit_id)
         except analytic.AccuracyError:
             return False
         return True
 
     def _why_not_exactly(self, unit_id: Optional[str] = None) -> Optional[str]:
         """Why the analytic engine cannot include the dependence here (None if it can, or nothing depends)."""
-        from ..domain.conditional import Joint
         risks = self._scoped_risks(unit_id)
         if not risks:
             return None
         try:
-            Joint(self._scoped_engine(risks, unit_id), True, self.correlation_pairs([r.id for r in risks]), self.copula)
+            self._joint(risks, unit_id)
         except analytic.AccuracyError as e:
             return str(e)
         return None
@@ -1727,6 +1734,21 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
             what.append("the correlations" if self.copula.is_default else f"the correlations ({self.copula.name()})")
         return f"Exact, with {' and '.join(what)} ({why})."
 
+    @staticmethod
+    def _binding_caps(engine: Dict[str, Dict[str, Any]]) -> List[str]:
+        """The customers whose annual penalty cap can be reached, before or after controls."""
+        return sorted(set(analytic.binding_caps(engine, True)) | set(analytic.binding_caps(engine, False)))
+
+    def _joint(self, risks: List[Risk], unit_id: Optional[str]) -> None:
+        """Raises an AccuracyError when the analytic engine cannot include the dependence between the risks."""
+        from ..domain.conditional import Joint
+        engine = self._scoped_engine(risks, unit_id)
+        caps = self._binding_caps(engine)
+        if caps:
+            raise analytic.AccuracyError(f"The annual cap on the penalties to {', '.join(caps)} joins the risks "
+                                         "behind them.")
+        Joint(engine, True, self.correlation_pairs([r.id for r in risks]), self.copula)
+
     def _needs_simulation(self, risks: List[Risk], unit_id: Optional[str]) -> Optional[str]:
         """Why these risks cannot be added up exactly (they are not independent), or None."""
         pairs = self.correlation_pairs([r.id for r in risks])
@@ -1738,6 +1760,9 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
             reasons.append(f"{len(pairs)} pairs of risks are correlated")
         if varying:
             reasons.append(f"{varying} risks depend on drivers that vary from year to year")
+        caps = self._binding_caps(engine)
+        if caps:
+            reasons.append(f"the annual cap on the penalties to {', '.join(caps)} can be reached")
         return " and ".join(reasons) or None
 
     def risk_spec(self, risk_id: str, residual: bool = True, event_id: Optional[str] = None) -> Tuple[Any, Any]:

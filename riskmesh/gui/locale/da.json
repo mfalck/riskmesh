@@ -1464,5 +1464,10 @@
 "covers": "dækker",
 "is expected by": "forventes af",
 "accepts": "accepterer",
-"drives": "driver"
+"drives": "driver",
+"not assessed": "ikke vurderet",
+"Higher after controls than before them": "Højere efter kontroller end før dem",
+"{}, higher in {#} (a control fails)": "{}, højere i {#} (en kontrol svigter)",
+"Not in the figures (no outage hours): {}": "Ikke med i tallene (ingen nedetid angivet): {}",
+"This is a lower bound: {#} risk(s) that cannot be assessed are not in it.": "Dette er en nedre grænse: {#} risici, der ikke kan vurderes, er ikke med."
 }

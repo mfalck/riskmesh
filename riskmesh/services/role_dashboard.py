@@ -235,7 +235,8 @@ class RoleDashboard:
             todo.append([f"Finding overdue since {f.due_at}", f.title, self._role_person(ctx, f.owner_id)])
         for u in no_unit_owner:
             todo.append(["Unit without a risk owner", u.name, ""])
-        what = {"no_control": "Lower after controls, but no control acts on it",
+        what = {"above_before": "Higher after controls than before them",
+                "no_control": "Lower after controls, but no control acts on it",
                 "lower": "Lower after controls than its controls explain",
                 "higher": "Higher after controls than its controls imply"}
         unit_of = {r.id: r.business_unit_id for r in risks}

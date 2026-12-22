@@ -460,9 +460,11 @@ def metric_value(metric: str, params: Dict[str, Any], day: str, vulnerabilities:
         start = (date.fromisoformat(day) - timedelta(days=window)).isoformat()
         on_time = due = 0
         for v in vulns:
-            if not start < v["first_found"] <= day:
+            if v["first_found"] > day:
                 continue
             fixed = v.get("fixed_at") if v.get("fixed_at") and v["fixed_at"] <= day else None
+            if v["first_found"] <= start and fixed and fixed <= start:
+                continue  # found and fixed before the window; one still open in it counts however old it is
             if fixed is None and days_between(v["first_found"], day) < days:
                 continue  # still within its deadline: not decided yet
             due += 1

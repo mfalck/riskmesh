@@ -3117,7 +3117,7 @@ class ImpactToleranceDialog(QDialog):
     def refresh(self) -> None:
         self.result = self.svc.impact_tolerance(residual=not self.inherent.isChecked())
         rows = self.result["services"]
-        status = {"breached": "beyond the accepted", "within": "within", None: "-"}
+        status = {"breached": "beyond the accepted", "within": "within", "not_assessed": "not assessed", None: "-"}
         self.table.fill([[r["name"], f"{r['tolerance_hours']:g}", f"{r['probability']:.1%}",
                           "-" if r["accepted"] is None else f"{r['accepted']:.1%}",
                           "-" if r["once_in_years"] is None else f"{r['once_in_years']:.0f} years",
@@ -3145,6 +3145,8 @@ class ImpactToleranceDialog(QDialog):
                          f"beyond the tolerance{fo}")
         if not row["risks"]:
             lines.append("No risk with an outage duration takes this service down.")
+        if row["not_assessable"]:
+            lines.append("Not in the figures (no outage hours): " + ", ".join(row["not_assessable"]))
         self.detail.setPlainText("\n".join(lines))
 
 
@@ -3279,6 +3281,9 @@ class DoraMajorIncidentsDialog(QDialog):
             once = f", about once in {tot['once_in_years']:.0f} years" if tot["once_in_years"] else ""
             lines.insert(0, f"Expected {tot['expected_per_year']:.3f} major incidents a year{once}; "
                             f"{tot['prob_at_least_one']:.1%} chance of at least one.\n")
+            if tot["not_included"]:
+                lines.insert(1, f"This is a lower bound: {tot['not_included']} risk(s) that cannot be assessed are "
+                                "not in it.\n")
             for x in r["not_assessable"]:
                 lines.append(f"{x['name']}: not assessable, {x['reason']}.")
         self.detail.setPlainText("\n".join(lines) + "\n\n" + r["note"])

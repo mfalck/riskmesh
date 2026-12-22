@@ -119,9 +119,10 @@ class _Risk:
                 continue
             works = _active(c, year)
             if c.get("implemented") and not works:
-                r = apply_effect(r, fr, ir, remove=True, event_ids=c.get("event_ids") or None)
+                r = apply_effect(r, fr, ir, remove=True, event_ids=c.get("event_ids") or None, control=c.get("id"))
             elif not c.get("implemented") and works:
-                r = apply_effect(r, fr, ir, event_ids=c.get("event_ids") or None)
+                r = apply_effect(r, fr, ir, event_ids=c.get("event_ids") or None,
+                                 failure=c.get("failure") or 0.0, control=c.get("id"))
         return r
 
     def _inherent_spec(self, arrived: bool) -> Optional[analytic.Spec]:

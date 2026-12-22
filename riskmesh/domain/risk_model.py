@@ -1288,17 +1288,23 @@ def cap_excess(terms: Dict[str, np.ndarray], info: Dict[str, Dict[str, Any]]) ->
 
 
 def take_off_caps(losses: Dict[str, np.ndarray], parts: Dict[str, Dict[str, np.ndarray]],
-                  terms: Dict[str, np.ndarray], info: Dict[str, Dict[str, Any]]) -> None:
+                  terms: Dict[str, np.ndarray], info: Dict[str, Dict[str, Any]],
+                  recovered: Optional[Dict[str, np.ndarray]] = None) -> None:
     """
     Takes the penalties above each customer's annual cap off the risks' annual losses, in place: in a year
-    the excess is shared among the risks in proportion to their penalties to that customer that year.
+    the excess is shared among the risks in proportion to their penalties to that customer that year. It comes
+    off what a policy's per-event terms recover of the risk too (`recovered`), at most all of it: the insurer
+    pays no penalty that was never owed. That is the least the insurer pays, so the net loss is not understated.
     """
     for key, excess in cap_excess(terms, info).items():
         total = terms[key]
         safe = np.where(total > 0, total, 1.0)
         for rid, p in parts.items():
             if key in p:
-                losses[rid] = losses[rid] - excess * p[key] / safe
+                share = excess * p[key] / safe
+                losses[rid] = losses[rid] - share
+                if recovered and rid in recovered:
+                    recovered[rid] = np.maximum(recovered[rid] - share, 0.0)
 
 
 def consequence_report(stats_by_key: Dict[str, Dict[str, float]],
@@ -1546,7 +1552,7 @@ def run_simulation(risks: Dict[str, Dict[str, Any]],
             else:
                 terms[key] = terms.get(key, 0) + v
     # the customers' annual penalty caps: what is paid above them is taken off the risks' years
-    take_off_caps(losses, {rid: found[rid][1] for rid in risks}, terms, info)
+    take_off_caps(losses, {rid: found[rid][1] for rid in risks}, terms, info, recovered)
     result = SimulationResult(n_trials, seed, losses, risks, business_units, terms, info, correlation, stratify)
     result.policies, result.recovered = policies, recovered
     return result

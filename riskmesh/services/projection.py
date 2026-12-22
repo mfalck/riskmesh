@@ -57,6 +57,7 @@ class Horizon(ServiceCore):
             controls.append({"id": c.id, "name": c.name, "risk_ids": list(c.risk_ids),
                              "event_ids": list(c.event_ids),
                              "effect": self._effect(c) if self._has_direct(c) else (0.0, 0.0),
+                             "failure": c.failure_rate or 0.0,
                              "implemented": c.implementation_status == "IMPLEMENTED",
                              "from_year": c.horizon_from_year, "stops_exposure": c.stops_exposure,
                              "exposure_confidentiality_years": c.exposure_confidentiality_years})

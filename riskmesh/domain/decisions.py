@@ -5,7 +5,8 @@ A control's effect is two shares: how much it reduces how often events
 happen (`frequency_reduction`) and how much it reduces the loss of one event
 (`impact_reduction`, which also shortens outages by the same share). Effects
 of several controls on one risk multiply: two controls that each cut the
-frequency by 50% leave 25%.
+frequency by 50% leave 25%. A control that fails in some of the events leaves
+the whole loss in those (see change_loss).
 
 The effect works on the risk's current estimate (residual if it has one,
 otherwise inherent):
@@ -18,6 +19,8 @@ otherwise inherent):
 import copy
 import math
 from typing import Any, Dict, List, Optional
+
+from .risk_model import MAX_MIXTURE_PARTS
 
 FREQ_KEYS = {"poisson": "rate", "bernoulli": "p", "negbin": "rate"}
 SCALE_KEYS = {"lognorm_p10_p90": ("p10", "p90"), "lognorm_min_p50_p90": ("min", "p50", "p90"),
@@ -54,34 +57,85 @@ def scale_impact(spec: Dict[str, Any], k: float) -> Optional[Dict[str, Any]]:
     return {**spec, **{key: round(float(spec[key]) * k, 4) for key in keys}}
 
 
+def change_loss(spec: Dict[str, Any], reduction: float, remove: bool = False, failure: float = 0.0,
+                control: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """
+    A loss (or outage) spec with a control's effect added, or taken out; None if it cannot be scaled.
+    `reduction` is the average one, over the events where the control works and those where it fails.
+
+    A control that fails in a share `failure` of the events leaves the whole loss in those: the spec becomes a
+    mixture of the reduced loss and the full one, not the full one times the average (which has the same mean
+    but too thin a tail). The outcomes where it fails name it in `failed`, so taking it out later gives back
+    exactly what was there. Where that is not known (an estimate made by hand with the control in place), the
+    average is undone. With more than MAX_MIXTURE_PARTS outcomes the average is used.
+    """
+    parts: List[Dict[str, Any]] = spec["parts"] if spec.get("dist") == "mixture" else [{"weight": 1.0, "impact": spec}]
+    if remove:
+        full = [p for p in parts if control and control in (p.get("failed") or [])]
+        if full:
+            k = sum(float(p["weight"]) for p in parts) / sum(float(p["weight"]) for p in full)
+            return _outcomes([_failed({**p, "weight": round(float(p["weight"]) * k, 12)},
+                                      [c for c in p["failed"] if c != control]) for p in full], spec)
+        return scale_impact(spec, 1.0 / (1.0 - reduction)) if reduction else spec
+    if not reduction:
+        return spec
+    if not (control and 0 < failure < 1) or 2 * len(parts) > MAX_MIXTURE_PARTS:
+        return scale_impact(spec, 1.0 - reduction)
+    out = []
+    for p in parts:
+        reduced = scale_impact(p["impact"], max(1.0 - reduction / (1.0 - failure), 0.0))
+        if reduced is None:
+            return None
+        w = float(p["weight"])
+        out += [{**p, "weight": round(w * (1.0 - failure), 12), "impact": reduced},
+                _failed({**p, "weight": round(w * failure, 12)}, [*(p.get("failed") or []), control])]
+    return _outcomes(out, spec)
+
+
+def _failed(part: Dict[str, Any], controls: List[str]) -> Dict[str, Any]:
+    out = {k: v for k, v in part.items() if k != "failed"}
+    return {**out, "failed": controls} if controls else out
+
+
+def _outcomes(parts: List[Dict[str, Any]], spec: Dict[str, Any]) -> Dict[str, Any]:
+    """The mixture of these parts, or the loss itself when there is one that says nothing more."""
+    if len(parts) == 1 and not set(parts[0]) - {"weight", "impact"}:
+        return parts[0]["impact"]
+    return {**(spec if spec.get("dist") == "mixture" else {}), "dist": "mixture", "parts": parts}
+
+
 def apply_effect(risk: Dict[str, Any], frequency_reduction: float, impact_reduction: float,
-                 remove: bool = False, event_ids: Optional[List[str]] = None) -> Dict[str, Any]:
+                 remove: bool = False, event_ids: Optional[List[str]] = None, failure: float = 0.0,
+                 control: Optional[str] = None) -> Dict[str, Any]:
     """
     A copy of an engine risk dict whose current (residual) estimate has the effect added,
     or taken out with remove=True. The result always has residual fields. On a risk with events
     the effect works on the events in event_ids (all of them if it names none of the risk's
-    events), and the risk's figures are derived from its events again.
+    events), and the risk's figures are derived from its events again. The reductions are averages;
+    `failure` (the share of the events in which the control `control` fails): see change_loss.
     """
     r = copy.deepcopy(risk)
     kf = 1.0 - (frequency_reduction or 0.0)
-    ki = 1.0 - (impact_reduction or 0.0)
+    ir = impact_reduction or 0.0
     if remove:
-        kf, ki = 1.0 / kf, 1.0 / ki
+        kf = 1.0 / kf
+
+    def loss(spec: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        return change_loss(spec, ir, remove, failure, control)
     if r.get("events"):
         from . import events as risk_events
-        r = risk_events.with_derived(r, risk_events.scale(r["events"], kf, ki, event_ids))
+        r = risk_events.with_derived(r, risk_events.scale(r["events"], kf, 1.0, event_ids, loss=loss if ir else None))
         outage = r.get("residual_outage_hours") or r.get("outage_hours")
-        if outage and ki != 1.0 and set(risk_events.chosen(r["events"], event_ids)) == {e["id"] for e in r["events"]}:
-            r["residual_outage_hours"] = scale_impact(outage, ki) or outage
+        if outage and ir and set(risk_events.chosen(r["events"], event_ids)) == {e["id"] for e in r["events"]}:
+            r["residual_outage_hours"] = loss(outage) or outage
         return r
     freq = r.get("residual_frequency") or r["frequency"]
     impact = r.get("residual_impact") or r["impact"]
     r["residual_frequency"] = scale_frequency(freq, kf) if kf != 1.0 else freq
-    scaled = scale_impact(impact, ki) if ki != 1.0 else impact
-    r["residual_impact"] = scaled or impact
+    r["residual_impact"] = (loss(impact) if ir else impact) or impact
     outage = r.get("residual_outage_hours") or r.get("outage_hours")
-    if outage and ki != 1.0:
-        r["residual_outage_hours"] = scale_impact(outage, ki) or outage
+    if outage and ir:
+        r["residual_outage_hours"] = loss(outage) or outage
     return r
 
 
@@ -96,23 +150,28 @@ def check_adjustments(adjustments: Any) -> Dict[str, Any]:
             v = a.get(f)
             if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 < v <= 1:
                 raise ValueError(f"The {f} factor of a control adjustment must be above 0 and at most 1.")
+        q = a.get("failure")
+        if q is not None and (isinstance(q, bool) or not isinstance(q, (int, float)) or not 0 <= q < 1):
+            raise ValueError("The failure rate of a control adjustment must be from 0 and below 1.")
         if a.get("included") and (a["frequency"] != 1 or a["impact"] != 1):
             raise ValueError("A control that is already included in the assessment cannot change it as well.")
     return dict(adjustments or {})
 
 
 def adjust_specs(specs: Dict[str, Any], adjustments: Dict[str, Any]) -> Dict[str, Any]:
-    """A method's specs with the control adjustments multiplied onto the figures after controls."""
+    """A method's specs with the control adjustments put on the figures after controls."""
     kf = math.prod(float(a["frequency"]) for a in adjustments.values())
-    ki = math.prod(float(a["impact"]) for a in adjustments.values())
-    if kf == 1 and ki == 1:
+    if kf == 1 and all(float(a["impact"]) == 1 for a in adjustments.values()):
         return specs
     freq = specs.get("residual_frequency") or specs["frequency"]
     impact = specs.get("residual_impact") or specs["impact"]
-    scaled = impact if ki == 1 else scale_impact(impact, ki)
-    if scaled is None:
-        raise ValueError(f"The effect of a control on the loss cannot be applied to a '{impact.get('dist')}' distribution.")
-    return {**specs, "residual_frequency": scale_frequency(freq, kf), "residual_impact": scaled}
+    for cid, a in adjustments.items():
+        scaled = change_loss(impact, 1.0 - float(a["impact"]), failure=float(a.get("failure") or 0.0), control=cid)
+        if scaled is None:
+            raise ValueError("The effect of a control on the loss cannot be applied to a "
+                             f"'{impact.get('dist')}' distribution.")
+        impact = scaled
+    return {**specs, "residual_frequency": scale_frequency(freq, kf), "residual_impact": impact}
 
 
 def annualised_cost(implementation_cost: Optional[float], annual_cost: Optional[float],

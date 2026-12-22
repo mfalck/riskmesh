@@ -100,6 +100,10 @@ def describe_impact(i: Optional[Dict[str, Any]]) -> str:
         return compact(i["value"])
     if d == "primary_secondary":
         return f"{describe_impact(i['primary'])} + {i['probability'] * 100:g}%: {describe_impact(i['secondary'])}"
+    if d == "mixture" and any(p.get("failed") for p in i["parts"]):   # a control that fails in some events
+        whole = sum(float(p["weight"]) for p in i["parts"])
+        failed = sum(float(p["weight"]) for p in i["parts"] if p.get("failed"))
+        return f"{describe_impact(i['parts'][0]['impact'])}, higher in {failed / whole:.0%} (a control fails)"
     return str(d)
 
 

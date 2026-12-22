@@ -192,3 +192,33 @@ def test_the_basis_is_trimmed_and_checked():
     assert svc.get_risk(r.id).estimate_basis == "Workshop"
     with pytest.raises(ValidationError, match="200 characters"):
         svc.update_risk(r.id, estimate_basis="x" * 201)
+
+
+def test_the_appetite_of_a_unit_is_checked_in_the_draws_too():
+    """It was left out, and the report then said "within" without having looked."""
+    svc, r = make()
+    top = svc.list_business_units()[0]
+    below = svc.create_business_unit("Operations", parent_id=top.id)
+    other = svc.create_business_unit("Finance")
+    svc.create_risk(below.id, "Outage", frequency={"type": "poisson", "rate": 0.5}, impact=LOSS)
+    svc.create_risk(other.id, "Fraud", frequency={"type": "poisson", "rate": 5.0}, impact=LOSS)
+    p99 = svc.simulation_report(unit_id=top.id)["total"]["p99"]
+    svc.create_appetite("IT", [{"loss": p99 * 1.1, "probability": 0.01}], business_unit_id=top.id)
+    for unit_id in (None, top.id):
+        a, = svc.input_uncertainty(unit_id=unit_id)["appetite"]
+        assert not a["breached_today"] and 0.2 < a["share_breached"] < 0.8
+        d = svc.management_report(unit_id=unit_id)
+        assert d["appetite"][0]["status"] == "uncertain"
+        assert "The losses are within every risk appetite." not in d["summary"]
+
+
+def test_an_appetite_whose_uncertainty_cannot_be_calculated_is_not_called_within(monkeypatch):
+    svc, r = make()
+    svc.create_appetite("All", [{"loss": 1e12, "probability": 0.5}])
+    assert svc.management_report()["appetite"][0]["status"] == "within"
+
+    def fails(*a, **k):
+        raise ValidationError("not here")
+    monkeypatch.setattr(svc, "input_uncertainty", fails)
+    d = svc.management_report()
+    assert d["appetite"][0]["status"] == "not_assessed" and any("could not be calculated" in s for s in d["summary"])

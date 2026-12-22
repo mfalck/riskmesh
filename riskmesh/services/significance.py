@@ -52,10 +52,38 @@ def sampled_events(risk: Dict[str, Any], residual: bool, n: int = SAMPLES):
     return x + sum(losses_by_term(sev.terms, d, u).values(), np.zeros(n)), d, u
 
 
+Outcomes = List[Tuple[float, float, Set[str], Dict[str, float]]]   # as RiskService._outage_outcomes gives them
+
+
+def downtimes(outcomes: Outcomes, d: np.ndarray, u: np.ndarray) -> Dict[str, np.ndarray]:
+    """
+    Per service, how long each event has it down: the event's whole outage, or at most the time a failover that
+    works takes. `d` and `u` are the events' outage hours and draws (sampled_events).
+    """
+    out: Dict[str, np.ndarray] = {}
+    for lo, hi, hit, failover in outcomes:
+        now = (u >= lo) & (u < hi)
+        for sid in hit | set(failover):
+            down = d if sid in hit else np.minimum(d, failover[sid])
+            out[sid] = np.where(now, down, out.get(sid, np.zeros(len(d))))
+    return out
+
+
+def longest(down: Dict[str, np.ndarray], services: Any, n: int = SAMPLES) -> np.ndarray:
+    """Per event, the longest downtime of any of these services (0: none of them is down)."""
+    return np.max([down[s] for s in services if s in down] or [np.zeros(n)], axis=0)
+
+
 def significant_share(risk: Dict[str, Any], residual: bool, loss: Optional[float], hours: Optional[float],
-                      n: int = SAMPLES) -> float:
-    """The share of one risk's events that are significant (loss above `loss` or outage above `hours`)."""
-    total, d, _ = sampled_events(risk, residual, n)
+                      n: int = SAMPLES, outcomes: Optional[Outcomes] = None) -> float:
+    """
+    The share of one risk's events that are significant (loss above `loss` or outage above `hours`). With the
+    risk's `outcomes`, an outage lasts as long as its services are down: only the failover when that works.
+    """
+    total, d, u = sampled_events(risk, residual, n)
+    if outcomes and any(hit or failover for _, _, hit, failover in outcomes):
+        down = downtimes(outcomes, d, u)
+        d = longest(down, down, n)
     duration = (residual and risk.get("residual_outage_hours")) or risk.get("outage_hours")
     hit = np.zeros(n, dtype=bool)
     if loss is not None:
@@ -235,7 +263,9 @@ class Significance(ServiceCore):
                            "critical_downtime_hours": t.critical_downtime_hours,
                            "minimum_criteria": t.minimum_criteria},
             "residual": residual,
-            "not_modelled": ["data losses", "reputational impact", "geographical spread (two or more member states)"],
+            "not_modelled": ["data losses", "reputational impact", "geographical spread (two or more member states)",
+                             "malicious unauthorised access to a critical service (as we read the regulation it can "
+                             "make an incident major by itself)"],
         }
         if economic is None:
             out["not_modelled"].insert(0, f"the economic impact (no threshold for {self.currency_code}: set "
@@ -257,8 +287,10 @@ class Significance(ServiceCore):
             customers = {c for s in hit for c in g["customers_of"].get(s, ())}
             return critical, len(customers) / all_customers if all_customers else 0.0
         for rid, r in risks.items():
-            # what is down depends on whether the failovers work; the last outcome is the one where most do
-            outcomes = [(lo, hi, *affected(hit)) for lo, hi, hit, _ in self._outage_outcomes(by_id[rid], g)]
+            # what is down, and how long, depends on whether the failovers work: a service that switches to a
+            # backup is down for the failover
+            found = self._outage_outcomes(by_id[rid], g)
+            outcomes = [(lo, hi, *affected(hit | set(failover))) for lo, hi, hit, failover in found]
             outcomes = [o for o in outcomes if o[2]]
             if not outcomes:
                 continue   # the primary criterion: no critical service affected, never major
@@ -272,9 +304,12 @@ class Significance(ServiceCore):
                     "reason": "no outage hours: the clients affected and the duration cannot be assessed"})
                 continue
             major = np.zeros(SAMPLES, dtype=bool)
+            hours = downtimes(found, d, u)
+            of_critical = longest(hours, [s for s in hours if g["services"][s].name in critical])
+            of_any = longest(hours, hours)
             for lo, hi, _, clients in outcomes:
-                down = (d > 0) & (u >= lo) & (u < hi)
-                met = ((d > t.hours) | (d > t.critical_downtime_hours)).astype(int) + econ
+                down = (of_critical > 0) & (u >= lo) & (u < hi)
+                met = ((of_any > t.hours) | (of_critical > t.critical_downtime_hours)).astype(int) + econ
                 if clients > t.client_share:
                     met = met + 1
                 major |= down & (met >= t.minimum_criteria)
@@ -290,7 +325,9 @@ class Significance(ServiceCore):
         out.update({
             "risks": rows, "not_assessable": not_assessable,
             "total": {"expected_per_year": expected_total, "prob_at_least_one": 1.0 - p_none,
-                      "once_in_years": (1.0 / expected_total) if expected_total > 0 else None},
+                      "once_in_years": (1.0 / expected_total) if expected_total > 0 else None,
+                      # risks left out because they cannot be assessed: with any, the total is a lower bound
+                      "not_included": len(not_assessable)},
             "note": ("A major ICT-related incident (DORA art. 18, Delegated Regulation (EU) 2024/1772): it affects a "
                      "critical service and meets at least two other criteria. Three of the six criteria are "
                      "modelled (clients affected, duration, economic impact); an incident can also be major through "
@@ -311,15 +348,15 @@ class Significance(ServiceCore):
             own_loss = c.own_loss_per_outage_hour
             by_risk, unassessed = [], []
             for rid, r in risks.items():
-                hit_when = [(lo, hi) for lo, hi, hit, _ in outcomes[rid] if hit & set(c.service_ids)]
-                if not hit_when:
+                if not any((hit | set(failover)) & set(c.service_ids) for _, _, hit, failover in outcomes[rid]):
                     continue
                 if not ((residual and r.get("residual_outage_hours")) or r.get("outage_hours")):
                     unassessed.append(r["name"])
                     continue
                 _, d, u = sampled_events(r, residual)
-                down = (d > 0) & np.any([(u >= lo) & (u < hi) for lo, hi in hit_when], axis=0)
-                long = down & (d > limit)
+                d = longest(downtimes(outcomes[rid], d, u), c.service_ids)   # how long the customer is down
+                down = d > 0
+                long = d > limit
                 met = long.astype(int)
                 if own_loss is not None and economic is not None:
                     met += own_loss * d > economic
@@ -367,13 +404,15 @@ class Significance(ServiceCore):
                 or any(a not in physical for a in r.asset_ids)
         excluded = sorted(r.name for r in stored if not ict(r))
         risks = self.engine_risks([r for r in stored if ict(r)])
+        g = self._graph()
+        by_id = {r.id: r for r in stored}
         rows = []
         p_none = 1.0
         expected_total = 0.0
         if loss is not None or hours is not None:
             for rid, r in risks.items():
                 freq = (residual and r.get("residual_frequency")) or r["frequency"]
-                share = significant_share(r, residual, loss, hours)
+                share = significant_share(r, residual, loss, hours, outcomes=self._outage_outcomes(by_id[rid], g))
                 expected, p_any = per_year(freq, share)
                 expected_total += expected
                 p_none *= 1.0 - p_any
@@ -392,6 +431,7 @@ class Significance(ServiceCore):
                      "some providers, Implementing Regulation (EU) 2024/2690. Only risks whose incidents affect "
                      "network and information systems count: cyber risks and risks linked to a service, a "
                      "supplier, a threat or a non-physical asset; the others are listed as excluded (link a risk "
-                     "to what it takes down to include it). Recurring incidents with one cause are not combined. "
+                     "to what it takes down to include it). An outage counts for as long as a service is down: only "
+                     "the failover, when it works. Recurring incidents with one cause are not combined. "
                      "Confirm the thresholds that apply."),
         }

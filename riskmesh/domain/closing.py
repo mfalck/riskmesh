@@ -309,7 +309,7 @@ class Simulation:
                 terms[key] += values
                 if key in capped:
                     by_unit[key][unit] = by_unit[key].get(unit, 0) + values
-                    if policy is not None and recovered is None:
+                    if policy is not None:
                         in_claims[key][policy, unit] = in_claims[key].get((policy, unit), 0) + values
             self.by_risk[risk_id].add(losses)  # a risk's own figures are before the customers' annual caps
 
@@ -324,7 +324,8 @@ class Simulation:
                     sums.own[unit] -= excess * values / safe
             sums.total -= excess
             for (policy, unit), values in in_claims[key].items():
-                claims[policy][unit] = claims[policy][unit] - excess * values / safe
+                # (at most all of it: what the per-event terms recover can be less than the excess)
+                claims[policy][unit] = np.maximum(claims[policy][unit] - excess * values / safe, 0.0)
         ceded = self._ceded(claims)
         for uid, losses in sums.rolled_up(self.below):
             self.rolled_up[uid].add(losses)

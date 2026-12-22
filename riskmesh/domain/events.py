@@ -116,7 +116,8 @@ def check(events: Any) -> List[Dict[str, Any]]:
                 continue
             if not isinstance(spec, dict):
                 raise ValueError(f"event '{name}' needs a loss per event (impact)")
-            if spec.get("dist") == "mixture":
+            # (after controls it can be one: the outcomes where a control works and where it fails)
+            if spec.get("dist") == "mixture" and field == "impact":
                 raise ValueError(f"event '{name}': the loss of one event cannot be a mixture")
             if spec.get("dist") == "sum" and field == "impact" and "consequences" not in e:
                 raise ValueError(f"event '{name}': give the parts of its loss as consequences")
@@ -145,8 +146,12 @@ def combine(events: List[Dict[str, Any]], residual: bool = False) -> Dict[str, A
         frequency = risk_model.normalise_frequency(
             {"type": "negbin", "rate": round(mean, 9), "shape": round(mean * mean / (variance - mean), 9)}) or {}
     weights = [_rate(f) for f, _, _ in pick] if mean > 0 else [1.0] * len(pick)
-    impact = {"dist": "mixture", "parts": [{"event": e["id"], "weight": round(w, 12), "impact": i}
-                                           for (_, i, e), w in zip(pick, weights)]}
+    parts = []
+    for (_, i, e), w in zip(pick, weights):
+        outcomes = i["parts"] if i.get("dist") == "mixture" else [{"weight": 1.0, "impact": i}]
+        whole = sum(float(p["weight"]) for p in outcomes)
+        parts += [{**p, "event": e["id"], "weight": round(w * float(p["weight"]) / whole, 12)} for p in outcomes]
+    impact = {"dist": "mixture", "parts": parts}
     return {"frequency": frequency, "impact": impact}
 
 
@@ -182,8 +187,13 @@ def apply_residual(events: List[Dict[str, Any]], frequency: Optional[Dict[str, A
         if len(out) == 1:
             out[0]["residual_impact"] = impact
         else:
-            parts = {p.get("event"): p["impact"] for p in impact.get("parts", [])} \
-                if impact.get("dist") == "mixture" else {}
+            parts: Dict[Any, Dict[str, Any]] = {}
+            for p in impact.get("parts", []) if impact.get("dist") == "mixture" else []:
+                own = {k: v for k, v in p.items() if k != "event"}   # one outcome, or those of a failing control
+                parts.setdefault(p.get("event"), {"dist": "mixture", "parts": []})["parts"].append(own)
+            for eid, spec in parts.items():
+                if len(spec["parts"]) == 1:
+                    parts[eid] = spec["parts"][0]["impact"]
             if set(parts) != {e["id"] for e in out}:
                 raise ValueError("the loss after controls of a risk with events is changed on its events")
             for e in out:
@@ -202,11 +212,11 @@ def chosen(events: List[Dict[str, Any]], event_ids: Optional[List[str]]) -> List
 
 
 def scale(events: List[Dict[str, Any]], kf: float, ki: float, event_ids: Optional[List[str]] = None,
-          inherent: bool = False) -> List[Dict[str, Any]]:
+          inherent: bool = False, loss: Any = None) -> List[Dict[str, Any]]:
     """
     The events with the figures after controls (or, with inherent=True, all their figures) of the chosen
-    events scaled: the expected number of events by kf and the loss per event by ki. A loss that
-    cannot be scaled is left as it is.
+    events scaled: the expected number of events by kf and the loss per event by ki, or changed by the
+    function `loss`. A loss that cannot be scaled is left as it is.
     """
     from .decisions import scale_frequency, scale_impact
     ids = set(chosen(events, event_ids))
@@ -224,7 +234,7 @@ def scale(events: List[Dict[str, Any]], kf: float, ki: float, event_ids: Optiona
                 if abs(kf - 1) > 1e-12 or not inherent:
                     e[f_field] = scale_frequency(freq, kf)
                 if abs(ki - 1) > 1e-12 or not inherent:
-                    e[i_field] = scale_impact(imp, ki) or imp
+                    e[i_field] = (loss(imp) if loss else scale_impact(imp, ki)) or imp
             if inherent and e.get("consequences") and abs(ki - 1) > 1e-12:
                 e["consequences"] = [{**c, "impact": scale_impact(c["impact"], ki) or c["impact"]}
                                      for c in e["consequences"]]

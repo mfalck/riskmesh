@@ -286,3 +286,21 @@ def test_detection_and_response_times_limit_the_outages():
     assert svc.response_times()[0]["verdict"] == "agrees"
     with pytest.raises(ValidationError, match="detection_hours"):
         svc.update_control(detect.id, detection_hours=-1)
+
+
+def test_a_risk_without_outage_hours_is_named_and_the_service_not_said_to_be_within():
+    svc = RiskService(MemoryRepository())
+    unit = svc.create_business_unit(name="Unit")
+    service = svc.create_service(unit.id, "Portal", tolerance_hours=8, tolerance_probability=0.2)
+    known = svc.create_risk(unit.id, "Power cut", frequency={"type": "poisson", "rate": 0.1}, service_ids=[service.id],
+                            impact={"dist": "fixed", "value": 1.0}, outage_hours={"dist": "fixed", "value": 24.0})
+    assert svc.impact_tolerance()["services"][0]["status"] == "within"
+    unknown = svc.create_risk(unit.id, "Ransomware", frequency={"type": "poisson", "rate": 0.1},
+                              impact={"dist": "fixed", "value": 1.0}, service_ids=[service.id])
+    row = svc.impact_tolerance()["services"][0]
+    assert row["status"] == "not_assessed" and row["not_assessable"] == ["Ransomware"]
+    svc.delete_risk(unknown.id)
+    driver = svc.create_driver("Threat level", level=3.0)      # the level counts here as everywhere else
+    svc.create_driver_effect(driver.id, known.id, frequency_sensitivity=1.0)
+    row = svc.impact_tolerance()["services"][0]
+    assert row["probability"] == pytest.approx(1 - 2.718281828 ** -0.3, rel=1e-4) and row["status"] == "breached"

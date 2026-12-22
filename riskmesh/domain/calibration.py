@@ -33,6 +33,20 @@ Z90 = stats.norm.ppf(0.9)   # 1.2816: P10/P90 are mu -/+ Z90 * sigma
 Z90_TWO_SIDED = stats.norm.ppf(0.95)   # 1.645: a 90% interval
 
 
+def same_spec(a: Any, b: Any) -> bool:
+    """
+    Whether two estimates are the same but for rounding: a negative binomial's shape is worked out again from its
+    rounded figures each time the risk is stored.
+    """
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(same_spec(a[k], b[k]) for k in a)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(same_spec(x, y) for x, y in zip(a, b))
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        return math.isclose(a, b, rel_tol=1e-3)
+    return bool(a == b)
+
+
 def rate_of(freq: Dict[str, Any]) -> float:
     """Expected events per year of a frequency spec (Bernoulli p -> the rate with the same P(no event))."""
     if freq["type"] in ("poisson", "negbin"):
@@ -51,11 +65,15 @@ def spec_like(freq: Dict[str, Any], rate: float) -> Dict[str, Any]:
 
 
 def calibrate_frequency(freq: Dict[str, Any], events: int, years: float,
-                        benchmarks: Sequence[Tuple[float, float]], expert_years: float = 2.0) -> Dict[str, Any]:
+                        benchmarks: Sequence[Tuple[float, float]], expert_years: float = 2.0,
+                        current: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """
     benchmarks: (events per year, weight in years). A negative binomial's own shape is the prior (the
     expert's stated uncertainty about the rate); expert_years is the weight of any other estimate.
+    `freq` is the estimate from before the data. `current`: the one in use, when it was calibrated from `freq`
+    with (some of) these events before; it is only compared with, or the events would count twice.
     """
+    now = rate_of(current) if current else rate_of(freq)
     rate0 = rate_of(freq)
     own_prior = freq["type"] == "negbin" and rate0 > 0 and float(freq.get("shape") or 0) > 0
     if own_prior:
@@ -69,7 +87,7 @@ def calibrate_frequency(freq: Dict[str, Any], events: int, years: float,
     low, high = (stats.gamma.ppf(q, alpha, scale=1 / beta) for q in (0.05, 0.95)) if alpha > 0 else (0.0, 0.0)
     observed = events / years if years > 0 else None
     return {
-        "current_rate": rate0, "observed_rate": observed, "calibrated_rate": rate,
+        "current_rate": now, "prior_rate": rate0, "observed_rate": observed, "calibrated_rate": rate,
         "interval": [float(low), float(high)], "events": events, "years": years,
         "weights": {"expert_years": expert_years, "benchmark_years": sum(w for _, w in benchmarks),
                     "data_years": years},
@@ -82,7 +100,7 @@ def calibrate_frequency(freq: Dict[str, Any], events: int, years: float,
         # the posterior predictive: a Poisson whose rate has the remaining uncertainty Gamma(alpha, beta)
         "suggested_uncertain": ({"type": "negbin", "rate": round(rate, 6), "shape": round(alpha, 6)}
                                 if alpha > 0 else None),
-        "change": rate / rate0 - 1 if rate0 > 0 else None,
+        "change": rate / now - 1 if now > 0 else None,
     }
 
 
@@ -92,10 +110,12 @@ def _log_params(p10: float, p90: float) -> Tuple[float, float]:
 
 
 def calibrate_impact(impact: Dict[str, Any], losses: Sequence[float],
-                     benchmarks: Sequence[Tuple[float, float, float]], expert_events: float = 5.0) -> Optional[Dict[str, Any]]:
+                     benchmarks: Sequence[Tuple[float, float, float]], expert_events: float = 5.0,
+                     current: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
     """
     impact must be lognorm_p10_p90 (otherwise None: compare by hand).
-    losses: observed loss per event. benchmarks: (p10, p90, weight in events).
+    losses: observed loss per event. benchmarks: (p10, p90, weight in events). current: as in
+    calibrate_frequency.
     """
     if impact.get("dist") != "lognorm_p10_p90":
         return None
@@ -115,14 +135,17 @@ def calibrate_impact(impact: Dict[str, Any], losses: Sequence[float],
     var = sum((v + (mu_ - mu) ** 2) * w for mu_, v, w in parts) / total
     sigma = math.sqrt(var)
     p10, p90 = math.exp(mu - Z90 * sigma), math.exp(mu + Z90 * sigma)
+    used = current or impact   # a loss with a fitted tail is compared by its lognormal body
+    now: Dict[str, Any] = used if used.get("dist") == "lognorm_p10_p90" else used.get("body") or impact
+    now_median = math.exp(_log_params(float(now["p10"]), float(now["p90"]))[0])
     return {
-        "current": {"p10": impact["p10"], "p90": impact["p90"], "median": math.exp(mu0)},
+        "current": {"p10": now["p10"], "p90": now["p90"], "median": now_median},
         "observed": {"count": len(logs), "median": math.exp(sorted(logs)[len(logs) // 2]) if logs else None,
                      "mean": sum(losses) / len(losses) if losses else None},
         "suggested": {"dist": "lognorm_p10_p90", "p10": round(p10, 2), "p90": round(p90, 2)},
         "weights": {"expert_events": expert_events, "benchmark_events": sum(w for _, _, w in benchmarks),
                     "observed_events": len(logs)},
-        "change_median": math.exp(mu) / math.exp(mu0) - 1,
+        "change_median": math.exp(mu) / now_median - 1,
     }
 
 

@@ -75,6 +75,48 @@ def aggregate(specs: Sequence[Spec]) -> LossDistribution:
     return _named("the sum of the risks", add_up, losses)
 
 
+@lru_cache(maxsize=2048)
+def _capped_customer(key: str) -> Tuple[float, float]:
+    """(what the annual cap takes off the expected penalties, the chance of a year above it) for one customer."""
+    parts, cap = json.loads(key)
+    dist = aggregate([(freq, Severity(None, duration, terms, share)) for freq, duration, terms, share in parts])
+    leftover = max(1.0 - float(dist.pmf.sum()), 0.0)
+    capped = float(np.dot(np.minimum(dist.x, cap), dist.pmf)) + leftover * cap
+    return max(dist.mean - capped, 0.0), dist.prob_exceed(cap * (1 + 1e-6))
+
+
+CAP_MATTERS = 0.001   # the chance in a year of penalties above an annual cap from which it is worth simulating
+
+
+def annual_caps(risks: Dict[str, Dict[str, Any]], residual: bool = True) -> List[Dict[str, Any]]:
+    """
+    Per customer with an annual penalty cap: what the cap takes off the expected loss and the chance that a
+    year's penalties are above it, exact for independent risks. The cap joins the risks that cause penalties to
+    the customer, so the distribution of the total takes a simulation (see binding_caps).
+    """
+    severities, info = term_index(risks, residual)
+    out = []
+    for key, i in info.items():
+        if i.get("annual_cap") is None:
+            continue
+        parts = []
+        for rid, sev in severities.items():
+            own = sev.only([key])
+            if own.terms:
+                r = risks[rid]
+                freq = (residual and r.get("residual_frequency")) or r["frequency"]
+                parts.append([freq, own.duration, own.terms, own.share])
+        parts.sort(key=lambda p: json.dumps(p, sort_keys=True))
+        reduction, chance = _capped_customer(json.dumps([parts, float(i["annual_cap"])], sort_keys=True))
+        out.append({"id": i["id"], "name": i["name"], "reduction": reduction, "chance": chance})
+    return out
+
+
+def binding_caps(risks: Dict[str, Dict[str, Any]], residual: bool = True) -> List[str]:
+    """The customers whose annual penalty cap matters: the exact engine cannot take it off the totals."""
+    return sorted(c["name"] for c in annual_caps(risks, residual) if c["chance"] > CAP_MATTERS)
+
+
 def _descendants(units: Dict[str, Dict[str, Any]], unit_id: str) -> List[str]:
     children: Dict[Optional[str], List[str]] = {}
     for uid, u in units.items():

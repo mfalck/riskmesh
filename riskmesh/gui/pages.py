@@ -2336,6 +2336,11 @@ class DecisionsPage(Page):
                               "" if p["expected_loss_ratio"] is None else f"{p['expected_loss_ratio']:.0%}",
                               money(p["p99_reduction"]), per_p99(p["cost_per_p99_reduction"])] for p in policies],
                             keys=[p["id"] for p in policies])
+        insured = [f"{c['name']} ({money(c['net_after_insurance']).strip()})" for c in v["controls"]
+                   if c["net_benefit"] > 0 >= c["net_after_insurance"]]
+        if insured and not self.plan.toPlainText():
+            self.plan.setPlainText("These do not pay for themselves after the insurance in force (net a year): "
+                                   + ", ".join(insured))
         missing = [f"{m['name']} (missing {', '.join(m['missing'])})" for m in v["not_quantified"]]
         if missing and not self.plan.toPlainText():
             self.plan.setPlaceholderText("Not quantified yet: " + "; ".join(missing))
@@ -2380,6 +2385,10 @@ class DecisionsPage(Page):
                           f"{money(i['after']['net']['p99']).strip()}"]
             lines += [f"Alternative: {x['name']} for {money(x['premium']).strip()} a year takes "
                       f"{money(x['p99_reduction']).strip()} off the net P99" for x in i["alternatives"]]
+        if p.get("appetite_budget") and not p["within_appetite_after"]:
+            least = p["appetite_budget"]
+            lines += [f"The least that keeps the appetite: {money(least['budget']).strip()} for "
+                      f"{', '.join(least['names'])} ({money(least['net_benefit']).strip()} a year net)."]
         if p.get("over_budget_but_worth_it"):
             lines += [p["over_budget_but_worth_it"]]
         if p["left_out"]:
@@ -3029,6 +3038,8 @@ class EvidencePage(Page):
                          f"{money(i['suggested']['p90']).strip()} ({i['observed']['count']} observed losses)")
         else:
             lines.append(c["impact_note"])
+        if c["prior_note"]:
+            lines.append(c["prior_note"])
         if c.get("pooled_note"):
             lines.append(c["pooled_note"])
         lines += tail_fit_lines(c["tail"])

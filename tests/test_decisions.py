@@ -448,3 +448,44 @@ def test_the_plan_says_what_is_left_if_the_controls_do_half_of_what_is_stated():
     assert h["benefit"] == pytest.approx(200_000 * (1 - 0.75 ** 2))
     assert h["net_benefit"] == pytest.approx(h["benefit"] - 70_000)
     assert h["no_longer_pays"] == ["Thin"]
+
+
+def test_the_plan_finds_the_set_that_keeps_the_appetite_and_says_what_it_takes():
+    """What pays best per krone uses the budget up and does not keep the appetite; another set does both."""
+    svc = RiskService(MemoryRepository())
+    bu = svc.create_business_unit("IT")
+    a = svc.create_risk(bu.id, "A", {"type": "bernoulli", "p": 0.1}, {"dist": "fixed", "value": 1_000_000})
+    b = svc.create_risk(bu.id, "B", {"type": "bernoulli", "p": 0.5}, {"dist": "fixed", "value": 100_000})
+    svc.create_appetite("At most 5% above 500k", [{"loss": 500_000, "probability": 0.05}])
+    svc.create_control(bu.id, "Quick win", risk_ids=[b.id], annual_cost=10_000, frequency_reduction=0.8)   # +30k
+    svc.create_control(bu.id, "Cluster", risk_ids=[a.id], annual_cost=60_000, frequency_reduction=0.7)     # +10k
+    p = svc.investment_plan(65_000, for_appetite=True)
+    assert [c["name"] for c in p["chosen"]] == ["Cluster"] and p["within_appetite_after"]
+    assert p["spent"] == 60_000 and "Quick win" in [x["name"] for x in p["left_out"]]
+    p = svc.investment_plan(20_000, for_appetite=True)
+    assert not p["within_appetite_after"] and [c["name"] for c in p["chosen"]] == ["Quick win"]
+    assert p["appetite_budget"]["budget"] == 60_000 and p["appetite_budget"]["names"] == ["Cluster"]
+
+
+def test_a_control_is_also_valued_after_the_insurance_in_force():
+    svc, bu, a = _insured()
+    svc.create_policy("In force", [a.id], deductible=200_000, premium=50_000)
+    v, = svc.control_values()["controls"]
+    assert v["net_benefit"] == pytest.approx(70_000) and v["net_after_insurance"] == pytest.approx(-10_000, rel=1e-5)
+    assert svc.management_report()["controls"] == []
+
+
+def test_the_check_of_estimates_covers_outages_events_and_methods():
+    svc = RiskService(MemoryRepository())
+    bu = svc.create_business_unit("IT")
+    service = svc.create_service(bu.id, "Portal", outage_cost_per_hour=10_000)
+    loss = {"dist": "fixed", "value": 1_000.0}
+    svc.create_risk(bu.id, "Outage", {"type": "poisson", "rate": 1.0}, loss, service_ids=[service.id],
+                    outage_hours={"dist": "fixed", "value": 20.0}, residual_outage_hours={"dist": "fixed", "value": 5.0})
+    svc.create_risk(bu.id, "Events", events=[{"name": "E", "frequency": {"type": "poisson", "rate": 1.0},
+                                              "impact": loss, "residual_impact": {"dist": "fixed", "value": 100.0}}])
+    svc.create_risk(bu.id, "Worse", {"type": "poisson", "rate": 1.0}, loss,
+                    residual_frequency={"type": "poisson", "rate": 2.0})
+    found = {r["risk"]: r for r in svc.residual_consistency()}
+    assert found["Outage"]["verdict"] == "no_control" and found["Outage"]["before_controls"] == pytest.approx(201_000)
+    assert found["Events"]["verdict"] == "no_control" and found["Worse"]["verdict"] == "above_before"

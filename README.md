@@ -1404,7 +1404,11 @@ number, the closing date and the matrix, but not the history. The API is under
 > can change). RiskMesh then keeps a copy with the same ids, works on it as before (also when they are down),
 > and refuses changes to what they own, saying where to make them. What RiskMesh models stays its own: a
 > service's redundancy, failover and outage cost, a control's effects, cost and lifetime.
-> A sync never moves a risk's figures. When AssuranceMesh says that a control is implemented, *Implement* on the
+> A sync brings the contracts' terms, so it can move a risk's figures: a new penalty or cap changes what an
+> outage costs. The command names each risk whose expected loss changed, with the figure before and after. What
+> is emptied there is emptied here; what is deleted there is listed, and deleted here with `--remove-missing`.
+> RiskMesh has one set of terms per customer: several agreements with a penalty are added up, as an upper
+> bound, and one under a contract that has ended is left out. A sync never builds a control's effect in. When AssuranceMesh says that a control is implemented, *Implement* on the
 > Decisions page builds its effect into its risks, once; do it only if the estimates do not include it already. When
 > it is no longer implemented there, `riskmesh sync` names the risks its effect is still in, and
 > `riskmesh sync --take-out-effects` takes it out. Without `[integration]` nothing changes. To move existing data: `riskmesh export`, then `import-riskmesh` in each
@@ -1517,8 +1521,10 @@ and the risks it comes from (`riskmesh/domain/tolerance.py`). An event of a
 risk breaches it when its outage duration D exceeds the tolerance, so the
 breaches are the risk's events thinned with q = P(D > T): Poisson with rate
 λq, a negative binomial with no breach with probability (1 + mq/k)^-k, a
-Bernoulli with pq. Risks are independent and their stored estimates are used
-(drivers and correlations are not included). A service that fails over to a
+Bernoulli with pq. The drivers' levels are included; risks are independent
+(correlations and the drivers' variation are not included). A risk that takes the
+service down but has no outage hours is listed, and the service is then *not
+assessed* rather than within its tolerance. A service that fails over to a
 backup is down min(D, failover hours), or the whole of D in the share of the
 events where the failover fails. Closed-form tests check each case.
 
@@ -1719,10 +1725,15 @@ and without it (premiums included).
 
 The investment plan chooses the controls that remove more than they cost a
 year. With `for_appetite` (`decisions --budget N --for-appetite`, *Also for the
-appetite*), what is left of the budget then goes to what brings the risks
-closest to the appetite per krone, even at a net cost, until it is kept or
-nothing helps; those steps say so. The management report recommends only
-controls that pay for themselves.
+appetite*), and an appetite still breached, every combination is tried, and the
+one within the budget that keeps the appetites at the best net benefit is taken
+instead, even at a net cost. If there is none, the rest of the budget goes to
+what brings the risks closest to the appetite per krone, and the plan says what
+the cheapest combination that keeps it costs (`appetite_budget`). With more than
+8 controls and policies only the 8 that help the appetite most per krone are
+combined (`appetite_search_complete` is then false). Each control is also valued
+after the insurance in force (`net_after_insurance`), and the management report
+recommends only controls that pay for themselves then.
 
 With `include_insurance` (`--insurance`, *Also insurance*) the plan can choose
 the proposed policies too. Everything is then judged on the loss that is left

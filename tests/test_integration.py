@@ -223,6 +223,96 @@ def test_a_driver_is_moved_once(svc):
     assert svc.take_out_effects()[0]["driver"] == "Phishing" and svc.repo.get(Driver, driver.id).level == 1.0
 
 
+def _outage_risk(svc):
+    svc.create_risk(svc.unit.id, "Hosting outage", frequency={"type": "poisson", "rate": 1.0},
+                    impact={"dist": "uniform", "min": 999, "max": 1001},
+                    outage_hours={"dist": "uniform", "min": 19.99, "max": 20.01}, supplier_ids=[SUP])
+
+
+def _loss(svc):
+    risk = next(r for r in svc.list_risks() if r.name == "Hosting outage")
+    return svc.risk_scores(risk)["residual"]["expected_annual_loss"]
+
+
+def _with(agreements, **routes):
+    app = contractmesh()
+    app.routes.update({"/api/v1/agreements": agreements, **routes})
+    return app
+
+
+def _agreement(i=1, **terms):
+    return {"id": f"a-{i}", "customer_id": CUS, "service_ids": [SVC], "penalty_per_hour": 5000.0, **terms}
+
+
+def test_what_is_emptied_there_is_emptied_here_and_the_moved_figures_are_said(svc):
+    _sync(svc, cm=_with([_agreement(penalty_cap=10_000.0)]))
+    _outage_risk(svc)
+    capped = _loss(svc)
+    report = _sync(svc, cm=_with([_agreement(penalty_cap=None)]))
+    assert svc.repo.get(Customer, CUS).penalty_cap is None
+    moved, = report["ContractMesh"]["moved"]
+    assert moved["risk"] == "Hosting outage" and moved["before"] == pytest.approx(capped)
+    assert moved["after"] == pytest.approx(_loss(svc)) and moved["after"] == pytest.approx(101_000, rel=0.01)
+    _sync(svc, cm=_with([]))                                       # the agreement itself is gone
+    customer = svc.repo.get(Customer, CUS)
+    assert customer.penalty_per_hour is None and customer.service_ids == []
+    assert _loss(svc) == pytest.approx(1000, rel=0.01)
+    _sync(svc, cm=contractmesh(rto=None))
+    assert svc.repo.get(Service, SVC).rto_hours is None
+
+
+def test_several_agreements_never_understate_the_penalty_whatever_their_order(svc):
+    two = [_agreement(1, penalty_cap=50_000.0, penalty_grace_hours=2.0, contract_value=5e6, notification_hours=24.0),
+           _agreement(2, penalty_per_hour=500.0, contract_value=1e6, notification_hours=8.0)]
+    for agreements in (two, two[::-1]):
+        report = _sync(svc, cm=_with(agreements))
+        c = svc.repo.get(Customer, CUS)
+        assert (c.penalty_per_hour, c.penalty_grace_hours, c.penalty_cap) == (5500.0, 0.0, None)
+        assert (c.contract_value, c.notification_hours) == (6e6, 8.0)
+        assert "upper bound" in report["ContractMesh"]["notes"][0]
+
+
+def test_an_agreement_under_an_ended_contract_is_left_out(svc):
+    ended = _with([_agreement(contract_id="k-1")], **{
+        "/api/v1/projects": [{"id": "p-1", "key": "OUT-1"}],
+        "/api/v1/projects/OUT-1/contracts": [{"id": "k-1", "name": "Hosting 2020", "status": "TERMINATED"}]})
+    report = _sync(svc, cm=ended)
+    assert svc.repo.get(Customer, CUS).penalty_per_hour is None
+    assert "Hosting 2020" in report["ContractMesh"]["notes"][0]
+
+
+def test_what_is_deleted_there_is_named_and_deleted_here_only_when_asked(svc):
+    _sync(svc)
+    empty = _with([], **{"/api/v1/customers": [], "/api/v1/services": [], "/api/v1/suppliers": []})
+    no_findings = assurancemesh()
+    no_findings.routes["/api/v1/findings"] = []
+    report = _sync(svc, cm=empty, am=no_findings)
+    assert {(x["kind"], x["removed"]) for x in report["ContractMesh"]["missing"]} == {
+        ("customer", False), ("service", False), ("supplier", False)}
+    assert svc.repo.get(Supplier, SUP) and svc.repo.get(Finding, FND)
+    sync(svc, "https://contractmesh.example.test", "https://assurancemesh.example.test", unit_id=svc.unit.id,
+         clients={"ContractMesh": empty, "AssuranceMesh": no_findings}, remove_missing=True)
+    assert svc.repo.get(Supplier, SUP) is None and svc.repo.get(Finding, FND) is None
+    assert svc.repo.list(Service) == [] and svc.repo.list(Customer) == []
+    assert svc.verify_audit()["ok"]
+
+
+def test_a_backup_supplier_taken_off_a_service_there_does_not_stop_the_sync(svc):
+    other = "11111111-0000-4000-8000-000000000009"
+
+    def app(*on_service):
+        a = contractmesh()
+        a.routes["/api/v1/suppliers"].append({"id": other, "name": "Second Hosting ApS"})
+        a.routes["/api/v1/services"][0]["supplier_ids"] = list(on_service)
+        return a
+    _sync(svc, cm=app(SUP, other))
+    svc.update_service(SVC, redundant_supplier_ids=[SUP, other])
+    report = _sync(svc, cm=app(SUP))
+    service = svc.repo.get(Service, SVC)
+    assert service.supplier_ids == [SUP] and service.redundant_supplier_ids == []
+    assert "backed it up" in report["ContractMesh"]["notes"][0]
+
+
 def test_an_application_that_cannot_be_reached_is_said_in_one_line(svc):
     class Down(FakeApp):
         def get(self, path):

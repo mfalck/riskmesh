@@ -184,6 +184,20 @@ def test_patch_kri_trend_and_driver_level(svc):
     assert o["vulnerabilities"]["open_by_severity"]["CRITICAL"] == 2
 
 
+def test_a_vulnerability_never_patched_stays_in_the_measure():
+    old = {"severity": "CRITICAL", "first_found": "2026-01-01", "status": "OPEN", "fixed_at": None}
+    quick = {"severity": "CRITICAL", "first_found": "2026-07-01", "status": "FIXED", "fixed_at": "2026-07-06"}
+    late = {"severity": "CRITICAL", "first_found": "2026-01-01", "status": "FIXED", "fixed_at": "2026-07-10"}
+    before = {"severity": "CRITICAL", "first_found": "2026-01-01", "status": "FIXED", "fixed_at": "2026-01-05"}
+
+    def patched(*vulns):
+        return k.metric_value("patched_within_days", {"severity": "CRITICAL", "days": 14, "window": 90},
+                                "2026-07-20", findings=[], vulnerabilities=list(vulns), readings=[])
+    assert patched(quick, *[old] * 3) == 25.0      # it was 100: found before the window, they did not count
+    assert patched(quick, late) == 50.0            # nor does patching it late make it disappear
+    assert patched(quick, before) == 100.0 and patched(before) is None
+
+
 def test_other_metrics():
     vulns = [{"severity": "CRITICAL", "first_found": "2026-01-01", "status": "OPEN", "fixed_at": None},
              {"severity": "CRITICAL", "first_found": "2026-01-21", "status": "FIXED", "fixed_at": "2026-01-25"},

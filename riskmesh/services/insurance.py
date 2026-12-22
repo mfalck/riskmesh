@@ -226,6 +226,8 @@ class Insurance(ServiceCore):
             return {"gross": empty, "net": empty, "engine": "analytic", "policies": [],
                     "appetite": []}
         try:
+            if analytic.binding_caps(engine, residual):
+                raise ins.NeedsSimulation("an annual penalty cap matters")
             specs = {rid: analytic._specs(r, residual) for rid, r in engine.items()}
             block = ins.analytic_block(specs, policies, analytic.annual_loss, appetites=appetites)
         except (ins.NeedsSimulation, analytic.AccuracyError):

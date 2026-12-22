@@ -28,6 +28,7 @@ from datetime import date
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence
 
 from ..domain import calibration as cal
+from ..domain import risk_model
 from ..domain.errors import ValidationError
 from ..domain.methods import QUANTITATIVE
 from ..domain.models import Benchmark, BusinessUnit, Incident, Observation, Risk, RiskEvent, Supplier
@@ -178,6 +179,17 @@ class Evidence(ServiceCore):
 
     # -- calibration --------------------------------------------------------------------------
 
+    @staticmethod
+    def _before_data(risk: Risk, field: str) -> Dict[str, Any]:
+        """
+        The estimate a calibration starts from: the one from before the data was used, while the figure that a
+        calibration stored still stands (otherwise the same events would count again each time); else the
+        estimate itself.
+        """
+        spec: Dict[str, Any] = getattr(risk, field)
+        kept = ((risk.calibration_review or {}).get("priors") or {}).get(field)
+        return kept["prior"] if kept and cal.same_spec(kept.get("applied"), spec) else spec
+
     def calibrate_risk(self, risk_id: str, expert_years: float = 2.0, expert_events: float = 5.0,
                        since: Optional[str] = None, today: Optional[date] = None) -> Dict[str, Any]:
         """What the evidence says about the risk's frequency and loss, and the suggested specs."""
@@ -216,8 +228,9 @@ class Evidence(ServiceCore):
         freq_field = "residual_frequency" if risk.residual_frequency else "frequency"
         impact_field = "residual_impact" if risk.residual_impact else "impact"
         frequency = cal.calibrate_frequency(
-            getattr(risk, freq_field), events, years,
-            [(b.events_per_year, b.weight) for b in benchmarks if b.events_per_year is not None], expert_years)
+            self._before_data(risk, freq_field), events, years,
+            [(b.events_per_year, b.weight) for b in benchmarks if b.events_per_year is not None], expert_years,
+            current=getattr(risk, freq_field))
         outage = self._outage_backtest(risk, in_window, expert_events)
         losses: List[float] = []
         pooled_rows = pooled_events = 0
@@ -242,9 +255,16 @@ class Evidence(ServiceCore):
         if outage:
             outage.pop("cost_at")
         impact = cal.calibrate_impact(
-            getattr(risk, impact_field), losses,
+            self._before_data(risk, impact_field), losses,
             [(b.loss_p10, b.loss_p90, b.weight) for b in benchmarks
-             if b.loss_p10 is not None and b.loss_p90 is not None], expert_events)
+             if b.loss_p10 is not None and b.loss_p90 is not None], expert_events,
+            current=getattr(risk, impact_field))
+        review = risk.calibration_review or {}
+        prior_note = None
+        if review.get("decision") == "applied" and "priors" not in review:
+            prior_note = (f"This estimate was calibrated on {review.get('date')} by an earlier version, which did not "
+                          "keep the estimate from before the data: the events used then count again now. Enter the "
+                          "original estimate (it is in the audit log) before calibrating.")
         # the tail of the loss per event, when there are enough losses: the body is the calibrated lognormal
         tail = cal.fit_tail(impact["suggested"] if impact else getattr(risk, impact_field), losses)
         has_evidence = bool(in_window or benchmarks or years)
@@ -268,6 +288,7 @@ class Evidence(ServiceCore):
             "suggestion to change the inputs, or change the method to 'quantitative' first.",
             "frequency_field": freq_field, "frequency": frequency,
             "impact_field": impact_field, "impact": impact, "tail": tail, "outage": outage,
+            "prior_note": prior_note,
             "impact_note": None if impact else "The loss is not a lognormal range (low P10 / high P90): "
                                                "compare it with the observed losses by hand.",
             "pooled_note": (f"{pooled_rows} row(s) with {pooled_events} events give only a total loss: they count "
@@ -327,7 +348,8 @@ class Evidence(ServiceCore):
         if ratio is not None and len(with_loss) >= 3 and not 0.5 <= ratio <= 2:
             note = (f"The model puts the observed outages at {ratio:.1f} times what they cost. Check the cost "
                     "per hour of the services, the customers' penalties and the ordinary loss of the risk.")
-        calibrated = cal.calibrate_impact(spec, durations, [], expert_events) if durations else None
+        calibrated = cal.calibrate_impact(self._before_data(risk, field), durations, [], expert_events,
+                                          current=spec) if durations else None
         return {
             "field": field, "current": spec, "duration": calibrated,
             "duration_note": None if calibrated or not durations else
@@ -393,7 +415,13 @@ class Evidence(ServiceCore):
             changes[o["field"]] = o["duration"]["suggested"]
         if not changes:
             raise ValidationError("Nothing to apply.")
-        changes["calibration_review"] = self._review_record("applied", reason, c)
+        risk = self.get_risk(risk_id)
+        record = self._review_record("applied", reason, c)
+        kept = {f: v for f, v in self._priors(risk).items() if f not in changes}
+        record["priors"] = {**kept, **{f: {"prior": self._before_data(risk, f), "applied": (
+            risk_model.normalise_frequency(spec) or spec) if f.endswith("frequency") else spec}
+            for f, spec in changes.items()}}
+        changes["calibration_review"] = record
         f = c["frequency"]
         basis = (f"calibrated from {f['events']} observed events over {c['years']:g} years and "
                  f"{len(c['benchmarks'])} benchmarks (expert weight {f['weights']['expert_years']:g} years / "
@@ -411,6 +439,12 @@ class Evidence(ServiceCore):
             return self.update_risk(risk_id, **changes)
 
     # -- the review list: where the data disagrees with the estimate ------------------------------
+
+    @staticmethod
+    def _priors(risk: Risk) -> Dict[str, Any]:
+        """The estimates from before the data that still stand behind the risk's figures, by field."""
+        kept = (risk.calibration_review or {}).get("priors") or {}
+        return {f: v for f, v in kept.items() if cal.same_spec(v.get("applied"), getattr(risk, f, None))}
 
     def _review_record(self, decision: str, reason: Optional[str], c: Dict[str, Any]) -> Dict[str, Any]:
         f = c["frequency"]
@@ -518,6 +552,9 @@ class Evidence(ServiceCore):
             raise ValidationError("Give a reason for keeping the estimate: it is recorded in the audit log.")
         c = self.calibrate_risk(risk_id, expert_years, expert_events)
         record = self._review_record("kept", reason, c)
+        risk = self.get_risk(risk_id)
+        if "priors" in (risk.calibration_review or {}):
+            record["priors"] = self._priors(risk)
         with self.context(reason=f"Estimate kept against the calibration: {reason}"):
             return self._update(Risk, risk_id, {"calibration_review": record})
 

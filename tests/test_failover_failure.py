@@ -10,7 +10,7 @@ from riskmesh.domain import closing
 from riskmesh.domain.consequences import Severity
 from riskmesh.domain.errors import ValidationError
 from riskmesh.services import RiskService
-from riskmesh.services.significance import sampled_events
+from riskmesh.services.significance import DoraThresholds, sampled_events
 from riskmesh.storage import MemoryRepository
 
 HOURS, FAILOVER, COST = 10.0, 2.0, 1_000.0
@@ -136,10 +136,23 @@ def test_major_incidents_come_from_the_events_where_the_failover_fails():
     svc, _, town, risk = world(q=0.3)
     total, hours, u = sampled_events(svc.engine_risk(svc.get_risk(risk.id)), True)
     assert np.allclose(total, np.where(u < 0.3, FULL, BRIEF)) and (hours == HOURS).all()
-    row = svc.dora_major_incidents()["risks"][0]
+    # only an outage longer than the failover counts here: it is the whole one, when the failover fails
+    t = DoraThresholds(critical_downtime_hours=FAILOVER, hours=FAILOVER)
+    row = svc.dora_major_incidents(thresholds=t)["risks"][0]
     assert row["share_of_events"] == pytest.approx(0.3, abs=0.02)
-    provider = svc.dora_major_incidents(perspective="provider")["customers"][0]
-    assert provider["incidents_per_year"] == pytest.approx(0.3, abs=0.02)
+    provider = svc.dora_major_incidents(perspective="provider", thresholds=t)["customers"][0]
+    assert provider["long_per_year"] == pytest.approx(0.3, abs=0.02)
+    # the customer is down in every incident, if only for the failover
+    assert provider["incidents_per_year"] == pytest.approx(1.0)
+
+
+def test_the_time_a_failover_takes_is_downtime_in_every_classification():
+    svc, portal, town, risk = world(q=None)              # a failover that always works
+    major = svc.dora_major_incidents(thresholds=DoraThresholds(critical_downtime_hours=FAILOVER / 2))
+    assert major["risks"][0]["share_of_events"] == 1.0   # it was not even listed
+    assert svc.significance_report(hours=FAILOVER / 2)["total"]["expected_per_year"] == pytest.approx(1.0)
+    assert svc.significance_report(hours=FAILOVER)["total"]["expected_per_year"] == 0   # it was the whole outage
+    assert any("malicious" in x for x in major["not_modelled"])
 
 
 def test_the_customers_own_loss_follows_the_failover():

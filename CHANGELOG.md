@@ -476,6 +476,46 @@
 
 ### Fixed
 
+- **Figures corrected after independent reviews. Reports made again can differ
+  from earlier ones; closed periods keep theirs.**
+  - A control that lowers the loss but fails in some events now leaves the whole
+    loss in those. The average was used before: the expected loss is the same,
+    but the P99 was too low (22% in the reviewers' example). A control that is
+    already built in keeps its figures until it is taken out and built in again.
+  - A customer's annual penalty cap now counts in the reports, in the value of
+    a control and in the investment plan, also when the risks are otherwise
+    independent, and one event never costs more than it.
+  - Insurance with terms per event no longer recovers penalties the annual cap
+    had removed, which could make the net loss negative.
+  - Applying a calibration again no longer counts the same events again: it
+    starts from the estimate from before the data. An estimate calibrated by an
+    earlier version says that its original should be entered first.
+- **The time a failover takes is downtime** in the DORA and NIS2 views. DORA
+  counted none, NIS2 the whole outage. The DORA total says when it is a lower
+  bound, and malicious access is named as not modelled.
+- **The impact tolerance is not "within" when a risk could not be counted.**
+  Risks without outage hours are named, and the drivers' levels are included.
+- **The check of estimates after controls covers every risk**: also those with
+  events, a method or only a shorter outage, and with what the outages cost.
+  An estimate that is higher after controls than before is listed too. Closing
+  with `residual_check = "require"` can therefore ask for more explanations.
+- **"Within the appetite" is checked for a unit's appetite too.** The
+  uncertainty was only calculated for the whole organisation's, and the
+  management report said "within" for the others without having looked.
+- **The investment plan finds the combination that keeps the appetite.** It chose
+  one control at a time and could report that the budget was too small when it
+  was not. If no combination within the budget does, it says what one costs.
+- **Controls are valued after the insurance in force** in the management report,
+  and shown both ways among the decisions.
+- **`riskmesh sync` brings over what was emptied**, adds up several agreements
+  with one customer, leaves out those under an ended contract, lists what was
+  deleted there (`--remove-missing` deletes it here) and names each risk whose
+  expected loss moved.
+- **The share patched within the deadline counts what was never patched**, also
+  when it was found before the period.
+- **`verify` finds a run that was removed from the storage**, also one behind a
+  closed period.
+
 - **A control kept in AssuranceMesh can have its effect built in.** RiskMesh refused it, because AssuranceMesh says
   whether the control is implemented, so the risks' figures after controls could only be set by hand. *Implement* on
   the Decisions page (`POST /api/controls/{id}/implement`) now builds the effect in once the control is implemented

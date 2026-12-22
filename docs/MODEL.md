@@ -133,8 +133,15 @@ from the controls' effects:
 - A control reduces the frequency and/or the loss per event by a share.
   Several controls on the same events combine as 1 - (1 - a)(1 - b), so they
   never remove more than all of it.
-- A control that fails part of the time (`failure_rate`) has its effect
-  multiplied by the share of the time it works.
+- A control that fails part of the time (`failure_rate`) lowers the frequency
+  by its effect times the share of the time it works. A reduction of the loss
+  (and of the outage) is drawn per event instead: the reduced loss where the
+  control works and the whole loss where it fails, a mixture. Scaling the loss
+  by the average gives the same expected loss but too thin a tail. Taking the
+  control out again gives back exactly what was there. In an estimate made by
+  hand with the control in place the two cases are not known, so the average
+  is undone. A loss of more than 50 outcomes uses the average too, and the
+  loss and the outage of one event draw the failure separately.
 - A control that is partly in place (`in_place`) is partly in today's
   estimates already; only the rest counts when it is implemented.
 - With `estimates_after_controls`, the experts' figures are today's, and the
@@ -143,6 +150,22 @@ from the controls' effects:
 
 A control on the loss scales the loss distribution. Where a distribution
 cannot be scaled that way, the change is refused rather than ignored.
+
+### Annual caps on penalties
+
+One event never costs a customer's penalty above the lower of its cap per
+event and its cap for the year. A cap for the year also joins the risks behind
+the penalties, which the analytic engine cannot take off the totals. When the
+penalties of a year are above the cap with a chance of more than 0.1%, reports
+in the full mode, the value of a control, the investment plan and insurance
+are therefore simulated; the expected loss a cap takes off is exact. In the
+exact mode the cap is left out, the figures are an upper bound, and a note
+says so. The ranges from the uncertainty of the estimates and the sensitivity
+of each input leave it out too.
+
+Where a policy has terms per event, the penalties above the cap come off what
+the insurer pays as well, at most all of it. That is the least the insurer
+pays, so the net loss is not understated.
 
 ### Insurance: risk transfer (`riskmesh/domain/insurance.py`)
 
@@ -482,7 +505,7 @@ in a known direction.
 6. **A driver's shock is lognormal**, with its spread given by the 1-in-10
    multiplier. The multipliers average 1, so the expected loss is the estimate.
 7. **Controls act as multipliers** on frequency and loss per event, combine
-   multiplicatively, and fail independently of the events.
+   multiplicatively, and fail independently of the events and of each other.
 8. **Method translations** (ISO 27005 bands, FAIR's PERTs) are as precise as
    the method's inputs; qualitative assessments give indicative figures.
 9. **Figures are for one year**, with today's estimates. Nothing is
@@ -503,6 +526,8 @@ in a known direction.
   a few years of data never flag it), or whose largest losses have a heavier
   tail than its estimate, is put on a review list; nothing changes until
   someone applies the calibrated value or keeps the estimate, with a reason.
+  An applied value keeps the estimate from before the data, and the next
+  calibration starts from that, so the same events never count twice.
 - **Parameter uncertainty is partial.** An uncertain rate (`negbin`, FAIR) is
   included in the distribution. Uncertainty about a loss distribution's
   parameters is not: a lognormal's P10 and P90 are taken as known.

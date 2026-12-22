@@ -17,13 +17,17 @@ independent.
 """
 
 import json
+import math
 from dataclasses import replace
 from datetime import date
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
+import numpy as np
+
 from ..domain import analytic, risk_model
 from ..domain import decisions as dec
 from ..domain import insurance as ins
+from ..domain.calibration import same_spec
 from ..domain.consequences import Severity
 from ..domain.errors import ValidationError
 from ..domain.methods import QUANTITATIVE
@@ -32,6 +36,7 @@ from .core import ServiceCore
 
 ACTIVE = ("PLANNED", "IN_PROGRESS", "IMPLEMENTED")
 CANDIDATES = ("PLANNED", "IN_PROGRESS")
+SEARCH_ITEMS = 8   # controls and policies of which every combination is tried for the appetite (256 sets)
 EXPLAINED_WITHIN = 0.05  # an explanation of an estimate after controls holds while its figures are within 5%
 
 
@@ -40,7 +45,27 @@ def _eal(risk: Dict[str, Any]) -> float:
     return risk_model.expected_annual_loss(freq, Severity.from_risk(risk, True))
 
 
+CAP_TRIALS, CAP_SEED = 100_000, 42   # when an annual penalty cap matters, which takes a simulation
+
+
+def _caps_off(risks: Dict[str, Dict[str, Any]]) -> float:
+    """What the customers' annual penalty caps take off the expected loss of these risks together."""
+    return sum(c["reduction"] for c in analytic.annual_caps(risks))
+
+
+def _analyse(risks: Dict[str, Dict[str, Any]], units: Dict[str, Dict[str, Any]], appetites: List[Dict[str, Any]],
+             objectives: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+    """The report on these risks after controls: exact, or simulated when an annual penalty cap matters."""
+    if analytic.binding_caps(risks):
+        return risk_model.run_simulation(risks, units, CAP_TRIALS, CAP_SEED, True).report(
+            appetites=appetites, objectives=objectives)
+    return analytic.analyse(risks, units, residual=True, appetites=appetites, objectives=objectives)
+
+
 def _total_p99(risks: Dict[str, Dict[str, Any]]) -> float:
+    if analytic.binding_caps(risks):
+        losses = risk_model.run_simulation(risks, {}, CAP_TRIALS, CAP_SEED, True).risk_losses
+        return float(np.quantile(np.sum(list(losses.values()), axis=0), 0.99))
     dist = analytic.aggregate([analytic._specs(r, True) for r in risks.values()])
     return dist.quantile(0.99)
 
@@ -93,6 +118,8 @@ class Decisions(ServiceCore):
         def _state_at(self, levels: Optional[Dict[str, float]] = None) -> Dict[str, Dict[str, Any]]: ...
         def appetites_for(self, unit_id: Optional[str] = None) -> List[Dict[str, Any]]: ...
         def objective_specs(self, risk_ids=None) -> List[Dict[str, Any]]: ...
+        def _graph(self) -> Dict[str, Any]: ...
+        def consequence_terms(self, risk: Risk, g: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]: ...
         def update_control(self, control_id: str, **changes: Any) -> Control: ...
         def update_driver(self, driver_id: str, **changes: Any) -> Driver: ...
         def update_risk(self, risk_id: str, **changes: Any) -> Risk: ...
@@ -145,6 +172,13 @@ class Decisions(ServiceCore):
         return rest[0], rest[1]
 
     @staticmethod
+    def _with_effect(risk: Dict[str, Any], c: Control, effect: Tuple[float, float], remove: bool = False
+                     ) -> Dict[str, Any]:
+        """An engine risk with a control's average effect added or taken out; where it fails, the loss is whole."""
+        return dec.apply_effect(risk, *effect, remove=remove, event_ids=c.event_ids, failure=c.failure_rate or 0.0,
+                                control=c.id)
+
+    @staticmethod
     def _has_direct(c: Control) -> bool:
         return bool((c.frequency_reduction or c.impact_reduction) and c.risk_ids)
 
@@ -166,7 +200,7 @@ class Decisions(ServiceCore):
             if self._has_direct(c):
                 for rid in c.risk_ids:
                     if rid in state:
-                        state[rid] = dec.apply_effect(state[rid], *self._effect(c), event_ids=c.event_ids)
+                        state[rid] = self._with_effect(state[rid], c, self._effect(c))
         return state
 
     def _new_ctx(self) -> Dict[str, Any]:
@@ -192,11 +226,12 @@ class Decisions(ServiceCore):
         if self._has_direct(c):
             for rid in c.risk_ids:
                 if rid in other:
-                    other[rid] = dec.apply_effect(other[rid], *self._effect(c), remove=implemented,
-                                                  event_ids=c.event_ids)
+                    other[rid] = self._with_effect(other[rid], c, self._effect(c), remove=implemented)
         without, with_ = (other, state) if implemented else (state, other)
         ids = [rid for rid in state if rid in other and abs(_eal(without[rid]) - _eal(with_[rid])) > 1e-6]
-        benefit = sum(_eal(without[rid]) - _eal(with_[rid]) for rid in ids)
+        # what an annual cap would have taken off anyway is not saved
+        benefit = (sum(_eal(without[rid]) - _eal(with_[rid]) for rid in ids)
+                   - (_caps_off(without) - _caps_off(with_) if ids else 0.0))
         cost = dec.annualised_cost(c.implementation_cost, c.annual_cost, c.lifetime_years)
         out = {
             "id": c.id, "name": c.name, "status": c.implementation_status, "risk_count": len(ids),
@@ -229,6 +264,7 @@ class Decisions(ServiceCore):
         """Every active control with an effect, valued; and those not yet quantified."""
         ctx = self._new_ctx()
         risks = ctx["state"]
+        ctx.update(policies=self.policy_specs(list(risks)), recovered={})
         drivers = ctx["drivers"]
         controls = [c for c in self.repo.list(Control) if c.implementation_status in ACTIVE]
         base = _total_p99(risks) if (tail and risks) else None
@@ -236,9 +272,17 @@ class Decisions(ServiceCore):
         for c in controls:
             if self._has_effect(c, drivers):
                 v = self._value(c, ctx, tail, base)
-                v.pop("_other")
+                other = v.pop("_other")
+                # what the insurance in force would have paid is not saved by the control
+                moved = {r["id"] for r in v["risks"]}
+                paid = sum(self._recovered(p, ctx, other) - self._recovered(p, ctx, risks)
+                           for p in ctx["policies"] if moved & set(p["risk_ids"]))
+                v["_insured"] = paid if c.implementation_status == "IMPLEMENTED" else -paid
                 valued.append(v)
         _limit_to_residual(valued, risks)
+        for v in valued:
+            v["benefit_after_insurance"] = v["benefit"] - v.pop("_insured")
+            v["net_after_insurance"] = v["benefit_after_insurance"] - v["annualised_cost"]
         valued.sort(key=lambda v: v["net_benefit"], reverse=True)
         contradicted = self.contradicted_residuals()
         self._mark_contradicted(valued, contradicted)
@@ -292,7 +336,7 @@ class Decisions(ServiceCore):
         if policies is not None:
             found = self._net_appetites(risks, units, policies)
         else:
-            found = analytic.analyse(risks, units, residual=True, appetites=self.appetites_for(None)).get("appetite", [])
+            found = _analyse(risks, units, self.appetites_for(None)).get("appetite", [])
         return float(sum(max((a.get("worst_ratio") or 0.0) - 1.0, 0.0) for a in found))
 
     def _recovered(self, policy: Dict[str, Any], ctx: Dict[str, Any], state: Dict[str, Dict[str, Any]]) -> float:
@@ -302,6 +346,8 @@ class Decisions(ServiceCore):
         if key not in ctx["recovered"]:
             specs = {rid: analytic._specs(r, True) for rid, r in risks.items()}
             try:
+                if analytic.binding_caps(risks):
+                    raise ins.NeedsSimulation("an annual penalty cap matters")
                 ctx["recovered"][key] = ins.analytic_policy(specs, policy, analytic.annual_loss)[1].mean
             except (ins.NeedsSimulation, analytic.AccuracyError):
                 done = self._programme(risks, [policy], True)
@@ -385,6 +431,9 @@ class Decisions(ServiceCore):
         chosen: List[Any] = []
         spent, steps, left_out = 0.0, [], []
 
+        start = ctx
+        dropped: List[Any] = []   # proposals that cover the same risks as one that was chosen
+
         def take(item: Any, v: Dict[str, Any], reason: str) -> None:
             nonlocal ctx, spent
             ctx = v["_next"]
@@ -401,6 +450,7 @@ class Decisions(ServiceCore):
                 return
             for other in [x for x in pool if not isinstance(x, Control) and set(x["risk_ids"]) & set(item["risk_ids"])]:
                 pool.remove(other)
+                dropped.append(other)
                 left_out.append({"id": other["id"], "name": other["name"], "kind": "insurance",
                                  "first_year_cost": float(other["premium"] or 0.0), "benefit": None,
                                  "net_benefit": None, "rosi": None, "budget_needed": None,
@@ -420,9 +470,21 @@ class Decisions(ServiceCore):
             if best is None:
                 break
             take(best[1], best[2], "net benefit")
-        if for_appetite and before:
+        search: Optional[Dict[str, Any]] = None
+        if for_appetite and before and excess_of(ctx) > 1e-9:
+            search = self._search_for_appetite([*chosen, *pool, *dropped], start, budget, net, excess_of)
+            if search["chosen"] is not None:   # the best set that keeps them takes the place of the first choice
+                pool, chosen, steps, spent, ctx = [*chosen, *pool, *dropped], [], [], 0.0, start
+                left_out.clear()
+                wanted = list(search["chosen"])
+                while wanted:
+                    found = [(self._candidate(x, ctx, net), x) for x in wanted]
+                    v, item = max(found, key=lambda f: (f[0]["net_benefit"] / f[0]["first_year_cost"]
+                                                        if f[0]["first_year_cost"] > 0 else math.inf))
+                    take(item, v, "net benefit" if v["net_benefit"] > 0 else "appetite")
+                    wanted.remove(item)
             excess = excess_of(ctx)
-            while excess > 1e-9:
+            while search["chosen"] is None and excess > 1e-9:
                 pick: Optional[Tuple[float, Any, Dict[str, Any], float]] = None
                 for item in pool:
                     v = self._candidate(item, ctx, net)
@@ -459,10 +521,15 @@ class Decisions(ServiceCore):
                                                                 key=lambda r: -r["after_controls"]),
                "budget": budget, "spent": spent, "chosen": steps, "left_out": left_out,
                "include_insurance": include_insurance,
+               # the least that keeps every appetite: {"budget", "names", "net_benefit"}, or None when no set of
+               # these does (or `complete` is False: too many to try)
+               "appetite_budget": search["cheapest"] if search else None,
+               "appetite_search_complete": search["complete"] if search else None,
                "note": "Chosen by net benefit a year per krone of the budget; a control that costs more than it "
-                       "saves is left out" + ("; then, while an appetite is breached, the rest of the budget "
-                                              "goes to what brings the risks closest to it per krone"
-                                              if for_appetite else "") +
+                       "saves is left out" + ("; while an appetite is breached, the set within the budget that keeps "
+                                              "them all at the best net benefit is taken instead, and if there is none, "
+                                              "the rest of the budget goes to what brings the risks closest to it "
+                                              "per krone" if for_appetite else "") +
                        (". Savings and appetites are net of insurance" if net else "") +
                        ". Tail figures from the analytic engine (risks independent)."}
         worth_more = [x for x in left_out if x["reason"] == "over the budget" and (x["net_benefit"] or 0) > 0]
@@ -474,8 +541,7 @@ class Decisions(ServiceCore):
         if before:
             reports: Dict[str, Dict[str, Any]] = {}
             for key, risks in (("before", before), ("after", state)):
-                reports[key] = analytic.analyse(risks, units, residual=True, appetites=self.appetites_for(None),
-                                                objectives=self.objective_specs())
+                reports[key] = _analyse(risks, units, self.appetites_for(None), self.objective_specs())
             for key, r in reports.items():
                 appetites = (self._net_appetites(before if key == "before" else state, units,
                                                  in_force if key == "before" else ctx["policies"])
@@ -506,6 +572,53 @@ class Decisions(ServiceCore):
                 out["half_effect"] = half
         return out
 
+    def _search_for_appetite(self, items: List[Any], start: Dict[str, Any], budget: float, net: bool,
+                             excess_of: Any) -> Dict[str, Any]:
+        """
+        The set of these controls and policies within the budget that keeps every appetite at the best net
+        benefit ("chosen", None if there is none), and the cheapest set that keeps them whatever the budget
+        ("cheapest"). Every set is tried when there are at most SEARCH_ITEMS; with more, only those that by
+        themselves bring the risks closest per krone, and `complete` is False.
+        """
+        def closer(item: Any) -> float:
+            v = self._candidate(item, start, net)
+            gain = excess_of(start) - excess_of(v["_next"])
+            return gain / v["first_year_cost"] if v["first_year_cost"] > 0 else (math.inf if gain > 0 else 0.0)
+        complete = len(items) <= SEARCH_ITEMS
+        if not complete:
+            items = sorted(items, key=closer, reverse=True)[:SEARCH_ITEMS]
+        # every set, each from the one without its last item: (first-year cost, net benefit, the plan's state)
+        sets: List[Tuple[int, float, float, Dict[str, Any]]] = [(0, 0.0, 0.0, start)]
+        for i, item in enumerate(items):
+            for mask, cost, gain, ctx in list(sets):
+                if not isinstance(item, Control) and any(
+                        mask >> j & 1 and not isinstance(x, Control) and set(x["risk_ids"]) & set(item["risk_ids"])
+                        for j, x in enumerate(items[:i])):
+                    continue   # two policies for the same risk are not both chosen
+                v = self._candidate(item, ctx, net)
+                sets.append((mask | 1 << i, cost + v["first_year_cost"], gain + v["net_benefit"], v["_next"]))
+        kept: Dict[int, bool] = {}
+        only_controls = all(isinstance(x, Control) for x in items)
+
+        def keeps(s: Tuple[int, float, float, Dict[str, Any]]) -> bool:
+            if s[0] not in kept:
+                # what a larger set of controls does not achieve, a part of it does not either
+                kept[s[0]] = not (only_controls and any(not ok and s[0] & m == s[0] for m, ok in kept.items())) \
+                    and excess_of(s[3]) <= 1e-9
+            return kept[s[0]]
+        if only_controls:
+            keeps(max(sets, key=lambda s: s[0]))    # all of them: if that is not enough, nothing is
+        best = next((s for s in sorted((s for s in sets if s[1] <= budget + 1e-9), key=lambda s: (-s[2], s[1]))
+                     if keeps(s)), None)
+        least = next((s for s in sorted(sets, key=lambda s: (s[1], -s[2])) if keeps(s)), None)
+
+        def members(s: Tuple[int, float, float, Dict[str, Any]]) -> List[Any]:
+            return [x for j, x in enumerate(items) if s[0] >> j & 1]
+        return {"chosen": members(best) if best else None, "complete": complete,
+                "cheapest": {"budget": least[1], "net_benefit": least[2],
+                             "names": [x.name if isinstance(x, Control) else x["name"] for x in members(least)]}
+                if least else None}
+
     def _half_effect(self, chosen: List[Any], steps: List[Dict[str, Any]], before: Dict[str, Dict[str, Any]],
                      ctx: Dict[str, Any], units: Dict[str, Dict[str, Any]], net: bool,
                      in_force: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -524,13 +637,14 @@ class Decisions(ServiceCore):
                 current = levels.get(dp[0], ctx["drivers"][dp[0]].level)
                 levels[dp[0]] = min(max(current * dp[1], 0.05), 20.0)
         state = self._ctx_state(levels, weaker)
-        saved = sum(_eal(r) for r in before.values()) - sum(_eal(r) for r in state.values())
+        mean = sum(_eal(r) for r in state.values()) - _caps_off(state)
+        saved = sum(_eal(r) for r in before.values()) - _caps_off(before) - mean
         if net:
             saved += (sum(self._recovered(p, ctx, state) for p in ctx["policies"])
                       - sum(self._recovered(p, ctx, before) for p in in_force))
         cost = sum(s["annualised_cost"] for s in steps)
         return {"benefit": saved, "annualised_cost": cost, "net_benefit": saved - cost,
-                "p99": _total_p99(state), "mean": sum(_eal(r) for r in state.values()),
+                "p99": _total_p99(state), "mean": mean,
                 "within_appetite": self._appetite_excess(state, units, ctx["policies"] if net else None) <= 1e-9,
                 "no_longer_pays": [s["name"] for s in steps if s["break_even"] is not None
                                    and 0.5 < s["break_even"] <= 1.0]}
@@ -632,20 +746,49 @@ class Decisions(ServiceCore):
                     return True
             else:
                 adjustments[c.id] = {"name": c.name, "frequency": round(1 - fr, 8), "impact": round(1 - ir, 8),
-                                     "date": date.today().isoformat()}
+                                     "date": date.today().isoformat(), **self._fails(c)}
             changes: Dict[str, Any] = {"method_adjustments": adjustments}
             outage = risk.residual_outage_hours or (None if remove else risk.outage_hours)
             if outage and ir:
-                changes["residual_outage_hours"] = dec.scale_impact(outage, 1 / (1 - ir) if remove else 1 - ir) or outage
+                changes["residual_outage_hours"] = dec.change_loss(outage, ir, remove, c.failure_rate or 0.0, c.id) or outage
             self._update(Risk, risk.id, changes)
             return True
-        r = dec.apply_effect(risk.to_dict(), fr, ir, remove=remove, event_ids=event_ids)
+        r = dec.apply_effect(risk.to_dict(), fr, ir, remove=remove, event_ids=event_ids,
+                             failure=c.failure_rate or 0.0, control=c.id)
         changes = ({"events": r["events"]} if risk.events else
                    {"residual_frequency": r["residual_frequency"], "residual_impact": r["residual_impact"]})
         if r.get("residual_outage_hours"):
             changes["residual_outage_hours"] = r["residual_outage_hours"]
+        review = self._moved_priors(risk, c, (fr, ir), remove, r)
+        if review:
+            changes["calibration_review"] = review
         self.update_risk(risk_id, **changes)
         return True
+
+    def _moved_priors(self, risk: Risk, c: Control, effect: Tuple[float, float], remove: bool,
+                      moved: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """
+        The risk's calibration record with the estimates from before the data (services/evidence.py) moved by the
+        control as well: the next calibration then still starts from them, and the events count once.
+        """
+        kept = (risk.calibration_review or {}).get("priors") or {}
+        d = risk.to_dict()
+        fields = [f for f, v in kept.items() if same_spec(v.get("applied"), d.get(f))]
+        if not fields or risk.events:
+            return None
+        start = self._with_effect({**d, **{f: kept[f]["prior"] for f in fields}}, c, effect, remove)
+
+        def after(f: str) -> str:
+            return f if f.startswith("residual_") else f"residual_{f}"
+        return {**(risk.calibration_review or {}), "priors": {
+            after(f): {"prior": start[after(f)], "applied": (
+                risk_model.normalise_frequency(moved[after(f)]) or moved[after(f)]) if f.endswith("frequency")
+                else moved[after(f)]} for f in fields if start.get(after(f)) and moved.get(after(f))}}
+
+    @staticmethod
+    def _fails(c: Control) -> Dict[str, float]:
+        """The failure rate as an adjustment records it, when the control sometimes fails."""
+        return {"failure": c.failure_rate} if c.failure_rate and 0 < c.failure_rate < 1 else {}
 
     @staticmethod
     def _built_effect(c: Control, share: float) -> Tuple[float, float]:
@@ -706,13 +849,14 @@ class Decisions(ServiceCore):
         """
         fr, ir = (0.0, 0.0) if included else self._effect(c)
         entry: Dict[str, Any] = {"name": c.name, "frequency": round(1 - fr, 8), "impact": round(1 - ir, 8),
-                                 "date": date.today().isoformat()}
+                                 "date": date.today().isoformat(), **({} if included else self._fails(c))}
         if included:
             entry = {**entry, "frequency": 1.0, "impact": 1.0, "included": True}
         changes: Dict[str, Any] = {"method_adjustments": {**risk.method_adjustments, c.id: entry}}
         outage = risk.residual_outage_hours or risk.outage_hours
         if shorten_outage and outage and ir:
-            changes["residual_outage_hours"] = dec.scale_impact(outage, 1 - ir) or outage
+            changes["residual_outage_hours"] = dec.change_loss(outage, ir, failure=c.failure_rate or 0.0,
+                                                               control=c.id) or outage
         self._update(Risk, risk.id, changes)
 
     def lost_control_effects(self) -> List[Dict[str, Any]]:
@@ -758,7 +902,7 @@ class Decisions(ServiceCore):
                     "method": risk.method, "implemented_at": done.timestamp, "frequency_reduction": fr,
                     "impact_reduction": ir, "reassessed_since": any(self._reassessed(ch) for ch in later)}
                 try:
-                    factors = {c.id: {"frequency": 1 - fr, "impact": 1 - ir}}
+                    factors = {c.id: {"frequency": 1 - fr, "impact": 1 - ir, **self._fails(c)}}
                     specs = dec.adjust_specs(risk.to_dict(), factors)
                     row["expected_loss_now"] = self._own_eal(risk.to_dict())
                     row["expected_loss_with_effect"] = self._own_eal(specs)
@@ -773,35 +917,40 @@ class Decisions(ServiceCore):
         """
         Risks whose estimate after controls the implemented controls do not explain. The controls' effects
         (with their failure rates) imply a loss after controls: the loss before them times (1 - effect) of
-        each. Listed: a risk whose estimate is more than `tolerance` (25%) below or above that, and a risk
-        whose estimate after controls is lower than before though no implemented control acts on it.
-        Risks whose figures follow from events or a method are left out: their controls are built in.
+        each, on the events they act on. Outages count with what they cost, for every method. Listed: a risk
+        whose estimate is more than `tolerance` (25%) below or above that, one whose estimate after controls is
+        lower than before though no implemented control acts on it, and one whose estimate after controls is
+        higher than before. The drivers' levels, which move both sides, are left out.
         Only reads: an expert may know better, but should say so (explain_residual). `explained` is what was
         said, while it still holds for the figures; else None.
         """
         controls = [c for c in self.repo.list(Control)
                     if c.implementation_status == "IMPLEMENTED" and self._has_direct(c)]
         out = []
-        for risk in sorted(self.repo.list(Risk), key=lambda r: r.name.lower()):
-            if risk.events or (risk.method and risk.method != QUANTITATIVE):
+        risks = self.repo.list(Risk)
+        graph = self._graph() if any(r.outage_hours or r.residual_outage_hours for r in risks) else None
+        for risk in sorted(risks, key=lambda r: r.name.lower()):
+            if not (risk.residual_frequency or risk.residual_impact or risk.residual_outage_hours):
                 continue
-            if not (risk.residual_frequency or risk.residual_impact):
-                continue
+            acting = [c for c in controls if risk.id in c.risk_ids]
             try:
-                before = risk_model.expected_annual_loss(risk.frequency, risk.impact)
-                after = self._own_eal(risk.to_dict())
+                d = {**risk.to_dict(), "consequences": {"terms": self.consequence_terms(risk, graph)}}
+                before = risk_model.expected_annual_loss(d["frequency"], Severity.from_risk(d, False))
+                after = _eal(d)
+                bare = {**d, "residual_frequency": None, "residual_impact": None, "residual_outage_hours": None,
+                        "events": [{**e, "residual_frequency": None, "residual_impact": None}
+                                   for e in d.get("events") or []]}
+                for c in acting:
+                    bare = self._with_effect(bare, c, self._built_effect(c, 0.0))
+                implied = _eal(bare)
             except (ValueError, KeyError, TypeError):
                 continue
             if before <= 0:
                 continue
-            acting = [c for c in controls if risk.id in c.risk_ids]
-            implied_factor = 1.0
-            for c in acting:
-                fr, ir = self._built_effect(c, 0.0)
-                implied_factor *= (1 - fr) * (1 - ir)
-            implied = before * implied_factor
             ratio = after / implied if implied > 0 else None
-            if not acting:
+            if after > before * 1.05:
+                verdict = "above_before"
+            elif not acting:
                 if after >= before * 0.95:
                     continue
                 verdict = "no_control"
@@ -819,6 +968,8 @@ class Decisions(ServiceCore):
                 "controls": [{"id": c.id, "name": c.name, "effect": [round(x, 4) for x in self._built_effect(c, 0.0)],
                               "failure_rate": c.failure_rate} for c in acting],
                 "explanation": {
+                    "above_before": "The estimate after controls is higher than the one before them: one of the two "
+                                    "is wrong.",
                     "no_control": "The estimate after controls is lower than before, but no implemented control "
                                   "with an effect acts on the risk.",
                     "lower": "The estimate after controls is lower than the implemented controls explain: a "

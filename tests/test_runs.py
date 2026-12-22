@@ -82,3 +82,20 @@ def test_labels_audit_and_reproduction(svc):
     result = svc.reproduce_run(run["id"])
     assert result["reproducible"] is None and result["run"]["stale"] is True
     assert svc.get_run(run["id"])["run"]["label"] == "Board meeting 1 Dec"
+
+
+def test_a_run_removed_from_the_storage_is_found():
+    """A run is never deleted, so one that is only in the audit log was taken out behind RiskMesh's back."""
+    from riskmesh.domain.models import AnalysisRun
+    from riskmesh.services import RiskService
+    from riskmesh.storage import MemoryRepository
+    svc = RiskService(MemoryRepository())
+    unit = svc.create_business_unit(name="Unit")
+    svc.create_risk(unit.id, "R", frequency={"type": "poisson", "rate": 1.0}, impact={"dist": "fixed", "value": 10.0})
+    svc.close_period("2026-11")
+    run_id = svc.get_period("2026-11").run_id
+    assert svc.verify_audit()["ok"]
+    svc.repo.delete(AnalysisRun, run_id)
+    result = svc.verify_audit()
+    assert not result["ok"]
+    assert any(e["entity_id"] == run_id and "missing" in e["error"] for e in result["data_errors"])

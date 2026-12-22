@@ -62,11 +62,16 @@ calibration, with the errors of estimates of the same basis taken as shared
 README). The range is that of `riskmesh uncertainty` around its own figure,
 applied to the report's figure.
 
-An appetite has three verdicts. *Outside*: breached at the estimates. *Within*:
+An appetite, of the whole organisation or of a unit, has three verdicts. *Outside*: breached at the estimates. *Within*:
 kept at the estimates and in at least 95% of the cases they allow.
 *Uncertain*: kept at the estimates but breached in 5% or more of those cases;
 the report says how often and that the estimates that matter most should be
 narrowed before deciding on it. A board that reads "within" can rely on it.
+If the ranges cannot be calculated, the report says that the uncertainty was
+not assessed and does not call the appetite within.
+
+The controls worth doing next are valued after the insurance in force: what
+the insurer would have paid is not saved by a control.
 
 ## The files
 

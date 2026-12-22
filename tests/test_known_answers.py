@@ -376,8 +376,11 @@ def test_a_layer_of_lognormal_losses(engine):
     recovered = rate * (limited(d + limit) - limited(d))
     sampled = engine == "monte_carlo"
     assert block["policies"][0]["recovered"]["mean"] == pytest.approx(recovered, rel=0.01 if sampled else 2e-3)
-    assert block["total"]["net"]["mean"] == pytest.approx(rate * math.exp(mu + sigma ** 2 / 2) - recovered,
-                                                          rel=0.01 if sampled else 2e-3)
+    # What is kept has the lognormal's heavy tail (its yearly standard deviation is below that of the whole loss,
+    # sqrt(rate E[X^2])), and a risk's random numbers follow its random id: four standard errors, not a fixed 1%
+    error = math.sqrt(rate * math.exp(2 * mu + 2 * sigma ** 2) / TRIALS)
+    net = rate * math.exp(mu + sigma ** 2 / 2) - recovered
+    assert block["total"]["net"]["mean"] == pytest.approx(net, abs=4 * error if sampled else 2e-3 * net)
 
 
 @pytest.mark.parametrize("engine", ["analytic", "monte_carlo"])

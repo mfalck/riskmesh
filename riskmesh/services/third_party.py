@@ -541,7 +541,8 @@ class ThirdParty(ServiceCore):
                             failover: Optional[Dict[str, float]] = None) -> List[Dict[str, Any]]:
         """
         Consequence terms of an outage of these services: their own hourly cost, and each affected
-        customer's penalty once (a customer using two of them is still down once). `failover`: services
+        customer's penalty once (a customer using two of them is still down once), at most the lower of its
+        caps: one event cannot cost more than the cap for the year. `failover`: services
         that switch to a backup, with the hours that takes; they are down at most that long, so their
         terms are capped at what those hours cost.
         """
@@ -570,7 +571,8 @@ class ThirdParty(ServiceCore):
                 if limit == 0.0:
                     continue
                 terms.append({"key": f"customer:{cid}", "kind": "customer", "id": cid, "name": c.name,
-                              "per_hour": c.penalty_per_hour, "grace": grace, "cap": capped(c.penalty_cap, limit),
+                              "per_hour": c.penalty_per_hour, "grace": grace,
+                              "cap": capped(capped(c.penalty_cap, c.penalty_annual_cap), limit),
                               **({"annual_cap": c.penalty_annual_cap} if c.penalty_annual_cap is not None else {})})
         return terms
 
@@ -662,8 +664,10 @@ class ThirdParty(ServiceCore):
     def impact_tolerance(self, residual: bool = True, service_id: Optional[str] = None) -> Dict[str, Any]:
         """
         Per service with a tolerance in hours: the risks that take it down, and how likely an outage beyond
-        the tolerance (and beyond its RTO) is in a year (domain/tolerance.py). Risks are independent here
-        and the stored estimates are used (drivers and correlations are not), so it is a first view.
+        the tolerance (and beyond its RTO) is in a year (domain/tolerance.py). The drivers' levels are in the
+        figures; risks are independent here (correlations and the drivers' variation are not in), so it is a
+        first view. A risk that takes the service down but has no outage hours cannot be counted: it is listed,
+        and the service is then never said to be within its tolerance.
         """
         from ..domain import tolerance as tol
         g = self._graph()
@@ -671,19 +675,22 @@ class ThirdParty(ServiceCore):
         if service_id and not services:
             raise ValidationError("The service has no tolerance in hours.")
         rows = []
+        engine = self.engine_risks(g["risks"])   # with the drivers' levels, as every other calculation
         for s in sorted(services, key=lambda x: x.name):
             risks = []
+            unassessed = []
             for r in g["risks"]:
                 spec = (residual and r.residual_outage_hours) or r.outage_hours
-                if not spec:
-                    continue
-                freq = (residual and r.residual_frequency) or r.frequency
+                freq = (residual and engine[r.id].get("residual_frequency")) or engine[r.id]["frequency"]
                 cap, fails = None, 0.0
                 if s.id not in self._services_disrupted(r, g):
                     fails = float(s.failover_failure or 0.0)
                     if s.id not in self._saved_by(r.supplier_ids, g) or not (s.failover_hours or fails):
                         continue
                     cap = float(s.failover_hours or 0.0)
+                if not spec:
+                    unassessed.append(r.name)
+                    continue
                 share = r.outage_share if r.outage_share is not None else 1.0
 
                 def mixed(measure: Callable[..., float], hours: float, spec: Dict[str, Any] = spec,
@@ -712,12 +719,15 @@ class ThirdParty(ServiceCore):
                          "once_in_years": 1 / breaches if breaches > 0 else None,
                          "excess_hours_a_year": sum(x["excess_hours_a_year"] for x in risks),
                          "probability_beyond_rto": rto,
-                         "status": None if accepted is None else ("breached" if p > accepted else "within"),
+                         "status": (None if accepted is None else "breached" if p > accepted else
+                                    "not_assessed" if unassessed else "within"),
+                         "not_assessable": sorted(unassessed),
                          "customers": len(g["customers_of"].get(s.id, ())), "risks": risks})
         return {"residual": residual, "services": rows,
                 "without_tolerance": sorted(x.name for x in g["services"].values() if not x.tolerance_hours),
-                "note": "Risks are taken as independent and their stored estimates are used: drivers and "
-                        "correlations are not included."}
+                "note": "Risks are taken as independent; the drivers' levels are included, their variation from "
+                        "year to year and the correlations are not. A risk without outage hours cannot be counted, "
+                        "so its services are not said to be within the tolerance."}
 
     def stress_test(self, hours: float, supplier_id: Optional[str] = None,
                     service_id: Optional[str] = None) -> Dict[str, Any]:

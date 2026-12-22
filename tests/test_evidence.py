@@ -259,3 +259,33 @@ def test_a_risk_without_outage_hours_has_no_outage_backtest(svc):
     assert svc.calibrate_risk(x["breach"].id, today=TODAY)["outage"] is None
     with pytest.raises(ValidationError, match="no calibrated outage duration"):
         svc.apply_calibration(x["breach"].id, outage=True, reason="x")
+
+
+def test_calibrating_again_without_new_data_changes_nothing():
+    svc = RiskService(MemoryRepository())
+    unit = svc.create_business_unit(name="Unit")
+    risk = svc.create_risk(unit.id, "Payment fraud", category="Fraud", frequency={"type": "poisson", "rate": 1.0},
+                           impact={"dist": "lognorm_p10_p90", "p10": 30_000, "p90": 400_000})
+    year = date.today().year
+    for y in range(year - 9, year - 7):
+        svc.create_observation(f"{y}-06-01", "Fraud", loss=60_000, source="log")
+    svc.create_observation(f"{year - 10}-01-01", "Other", source="log")          # recording began here
+    svc.apply_calibration(risk.id, uncertain=True)
+    once = svc.get_risk(risk.id)
+    for _ in range(5):
+        svc.apply_calibration(risk.id, uncertain=True)
+    again = svc.get_risk(risk.id)
+    assert (again.frequency, again.impact) == (once.frequency, once.impact)
+    c = svc.calibrate_risk(risk.id)
+    assert c["frequency"]["prior_rate"] == 1.0 and c["frequency"]["change"] == pytest.approx(0, abs=1e-5)
+    svc.keep_estimate(risk.id, "seen")
+    assert svc.calibrate_risk(risk.id)["frequency"]["prior_rate"] == 1.0
+    # new data counts, together with all the old, from the same start
+    svc.create_observation(f"{year - 1}-06-01", "Fraud", loss=60_000, source="log")
+    assert svc.calibrate_risk(risk.id)["frequency"]["events"] == 3
+    # a control moves the estimate and where it started; an estimate typed in is a new start
+    control = svc.create_control(unit.id, "Four eyes", risk_ids=[risk.id], frequency_reduction=0.5)
+    svc.implement_control(control.id)
+    assert svc.calibrate_risk(risk.id)["frequency"]["prior_rate"] == pytest.approx(0.5)
+    svc.update_risk(risk.id, residual_frequency={"type": "poisson", "rate": 0.3})
+    assert svc.calibrate_risk(risk.id)["frequency"]["prior_rate"] == pytest.approx(0.3)

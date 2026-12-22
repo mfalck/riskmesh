@@ -10,12 +10,13 @@ a service's redundancy, failover and outage cost, a control's effects, cost and 
 Without [integration] nothing here has any effect.
 """
 
+import dataclasses
 import os
 from contextlib import contextmanager
-from typing import Any, Dict, FrozenSet, Iterator, List, Optional, Tuple
+from typing import Any, Dict, FrozenSet, Iterable, Iterator, List, Optional, Tuple
 
 from ..domain.errors import ConflictError, ValidationError
-from ..domain.models import AssuranceReport, Control, ControlEvent, Customer, Finding, Service, Supplier
+from ..domain.models import AssuranceReport, Control, ControlEvent, Customer, Finding, Risk, Service, Supplier
 
 ALL = frozenset({"*"})
 
@@ -139,6 +140,109 @@ def _upsert(svc: Any, cls: Any, entity_id: str, fields: Dict[str, Any], counts: 
         counts["updated"] += 1
 
 
+def _default(cls: Any, name: str) -> Any:
+    f = next(f for f in dataclasses.fields(cls) if f.name == name)
+    if f.default_factory is not dataclasses.MISSING:
+        return f.default_factory()
+    return None if f.default is dataclasses.MISSING else f.default
+
+
+def _as_there(cls: Any, there: Dict[str, Any], names: Iterable[str]) -> Dict[str, Any]:
+    """These fields as the other application has them: what is empty there becomes empty here too."""
+    return {k: there[k] if there[k] is not None else _default(cls, k) for k in names if k in there}
+
+
+TERMS = ("service_ids", "contract_value", "notification_hours", "audit_rights", "exit_support", "penalty_per_hour",
+         "penalty_grace_hours", "penalty_cap", "penalty_annual_cap")
+
+
+def customer_terms(agreements: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """
+    A customer's agreements as the one set of terms RiskMesh has per customer. With one agreement it is that
+    one; with none, no terms. With more, the terms are put together so that a penalty is never understated:
+    the hourly penalties are added, with the shortest grace period, and there is a cap only when every
+    agreement with a penalty has one (then their sum).
+    """
+    if len(agreements) <= 1:
+        a = agreements[0] if agreements else {}
+        return {k: a[k] if a.get(k) is not None else _default(Customer, k) for k in TERMS}
+    fined = [a for a in agreements if a.get("penalty_per_hour")]
+
+    def total(name: str, among: List[Dict[str, Any]]) -> Optional[float]:
+        values = [a[name] for a in among if a.get(name) is not None]
+        return sum(values) if values else None
+
+    def cap(name: str) -> Optional[float]:
+        return total(name, fined) if all(a.get(name) is not None for a in fined) else None
+    told = [a["notification_hours"] for a in agreements if a.get("notification_hours") is not None]
+    return {"service_ids": list(dict.fromkeys(s for a in agreements for s in a.get("service_ids") or [])),
+            "contract_value": total("contract_value", agreements),
+            "notification_hours": min(told) if told else None,
+            "audit_rights": any(a.get("audit_rights") for a in agreements),
+            "exit_support": any(a.get("exit_support") for a in agreements),
+            "penalty_per_hour": total("penalty_per_hour", fined),
+            "penalty_grace_hours": min((a.get("penalty_grace_hours") or 0.0 for a in fined), default=None),
+            "penalty_cap": cap("penalty_cap"), "penalty_annual_cap": cap("penalty_annual_cap")}
+
+
+def _ended_contracts(client: Any, agreements: List[Dict[str, Any]]) -> Dict[str, str]:
+    """The contracts behind these agreements that are expired or terminated: id -> name."""
+    if not any(a.get("contract_id") for a in agreements):
+        return {}
+    return {c["id"]: c.get("name") or c.get("key") or c["id"]
+            for p in _get(client, "/api/v1/projects") for c in _get(client, f"/api/v1/projects/{p['key']}/contracts")
+            if c.get("status") in ("EXPIRED", "TERMINATED")}
+
+
+def _losses(svc: Any) -> Dict[str, Tuple[str, float]]:
+    """Each risk's name and expected loss a year after controls, outages included."""
+    graph = svc._graph()
+    return {r.id: (r.name, svc.risk_scores(r, graph)["residual"]["expected_annual_loss"]) for r in svc.repo.list(Risk)}
+
+
+def _moved(before: Dict[str, Tuple[str, float]], after: Dict[str, Tuple[str, float]]) -> List[Dict[str, Any]]:
+    return [{"risk_id": i, "risk": name, "before": before[i][1], "after": loss}
+            for i, (name, loss) in sorted(after.items(), key=lambda x: x[1][0].lower())
+            if i in before and abs(loss - before[i][1]) > max(0.01, 1e-6 * before[i][1])]
+
+
+def _without_removed_backups(svc: Any, service: Dict[str, Any], notes: List[str]) -> Dict[str, Any]:
+    """A supplier the service no longer has there cannot back it up here: RiskMesh's own fields that follow."""
+    here = svc.repo.get(Service, service["id"])
+    if here is None or "supplier_ids" not in service:
+        return {}
+    left = set(service["supplier_ids"] or [])
+
+    def kept(group: List[str]) -> List[str]:
+        stays = [i for i in group if i in left]
+        return stays if len(stays) == len(group) or len(stays) > 1 else []   # one alone backs nothing up
+    pair, groups = kept(here.redundant_supplier_ids or []), [kept(g) for g in here.redundancy_groups or []]
+    changes = {"redundant_supplier_ids": pair, "redundancy_groups": [g for g in groups if g]}
+    changes = {k: v for k, v in changes.items() if v != (getattr(here, k) or [])}
+    if changes:
+        notes.append(f"{service['name']}: a supplier that backed it up is no longer on it there, so the backup is "
+                     "taken off here; an outage may now last its whole time")
+    return changes
+
+
+def _missing(svc: Any, there: Dict[Any, Iterable[str]], remove: bool) -> List[Dict[str, Any]]:
+    """What is here but no longer in the application that owns it; deleted here when `remove`."""
+    delete = {Customer: svc.delete_customer, Service: svc.delete_service, Supplier: svc.delete_supplier,
+              Finding: svc.delete_finding, ControlEvent: svc.delete_control_event, Control: svc.delete_control,
+              AssuranceReport: svc.delete_assurance_report}
+    out = []
+    for cls, ids in there.items():
+        known = set(ids)
+        for x in [x for x in svc.repo.list(cls) if x.id not in known]:
+            if svc.repo.get(cls, x.id) is None:
+                continue   # gone with what it belonged to
+            out.append({"kind": cls.kind, "id": x.id, "removed": remove, "name":
+                        getattr(x, "name", None) or getattr(x, "title", None) or f"{x.event_type} {x.date}"})
+            if remove:
+                delete[cls](x.id)
+    return out
+
+
 def _person_id(svc: Any, name: Optional[str]) -> Optional[str]:
     if not name:
         return None
@@ -148,10 +252,13 @@ def _person_id(svc: Any, name: Optional[str]) -> Optional[str]:
 
 
 def sync(svc: Any, contractmesh_url: Optional[str], assurancemesh_url: Optional[str],
-         clients: Optional[Dict[str, Any]] = None, unit_id: Optional[str] = None) -> Dict[str, Any]:
+         clients: Optional[Dict[str, Any]] = None, unit_id: Optional[str] = None,
+         remove_missing: bool = False) -> Dict[str, Any]:
     """
     Pulls what the configured applications own into RiskMesh, in one transaction per application: all of it
-    or, if anything is refused, nothing. New services and controls go in unit_id.
+    or, if anything is refused, nothing. New services and controls go in unit_id. Per application the report
+    has the number created and updated and, when there are any, `moved` (risks whose expected loss changed),
+    `missing` (what is here but no longer there: deleted only with remove_missing) and `notes`.
     """
     if unit_id:
         from ..domain.models import BusinessUnit
@@ -161,9 +268,16 @@ def sync(svc: Any, contractmesh_url: Optional[str], assurancemesh_url: Optional[
     report: Dict[str, Any] = {}
     if contractmesh_url:
         c = clients.get("ContractMesh") or _client(contractmesh_url, "ContractMesh")
-        counts = {"created": 0, "updated": 0}
+        counts: Dict[str, Any] = {"created": 0, "updated": 0}
         suppliers, services = _get(c, "/api/v1/suppliers"), _get(c, "/api/v1/services")
         customers, agreements = _get(c, "/api/v1/customers"), _get(c, "/api/v1/agreements")
+
+        ended = _ended_contracts(c, agreements)
+        in_force = [a for a in agreements if a.get("contract_id") not in ended]
+        names = {cu["id"]: cu["name"] for cu in customers}
+        notes = [f"{names.get(a.get('customer_id'), 'A customer')}: the agreement under '{ended[a['contract_id']]}' "
+                 "is left out, as the contract has ended" for a in agreements if a.get("contract_id") in ended]
+        missing: List[Dict[str, Any]] = []
 
         def pull_contractmesh() -> None:
             for s in suppliers:
@@ -179,23 +293,27 @@ def sync(svc: Any, contractmesh_url: Optional[str], assurancemesh_url: Optional[
                     "exit_cost": s.get("exit_cost"), "exit_alternative": s.get("exit_alternative"),
                     "exit_tested": s.get("exit_tested")}, counts)
             for s in services:
-                _upsert(svc, Service, s["id"], {k: s.get(k) for k in OWNED[Service.kind][1]
-                                                if k in s and s.get(k) is not None}, counts, unit_id)
-            by_customer = {a["customer_id"]: a for a in agreements if a.get("customer_id")}
+                _upsert(svc, Service, s["id"], {**_as_there(Service, s, sorted(OWNED[Service.kind][1])),
+                                                **_without_removed_backups(svc, s, notes)}, counts, unit_id)
             for cu in customers:
-                a = by_customer.get(cu["id"], {})
-                fields = {k: cu.get(k) for k in ("name", "notes", "sector", "regulations", "critical_function")
-                          if cu.get(k) is not None}
-                fields.update({k: a[k] for k in ("service_ids", "contract_value", "notification_hours", "audit_rights",
-                                                 "exit_support", "penalty_per_hour", "penalty_grace_hours",
-                                                 "penalty_cap", "penalty_annual_cap") if a.get(k) is not None})
-                _upsert(svc, Customer, cu["id"], fields, counts)
+                mine = [a for a in in_force if a.get("customer_id") == cu["id"]]
+                if sum(1 for a in mine if a.get("penalty_per_hour")) > 1:
+                    notes.append(f"{cu['name']}: has more than one agreement with a penalty. RiskMesh has one set of "
+                                 "terms per customer, so they are added up: an upper bound")
+                fields = _as_there(Customer, cu, ("name", "notes", "sector", "regulations", "critical_function"))
+                _upsert(svc, Customer, cu["id"], {**fields, **customer_terms(mine)}, counts)
+            missing.extend(_missing(svc, {Customer: [x["id"] for x in customers], Service: [x["id"] for x in services],
+                                          Supplier: [x["id"] for x in suppliers]}, remove_missing))
+        before = _losses(svc)
         with svc.syncing(), svc.context(source="sync:contractmesh", reason="From ContractMesh"):
             svc.as_one_change(pull_contractmesh)
+        counts.update({k: v for k, v in (("moved", _moved(before, _losses(svc))), ("missing", missing),
+                                         ("notes", notes)) if v})
         report["ContractMesh"] = counts
     if assurancemesh_url:
         a = clients.get("AssuranceMesh") or _client(assurancemesh_url, "AssuranceMesh")
         counts = {"created": 0, "updated": 0}
+        gone: List[Dict[str, Any]] = []
         controls = _get(a, "/api/v1/controls")
         findings = _get(a, "/api/v1/findings")
         reports = [r for r in _get(a, "/api/v1/reports")
@@ -253,8 +371,14 @@ def sync(svc: Any, contractmesh_url: Optional[str], assurancemesh_url: Optional[
                     "subservice_organisations": [x.strip() for x in (r.get("carve_outs") or "").split(";")
                                                  if x.strip()],
                     "cuecs": [{"text": t, "control_ids": []} for t in r.get("user_entity_controls") or []]}, counts)
+            gone.extend(_missing(svc, {
+                Finding: [x["id"] for x in findings], AssuranceReport: [x["id"] for x in reports],
+                ControlEvent: [t["id"] for d in details.values() for t in d.get("tests") or []],
+                Control: [x["id"] for x in controls]}, remove_missing))
+        before = _losses(svc)
         with svc.syncing(), svc.context(source="sync:assurancemesh", reason="From AssuranceMesh"):
             svc.as_one_change(pull_assurancemesh)
+        counts.update({k: v for k, v in (("moved", _moved(before, _losses(svc))), ("missing", gone)) if v})
         report["AssuranceMesh"] = counts
     return report
 

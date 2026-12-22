@@ -92,10 +92,11 @@ def basis_of(risk: Dict[str, Any]) -> Optional[str]:
 def propagate(risks: Dict[str, Dict[str, Any]], uncertainty: Dict[str, Dict[str, Any]],
               appetites: Sequence[Dict[str, Any]] = (), draws: int = DRAWS, seed: int = 42,
               tick: Optional[Callable[[int], None]] = None, common: float = COMMON,
-              shared: float = SHARED) -> Dict[str, Any]:
+              shared: float = SHARED, units: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]:
     """
     risks: engine risk dicts (their figures after controls are used). uncertainty: per risk id, the
-    output of `factors`. appetites: those of the whole organisation. common, shared: the shares of an
+    output of `factors`. appetites: those of all the risks, and those of a unit when the `units` (by id, with
+    their parent_id) are given: a unit's is checked against the risks of it and the units below it. common, shared: the shares of an
     estimate's error that all estimates, and those of the same basis, have in common (0 and 0: independent).
     Returns today's figures, the ranges, and per appetite the share of the draws in which it is breached.
     `tick` is called with the number of draws done, and can raise an exception to stop.
@@ -106,7 +107,11 @@ def propagate(risks: Dict[str, Dict[str, Any]], uncertainty: Dict[str, Dict[str,
     if not (0 <= common <= 1 and 0 <= shared <= 1 and common + shared <= 1):
         raise ValueError("The common and shared parts of the errors must be from 0 to 1, and at most 1 together.")
     order = sorted(risks)
-    whole = [a for a in appetites if not a.get("business_unit_id")]
+    scope_of: Dict[Optional[str], List[int]] = {None: list(range(len(order)))}   # by unit: where its risks are
+    for uid in {str(a["business_unit_id"]) for a in appetites if a.get("business_unit_id")}:
+        below = set(analytic._descendants(units, uid)) | {uid} if units else set()
+        scope_of[uid] = [i for i, rid in enumerate(order) if risks[rid].get("business_unit_id") in below]
+    checked = [a for a in appetites if scope_of[a.get("business_unit_id")]]
     rng = np.random.default_rng(seed)
     n = len(order)
     bases = sorted({b for rid in order if (b := basis_of(risks[rid])) is not None})
@@ -151,24 +156,30 @@ def propagate(risks: Dict[str, Dict[str, Any]], uncertainty: Dict[str, Dict[str,
     base_dist = add_up([today[rid] for rid in order])
     base = _figures(base_dist)
     results: Dict[str, List[float]] = {f: [] for f in FIGURES}
-    breached = [0] * len(whole)
+    breached = [0] * len(checked)
+
+    def verdicts(total: LossDistribution, parts: List[LossDistribution]) -> List[bool]:
+        """Whether each appetite is breached, with these losses of the risks."""
+        dists = {u: total if len(scope_of[u]) == len(order) else add_up([parts[i] for i in scope_of[u]])
+                 for u in {a.get("business_unit_id") for a in checked}}
+        stats = {u: dist.statistics() for u, dist in dists.items()}
+        return [bool(evaluate(a, dists[a.get("business_unit_id")].prob_exceed, stats[a.get("business_unit_id")],
+                              [])["breached"]) for a in checked]
     for d in range(draws):
-        dist = add_up([annual(i, rid, d) for i, rid in enumerate(order)])
+        parts = [annual(i, rid, d) for i, rid in enumerate(order)]
+        dist = add_up(parts)
         for f, v in _figures(dist).items():
             results[f].append(v)
-        if whole:
-            s = dist.statistics()
-            for j, a in enumerate(whole):
-                breached[j] += bool(evaluate(a, dist.prob_exceed, s, [])["breached"])
+        for j, hit in enumerate(verdicts(dist, parts)):
+            breached[j] += hit
         if tick:
             tick(d + 1)
 
     ranges = {f: {"today": base[f], "p5": float(np.percentile(v, 5)), "p50": float(np.percentile(v, 50)),
                   "p95": float(np.percentile(v, 95))} for f, v in results.items()}
-    base_stats = base_dist.statistics()
-    appetite = [{"id": a["id"], "name": a["name"], "breached_today": bool(evaluate(a, base_dist.prob_exceed,
-                                                                                   base_stats, [])["breached"]),
-                 "share_breached": breached[j] / draws} for j, a in enumerate(whole)]
+    now = verdicts(base_dist, [today[rid] for rid in order])
+    appetite = [{"id": a["id"], "name": a["name"], "breached_today": now[j], "share_breached": breached[j] / draws}
+                for j, a in enumerate(checked)]
     notes = []
     if draws < 200:
         notes.append(f"With {draws} draws the 5% and 95% of each range are approximate (another seed moves them "

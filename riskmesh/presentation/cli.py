@@ -440,7 +440,7 @@ def print_impact_tolerance(t) -> None:
     for s in t["services"]:
         accepted = "-" if s["accepted"] is None else f"{s['accepted']:.1%}"
         once = "-" if s["once_in_years"] is None else f"{s['once_in_years']:.0f} yrs"
-        status = {"breached": "BEYOND", "within": "within"}.get(s["status"] or "", "-")
+        status = {"breached": "BEYOND", "within": "within", "not_assessed": "not assessed"}.get(s["status"] or "", "-")
         print(f"{s['name'][:31]:<32}{s['tolerance_hours']:>8g} h{s['probability']:>11.1%}{accepted:>10}{once:>10}  {status}")
         if s["probability_beyond_rto"] is not None:
             print(f"  beyond its RTO of {s['rto_hours']:g} h: {s['probability_beyond_rto']:.1%} a year")
@@ -450,6 +450,8 @@ def print_impact_tolerance(t) -> None:
                 fo += f", the failover fails in {r['failover_failure']:.0%}"
             print(f"  {r['name'][:40]:<41}{r['events_a_year']:.2f} events/yr, {r['share_beyond']:.0%} of them "
                   f"beyond{fo}")
+        if s["not_assessable"]:
+            print(f"  not in the figures (no outage hours): {', '.join(s['not_assessable'])}")
     if t["without_tolerance"]:
         print("Without a tolerance: " + ", ".join(t["without_tolerance"]))
     print(t["note"])
@@ -2090,6 +2092,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="restore a backup whose audit chain or data do not verify (to recover a damaged system)")
 
     syn = sub.add_parser("sync", help="bring in what ContractMesh and AssuranceMesh own ([integration] in the config)")
+    syn.add_argument("--remove-missing", action="store_true",
+                     help="delete here what the application that owns it no longer has (without it, it is listed)")
     syn.add_argument("--take-out-effects", action="store_true",
                      help="also take the built-in effect of controls that are no longer implemented out of their risks")
     syn.add_argument("--unit", help="the unit to put new services and controls in (can be changed afterwards)")
@@ -2739,8 +2743,18 @@ def run(args, svc: RiskService) -> int:
         if svc.is_sandbox or not any(args.integration):
             raise ValidationError("Nothing to sync: name ContractMesh or AssuranceMesh under [integration] "
                                   "(a sandbox is not synced).")
-        for app, counts in integration.sync(svc, args.integration[0], args.integration[1], unit_id=args.unit).items():
+        for app, counts in integration.sync(svc, args.integration[0], args.integration[1], unit_id=args.unit,
+                                            remove_missing=args.remove_missing).items():
             print(f"{app}: {counts['created']} new, {counts['updated']} changed")
+            for note in counts.get("notes", []):
+                print(f"  {note}.")
+            for r in counts.get("moved", []):
+                print(f"  '{r['risk']}': expected loss a year {r['before']:,.0f} -> {r['after']:,.0f}")
+            for x in counts.get("missing", []):
+                print(f"  {x['kind'].replace('_', ' ')} '{x['name']}' is no longer in {app}"
+                      + (": deleted here" if x["removed"] else ", and still counts here"))
+            if any(not x["removed"] for x in counts.get("missing", [])):
+                print("  Delete those here too with `riskmesh sync --remove-missing`.")
         for owned in integration.describe(svc.owned):
             print(f"  kept there: {owned}")
         left = svc.take_out_effects() if args.take_out_effects else svc.effects_left()
@@ -3067,6 +3081,9 @@ def run(args, svc: RiskService) -> int:
         for c in v["controls"]:
             if c.get("limit_note"):
                 print(f"  {c['name']}: {c['limit_note']}")
+            if c["net_benefit"] > 0 >= c["net_after_insurance"]:
+                print(f"  {c['name']}: does not pay for itself after the insurance in force "
+                      f"({money(c['net_after_insurance']).strip()}/yr net)")
         if v.get("insurance"):
             print_insurance_values(v["insurance"])
         if args.budget is not None:
@@ -3102,6 +3119,10 @@ def run(args, svc: RiskService) -> int:
                 for x in i["alternatives"]:
                     print(f"  alternative: {x['name']} ({x['terms']}) for {money(x['premium']).strip()} a year takes "
                           f"{money(x['p99_reduction']).strip()} off the net P99")
+            if p.get("appetite_budget") and not p["within_appetite_after"]:
+                least = p["appetite_budget"]
+                print(f"  the least that keeps the appetite: {money(least['budget']).strip()} for "
+                      f"{', '.join(least['names'])} ({money(least['net_benefit']).strip()}/yr net)")
             if p.get("over_budget_but_worth_it"):
                 print(f"  {p['over_budget_but_worth_it']}")
             for x in p["left_out"]:
@@ -3256,6 +3277,8 @@ def run(args, svc: RiskService) -> int:
                   f"{i['suggested']['p10']:,.0f}-{i['suggested']['p90']:,.0f} ({i['observed']['count']} observed losses)")
         else:
             print(c["impact_note"])
+        if c["prior_note"]:
+            print(c["prior_note"])
         if c.get("pooled_note"):
             print(c["pooled_note"])
         _print_tail_fit(c["tail"])
@@ -3303,6 +3326,8 @@ def run(args, svc: RiskService) -> int:
             once = f", about once in {tot['once_in_years']:.0f} years" if tot["once_in_years"] else ""
             print(f"\nExpected {tot['expected_per_year']:.3f} major incidents a year{once}; "
                   f"{tot['prob_at_least_one']:.1%} chance of at least one.")
+            if tot["not_included"]:
+                print(f"This is a lower bound: {tot['not_included']} risk(s) that cannot be assessed are not in it.")
         print(f"Not modelled: {', '.join(major['not_modelled'])}.\n{major['note']}")
     elif args.command == "significance":
         report = svc.significance_report(loss=args.loss, hours=args.hours)
