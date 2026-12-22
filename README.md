@@ -3046,7 +3046,8 @@ needs `RISKMESH_DB_PASSWORD` in `.env`; the next `docker compose up -d` then
 moves the existing tables to the new role.
 
 **Packages.** The image has exactly the packages in `requirements.lock`, checked
-against their checksums. Images and CI actions are locked too. Locked versions get
+against their checksums. CoreMesh is not on PyPI, so it is always taken by the address
+and checksum of its GitHub release, never by name. Images and CI actions are locked too. Locked versions get
 no security updates by themselves: take in Dependabot's proposals, run
 `python tools/lock.py` regularly, and let CI build and test the result. CI also
 looks up every locked version in the OSV database of known vulnerabilities

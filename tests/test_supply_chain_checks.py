@@ -10,6 +10,7 @@ import pytest
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
 import check_packages  # noqa: E402
+import sbom  # noqa: E402
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -43,3 +44,18 @@ def test_the_locked_versions_are_read(tmp_path):
     lock = tmp_path / "requirements.lock"
     lock.write_text("numpy==2.2.6 \\\n    --hash=sha256:abc\nPyJWT==2.10.1 ; python_version >= '3.10'\n# comment\n")
     assert check_packages.pins(str(lock)) == {"numpy": "2.2.6", "pyjwt": "2.10.1"}
+
+
+def test_a_package_locked_by_address_is_not_looked_up_on_pypi(tmp_path):
+    lock = tmp_path / "requirements.lock"
+    url = "https://example.org/v0.1.0/coremesh-0.1.0-py3-none-any.whl"
+    lock.write_text(f"numpy==2.2.6 \\\n    --hash=sha256:{'a' * 64}\ncoremesh @ {url} \\\n    --hash=sha256:{'b' * 64}\n")
+    assert check_packages.pins(str(lock)) == {"numpy": "2.2.6"}
+    assert sbom.locked(str(lock)) == [("numpy", "2.2.6", ["a" * 64], None), ("coremesh", "0.1.0", ["b" * 64], url)]
+
+
+def test_a_wheel_with_another_checksum_is_refused(tmp_path):
+    wheel = tmp_path / "x-1-py3-none-any.whl"
+    wheel.write_bytes(b"changed")
+    with pytest.raises(SystemExit, match="checksum"):
+        sbom.from_wheel(wheel.as_uri(), ["0" * 64])
