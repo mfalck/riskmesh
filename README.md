@@ -23,8 +23,8 @@ nothing else: each has its own database, and they call each other's APIs.
 owns all of it. With it, `riskmesh sync` brings in a copy of what the others
 own, and RiskMesh refuses to change that copy: new suppliers, controls, tests,
 findings and assurance reports are then recorded there. This also stops the
-import of findings lists and assurance reports in RiskMesh, which neither of
-the others can read from Excel or PDF yet.
+import of findings lists and assurance reports in RiskMesh: AssuranceMesh reads
+them from Excel and PDF instead, and `riskmesh sync` brings them here.
 
 How to set the three up is in
 [CoreMesh's guide](https://github.com/mfalck/coremesh/blob/main/docs/running-together.md),
