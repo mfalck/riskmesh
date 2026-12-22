@@ -13,6 +13,9 @@ pages in the left-hand menu or menu items; in Danish they are translated
 riskmesh gui
 ```
 
+Or use the shortcut, if RiskMesh was installed with the
+[install script](INSTALL_WINDOWS.md).
+
 *File > Load example data…* loads an invented company with seven risks,
 controls, incidents and findings. It is marked as demo data, and nothing in it
 is real. *Help > Guided tour of the demo data* lists the next steps; a
@@ -67,9 +70,37 @@ a year.
 
 *Decisions* ranks the planned controls by what they remove against what they
 cost. *Plan within budget* picks the best set for a budget. In the demo,
-*Call-back verification of new payees* is the first to do.
+*Call-back verification of new payees* is the first to do. With *Also
+insurance* the plan can choose a proposed policy too.
 
-## 5. The organisation, also across the lines
+If the program says that the controls contradict an estimate after controls,
+correct one or the other. If the estimate is right all the same, write why with
+*Explain an estimate*.
+
+## 5. What do we do about the risk?
+
+The risk's dialog has *Treatment and review*: reduce it, transfer it, avoid it
+or accept it, why, and when it is next reviewed.
+
+*Acceptances* records who has decided to live with a risk, why, how much of it,
+and until when. We, a customer and a regulator accept apart: none stands for
+another. An acceptance is up for a new decision when it expires, or when the
+expected loss has risen by more than 5% since. RiskMesh never accepts anything
+itself, and no figure depends on it.
+
+*Insurance* holds the policies, with their deductible, limit and premium, and shows
+the loss before and after them. The demo has a cyber and a property policy.
+
+## 6. What hangs together?
+
+*Dependencies > What failed* lists the controls and suppliers that failed at
+something, and what they are linked to. In the demo, *Four-eyes approval of
+payments* failed its last test, with *Payment fraud* behind it, and four risks
+have no implemented control. *Follow the links* starts from any control,
+supplier, service, customer, risk or finding and shows what it touches and what
+stands behind it. A link is not a cause: it says where to look.
+
+## 7. The organisation, also across the lines
 
 *Organisation* is the line organisation: units, sub-units and their risk
 owners. The figures of a unit include the units below it.
@@ -79,23 +110,27 @@ dimension (e.g. *Product*), its values, and choose the value of each unit. A
 risk that several values share counts in each of them, but only once in the
 total. *Dependence* includes the risks that have their bad years together.
 
-## 6. Appetite: how much may we lose?
+## 8. Appetite: how much may we lose?
 
 *Appetite* holds statements such as "IT losses above 2m at most once in 50
 years". RiskMesh compares them with the calculated loss curve. In the demo,
-*IT risk tolerance* is exceeded: the chance of losing more than 2m is 2.4%, not
-2%.
+*IT risk tolerance* is exceeded: the chance of losing more than 2m is about
+2.5%, not 2%.
 
-## 7. The bad years
+## 9. The bad years
 
 *Analysis > Run* calculates the whole register: the expected loss, the bad
 year (P90, P99), and the loss curve. *Aggregation* and *Heat map* show it by
 unit and level. *Sensitivity* shows which estimates the total depends on most:
 spend your time on those.
 
+Do bad things tend to happen together? *Calculation > Tail dependence…* tries
+that out: what the bad year costs if the risks fail at the same time more often
+than their correlation says.
+
 *Model card…* says what the figures rest on, and what they may be used for.
 
-## 8. Report and close
+## 10. Report and close
 
 *Reports > Close period* freezes the figures of a month, quarter or year.
 Closed figures never change, and the next report shows the change since.
@@ -106,20 +141,35 @@ summary in sentences, the key figures, appetite, the largest risks, who causes
 the bad years, the controls worth doing next, and how far the figures can be
 relied on.
 
-## 9. Keep it alive
+## 11. Keep it alive
 
 | How often | What | Where |
 |---|---|---|
 | when it happens | record incidents and losses | *Incidents*, *Risk events* |
 | each quarter | the risk manager's to-do list | *Overview*, show as Risk manager |
 | each quarter | test the controls | *Controls* (a failed test raises the risk) |
+| each quarter | decide on acceptances that have expired | *Acceptances* |
 | each year | reassess the risks | *Risks*, or send the sheet out |
 | each closing | close the period, send the report | *Reports* |
 
 Everything you change is in the *Audit log*, with who, when and why.
 
+## Share data safely
+
+To show someone a problem or an example with real data, make an anonymous copy
+first: *File > Anonymise a file…* ([ANONYMISE.md](ANONYMISE.md)).
+
+## With ContractMesh and AssuranceMesh
+
+RiskMesh works on its own, as in this guide. If you also run ContractMesh and
+AssuranceMesh, suppliers, services and customers are kept in the first, and
+controls, tests, findings and assurance reports in the second. `riskmesh sync`
+brings them here, and RiskMesh refuses to change them. The risks, the estimates
+and what a control is worth stay in RiskMesh.
+
 ## Where to go next
 
+- [CYBER_GUIDE.md](CYBER_GUIDE.md): RiskMesh for IT and cyber security
 - [MODEL.md](MODEL.md): how the figures are calculated
 - [SHEET_IMPORT.md](SHEET_IMPORT.md): your own sheet into the register
 - [ROLE_DASHBOARD.md](ROLE_DASHBOARD.md): the overview per role

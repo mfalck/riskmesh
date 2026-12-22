@@ -135,9 +135,8 @@ take it off.
 **Leaving a supplier.** For critical and important suppliers, record the exit
 plan as data: how many weeks leaving takes, what it costs, to what, and when
 it was last tested. The supplier review points out an untested plan and a
-contract that ends before an exit could be completed. *Supplier
-concentration* gives the tier each supplier's exposure calls for and lists
-those tiered too low.
+contract that ends before an exit could be completed. *Concentration* gives
+the tier each supplier's exposure calls for and lists those tiered too low.
 
 **Would it be a major incident?** *Third parties > DORA major incidents…*
 (`riskmesh significance --dora`) shows how often one incident would be a
@@ -178,7 +177,9 @@ picture.
 | After each scan | Import the scan export (Qualys, Nessus, OpenVAS or any CSV). The file is archived as received. Then the newest CISA KEV catalogue and FIRST EPSS file as reference data (`riskmesh reference fetch all`, or *Fetch EPSS and KEV*), and look at *Exploited vulnerabilities…*: what is known to be exploited is patched first. | `riskmesh vulns import`, *KRIs* |
 | Monthly | The KRIs: critical patches within 14 days, open critical vulnerabilities, findings past their due date, phishing click rate. An amber or red KRI can suggest a new level for its driver, e.g. *Patch and access hygiene*, which then moves the risks that depend on it. | *KRIs*, *Drivers* |
 | After each audit or pentest | *Findings > Import list…* (CSV or Excel), mapped to your controls or to Annex A. Findings on a control count towards how often it fails, so a control with repeated findings is worth less in the figures. | *Findings* |
-| Quarterly | Test the key controls, and apply the failure rate the tests suggest: a control implemented with *Implement* then raises its risks again. Work through the risk manager's to-do list, which also lists risks whose estimate no longer matches their controls. | *Controls*, *Overview* (show as Risk manager) |
+| Quarterly | Test the key controls, and apply the failure rate the tests suggest: a control implemented with *Implement selected* under *Decisions* then raises its risks again. Work through the risk manager's to-do list, which also lists risks whose estimate no longer matches their controls. | *Controls*, *Overview* (show as Risk manager) |
+| When something fails | See what the control or supplier is linked to: risks, services and customers. It says where to look, not what the cause is. | *Dependencies* |
+| Quarterly | Acceptances that have expired, or where the loss has risen since. A customer's acceptance is not your own, nor the other way round. | *Acceptances* |
 | Quarterly | The coverage view: new gaps after new threats or retired controls. | *Threats* |
 | Quarterly | Which security investments remove the most loss per krone. | *Decisions* |
 | Yearly | Reassess the estimates, close the period, send the management report. | *Risks*, *Reports* |
@@ -212,7 +213,7 @@ PowerPoint presentation, in English or Danish.
 - **Few, good KRIs.** Use four or five that you actually measure every month,
   not twenty that nobody updates.
 - **The gaps are a question, not an answer.** A technique without a control
-  may be accepted. Say so, and why, in the risk.
+  may be accepted. Record who, why and until when under *Acceptances*.
 
 ## Where to go next
 

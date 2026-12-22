@@ -79,7 +79,31 @@ Står der, at kontrollerne modsiger et estimat efter kontroller, så ret det ene
 eller det andet. Er estimatet rigtigt alligevel, så skriv hvorfor med
 *Begrund et estimat*.
 
-## 5. Organisationen, også på tværs
+## 5. Hvad gør vi ved risikoen?
+
+Risikodialogen har *Behandling og gennemgang*: reducér den, overfør den, undgå
+den eller acceptér den, hvorfor, og hvornår den næste gang skal gennemgås.
+
+*Risikoaccepter* viser, hvem der har besluttet at leve med en risiko, hvorfor,
+hvor meget af den og hvor længe. Vi, en kunde og en myndighed accepterer hver
+for sig: ingen af dem gælder for en anden. En accept skal besluttes igen, når
+den udløber, eller når det forventede tab siden er steget med mere end 5 %.
+RiskMesh accepterer aldrig noget selv, og ingen tal afhænger af det.
+
+*Forsikring* rummer policerne med selvrisiko, limit og præmie og
+viser tabet før og efter dem. Demoen har en cyberpolice og en ejendomspolice.
+
+## 6. Hvad hænger sammen?
+
+*Afhængigheder > Hvad der fejlede* viser de kontroller og leverandører, der har
+svigtet, og hvad de er knyttet til. I demoen fejlede *Four-eyes approval of
+payments* sin seneste test, med *Payment fraud* bag sig, og fire risici har
+ingen implementeret kontrol. *Følg relationerne* begynder ved en kontrol, en
+leverandør, en service, en kunde, en risiko eller et fund og viser, hvad det
+berører, og hvad der står bag. En relation er ikke en årsag: den siger, hvor
+du skal kigge.
+
+## 7. Organisationen, også på tværs
 
 *Organisation* er linjeorganisationen: enheder, underenheder og deres
 risikoejere. En enheds tal omfatter enhederne under den.
@@ -90,23 +114,27 @@ risiko, som flere værdier deler, tæller med i hver af dem, men kun én gang i
 totalen. Med afhængighed kommer de risici med, der har deres dårlige år
 samtidig.
 
-## 6. Appetit: hvor meget må vi tabe?
+## 8. Appetit: hvor meget må vi tabe?
 
 *Appetit* rummer udsagn som "IT-tab over 2 mio. kr. højst én gang på 50 år".
 RiskMesh sammenligner dem med den beregnede tabskurve. I demoen er *IT risk
-tolerance* overskredet: chancen for at tabe mere end 2 mio. kr. er 2,4 %, ikke
-2 %.
+tolerance* overskredet: chancen for at tabe mere end 2 mio. kr. er ca. 2,5 %,
+ikke 2 %.
 
-## 7. De dårlige år
+## 9. De dårlige år
 
 *Analyse > Kør* beregner hele registeret: det forventede tab, det dårlige år
 (P90, P99) og tabskurven. *Aggregering* og *Heatmap* viser det per enhed og
 niveau. *Følsomhed* viser, hvilke estimater totalen afhænger mest af: brug
 din tid på dem.
 
+Sker de dårlige ting ofte samtidig? *Beregning > Haleafhængighed…* prøver det
+af: hvad det dårlige år koster, hvis risiciene svigter samtidig oftere, end
+deres korrelation siger.
+
 *Modelkort…* siger, hvad tallene hviler på, og hvad de må bruges til.
 
-## 8. Rapportér og luk
+## 10. Rapportér og luk
 
 *Rapporter > Luk periode* fryser tallene for en måned, et kvartal eller et
 år. Lukkede tal ændres aldrig, og den næste rapport viser ændringen siden.
@@ -117,13 +145,14 @@ indeholder et resumé i sætninger, nøgletallene, appetitten, de største
 risici, hvem der giver de dårlige år, de kontroller, der er værd at gøre
 næste gang, og hvor meget man kan stole på tallene.
 
-## 9. Hold det i live
+## 11. Hold det i live
 
 | Hvor ofte | Hvad | Hvor |
 |---|---|---|
 | når det sker | registrér incidents og tab | *Incidents*, *Risikohændelser* |
 | hvert kvartal | risikomanagerens huskeliste | *Overblik*, vis som Risikomanager |
 | hvert kvartal | test kontrollerne | *Kontroller* (en fejlet test øger risikoen) |
+| hvert kvartal | tag stilling til udløbne accepter | *Risikoaccepter* |
 | hvert år | genvurdér risiciene | *Risici*, eller send arket ud |
 | ved hver lukning | luk perioden, send rapporten | *Rapporter* |
 
@@ -134,6 +163,14 @@ Alt, hvad du ændrer, står i *Revisionslog*, med hvem, hvornår og hvorfor.
 Skal du vise nogen et problem eller et eksempel med rigtige data, så lav en
 anonym kopi først: *Filer > Anonymisér en fil…*
 ([ANONYMISE.md](ANONYMISE.md)).
+
+## Sammen med ContractMesh og AssuranceMesh
+
+RiskMesh kan bruges alene, som i denne guide. Bruger I også ContractMesh og
+AssuranceMesh, ligger leverandører, services og kunder i det første og
+kontroller, tests, fund og erklæringer i det andet. `riskmesh sync` henter dem
+hertil, og RiskMesh afviser at ændre dem. Risiciene, estimaterne og en kontrols
+værdi bliver i RiskMesh.
 
 ## Læs videre
 

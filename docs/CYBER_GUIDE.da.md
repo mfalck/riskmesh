@@ -162,7 +162,7 @@ vises med og uden loftet, og rapporternes totaler og appetit trækker det fra.
 exit-planen som data: hvor mange uger et skifte tager, hvad det koster, hvortil,
 og hvornår planen sidst blev testet. Leverandørgennemgangen peger på en plan,
 der ikke er testet, og en kontrakt, der udløber, før et skifte kan nås.
-*Leverandørkoncentration* viser den tier, leverandørens eksponering kalder på,
+*Koncentration* viser den tier, leverandørens eksponering kalder på,
 og hvilke leverandører der har en for lav tier.
 
 **Ville det være en større hændelse?** *Tredjeparter > Større hændelser efter
@@ -207,7 +207,9 @@ Risikomanager, lister de risici, der ingen har.
 | Efter hver scanning | Importér scanningseksporten (Qualys, Nessus, OpenVAS eller en hvilken som helst CSV). Filen arkiveres, som den blev modtaget. Indlæs derefter det nyeste CISA KEV-katalog og FIRST's EPSS-fil som referencedata (`riskmesh reference fetch all` eller *Hent EPSS og KEV*), og se på *Udnyttede sårbarheder…*: det, der er kendt udnyttet, patches først. | `riskmesh vulns import`, *KRI'er* |
 | Hver måned | KRI'erne: kritiske patches inden for 14 dage, åbne kritiske sårbarheder, fund over deres frist, klikrate ved phishing. En gul eller rød KRI kan foreslå et nyt niveau for sin driver, fx *Patch and access hygiene*, som så flytter de risici, der afhænger af den. | *KRI'er*, *Drivere* |
 | Efter hver revision eller pentest | *Fund > Importér liste...* (CSV eller Excel), knyttet til jeres kontroller eller til Annex A. Fund på en kontrol tæller med i, hvor ofte den svigter, så en kontrol med gentagne fund er mindre værd i tallene. | *Fund* |
-| Hvert kvartal | Test nøglekontrollerne, og brug den fejlrate, testene foreslår: en kontrol, der er implementeret med *Implementér*, hæver så sine risici igen. Gå risikomanagerens huskeliste igennem, som også viser risici, hvis estimat ikke længere passer med kontrollerne. | *Kontroller*, *Overblik* (vis som Risikomanager) |
+| Hvert kvartal | Test nøglekontrollerne, og brug den fejlrate, testene foreslår: en kontrol, der er implementeret med *Implementér valgte* under *Beslutninger*, hæver så sine risici igen. Gå risikomanagerens huskeliste igennem, som også viser risici, hvis estimat ikke længere passer med kontrollerne. | *Kontroller*, *Overblik* (vis som Risikomanager) |
+| Når noget svigter | Se, hvad der er knyttet til kontrollen eller leverandøren: risici, services og kunder. Det siger, hvor I skal kigge, ikke hvad årsagen er. | *Afhængigheder* |
+| Hvert kvartal | Accepter, der er udløbet, eller hvor tabet er steget siden. En kundes accept er ikke jeres egen, og omvendt. | *Risikoaccepter* |
 | Hvert kvartal | Dækningen: nye huller efter nye trusler eller udfasede kontroller. | *Trusler* |
 | Hvert kvartal | Hvilke sikkerhedsinvesteringer fjerner mest tab per krone. | *Beslutninger* |
 | Hvert år | Genvurdér estimaterne, luk perioden, send ledelsesrapporten. | *Risici*, *Rapporter* |
@@ -241,7 +243,8 @@ PowerPoint-præsentation, på dansk eller engelsk.
 - **Få, gode KRI'er.** Brug fire eller fem, som I faktisk måler hver måned,
   ikke tyve, som ingen opdaterer.
 - **Hullerne er et spørgsmål, ikke et svar.** En teknik eller en risiko uden
-  kontrol kan være accepteret. Skriv det, og hvorfor, i risikoen.
+  kontrol kan være accepteret. Registrér hvem, hvorfor og hvor længe på
+  *Risikoaccepter*.
 
 ## Læs videre
 
