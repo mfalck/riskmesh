@@ -3,7 +3,9 @@ The desktop application in another language (Danish first).
 
 The texts are written in English in the code. A language file (`locale/<code>.json`) maps each
 English text to its translation; a text with `{}` is a pattern whose parts are kept, e.g.
-"{} risks, a year" -> "{} risici om året". Once a language is chosen, every window is translated
+"Unit: {}" -> "Enhed: {}", and `{#}` is a part that is only a number, an amount or a date, e.g.
+"{#} high" -> "{#} høje". Use `{#}` wherever a number is shown: "{} of {}" would also translate the
+"of" in "Approval of payments", which is somebody's own name for a control. Once a language is chosen, every window is translated
 when it is shown and after each click or key, by walking its widgets: labels, buttons, group boxes,
 tabs, table and tree headers and cells, combo items, placeholders, tool tips, menus and message boxes.
 A text that is not in the file stays as it is, so data (names of risks, units, people) is never
@@ -27,6 +29,9 @@ _filter: Any = None
 _originals: Dict[str, Callable[..., Any]] = {}
 _cache: Dict[str, str] = {}        # what each text became: a window is walked after every click
 CACHE_LIMIT = 100_000
+PART = re.compile(r"\{#?\}")
+# digits and signs, with a currency code and the short units of amounts: "1,0 mio. DKK – 20,0 mio. DKK", "25%", "–"
+NUMBER = r"((?:[\W\d]|\b(?:[A-Z]{3}|t|mio)\b)+?)"
 
 
 def language() -> str:
@@ -41,6 +46,13 @@ def load(code: str) -> Dict[str, str]:
     return data
 
 
+def _regex(text: str) -> "re.Pattern[str]":
+    """What a pattern matches: `{}` is any text, `{#}` only a number."""
+    kinds = [NUMBER if part == "{#}" else "(.*?)" for part in PART.findall(text)]
+    fixed = [re.escape(piece) for piece in PART.split(text)]
+    return re.compile("^" + "".join(a + b for a, b in zip(fixed, [*kinds, ""], strict=True)) + "$", re.S)
+
+
 def set_language(code: Optional[str]) -> str:
     """Chooses the language (an unknown one is English) and translates windows from now on."""
     global _language, _table, _patterns
@@ -52,10 +64,9 @@ def set_language(code: Optional[str]) -> str:
     _patterns = []
     _cache.clear()
     for key, value in _table.items():
-        if "{}" in key:
-            regex = "^" + re.escape(key).replace(r"\{\}", "(.*?)") + "$"
-            _patterns.append((re.compile(regex, re.S), value))
-    _patterns.sort(key=lambda p: -len(p[0].pattern))   # the most specific first
+        if PART.search(key):
+            _patterns.append((_regex(key), value))
+    _patterns.sort(key=lambda p: -len(p[0].pattern.replace(NUMBER, "(.*?)")))   # the most specific first
     _install()
     return code
 
@@ -84,7 +95,7 @@ def _translate(text: str) -> str:
         m = regex.match(text)
         if m:
             parts = iter(tr(g) for g in m.groups())
-            return re.sub(r"\{\}", lambda _, parts=parts: next(parts), value)
+            return PART.sub(lambda _, parts=parts: next(parts), value)
     if "\n" in text:
         lines = text.split("\n")
         out = [tr(line) for line in lines]
@@ -103,7 +114,7 @@ def missing(text: str) -> bool:
     for value in _table.values():
         if value == text:
             return False
-        if "{}" in value and re.match("^" + re.escape(value).replace(r"\{\}", "(.*?)") + "$", text, re.S):
+        if PART.search(value) and _regex(value).match(text):
             return False
     return True
 

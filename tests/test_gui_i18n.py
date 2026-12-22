@@ -35,6 +35,32 @@ def test_texts_patterns_and_lines(danish):
     assert i18n.tr(None) is None and i18n.tr("") == ""
 
 
+def test_numbers_are_translated_but_not_names_that_look_alike(danish):
+    for text, expected in {
+            "3 of 7": "3 af 7", "3 high": "3 høje", "5 years": "5 år", "3.00 years": "3.00 år", "12 h": "12 t",
+            "4 of 10 controls implemented": "4 af 10 kontroller implementeret",
+            "in 3 risks with 1,0 mio. DKK expected loss a year in all": "i 3 risici med 1,0 mio. DKK forventet tab om året i alt",
+            "Not tested since 2026-08-11": "Ikke testet siden 2026-08-11",
+            "Unit: Head of Finance": "Enhed: Head of Finance"}.items():
+        assert i18n.tr(text) == expected
+    for name in ("Four-eyes approval of payments", "Loss of key personnel", "Digital services", "Cost is high",
+                 "Once in 20 years", "99.5% of daily deliveries before 10:00", "Audit passed 2 times", "3 of 40 payments"):
+        assert i18n.tr(name) == name
+
+
+def test_no_name_or_description_in_the_demo_data_is_changed(danish):
+    from riskmesh.domain.models import ENTITY_TYPES
+    from riskmesh.services import RiskService
+    from riskmesh.services.demo import seed_demo
+    from riskmesh.storage import MemoryRepository
+    svc = RiskService(MemoryRepository())
+    seed_demo(svc)
+    own = {text for cls in ENTITY_TYPES for e in svc.repo.list(cls) for key, text in e.to_dict().items()
+           if key in ("name", "title", "description", "statement", "indicator", "kpi", "likelihood") and text}
+    assert "Four-eyes approval of payments" in own
+    assert {text: i18n.tr(text) for text in own if i18n.tr(text) != text} == {}
+
+
 def test_english_is_left_as_it_is(app):
     i18n.set_language("en")
     assert i18n.tr("New risk") == "New risk"
@@ -44,7 +70,7 @@ def test_english_is_left_as_it_is(app):
 
 def test_the_language_file_is_well_formed():
     table = i18n.load("da")
-    assert all(k.count("{}") == v.count("{}") for k, v in table.items())
+    assert all(i18n.PART.findall(k) == i18n.PART.findall(v) for k, v in table.items())
     assert all(v.strip() for v in table.values())
 
 
