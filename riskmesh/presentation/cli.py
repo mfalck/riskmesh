@@ -2090,6 +2090,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="restore a backup whose audit chain or data do not verify (to recover a damaged system)")
 
     syn = sub.add_parser("sync", help="bring in what ContractMesh and AssuranceMesh own ([integration] in the config)")
+    syn.add_argument("--take-out-effects", action="store_true",
+                     help="also take the built-in effect of controls that are no longer implemented out of their risks")
     syn.add_argument("--unit", help="the unit to put new services and controls in (can be changed afterwards)")
     exp = sub.add_parser("export", help="export all data to a JSON file")
     exp.add_argument("file")
@@ -2741,6 +2743,15 @@ def run(args, svc: RiskService) -> int:
             print(f"{app}: {counts['created']} new, {counts['updated']} changed")
         for owned in integration.describe(svc.owned):
             print(f"  kept there: {owned}")
+        left = svc.take_out_effects() if args.take_out_effects else svc.effects_left()
+        for c in left:
+            where = ", ".join(c["risks"]) or "no risk"
+            print(f"Control '{c['name']}' is no longer implemented ({c['status'].lower()}). Its effect "
+                  + (f"was taken out of: {where}" if args.take_out_effects else f"is still in the estimates of: {where}"))
+            if c["driver"]:
+                print(f"  It also moved the driver '{c['driver']}': set its level by hand.")
+        if left and not args.take_out_effects:
+            print("Take it out with `riskmesh sync --take-out-effects`.")
 
     elif args.command == "export":
         with open(args.file, "w", encoding="utf-8") as f:

@@ -1403,8 +1403,11 @@ number, the closing date and the matrix, but not the history. The API is under
 > `riskmesh sync --unit <unit>` brings in what they own (new services and controls go in that unit, which you
 > can change). RiskMesh then keeps a copy with the same ids, works on it as before (also when they are down),
 > and refuses changes to what they own, saying where to make them. What RiskMesh models stays its own: a
-> service's redundancy, failover and outage cost, a control's effects, cost and lifetime. Without
-> `[integration]` nothing changes. To move existing data: `riskmesh export`, then `import-riskmesh` in each
+> service's redundancy, failover and outage cost, a control's effects, cost and lifetime.
+> A sync never moves a risk's figures. When AssuranceMesh says that a control is implemented, *Implement* on the
+> Decisions page builds its effect into its risks, once; do it only if the estimates do not include it already. When
+> it is no longer implemented there, `riskmesh sync` names the risks its effect is still in, and
+> `riskmesh sync --take-out-effects` takes it out. Without `[integration]` nothing changes. To move existing data: `riskmesh export`, then `import-riskmesh` in each
 > of them, on copies first.
 
 For organisations that are a supplier themselves (for example to customers

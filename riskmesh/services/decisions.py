@@ -539,9 +539,17 @@ class Decisions(ServiceCore):
         """
         Marks a planned control implemented and builds its effect into the residual
         estimates of its risks, so it is not counted twice later (recorded in the audit log).
+        Where AssuranceMesh says whether a control is implemented, only the effect is built in, once,
+        and when it is implemented there.
         """
         c = self._require(Control, control_id, "Control")
-        if c.implementation_status not in CANDIDATES:
+        elsewhere = self.status_kept_elsewhere()
+        if elsewhere and c.implementation_status != "IMPLEMENTED":
+            raise ValidationError(f"{elsewhere} says whether '{c.name}' is implemented: change it there, bring it here "
+                                  "with `riskmesh sync`, and build its effect in afterwards.")
+        if elsewhere and c.built_in:
+            raise ValidationError(f"The effect of '{c.name}' is already built into its risks.")
+        if not elsewhere and c.implementation_status not in CANDIDATES:
             raise ValidationError("Only a planned or in-progress control can be implemented.")
         if not self._has_effect(c):
             raise ValidationError("The control has no effect registered; set the status by hand instead.")
@@ -549,7 +557,7 @@ class Decisions(ServiceCore):
         dp = self._driver_part(c, drivers)
         basis = f"effect of control '{c.name}' built in"
         if self._has_direct(c):
-            fr, ir = self._effect(c)
+            fr, ir = self._built_effect(c, c.in_place or 0.0)
             basis += f": frequency -{fr:.0%}, loss per event -{ir:.0%}"
             if c.failure_rate:
                 basis += f" (works {1 - c.failure_rate:.0%} of the time)"
@@ -561,11 +569,14 @@ class Decisions(ServiceCore):
         built_in: Dict[str, Any] = {}
         with self.context(reason=reason):
             if self._has_direct(c):
-                fr, ir = self._effect(c)
-                share = (c.in_place or 0.0) if c.implementation_status != "IMPLEMENTED" else 0.0
+                share = c.in_place or 0.0
+                fr, ir = self._built_effect(c, share)
                 moved = [rid for rid in c.risk_ids if self._move_effect(rid, c, fr, ir, c.event_ids, remove=False)]
                 built_in = {"frequency": fr, "impact": ir, "share": share, "risk_ids": moved,
                             "event_ids": list(c.event_ids), "date": date.today().isoformat()}
+            if dp and elsewhere:      # says that it was done: the status does not
+                built_in = {"frequency": 0.0, "impact": 0.0, "share": 0.0, "risk_ids": [], "event_ids": [],
+                            "date": date.today().isoformat(), **built_in, "driver": dp[0]}
             if dp:  # the driver is the state of things today: the control moves it
                 self.update_driver(dp[0], level=round(min(max(drivers[dp[0]].level * dp[1], 0.05), 20.0), 6))
             done = self.update_control(control_id, implementation_status="IMPLEMENTED", built_in=built_in)
@@ -577,6 +588,33 @@ class Decisions(ServiceCore):
                     self.update_risk(rid, events=risk.events)
             return done
 
+
+    def status_kept_elsewhere(self) -> Optional[str]:
+        """The application that says whether a control is implemented, if it is not RiskMesh ([integration])."""
+        owner, fields = getattr(self, "owned", {}).get(Control.kind, (None, frozenset()))
+        return owner if "implementation_status" in fields else None
+
+    def effects_left(self) -> List[Dict[str, Any]]:
+        """
+        Controls that `riskmesh sync` brought in as no longer implemented, while the effect that was built in is
+        still in their risks' estimates. A sync moves no figures: take_out_effects does, when a person asks for it.
+        """
+        risks = {r.id: r.name for r in self.repo.list(Risk)}
+        drivers = {d.id: d.name for d in self.repo.list(Driver)}
+        return [{"id": c.id, "name": c.name, "status": c.implementation_status,
+                 "risks": [risks[i] for i in c.built_in.get("risk_ids") or [] if i in risks],
+                 "driver": drivers.get(c.built_in.get("driver") or "")}
+                for c in sorted(self.repo.list(Control), key=lambda c: c.name.lower())
+                if c.built_in and c.implementation_status != "IMPLEMENTED"]
+
+    def take_out_effects(self) -> List[Dict[str, Any]]:
+        """Takes those effects out of the risks, as when a control here is retired. A driver's level is left: it is
+        the state of things today, and may have been set since."""
+        left = self.effects_left()
+        for row in left:
+            c = self._require(Control, row["id"], "Control")
+            self._follow_control(replace(c, implementation_status="IMPLEMENTED"), c)
+        return left
 
     # -- the effect built into the risks follows the control -------------------------------------
 
@@ -866,4 +904,4 @@ class Decisions(ServiceCore):
         return self._require(Risk, risk_id, "Risk")
 
 
-DECISION_WRITE_METHODS = ("implement_control", "resolve_lost_effect", "explain_residual")
+DECISION_WRITE_METHODS = ("implement_control", "take_out_effects", "resolve_lost_effect", "explain_residual")

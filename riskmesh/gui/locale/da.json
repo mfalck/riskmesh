@@ -433,6 +433,8 @@
 "Low estimate (P10)": "Lavt estimat (P10)",
 "Lower": "Lavere",
 "Lower percentile": "Nedre percentil",
+"Mark '{}' implemented and build its effect into the residual estimates of its risks?": "Markér '{}' som implementeret, og byg dens effekt ind i dens risicis estimater efter kontroller?",
+"{} says that '{}' is implemented. Build its effect into the residual estimates of its risks? Only if they do not include it already.": "{} siger, at '{}' er implementeret. Skal dens effekt bygges ind i dens risicis estimater efter kontroller? Kun hvis de ikke allerede indeholder den.",
 "Mark sent now": "Markér som sendt nu",
 "Mark the planned control implemented and build its effect into its risks": "Markér den planlagte kontrol som implementeret og byg dens effekt ind i dens risici",
 "Maximum": "Maksimum",
