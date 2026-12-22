@@ -8,6 +8,11 @@ uses the invented demo company (*File > Load example data…*). The names in
 
 [Dansk udgave](CYBER_GUIDE.da.md)
 
+**Together with ContractMesh and AssuranceMesh.** The guide assumes RiskMesh on its own. If your organisation runs all
+three, suppliers and services are recorded in ContractMesh, and controls, tests and findings in AssuranceMesh;
+`riskmesh sync` brings them here ([how they divide the work](../README.md#one-of-three-programs)). The risks, the
+controls' effects, KRIs and incidents are kept here either way.
+
 **Keep it local.** Penetration test reports, scan results and weaknesses are
 sensitive. Keep them in a workspace on your own computer or your organisation's
 server, consider encryption at rest ([ENCRYPTION.md](ENCRYPTION.md)), and never

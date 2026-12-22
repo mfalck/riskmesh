@@ -9,6 +9,11 @@ venstre, sådan som de hedder på dansk.
 
 [English version](CYBER_GUIDE.md)
 
+**Sammen med ContractMesh og AssuranceMesh.** Guiden forudsætter, at RiskMesh bruges alene. Bruger I alle tre
+programmer, registreres leverandører og services i ContractMesh, og kontroller, test og fund i AssuranceMesh;
+`riskmesh sync` henter dem hertil ([sådan er arbejdet delt](../README.md#one-of-three-programs)). Risici, kontrollernes
+effekt, KRI'er og incidents holdes under alle omstændigheder her.
+
 **Hold det lokalt.** Pentestrapporter, scanningsresultater og svagheder er
 følsomme. Hold dem i et arbejdsområde på din egen computer eller
 organisationens server, overvej kryptering af data i hvile
