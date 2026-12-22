@@ -116,9 +116,9 @@ def test_the_inputs_change_no_figure(svc):
 
 
 def test_workbook_backup_and_api_carry_the_inputs(svc, monkeypatch):
+    from coremesh.http import host_check
     from fastapi.testclient import TestClient
 
-    from riskmesh.presentation import host_check
     from riskmesh.presentation.api import create_app
     unit = svc.create_business_unit("IT")
     crqc = svc.create_threat("Quantum computer", arrival={"p10": 2032, "p90": 2045})

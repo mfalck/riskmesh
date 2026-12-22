@@ -4,6 +4,7 @@ import logging
 
 import httpx
 import pytest
+from coremesh import oidc as core_oidc
 
 from riskmesh.config import Settings, is_secure_url, load_settings
 from riskmesh.domain.errors import AuthenticationError
@@ -104,7 +105,7 @@ def answer(status, body=None, text=None):
 ])
 def test_a_refusal_is_logged_without_the_providers_answer(monkeypatch, caplog, body, text, logged):
     monkeypatch.setattr(httpx, "post", answer(400, body, text))
-    with caplog.at_level(logging.WARNING, logger=oidc.log.name):
+    with caplog.at_level(logging.WARNING, logger=core_oidc.log.name):
         with pytest.raises(AuthenticationError, match="refused"):
             client()._http_post("https://idp.example.com/token", {"code": "SECRET-CODE"})
     assert logged in caplog.text
@@ -116,7 +117,7 @@ def test_unreachable_or_garbled_providers(monkeypatch, caplog):
         raise httpx.ConnectError("connection refused by 10.0.0.1 SECRET")
     monkeypatch.setattr(httpx, "get", down)
     monkeypatch.setattr(httpx, "post", down)
-    with caplog.at_level(logging.WARNING, logger=oidc.log.name):
+    with caplog.at_level(logging.WARNING, logger=core_oidc.log.name):
         with pytest.raises(AuthenticationError, match="could not be used"):
             client()._http_get(ISSUER + "/.well-known/openid-configuration")
         with pytest.raises(AuthenticationError, match="could not be reached"):
@@ -125,7 +126,7 @@ def test_unreachable_or_garbled_providers(monkeypatch, caplog):
 
     monkeypatch.setattr(httpx, "get", lambda *a, **k: httpx.Response(
         200, content=b"<html>SECRET</html>", request=httpx.Request("GET", ISSUER)))
-    with caplog.at_level(logging.WARNING, logger=oidc.log.name):
+    with caplog.at_level(logging.WARNING, logger=core_oidc.log.name):
         with pytest.raises(AuthenticationError):
             client()._http_get(ISSUER + "/.well-known/openid-configuration")
     assert "SECRET" not in caplog.text

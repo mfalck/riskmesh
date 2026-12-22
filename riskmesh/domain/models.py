@@ -738,6 +738,8 @@ class AuditEntry(Entity):
     state_hash: Optional[str] = None
     prev_hash: str = ""
     hash: str = ""
+    actor_id: Optional[str] = None                # the user's id (user_id is the name they had)
+    hash_version: Optional[int] = None            # which fields the hash covers; None: the first list
 
 
 @dataclass

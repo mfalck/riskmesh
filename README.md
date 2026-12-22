@@ -1396,6 +1396,17 @@ number, the closing date and the matrix, but not the history. The API is under
 
 ## Third parties: suppliers, services and customers
 
+> **With ContractMesh and AssuranceMesh.** Suppliers, services and customers can be kept in ContractMesh,
+> and controls, their tests, findings and assurance reports in AssuranceMesh, two separate applications on
+> the same library, CoreMesh. Name them under `[integration]` in the configuration, with a token of role
+> viewer for each in `RISKMESH_CONTRACTMESH_TOKEN` and `RISKMESH_ASSURANCEMESH_TOKEN`, and
+> `riskmesh sync --unit <unit>` brings in what they own (new services and controls go in that unit, which you
+> can change). RiskMesh then keeps a copy with the same ids, works on it as before (also when they are down),
+> and refuses changes to what they own, saying where to make them. What RiskMesh models stays its own: a
+> service's redundancy, failover and outage cost, a control's effects, cost and lifetime. Without
+> `[integration]` nothing changes. To move existing data: `riskmesh export`, then `import-riskmesh` in each
+> of them, on copies first.
+
 For organisations that are a supplier themselves (for example to customers
 under NIS2 or DORA) and depend on suppliers in turn:
 
@@ -2951,8 +2962,20 @@ $env:RISKMESH_AUTH_MODE = "none"; py -m riskmesh users password martin; Remove-I
 
 Clients send `Authorization: Bearer <token>`: a login session from
 `POST /api/auth/login` (expires after `session_hours`) or an API token. The
-audit log records the authenticated user - a client can no longer choose the
-name. Admins manage users in the web app (*Users*) or via `/api/users`.
+audit log records the authenticated user, by name and by id - a client can no
+longer choose the name, and a name given to a new user later is not mixed up
+with the earlier one. Admins manage users in the web app (*Users*) or via
+`/api/users`.
+
+*Sign-ins are logged* to the `riskmesh.security` log: who, from which address,
+and whether it worked, for passwords and single sign-on, and every request
+refused for a missing login or role. Passwords, tokens and request bodies are
+never in it. Send it to your log system; `riskmesh serve` writes it to standard
+error.
+
+*A misspelt setting stops RiskMesh.* A key in `riskmesh.toml` that RiskMesh does
+not know is refused with its place and the key that was probably meant, so a
+typo cannot leave login off.
 
 *Guessing passwords* is limited to 5 wrong ones per user and address in a minute,
 and in 15 minutes to 50 per user (from any address) and 100 per address. All
@@ -2974,7 +2997,10 @@ URI `https://<your-api>/api/auth/oidc/callback`, create app roles
 in `[auth.oidc]` (issuer `https://login.microsoftonline.com/<tenant>/v2.0`,
 `client_id`, the client secret in `RISKMESH_OIDC_CLIENT_SECRET`,
 `frontend_url`). Users are created on first sign-in and their role follows the
-claims on every login. The API handles the code exchange (with PKCE), so the
+claims on every login. RiskMesh does not learn when the provider closes a user,
+so a single sign-on session lasts 8 hours (`[auth.oidc] session_hours`) and such
+a user's API tokens at most 30 days; deactivate the user in RiskMesh to end them
+at once. The API handles the code exchange (with PKCE), so the
 client secret never reaches the browser.
 
 The issuer must be an https address; plain http is only accepted for a
@@ -3051,7 +3077,8 @@ needs `RISKMESH_DB_PASSWORD` in `.env`; the next `docker compose up -d` then
 moves the existing tables to the new role.
 
 **Packages.** The image has exactly the packages in `requirements.lock`, checked
-against their checksums. Images and CI actions are locked too. Locked versions get
+against their checksums. CoreMesh is not on PyPI, so it is always taken by the address
+and checksum of its GitHub release, never by name. Images and CI actions are locked too. Locked versions get
 no security updates by themselves: take in Dependabot's proposals, run
 `python tools/lock.py` regularly, and let CI build and test the result. CI also
 looks up every locked version in the OSV database of known vulnerabilities

@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+### Security
+
+- **A misspelt setting is refused.** RiskMesh used to ignore a key it did not
+  know, so `mod = "local"` under `[auth]` left login off without a word. Now any
+  unknown key or table stops RiskMesh with the key's place and the setting that
+  was probably meant. **Check your riskmesh.toml before upgrading.**
+- **The database password is never shown.** `riskmesh config show` and
+  `riskmesh workspaces` printed the password in `RISKMESH_SQL_URL`; it is now
+  `***`.
+- **Sign-ins and refusals are logged** to the `riskmesh.security` log, with the
+  user, address and route: password and single sign-on sign-ins, failed ones,
+  too many attempts, and requests refused for a missing login or role. Never a
+  password, token or body. `riskmesh serve` logs successful sign-ins too.
+- **A user closed at the identity provider is let in for less long.** A session
+  from single sign-on lasts 8 hours (`[auth.oidc] session_hours`), and an SSO
+  user's API tokens at most 30 days. Local users are unchanged.
+- **The audit log records the user's id**, beside the name: a name can be given
+  to someone else after a user is deleted. New entries have hash version 2,
+  which covers the id; earlier entries keep version 1 and still verify.
+- **Every API route has a role someone chose.** A test lists each route with the
+  role it needs and fails when one is added or changed, so an administrator's
+  route cannot come in with the default role unnoticed.
+
+### Changed
+
+- **The shared parts are in CoreMesh**, a library RiskMesh now depends on: the
+  hash chain and anchoring of the audit log, single sign-on, the HTTP guards
+  (security headers, host check, body limit, sign-in attempts), private files and
+  safe JSON. RiskMesh's own names still work, and nothing it stores changes.
+
 ### Added
 
 - **Risk acceptances, treatment and review dates.** An acceptance records who
@@ -12,6 +42,12 @@
   next review. On the new *Acceptances* page, in the risk's dialog, `riskmesh
   acceptances`, `/api/acceptances`, the workbook and the overviews per role.
   Nothing is accepted automatically and no figure changes.
+- **ContractMesh and AssuranceMesh.** With `[integration]` in the configuration, suppliers, services and
+  customers are kept in ContractMesh, and controls, their tests, findings and assurance reports in AssuranceMesh.
+  `riskmesh sync` brings them in with the same ids; RiskMesh refuses changes to what they own and keeps what it
+  models (a service's redundancy, failover and outage cost; a control's effects, cost and lifetime) as its own.
+  A restore, an import of an export and sandboxes are not limited. Without `[integration]` nothing changes.
+
 - **The command line signs in when login is on.** With `[auth] mode` other than
   `none`, `riskmesh` asks for the password of `--user`, or takes an API token
   from `RISKMESH_TOKEN`. The audit log records that user alone, and the roles are

@@ -34,6 +34,8 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from coremesh.urls import check_origin, is_secure_url, without_password
+
 if sys.version_info >= (3, 11):
     import tomllib
 else:  # pragma: no cover
@@ -114,6 +116,12 @@ name = ""                           # name recorded in the audit log by the GUI/
 epss_url = ""                       # default https://epss.empiricalsecurity.com/epss_scores-current.csv.gz
 kev_url = ""                        # default CISA's known_exploited_vulnerabilities.json
 
+[integration]
+# The applications that own what RiskMesh then only reads (`riskmesh sync`); empty: RiskMesh owns it itself.
+# Their API tokens (role viewer) go in RISKMESH_CONTRACTMESH_TOKEN and RISKMESH_ASSURANCEMESH_TOKEN.
+contractmesh_url = ""               # suppliers, services, customers and their agreements
+assurancemesh_url = ""              # controls' definitions, their tests, findings and assurance reports
+
 [audit]
 # Anchoring makes removal of the newest audit entries detectable (see README).
 signing_key = ""                    # signing key file (riskmesh audit keygen); relative to this file
@@ -144,6 +152,8 @@ issuer = ""                         # e.g. "https://login.microsoftonline.com/<t
 client_id = ""
 client_secret_env = "RISKMESH_OIDC_CLIENT_SECRET"
 redirect_uri = "http://127.0.0.1:8000/api/auth/oidc/callback"   # must be registered at the provider
+session_hours = 8                   # an SSO session; RiskMesh does not learn when the provider closes a user
+                                    # (their API tokens last at most 30 days for the same reason)
 frontend_url = "http://localhost:8080"                           # where users land after signing in
 scopes = ["openid", "profile", "email"]
 username_claim = "preferred_username"
@@ -225,8 +235,13 @@ class Settings:
     segregation_of_duties: bool = False
     residual_check: str = "warn"       # warn | require
     reference_urls: Dict[str, str] = field(default_factory=dict)   # [reference] epss_url, kev_url
+    # [integration]: the applications that own suppliers, services and customers (ContractMesh) and controls,
+    # tests and findings (AssuranceMesh); empty: RiskMesh owns them itself
+    contractmesh_url: Optional[str] = None
+    assurancemesh_url: Optional[str] = None
     auth_mode: str = "none"            # none | local | oidc | local+oidc
     session_hours: float = 12
+    oidc_session_hours: float = 8      # a session from single sign-on; the provider may close the user meanwhile
     oidc_issuer: Optional[str] = None
     oidc_client_id: Optional[str] = None
     oidc_client_secret: Optional[str] = None
@@ -327,6 +342,9 @@ class Settings:
             raise ValueError(f"auth.mode must be one of {', '.join(AUTH_MODES)} (got {self.auth_mode!r})")
         if self.oidc_login and not (self.oidc_issuer and self.oidc_client_id):
             raise ValueError("auth.oidc needs issuer and client_id when single sign-on is enabled")
+        for key, hours in (("auth.session_hours", self.session_hours), ("auth.oidc.session_hours", self.oidc_session_hours)):
+            if not 0.25 <= hours <= 24 * 30:
+                raise ValueError(f"{key} must be from 0.25 to 720 hours (got {hours})")
         if self.oidc_login and not is_secure_url(self.oidc_issuer):
             raise ValueError(f"auth.oidc.issuer must be an https address (got {self.oidc_issuer!r}); "
                              "plain http is only accepted for a provider on this computer")
@@ -336,6 +354,11 @@ class Settings:
         for kind, url in self.reference_urls.items():
             if not is_secure_url(url):
                 raise ValueError(f"reference.{kind}_url must be an https address (got {url!r}); "
+                                 "plain http is only accepted for a server on this computer")
+        for name in ("contractmesh_url", "assurancemesh_url"):
+            url = getattr(self, name)
+            if url and not is_secure_url(url):
+                raise ValueError(f"integration.{name} must be an https address (got {url!r}); "
                                  "plain http is only accepted for a server on this computer")
         if self.audit_tsa_url and not is_secure_url(self.audit_tsa_url):
             raise ValueError(f"audit.tsa_url must be an https address (got {self.audit_tsa_url!r}); "
@@ -386,6 +409,7 @@ class Settings:
         d = asdict(self)
         for secret in ("neo4j_password", "api_key", "oidc_client_secret"):
             d[secret] = "***" if d[secret] else None
+        d["sql_url"] = without_password(d["sql_url"])
         d["workspaces"] = ", ".join(self.workspace_ids())
         return d
 
@@ -422,71 +446,6 @@ def _resolve_sql_url(url: str, base: Path) -> str:
     return url
 
 
-def is_secure_url(url: Optional[str]) -> bool:
-    """https, or http to this computer (development and tests): nothing on the way can read or change it."""
-    import ipaddress
-    from urllib.parse import urlsplit
-    try:
-        parts = urlsplit(str(url or "").strip())
-        host = (parts.hostname or "").rstrip(".")
-    except ValueError:
-        return False
-    if not host:
-        return False
-    if parts.scheme == "https":
-        return True
-    if parts.scheme != "http":
-        return False
-    if host == "localhost" or host.endswith(".localhost"):
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
-
-
-_DEFAULT_PORTS = {"http": 80, "https": 443}
-_HOST_NAME = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$")
-
-
-def check_origin(value: Any, where: str = "api.cors_origins") -> str:
-    """One web origin as a browser sends it: http(s)://host[:port], nothing more.
-
-    Returns it in the browser's spelling (lower case, no default port, no
-    trailing slash), so it can be compared with the Origin header as it is.
-    "*" is refused: it would let every web site call the API.
-    """
-    import ipaddress
-    from urllib.parse import urlsplit
-    text = str(value).strip()
-    if text == "*":
-        raise ValueError(f"{where}: \"*\" would let every web site call the API; "
-                         "list the origins of the web apps instead, e.g. \"https://app.example.com\"")
-    hint = f"{where}: {text!r} is not an origin; use scheme://host[:port], e.g. \"https://app.example.com\""
-    try:
-        parts = urlsplit(text)
-        port = parts.port
-        host = (parts.hostname or "").rstrip(".")
-    except ValueError:
-        raise ValueError(hint) from None
-    if (parts.scheme.lower() not in _DEFAULT_PORTS or not host or parts.username is not None
-            or parts.password is not None or parts.path not in ("", "/") or parts.query or parts.fragment
-            or "?" in text or "#" in text):
-        raise ValueError(hint)
-    scheme = parts.scheme.lower()
-    try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:
-        if not _HOST_NAME.match(host):
-            raise ValueError(hint) from None
-        name = host
-    else:
-        name = f"[{ip.compressed}]" if ip.version == 6 else ip.compressed
-    if port is None and parts.netloc.endswith(":"):
-        raise ValueError(hint)
-    return f"{scheme}://{name}" + ("" if port in (None, _DEFAULT_PORTS[scheme]) else f":{port}")
-
-
 def _check_fingerprint(value: Any) -> str:
     text = str(value).strip().lower()
     if len(text) != 64 or any(c not in "0123456789abcdef" for c in text):
@@ -498,6 +457,57 @@ def _check_fingerprint(value: Any) -> str:
 def _env(name: str) -> Optional[str]:
     value = os.environ.get(name)
     return value if value not in (None, "") else None
+
+
+# Every key the file may have. A key that is not here is a typo, and is refused: a misspelt `mode` under
+# [auth] would otherwise turn login off without a word. A table maps its keys to None (a value) or to the
+# keys of a table inside it; True: its keys are checked where it is read ([dora], [workspaces.<id>]).
+
+
+def _keys(*values: str, **tables: Any) -> Dict[str, Any]:
+    return {**dict.fromkeys(values), **tables}
+
+
+KNOWN_KEYS: Dict[str, Any] = _keys(
+    storage=_keys("backend", "json_path", "sql_url", "title",
+                  neo4j=_keys("uri", "user", "database", "password", "password_env")),
+    api=_keys("host", "port", "api_key", "api_key_env", "cors_origins", "allowed_hosts", "docs"),
+    analysis=_keys("engine", "interactive", "reports", "prepare", "n_trials", "seed"),
+    scoring=_keys("likelihood_bands", "impact_bands", "currency"),
+    nis2=_keys("significant_loss", "significant_outage_hours"),
+    dora=True,
+    user=_keys("name"),
+    ui=_keys("language"),
+    branding=_keys("logo"),
+    reference=_keys("epss_url", "kev_url"),
+    integration=_keys("contractmesh_url", "assurancemesh_url"),
+    audit=_keys("signing_key", "tsa_url", "tsa_ca_file", "trusted_keys", "anchor_on_period_close",
+                "segregation_of_duties", "residual_check"),
+    auth=_keys("mode", "session_hours",
+               oidc=_keys("issuer", "session_hours", "client_id", "client_secret", "client_secret_env", "redirect_uri",
+                          "frontend_url", "scopes", "username_claim", "role_claim", "default_role", role_map={})),
+    workspaces=True,
+    sandboxes=_keys("enabled", "max", "path"),
+)
+FREE_TABLES = {"auth.oidc.role_map"}   # its keys are the identity provider's role names
+
+
+def _check_known(data: Dict[str, Any], config: Path, known: Optional[Dict[str, Any]] = None, where: str = "") -> None:
+    import difflib
+    known = KNOWN_KEYS if known is None else known
+    for key, value in data.items():
+        place = f"[{where}] {key}" if where else f"[{key}]"
+        path = f"{where}.{key}" if where else key
+        if key not in known:
+            close = difflib.get_close_matches(key, sorted(known), n=1)
+            hint = f" Did you mean {close[0]!r}?" if close else f" Known here: {', '.join(sorted(known))}."
+            raise ValueError(f"{config}: {place} is not a setting RiskMesh knows.{hint}")
+        inner = known[key]
+        if isinstance(inner, dict):
+            if not isinstance(value, dict):
+                raise ValueError(f"{config}: {place} must be a table, not a value.")
+            if path not in FREE_TABLES:
+                _check_known(value, config, inner, path)
 
 
 def load_settings(path: Optional[str] = None) -> Settings:
@@ -515,6 +525,7 @@ def load_settings(path: Optional[str] = None) -> Settings:
                 raise ValueError(f"{config}: {e}") from e
         base = config.parent
         s.config_file = str(config)
+        _check_known(data, config)
         storage = data.get("storage", {})
         neo = storage.get("neo4j", {})
         api = data.get("api", {})
@@ -570,6 +581,9 @@ def load_settings(path: Optional[str] = None) -> Settings:
         reference_cfg = data.get("reference", {})
         s.reference_urls = {k: str(reference_cfg[f"{k}_url"]).strip() for k in ("epss", "kev")
                             if str(reference_cfg.get(f"{k}_url") or "").strip()}
+        integration_cfg = data.get("integration", {})
+        s.contractmesh_url = str(integration_cfg.get("contractmesh_url") or "").strip() or None
+        s.assurancemesh_url = str(integration_cfg.get("assurancemesh_url") or "").strip() or None
         audit_cfg = data.get("audit", {})
         if audit_cfg.get("signing_key"):
             s.audit_signing_key = _resolve_path(audit_cfg["signing_key"], base)
@@ -596,6 +610,7 @@ def load_settings(path: Optional[str] = None) -> Settings:
         s.oidc_redirect_uri = oidc.get("redirect_uri", s.oidc_redirect_uri)
         s.oidc_frontend_url = oidc.get("frontend_url", s.oidc_frontend_url)
         s.oidc_scopes = tuple(oidc.get("scopes", s.oidc_scopes))
+        s.oidc_session_hours = float(oidc.get("session_hours", s.oidc_session_hours))
         s.oidc_username_claim = oidc.get("username_claim", s.oidc_username_claim)
         s.oidc_role_claim = oidc.get("role_claim", s.oidc_role_claim)
         s.oidc_role_map = dict(oidc.get("role_map", {}))

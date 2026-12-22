@@ -90,10 +90,10 @@ def test_an_empty_register():
 
 
 def test_api(svc, monkeypatch):
+    from coremesh.http import host_check
     from fastapi.testclient import TestClient
 
     from riskmesh.config import Settings
-    from riskmesh.presentation import host_check
     from riskmesh.presentation.api import create_app
     monkeypatch.setattr(host_check, "LOCAL_NAMES", host_check.LOCAL_NAMES | {"testserver"})
     client = TestClient(create_app(svc, Settings(backend="memory", api_key=None)))

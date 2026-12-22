@@ -111,7 +111,7 @@ def test_api_and_cli(tmp_path, capsys):
     body = client.get("/api/third-parties/tolerance").json()
     assert body["services"][0]["name"] == "Portal" and body["services"][0]["status"] == "breached"
     cfg = tmp_path / "riskmesh.toml"
-    cfg.write_text(f'[storage]\nbackend = "json"\npath = "{(tmp_path / "d.json").as_posix()}"\n')
+    cfg.write_text(f'[storage]\nbackend = "json"\njson_path = "{(tmp_path / "d.json").as_posix()}"\n')
     assert main(["--config", str(cfg), "demo"]) == 0
     capsys.readouterr()
     assert main(["--config", str(cfg), "third-party", "tolerance"]) == 0

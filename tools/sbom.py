@@ -2,20 +2,26 @@
 A software bill of materials (CycloneDX 1.5 JSON) for the locked packages, and a check of their licences.
 
 Reads every package, version and hash in requirements.lock and asks PyPI for the licence of that exact
-version (sends package names and versions only). Writes the SBOM and prints one line per package.
+version (sends package names and versions only). A package locked by address (CoreMesh) is fetched from
+there, checked against its checksum, and its licence read from the file itself. Writes the SBOM and prints one line per package.
 Exits with 1 if a licence is unknown or not in ALLOWED, so CI fails until the licence is judged and
 added (with a reason) or the package is replaced.
 
     python tools/sbom.py [requirements.lock] [sbom.cdx.json]
 """
 
+import hashlib
+import io
 import json
 import re
 import sys
 import time
+import urllib.parse
 import urllib.request
 import uuid
+import zipfile
 from datetime import datetime, timezone
+from email.parser import Parser
 
 # Licences RiskMesh (Apache-2.0) may depend on. Weak copyleft (MPL, LGPL) is fine for a package that is
 # used unchanged and installed separately; strong copyleft (GPL, AGPL) is not on the list.
@@ -35,13 +41,16 @@ TEXT = {"mit": "MIT", "mit license": "MIT", "bsd": "BSD-3-Clause", "bsd-3-clause
 
 
 def locked(path: str) -> list:
-    """[(name, version, [sha256, ...])] in the order of the lock file."""
+    """[(name, version, [sha256, ...], address or None)] in the order of the lock file."""
     found: list = []
     with open(path, encoding="utf-8") as f:
         for line in f:
             m = re.match(r"^([A-Za-z0-9._-]+)==([^\s;\\]+)", line)
             if m:
-                found.append((re.sub(r"[-_.]+", "-", m.group(1)).lower(), m.group(2), []))
+                found.append((re.sub(r"[-_.]+", "-", m.group(1)).lower(), m.group(2), [], None))
+            m = re.match(r"^([A-Za-z0-9._-]+) @ (https://\S+/[^/\s-]+-([^/\s-]+)-[^/\s]+\.whl)", line)
+            if m:
+                found.append((re.sub(r"[-_.]+", "-", m.group(1)).lower(), m.group(3), [], m.group(2)))
             for h in re.findall(r"--hash=sha256:([0-9a-f]{64})", line):
                 found[-1][2].append(h)
     return found
@@ -80,16 +89,30 @@ def pypi(name: str, version: str) -> dict:
     return {}
 
 
+def from_wheel(url: str, hashes: list) -> dict:
+    """The licence a wheel states, as PyPI would give it; refused unless the file has the locked checksum."""
+    with urllib.request.urlopen(url, timeout=30) as response:
+        content = response.read()
+    if hashlib.sha256(content).hexdigest() not in hashes:
+        raise SystemExit(f"{url} does not have the checksum in the lock file")
+    with zipfile.ZipFile(io.BytesIO(content)) as wheel:
+        name = next(n for n in wheel.namelist() if n.endswith(".dist-info/METADATA"))
+        meta = Parser().parsestr(wheel.read(name).decode("utf-8"))
+    return {"license_expression": meta["License-Expression"], "license": meta["License"],
+            "classifiers": meta.get_all("Classifier") or []}
+
+
 def main(lock: str = "requirements.lock", out: str = "sbom.cdx.json") -> int:
     components, refused = [], []
-    for name, version, hashes in locked(lock):
-        spdx = licence(pypi(name, version))
+    for name, version, hashes, url in locked(lock):
+        spdx = licence(from_wheel(url, hashes) if url else pypi(name, version))
         ok = allowed(spdx)
         print(f"{'ok  ' if ok else 'NOT '} {name} {version}: {spdx or 'unknown licence'}")
         if not ok:
             refused.append(name)
         component = {"type": "library", "name": name, "version": version,
-                     "purl": f"pkg:pypi/{name}@{version}",
+                     "purl": (f"pkg:generic/{name}@{version}?download_url={urllib.parse.quote(url, safe='')}" if url
+                              else f"pkg:pypi/{name}@{version}"),
                      "hashes": [{"alg": "SHA-256", "content": h} for h in hashes]}
         if spdx:
             component["licenses"] = [{"expression": spdx}]

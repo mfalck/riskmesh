@@ -1,10 +1,10 @@
 """DNS rebinding: without login, the API answers only to localhost (report 1, RM-SEC-002)."""
 
 import pytest
+from coremesh.http import host_check
 from fastapi.testclient import TestClient
 
 from riskmesh.config import Settings
-from riskmesh.presentation import host_check
 from riskmesh.presentation.api import create_app
 from riskmesh.services import RiskService
 from riskmesh.storage import MemoryRepository

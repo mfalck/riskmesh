@@ -20,6 +20,7 @@ from ..domain import audit, risk_model
 from ..domain.errors import NotFoundError, PermissionDenied, ValidationError
 from ..domain.models import NESTED_REFERENCES, REFERENCES, AuditEntry, BusinessUnit, Entity, nested_ids, without_nested
 from ..storage.base import E, Repository
+from .integration import OwnedElsewhere
 
 
 @dataclass
@@ -35,6 +36,7 @@ class AuditContext:
     actor: str = "system"
     source: str = "system"
     reason: Optional[str] = None
+    actor_id: Optional[str] = None     # the signed-in user's id: a name can be given to someone else later
 
 
 # One service is shared by all requests, and a request can wait (e.g. for an upload) while others run.
@@ -80,7 +82,7 @@ def person_behind(actor: str) -> str:
     return (m.group(1) if m else actor).strip().casefold()
 
 
-class ServiceCore:
+class ServiceCore(OwnedElsewhere):
     """Repository, audit chain and generic persistence. Subclasses provide _validate."""
 
     # [governance] segregation_of_duties: who records a control's test result cannot change it, who creates a
@@ -129,7 +131,24 @@ class ServiceCore:
 
     @actor.setter
     def actor(self, value: str) -> None:
-        self._audit_context().actor = value
+        context = self._audit_context()
+        if value != context.actor:
+            context.actor_id = None     # the id was the earlier actor's
+        context.actor = value
+
+    @property
+    def actor_id(self) -> Optional[str]:
+        return self._audit_context().actor_id
+
+    @actor_id.setter
+    def actor_id(self, value: Optional[str]) -> None:
+        self._audit_context().actor_id = value
+
+    def act_as(self, user: Any) -> None:
+        """The signed-in user makes the changes from now on: their name, id and role."""
+        self.actor = user.username
+        self.actor_id = user.id
+        self.role = user.role
 
     @property
     def source(self) -> str:
@@ -163,16 +182,20 @@ class ServiceCore:
             raise PermissionDenied(f"Segregation of duties: {what} must be done by someone other than {by}.")
 
     @contextmanager
-    def context(self, actor: Optional[str] = None, source: Optional[str] = None, reason: Optional[str] = None):
+    def context(self, actor: Optional[str] = None, source: Optional[str] = None, reason: Optional[str] = None,
+                actor_id: Optional[str] = None):
         """Temporarily set who/where/why for the audit log."""
-        saved = (self.actor, self.source, self.reason)
+        saved = (self.actor, self.actor_id, self.source, self.reason)
         self.actor = actor or self.actor
+        if actor_id is not None:
+            self.actor_id = actor_id
         self.source = source or self.source
         self.reason = reason if reason is not None else self.reason
         try:
             yield self
         finally:
-            self.actor, self.source, self.reason = saved
+            self.actor, self.source, self.reason = saved[0], saved[2], saved[3]
+            self.actor_id = saved[1]
 
     # =====================================================================
     # Generic machinery
@@ -205,9 +228,10 @@ class ServiceCore:
         self._last_audit_ts = ts
         seq, prev = self._chain_head()
         entry = AuditEntry(action=action, entity_type=entity_type, entity_id=entity_id, details=details,
-                           user_id=self.actor, timestamp=ts.isoformat(timespec="microseconds"),
+                           user_id=self.actor, actor_id=self.actor_id,
+                           timestamp=ts.isoformat(timespec="microseconds"),
                            seq=seq + 1, source=self.source, reason=self.reason, changes=changes,
-                           state_hash=state, prev_hash=prev)
+                           state_hash=state, prev_hash=prev, hash_version=audit.HASH_VERSION)
         entry.hash = audit.entry_hash(entry)
         self.repo.save(entry)
         self._head = (entry.seq, entry.hash)
@@ -215,6 +239,7 @@ class ServiceCore:
 
     def _save(self, entity: Entity, action: str, before: Optional[Entity] = None,
               details: Optional[str] = None, stamp: bool = True) -> None:
+        self.check_owner(entity, action, before)
         if stamp:
             now = _now()
             entity.created_at = entity.created_at or now
@@ -226,6 +251,7 @@ class ServiceCore:
                     changes=audit.diff(before, stored), state=audit.state_hash(stored))
 
     def _remove(self, entity: Entity, details: Optional[str] = None) -> None:
+        self.check_owner(entity, "DELETE")
         self.repo.delete(type(entity), entity.id)
         self._audit("DELETE", entity.kind, entity.id, details or getattr(entity, "name", None),
                     changes=audit.diff(entity, None), state=None)

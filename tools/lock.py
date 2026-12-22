@@ -4,7 +4,8 @@ Writes requirements.lock: the exact packages (with checksums) that the Docker im
     python tools/lock.py
 
 Finds the versions for Linux and the Python version of the Dockerfile's base image with pip, which installs nothing,
-and lists the checksum of every file of those versions on PyPI, so other processors work too.
+and lists the checksum of every file of those versions on PyPI, so other processors work too. A package that
+pyproject.toml gives by address (CoreMesh, from its GitHub release) keeps the address and checksum given there.
 Run it to take in updates, and let CI build the image before the result is used.
 """
 
@@ -53,9 +54,17 @@ def main() -> None:
 
     lines = [f"# Made by tools/lock.py for the Docker image (Linux, Python {version}). Do not edit by hand."]
     packages = {re.sub(r"[-_.]+", "-", i["metadata"]["name"]).lower(): i["metadata"]["version"] for i in report["install"]}
+    direct = {re.sub(r"[-_.]+", "-", i["metadata"]["name"]).lower(): i["download_info"]
+              for i in report["install"] if i.get("is_direct")}
     for windows_only in ("colorama", "tzdata"):
         packages.pop(windows_only, None)
     for name, version in sorted(packages.items()):
+        if name in direct:
+            url, checksum = direct[name]["url"], direct[name]["archive_info"]["hashes"]["sha256"]
+            if not any(f"{url}#sha256={checksum}" in w for w in wanted):
+                raise SystemExit(f"{name}: give its address with #sha256= in pyproject.toml")
+            lines.append(f"{name} @ {url} \\\n    --hash=sha256:{checksum}")
+            continue
         with urllib.request.urlopen(f"https://pypi.org/pypi/{name}/{version}/json", timeout=30) as response:
             files = json.load(response)["urls"]
         hashes = sorted({f["digests"]["sha256"] for f in files if not f["yanked"]})
