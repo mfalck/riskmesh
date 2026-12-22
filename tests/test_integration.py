@@ -3,13 +3,24 @@ RiskMesh next to ContractMesh and AssuranceMesh ([integration]): what they own i
 `riskmesh sync`, what RiskMesh models stays its own, and nothing changes without [integration].
 """
 
+import httpx
 import pytest
 
 from riskmesh.domain.errors import ConflictError, ValidationError
-from riskmesh.domain.models import AssuranceReport, Control, ControlEvent, Customer, Finding, Service, Supplier
+from riskmesh.domain.models import (
+    AssuranceReport,
+    Control,
+    ControlEvent,
+    Customer,
+    Driver,
+    Finding,
+    Risk,
+    Service,
+    Supplier,
+)
 from riskmesh.services import RiskService
 from riskmesh.services.integration import owned_elsewhere, sync
-from riskmesh.storage import MemoryRepository
+from riskmesh.storage import JsonRepository, MemoryRepository
 
 SUP, SVC, CUS = "11111111-0000-4000-8000-000000000001", "11111111-0000-4000-8000-000000000002", \
     "11111111-0000-4000-8000-000000000003"
@@ -50,12 +61,13 @@ def contractmesh(supplier_name="Example Hosting A/S", rto=4.0):
     })
 
 
-def assurancemesh(result="PASSED"):
+def assurancemesh(result="PASSED", implementation="IMPLEMENTED", state="ACTIVE"):
     return FakeApp({
         "/api/v1/controls": [{"id": CTL, "key": "CTL-BACKUP-01", "title": "Backup of customer data",
+                              "state": state,
                               "framework_refs": [{"framework": "ISO/IEC 27001", "version": "2022", "ref": "A.8.13"}]}],
         f"/api/v1/controls/{CTL}": {"versions": [{"description": "Backed up daily."}],
-                                    "implementations": [{"state": "IMPLEMENTED"}],
+                                    "implementations": [{"state": implementation}],
                                     "tests": [{"id": TST, "method": "REPERFORMANCE", "result": result,
                                                "performed_on": "2026-03-31", "description": "Restore test"}]},
         "/api/v1/reports": [{"id": RPT, "title": "ISAE 3402 type 2, 2025", "kind": "ISAE_3402",
@@ -143,6 +155,111 @@ def test_what_riskmesh_models_stays_its_own(svc):
     assert svc.repo.get(Control, CTL).frequency_reduction == 0.4
     _sync(svc)
     assert svc.repo.get(Service, SVC).outage_cost_per_hour == 20000.0   # a sync leaves it alone
+
+
+def _risk_with_effect(svc, **effect):
+    """A risk the synced control acts on; its expected loss after controls."""
+    risk = svc.create_risk(svc.unit.id, "Loss of customer data", frequency={"type": "poisson", "rate": 0.5},
+                           impact={"dist": "lognorm_p10_p90", "p10": 50_000, "p90": 1_000_000})
+    svc.update_control(CTL, risk_ids=[risk.id], **(effect or {"frequency_reduction": 0.5}))
+
+    def loss():
+        return svc._own_eal(svc.repo.get(Risk, risk.id).to_dict())
+    return loss
+
+
+def test_the_effect_of_a_control_kept_elsewhere_is_built_in_once_and_only_when_asked(svc):
+    _sync(svc, am=assurancemesh(implementation="PLANNED"))
+    loss = _risk_with_effect(svc)
+    before = loss()
+    with pytest.raises(ValidationError, match="AssuranceMesh says whether"):
+        svc.implement_control(CTL)
+    _sync(svc)
+    assert svc.repo.get(Control, CTL).implementation_status == "IMPLEMENTED" and loss() == before
+    svc.implement_control(CTL)
+    assert loss() == pytest.approx(before / 2)
+    with pytest.raises(ValidationError, match="already built into"):
+        svc.implement_control(CTL)
+    _sync(svc)
+    assert loss() == pytest.approx(before / 2) and svc.effects_left() == []
+    svc.update_control(CTL, failure_rate=0.5)                  # the risk follows RiskMesh's own fields as before
+    assert loss() == pytest.approx(before * 0.75) and svc.verify_audit()["ok"]
+
+
+def test_only_the_part_that_was_not_in_place_is_built_in(svc):
+    _sync(svc)
+    loss = _risk_with_effect(svc, frequency_reduction=0.5, in_place=0.5)
+    before = loss()
+    svc.implement_control(CTL)
+    assert loss() == pytest.approx(before * 0.5 / 0.75)
+
+
+def test_a_control_retired_there_is_retired_here_and_its_effect_taken_out_when_asked(svc):
+    _sync(svc)
+    loss = _risk_with_effect(svc)
+    before = loss()
+    svc.implement_control(CTL)
+    _sync(svc, am=assurancemesh(state="RETIRED"))              # its implementation still says implemented
+    assert svc.repo.get(Control, CTL).implementation_status == "RETIRED"
+    assert loss() == pytest.approx(before / 2)                 # a sync moves no figures, and says so
+    assert [(c["name"], c["risks"]) for c in svc.effects_left()] == [("Backup of customer data",
+                                                                      ["Loss of customer data"])]
+    assert len(svc.take_out_effects()) == 1
+    assert loss() == pytest.approx(before) and svc.effects_left() == [] and svc.take_out_effects() == []
+    _sync(svc)
+    svc.implement_control(CTL)                                 # in place again: it can be built in again
+    assert loss() == pytest.approx(before / 2) and svc.verify_audit()["ok"]
+
+
+def test_a_driver_is_moved_once(svc):
+    _sync(svc)
+    driver = svc.create_driver("Phishing", level=2.0)
+    svc.update_control(CTL, driver_id=driver.id, driver_reduction=0.5)
+    svc.implement_control(CTL)
+    assert svc.repo.get(Driver, driver.id).level == 1.0
+    with pytest.raises(ValidationError, match="already built into"):
+        svc.implement_control(CTL)
+    _sync(svc, am=assurancemesh(state="RETIRED"))
+    assert svc.take_out_effects()[0]["driver"] == "Phishing" and svc.repo.get(Driver, driver.id).level == 1.0
+
+
+def test_an_application_that_cannot_be_reached_is_said_in_one_line(svc):
+    class Down(FakeApp):
+        def get(self, path):
+            raise httpx.ConnectError("refused")
+
+    class NotJson(FakeApp):
+        def get(self, path):
+            return httpx.Response(200, text="<html>")
+    for app, said in ((Down({}), "could not be reached"), (NotJson({}), "did not answer with JSON")):
+        with pytest.raises(ValidationError, match=said):
+            _sync(svc, cm=app)
+
+
+def test_the_command_says_which_risks_still_have_an_effect(tmp_path, monkeypatch, capsys):
+    from riskmesh.presentation import cli
+    from riskmesh.services import integration
+    (tmp_path / "riskmesh.toml").write_text('[storage]\nbackend = "json"\njson_path = "data.json"\n[integration]\n'
+                                            'assurancemesh_url = "https://assurancemesh.example.test"\n')
+    app = assurancemesh()
+    monkeypatch.setattr(integration, "_client", lambda url, owner: app)
+    command = ["--config", str(tmp_path / "riskmesh.toml"), "sync"]
+    svc = RiskService(JsonRepository(str(tmp_path / "data.json")))
+    unit = svc.create_business_unit("IT operations")
+    svc.repo.close()
+    assert cli.main([*command, "--unit", unit.id]) == 0 and "still in" not in capsys.readouterr().out
+    svc = RiskService(JsonRepository(str(tmp_path / "data.json")))
+    svc.unit, svc.owned = unit, owned_elsewhere(None, "https://assurancemesh.example.test")
+    _risk_with_effect(svc)
+    svc.implement_control(CTL)
+    svc.repo.close()
+    app = assurancemesh(state="RETIRED")
+    assert cli.main(command) == 0
+    out = capsys.readouterr().out
+    assert "still in the estimates of: Loss of customer data" in out and "--take-out-effects" in out
+    assert cli.main([*command, "--take-out-effects"]) == 0
+    assert "was taken out of: Loss of customer data" in capsys.readouterr().out
+    assert cli.main(command) == 0 and "Loss of customer data" not in capsys.readouterr().out
 
 
 def test_an_export_comes_back_with_what_the_others_own(svc):

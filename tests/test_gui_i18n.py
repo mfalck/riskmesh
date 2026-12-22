@@ -61,6 +61,68 @@ def test_no_name_or_description_in_the_demo_data_is_changed(danish):
     assert {text: i18n.tr(text) for text in own if i18n.tr(text) != text} == {}
 
 
+def cells(table, column):
+    return [table.item(r, column).text() for r in range(table.rowCount())]
+
+
+def test_names_that_are_also_texts_of_the_application_are_kept(danish):
+    from riskmesh.gui.app import MainWindow
+    w = MainWindow(Settings(backend="memory", user_name="tester"))
+    w.svc.create_business_unit("Suppliers")
+    supplier = w.svc.create_supplier("Controls")
+    assert i18n.tr("Suppliers") != "Suppliers" and i18n.tr("Controls") != "Controls"
+    w.refresh_all()
+    w.nav.setCurrentRow(w.PAGES.index("Third parties"))
+    i18n.translate(w)
+    page = w.pages[w.PAGES.index("Third parties")]
+    assert cells(page.table, 0) == ["Controls"]                                    # the supplier's name
+    assert page.table.horizontalHeaderItem(0).text() == i18n.tr("Supplier")       # the application's own texts
+    assert page.kind.itemText(0) == i18n.tr("Suppliers")
+    assert i18n.tr("Unit: Suppliers") == "Enhed: Suppliers"
+    group = next(w.nav.topLevelItem(i) for i in range(w.nav.topLevelItemCount())
+                 if w.nav.topLevelItem(i).data(0, 0x0100) == "Risk register")
+    assert i18n.tr("Controls") in {group.child(i).text(0) for i in range(group.childCount())}
+    from riskmesh.gui.pages import unit_filter_combo
+    combo = QtWidgets.QComboBox()
+    unit_filter_combo(w.svc, combo)
+    i18n.translate(combo)
+    assert [combo.itemText(i) for i in range(combo.count())] == [i18n.tr("All organisations"), "Suppliers"]
+    # another name: the word is the application's again
+    w.svc.update_supplier(supplier.id, name="Hosting ApS")
+    w.refresh_all()
+    i18n.translate(w)
+    assert cells(page.table, 0) == ["Hosting ApS"]
+    assert i18n.tr("Controls", data=True) == i18n.tr("Controls") != "Controls"
+    w.close()
+
+
+def test_a_choice_one_can_also_write_is_stored_as_it_was(danish):
+    from riskmesh.gui.dialogs import CustomerDialog
+    from riskmesh.services import RiskService
+    from riskmesh.storage import MemoryRepository
+    assert i18n.tr("public") != "public"
+    dialog = CustomerDialog(RiskService(MemoryRepository()))
+    i18n.translate(dialog)
+    dialog.sector.setCurrentIndex(2)
+    assert dialog.values()["sector"] == "public"
+
+
+def test_third_parties_in_danish_shows_what_is_chosen(danish):
+    from riskmesh.gui.pages import ThirdPartyPage
+    from riskmesh.services import RiskService
+    from riskmesh.services.demo import seed_demo
+    from riskmesh.storage import MemoryRepository
+    svc = RiskService(MemoryRepository())
+    seed_demo(svc)
+    page = ThirdPartyPage(svc, lambda: None)
+    for position, expected in enumerate((svc.list_suppliers(), svc.list_services(), svc.list_customers())):
+        i18n.translate(page)
+        page.kind.setCurrentIndex(position)
+        page.refresh()
+        assert sorted(cells(page.table, 0)) == sorted(e.name for e in expected)
+        page._ops(), page._dialog()
+
+
 def test_english_is_left_as_it_is(app):
     i18n.set_language("en")
     assert i18n.tr("New risk") == "New risk"

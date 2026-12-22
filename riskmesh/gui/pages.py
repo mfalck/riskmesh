@@ -1619,7 +1619,7 @@ class ThirdPartyPage(Page):
         self.layout_.addWidget(split, 1)
 
     def _tab(self) -> str:
-        return self.kind.currentText()
+        return self.TABS[max(self.kind.currentIndex(), 0)]   # not its text, which can be translated
 
     def refresh(self) -> None:
         o = self.svc.third_party_overview()
@@ -2408,8 +2408,11 @@ class DecisionsPage(Page):
             QMessageBox.information(self, "Decisions", "Select a planned control first.")
             return
         c = self.svc.get_control(key)
-        if QMessageBox.question(self, "Implement", f"Mark '{c.name}' implemented and build its effect into the "
-                                "residual estimates of its risks?") != QMessageBox.Yes:
+        owner = self.svc.status_kept_elsewhere()
+        question = (f"{owner} says that '{c.name}' is implemented. Build its effect into the residual estimates of its "
+                    "risks? Only if they do not include it already." if owner and c.implementation_status == "IMPLEMENTED"
+                    else f"Mark '{c.name}' implemented and build its effect into the residual estimates of its risks?")
+        if QMessageBox.question(self, "Implement", question) != QMessageBox.Yes:
             return
         if guarded(self, lambda: self.svc.implement_control(key)):
             self.changed()

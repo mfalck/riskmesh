@@ -102,10 +102,17 @@ def _client(base_url: str, owner: str) -> Any:
 
 
 def _get(client: Any, path: str) -> Any:
-    r = client.get(path)
+    import httpx
+    try:
+        r = client.get(path)
+    except httpx.HTTPError as e:
+        raise ValidationError(f"{client.base_url} could not be reached ({type(e).__name__}). Is it running?") from None
     if r.status_code != 200:
         raise ValidationError(f"{client.base_url}{path} answered {r.status_code}.")
-    return r.json()
+    try:
+        return r.json()
+    except ValueError:
+        raise ValidationError(f"{client.base_url}{path} did not answer with JSON.") from None
 
 
 def _upsert(svc: Any, cls: Any, entity_id: str, fields: Dict[str, Any], counts: Dict[str, int],
@@ -202,6 +209,8 @@ def sync(svc: Any, contractmesh_url: Optional[str], assurancemesh_url: Optional[
                 states = {i.get("state") for i in d.get("implementations") or []}
                 status = next((s for s in ("IMPLEMENTED", "IN_PROGRESS", "PLANNED", "RETIRED") if s in states),
                               "PLANNED")
+                if c.get("state") == "RETIRED":            # whatever its implementations still say
+                    status = "RETIRED"
                 refs = [r["ref"] for r in c.get("framework_refs") or [] if r.get("framework") == "ISO/IEC 27001"]
                 description = versions[-1].get("description")
                 _upsert(svc, Control, c["id"], {"name": c["title"],
