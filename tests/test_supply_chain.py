@@ -18,15 +18,27 @@ def test_every_package_in_the_lock_file_has_a_version_and_checksums():
     assert len(entries) > 30
     for entry in entries:
         first, *hashes = entry.split(" \\\n    ")
-        assert re.fullmatch(r"[a-z0-9-]+==[0-9][0-9a-z.]*", first), entry[:100]
+        assert re.fullmatch(r"[a-z0-9-]+==[0-9][0-9a-z.]*|coremesh @ https://github\.com/mfalck/coremesh/\S+\.whl",
+                            first), entry[:100]
         assert hashes and all(re.fullmatch(r"--hash=sha256:[0-9a-f]{64}", h) for h in hashes), entry[:100]
     assert next(e for e in entries if e.startswith("numpy==")).count("--hash") > 10  # every kind of computer
+
+
+def test_coremesh_is_taken_from_its_release_and_never_by_name():
+    """It is not on PyPI, where anyone could register the name: always the same address and checksum."""
+    url = r"https://github\.com/mfalck/coremesh/releases/download/v[0-9.]+/coremesh-[0-9.]+-py3-none-any\.whl"
+    given = re.findall(rf'^(?!\s*#).*?"?coremesh(?:\[[a-z,]+\])? @ ({url})#sha256=([0-9a-f]{{64}})',
+                       read("pyproject.toml") + "\n" + read("requirements.txt"), flags=re.M)
+    locked = re.findall(rf"^coremesh @ ({url}) \\\n    --hash=sha256:([0-9a-f]{{64}})$", read("requirements.lock"), flags=re.M)
+    assert len(given) == 3 and len(locked) == 1 and set(given) == set(locked)
+    assert not re.search(r"coremesh(\[[a-z,]+\])?\s*[<>=~!]", read("pyproject.toml") + read("requirements.txt"))
 
 
 def test_the_lock_file_has_everything_the_image_needs():
     requirements = pytest.importorskip("packaging.requirements")
     tomllib = pytest.importorskip("tomllib")  # Python 3.11 and later
     locked = dict(re.findall(r"^([a-z0-9-]+)==([^ \\]+)", read("requirements.lock"), flags=re.M))
+    direct = set(re.findall(r"^([a-z0-9-]+) @ https://", read("requirements.lock"), flags=re.M))
     project = tomllib.loads(read("pyproject.toml"))
     wanted = project["project"]["dependencies"] + project["build-system"]["requires"]
     for extra in EXTRAS:
@@ -35,7 +47,8 @@ def test_the_lock_file_has_everything_the_image_needs():
         r = requirements.Requirement(text)
         if r.marker is None or r.marker.evaluate({"python_version": "3.12", "sys_platform": "linux"}):
             name = re.sub(r"[-_.]+", "-", r.name).lower()
-            assert name in locked and r.specifier.contains(locked[name]), f"{text}: run tools/lock.py"
+            fits = name in direct if r.url else name in locked and r.specifier.contains(locked[name])
+            assert fits, f"{text}: run tools/lock.py"
     dockerfile = read("Dockerfile")
     assert "--require-hashes -r requirements.lock" in dockerfile and "--no-deps --no-build-isolation" in dockerfile
 

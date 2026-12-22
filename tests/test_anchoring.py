@@ -12,6 +12,7 @@ import httpx
 import pytest
 from asn1crypto import algos, cms, tsp
 from asn1crypto import x509 as ax
+from coremesh import anchoring as core_anchoring
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
@@ -721,7 +722,7 @@ def test_without_ml_dsa_hybrid_anchors_fail_instead_of_passing(svc, key, tmp_pat
 
     def missing():
         raise ValidationError("ML-DSA needs the Python package cryptography 48 or newer (test)")
-    monkeypatch.setattr(anchoring, "_mldsa", missing)
+    monkeypatch.setattr(core_anchoring, "_mldsa", missing)
     result = svc.verify_audit()
     assert not result["ok"] and any("cannot be checked" in e["error"] and "cryptography 48" in e["error"]
                                     for e in result["anchor_errors"])

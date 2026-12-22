@@ -128,10 +128,10 @@ def test_change_since_the_last_closed_period():
 
 
 def test_api(monkeypatch):
+    from coremesh.http import host_check
     from fastapi.testclient import TestClient
 
     from riskmesh.config import Settings
-    from riskmesh.presentation import host_check
     from riskmesh.presentation.api import create_app
     monkeypatch.setattr(host_check, "LOCAL_NAMES", host_check.LOCAL_NAMES | {"testserver"})
     svc = RiskService(MemoryRepository())

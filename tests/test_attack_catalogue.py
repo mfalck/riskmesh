@@ -273,10 +273,10 @@ def test_the_navigator_layer():
 
 
 def test_coverage_in_the_api_and_on_the_command_line(tmp_path, capsys, monkeypatch):
+    from coremesh.http import host_check
     from fastapi.testclient import TestClient
 
     from riskmesh.config import Settings
-    from riskmesh.presentation import host_check
     from riskmesh.presentation.api import create_app
     from riskmesh.presentation.cli import run
     svc, it, *_ = coverage_world()

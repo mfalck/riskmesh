@@ -15,6 +15,7 @@ from .domain.models import BusinessUnit, SandboxRecord
 from .services import RiskService
 from .services.core import _now
 from .services.currency import CurrencyDefaults
+from .services.integration import owned_elsewhere
 from .services.risk_service import ScoringScale
 from .services.sandboxes import slug_for
 from .storage import create_repository
@@ -70,6 +71,7 @@ def make_service(settings: Settings, actor: Optional[str] = None, source: str = 
     svc.segregation_of_duties = settings.segregation_of_duties
     svc.residual_check = settings.residual_check
     svc.reference_urls = dict(settings.reference_urls)
+    svc.owned = owned_elsewhere(settings.contractmesh_url, settings.assurancemesh_url)
     svc.currency_defaults = CurrencyDefaults(code=settings.currency, impact_bands=tuple(settings.impact_bands),
                                              significant_loss=settings.significant_loss)
     svc.significant_outage_hours = settings.significant_outage_hours
@@ -111,7 +113,8 @@ def _sandbox_settings(settings: Settings, record: SandboxRecord) -> Settings:
         raise ConflictError(f"Sandbox '{record.slug}': its file is outside the sandboxes folder.")
     # the storage of the sandbox itself (sandbox=None: these settings open the file, not the register)
     return replace(settings, backend="sql", sql_url="sqlite:///" + path.as_posix(), sandbox=None,
-                   workspace_title=record.title, audit_signing_key=None, anchor_on_period_close=False)
+                   workspace_title=record.title, audit_signing_key=None, anchor_on_period_close=False,
+                   contractmesh_url=None, assurancemesh_url=None)   # a sandbox may try changes to anything
 
 
 def _check_enabled(settings: Settings) -> None:
@@ -136,6 +139,7 @@ def open_sandbox(parent: RiskService, settings: Settings, slug: str, actor: Opti
     svc = make_service(here, actor, source)
     if parent.role is not None:  # signed in to the workspace, whose users are the sandbox's too
         svc.actor, svc.role = parent.actor, parent.role
+        svc.actor_id = parent.actor_id
     info = svc.sandbox_info()
     if info is None or (info.parent, info.slug) != (settings.workspace, slug):  # not made by RiskMesh as this sandbox
         svc.repo.close()
@@ -170,7 +174,9 @@ def create_sandbox(parent: RiskService, settings: Settings, title: str, expires_
         made = svc = make_service(_sandbox_settings(replace(settings, sandbox=None), record), parent.actor,
                                   parent.source)
         made.actor = parent.actor  # as signed in, without the computer's login name
-        with made.context(actor=parent.actor, source=parent.source, reason=parent.reason):
+        made.actor_id = parent.actor_id
+        with made.context(actor=parent.actor, source=parent.source, reason=parent.reason,
+                          actor_id=parent.actor_id):
             def fill() -> None:
                 if data:
                     made.import_data(data)

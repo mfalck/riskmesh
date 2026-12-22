@@ -216,10 +216,10 @@ def test_the_workbook_and_a_backup_keep_where_a_risk_came_from(svc):
 def test_the_api(svc, monkeypatch):
     import json
 
+    from coremesh.http import host_check
     from fastapi.testclient import TestClient
 
     from riskmesh.config import Settings
-    from riskmesh.presentation import host_check
     from riskmesh.presentation.api import create_app
     monkeypatch.setattr(host_check, "LOCAL_NAMES", host_check.LOCAL_NAMES | {"testserver"})
     odd = workbook([["Titel", "Org", "S", "K"], ["Brand", "IT", 1, 5], ["Tyveri", "IT", None, None]])

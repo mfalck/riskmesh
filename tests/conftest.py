@@ -36,7 +36,7 @@ def quick_closing(request, monkeypatch):
 @pytest.fixture(autouse=True)
 def testclient_is_local(monkeypatch):
     """Starlette's TestClient sends Host: testserver; the open API answers only to localhost (host_check.py)."""
-    from riskmesh.presentation import host_check
+    from coremesh.http import host_check
     monkeypatch.setattr(host_check, "LOCAL_NAMES", host_check.LOCAL_NAMES | {"testserver"})
 
 

@@ -2,7 +2,8 @@
 Known vulnerabilities in the locked packages: looks up every version in requirements.lock in the OSV
 database (https://osv.dev). Sends package names and versions only. Exits with 1 if any has a known
 vulnerability, so CI fails until the package is updated (python tools/lock.py) or the finding is
-judged and listed in IGNORED with a reason.
+judged and listed in IGNORED with a reason. A package locked by address (CoreMesh) is not on PyPI, so it is
+not looked up; its own repository checks its dependencies, and here they are locked and checked like the rest.
 
     python tools/check_packages.py [requirements.lock]
 """

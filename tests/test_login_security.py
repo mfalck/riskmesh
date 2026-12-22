@@ -8,16 +8,16 @@ from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import parse_qs, urlparse
 
 import pytest
-from fastapi import HTTPException
+from coremesh.http import attempts as a
 from fastapi.testclient import TestClient
+from starlette.exceptions import HTTPException
 
 from riskmesh.config import Settings
 from riskmesh.domain.errors import AuthenticationError, ConflictError
 from riskmesh.domain.models import User
-from riskmesh.presentation import attempts as a
 from riskmesh.presentation import cli, oidc
 from riskmesh.presentation.api import create_app
-from riskmesh.presentation.attempts import AttemptLimiter
+from riskmesh.presentation.attempts import PATH_VARIABLE, AttemptLimiter
 from riskmesh.services import RiskService
 from riskmesh.storage import MemoryRepository
 
@@ -49,7 +49,7 @@ def test_spelling_a_name_differently_gives_no_new_attempts(other):
 
 
 def test_workers_count_together(tmp_path, monkeypatch):
-    monkeypatch.setenv(a.PATH_VARIABLE, str(tmp_path / "attempts.db"))
+    monkeypatch.setenv(PATH_VARIABLE, str(tmp_path / "attempts.db"))
     svc, first = make()
     clients = [TestClient(first), TestClient(make(svc=svc)[1])]
     results = [login(clients[i % 2], "admin", "wrong password").status_code for i in range(7)]
@@ -338,9 +338,9 @@ def test_serving_without_login_to_the_network_is_refused_or_warned(monkeypatch, 
 
     import uvicorn
     seen = {}
-    monkeypatch.setattr(uvicorn, "run", lambda *args, **kw: seen.update(kw, folder=os.path.dirname(os.environ[a.PATH_VARIABLE]),
-                                                                       existed=os.path.isdir(os.path.dirname(os.environ[a.PATH_VARIABLE]))))
-    for name in (a.PATH_VARIABLE, "RISKMESH_BACKEND", "RISKMESH_CONFIG"):
+    monkeypatch.setattr(uvicorn, "run", lambda *args, **kw: seen.update(kw, folder=os.path.dirname(os.environ[PATH_VARIABLE]),
+                                                                       existed=os.path.isdir(os.path.dirname(os.environ[PATH_VARIABLE]))))
+    for name in (PATH_VARIABLE, "RISKMESH_BACKEND", "RISKMESH_CONFIG"):
         monkeypatch.setenv(name, os.environ.get(name, ""))
     monkeypatch.setenv("RISKMESH_BACKEND", "memory")
     monkeypatch.delenv("RISKMESH_API_KEY", raising=False)

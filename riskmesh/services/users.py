@@ -25,6 +25,9 @@ from .core import ServiceCore
 SCRYPT_N, SCRYPT_R, SCRYPT_P = 2 ** 14, 8, 1
 MIN_PASSWORD_LENGTH = 10
 SESSION_HOURS = 12
+# A user who signs in with single sign-on can be closed at the identity provider, and RiskMesh does not learn of
+# it: a session or API token of theirs works until it expires. So their API tokens last at most this long.
+SSO_TOKEN_DAYS = 30
 USERNAME_RE = re.compile(r"^[A-Za-z0-9._@\-]{2,100}$")
 
 
@@ -194,6 +197,8 @@ class UserAdmin(ServiceCore):
             raise ValidationError("token_type must be 'session' or 'api'.")
         if hours is None and token_type == "session":
             hours = SESSION_HOURS
+        if user.auth_source == "oidc" and token_type == "api" and (hours is None or hours > SSO_TOKEN_DAYS * 24):
+            hours = SSO_TOKEN_DAYS * 24   # see SSO_TOKEN_DAYS
         token = "rm_" + secrets.token_urlsafe(32)
         record = ApiToken(user_id=user.id, token_hash=token_hash(token), token_type=token_type,
                           name=name or token_type,
