@@ -6,6 +6,31 @@ model computes the distribution of annual losses and reports expected annual
 loss, P90, VaR/TVaR 99 per risk, per business unit (rolled up through the
 hierarchy) and in total.
 
+## One of three programs
+
+RiskMesh works on its own, with everything described below. It can also run
+beside two other programs, so that it concentrates on the risks:
+
+| Program | Answers | Owns |
+|---|---|---|
+| **RiskMesh** | What can it cost us, and what is worth doing? | risks, estimates, scenarios, a control's effect on a risk, its cost and lifetime, the calculations, appetite, insurance, KRIs, incidents |
+| [ContractMesh](https://github.com/mfalck/contractmesh) | What have we agreed to do, and do we? | contracts, requirements, compliance, gaps, activities, and suppliers, services and customers |
+| [AssuranceMesh](https://github.com/mfalck/assurancemesh) | Do the controls work? | controls, their implementations, tests, assessments, findings and assurance reports |
+
+They share a library, [CoreMesh](https://github.com/mfalck/coremesh), and
+nothing else: each has its own database, and they call each other's APIs.
+**Without `[integration]` in the configuration nothing changes**, and RiskMesh
+owns all of it. With it, `riskmesh sync` brings in a copy of what the others
+own, and RiskMesh refuses to change that copy: new suppliers, controls, tests,
+findings and assurance reports are then recorded there. This also stops the
+import of findings lists and assurance reports in RiskMesh, which neither of
+the others can read from Excel or PDF yet.
+
+How to set the three up is in
+[CoreMesh's guide](https://github.com/mfalck/coremesh/blob/main/docs/running-together.md),
+and what RiskMesh keeps as its own under
+[Third parties](#third-parties-suppliers-services-and-customers).
+
 ## Architecture: three tiers
 
 ```

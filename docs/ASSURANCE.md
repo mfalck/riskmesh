@@ -10,6 +10,11 @@ Two kinds of auditor's paper come into RiskMesh:
 
 [Danish version](ASSURANCE.da.md).
 
+> **With AssuranceMesh.** This guide is for RiskMesh on its own. When `[integration]` names
+> [AssuranceMesh](https://github.com/mfalck/assurancemesh), that owns the reports and the findings, and RiskMesh refuses
+> to import either. Reading a PDF into a draft still works, but AssuranceMesh cannot read the draft or an Excel list:
+> record them there over its API, and `riskmesh sync` brings them here.
+
 ## Suppliers' assurance reports: PDF → draft → review → import
 
 The reports are laid out by each audit firm in its own way, so RiskMesh does
