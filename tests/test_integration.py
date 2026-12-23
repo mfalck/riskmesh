@@ -422,3 +422,23 @@ def test_the_sync_brings_how_a_test_was_done_and_who_accepted_a_finding(svc):
     assert (t.tester, t.method, t.sample_size, t.exceptions, t.evidence) == ("Test Person", "reperformance", 25, 2, "ev-1")
     assert (f.status, f.accepted_on, f.accepted_by, f.accepted_until, f.acceptance_reason) == \
         ("ACCEPTED", "2026-03-01", "Example Director", "2027-03-01", "Small")
+
+
+@pytest.mark.parametrize("how", [
+    {},
+    {"tester": "Test Person", "method": "sample of restores", "sample_size": 25, "exceptions": 2, "evidence": "Binder 4",
+     "dimension": "DESIGN"}])
+def test_how_a_test_moved_from_riskmesh_was_done_stays_as_recorded_here(svc, how):
+    """AssuranceMesh's import has stand-ins for it: they are not a tester, a method or a missing sample."""
+    am = assurancemesh()
+    tests = am.routes[f"/api/v1/controls/{CTL}"]["tests"]
+    moved = tests.pop()
+    _sync(svc, am=am)
+    with svc.syncing():
+        svc._create(ControlEvent, id=TST, control_id=CTL, date="2026-03-31", event_type="TEST", status="PASSED",
+                    description="Restore test", **how)
+    before = svc.repo.get(ControlEvent, TST).to_dict()
+    tests.append({**moved, "performed_by": "recorded in RiskMesh", "dimension": "OPERATING_EFFECTIVENESS",
+                  "sample_size": None, "exceptions": 0, "evidence_ids": []})
+    assert _sync(svc, am=am)["AssuranceMesh"] == {"created": 0, "updated": 0}
+    assert svc.repo.get(ControlEvent, TST).to_dict() == before
