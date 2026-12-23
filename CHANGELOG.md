@@ -87,6 +87,9 @@
   supplier. Services it does not cover are named.
 - **Reports from AssuranceMesh keep their exceptions**, their findings are on the
   supplier, and which of your controls do a CUEC is kept across syncs.
+- **How a control test was done is kept** when the test was moved from RiskMesh to
+  AssuranceMesh: `riskmesh sync` replaced its tester, method, sample, exceptions,
+  evidence and dimension with the import's stand-ins.
 - **Supplier concentration** finds a supplier's risks through what it takes down,
   with their P99, a scenario of losing the supplier until the exit is done, and
   groups by parent company and country. A backup that runs on the other one, or
