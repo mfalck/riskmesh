@@ -45,9 +45,14 @@ DATE = (rf"(?:\d{{1,2}}\.?\s+(?:{_MONTH})\.?\s+\d{{4}}|(?:{_MONTH})\.?\s+\d{{1,2
 PERIOD = re.compile(rf"(?:period|perioden)\s+(?:from\s+|fra\s+og\s+med\s+|fra\s+)?({DATE})\s*"
                     rf"(?:to|through|until|til\s+og\s+med|til|-|–)\s*({DATE})", re.I)
 
-NO_DEVIATION = ("no exceptions noted", "no exception noted", "no deviations noted", "no deviation noted",
-                "no exceptions", "no deviations", "ingen afvigelser", "ingen bemærkninger",
-                "ingen væsentlige afvigelser", "ingen afvigelse")
+NO_DEVIATION = re.compile(
+    r"\bno (?:exceptions?|deviations?)(?: (?:or|and) (?:exceptions?|deviations?))?\b(?: (?:were |was )?noted\b)?"
+    r"|\bingen (?:væsentlige )?(?:afvigelser?|bemærkninger)(?: (?:eller|og) (?:afvigelser?|bemærkninger))?\b", re.I)
+# what takes back some of "no deviations noted" when it stands beside it
+RESERVATION = re.compile(
+    r"\b(?:except|however|but|although|though|other than|apart from|with the exception of"
+    r"|bortset|undtagen|undtagelse|dog|men|imidlertid|på nær|ud over)\b", re.I)
+COUNT = re.compile(r"(\d+)\s+(?:out of|of|ud af|af)\s+(?:the\s+|de\s+)?(\d+)", re.I)
 DEVIATION_WORDS = ("exception", "deviation", "afvigelse", "afvigelser", "not operating", "ikke fungeret")
 AUDIT_FIRMS = ("PricewaterhouseCoopers", "PwC", "Deloitte", "Ernst & Young", "EY", "KPMG", "BDO",
                "Grant Thornton", "Beierholm", "Baker Tilly", "Crowe", "RSM", "Forvis Mazars", "Mazars",
@@ -55,6 +60,21 @@ AUDIT_FIRMS = ("PricewaterhouseCoopers", "PwC", "Deloitte", "Ernst & Young", "EY
 
 CUEC_HEADING = re.compile(r"complementary user[\s-]+entity controls|user[\s-]+entity controls|"
                           r"komplementerende kontroller|kontroller hos (?:brugervirksomhed|kunden)", re.I)
+# "except for" is a reservation in the opinion only in the sentence that gives it: a test's result may say it too.
+# A full stop before a small letter or a digit ("1. januar") does not end the sentence.
+_SENTENCE = r"(?:[^.]|\.(?=\s*(?-i:[a-zæøå0-9]))){0,300}?"
+_EXCEPT = r"\b(?:except for|with the exception of|bortset fra|med undtagelse af)\b"
+_OUR_OPINION = r"\b(?:in our opinion|vores opfattelse)\b"
+RESERVED_OPINIONS = {
+    "adverse": r"adverse opinion|afkræftende konklusion",
+    "disclaimer": r"disclaimer of opinion|manglende konklusion",
+    "qualified": (r"(?<!un)(?<!un-)(?<!un- )qualified opinion|konklusion med forbehold"
+                  rf"|{_OUR_OPINION}{_SENTENCE}{_EXCEPT}|{_EXCEPT}{_SENTENCE}{_OUR_OPINION}")}
+CLEAN_OPINION = {"unqualified": (r"un(?:- ?)?qualified opinion|konklusion uden forbehold|in our opinion"
+                                 r"|efter vores opfattelse|det er vores opfattelse")}
+# also said in a clean report, of a part that was not examined: a disclaimer only when no opinion is given
+NO_OPINION = {"disclaimer": (r"do(?:es)? not express an opinion|afstår fra at (?:give|udtrykke) en konklusion"
+                             r"|udtrykker (?:derfor |således )?ingen konklusion")}
 OBJECTIVE = re.compile(r"^\s*(?:control objective|kontrolmål)\b[\s:.-]*(.*)$", re.I)
 BULLET = re.compile(r"^\s*(?:[•·▪◦*–-]|\d{1,2}[.)]|[a-z][.)])\s+")
 
@@ -87,6 +107,7 @@ def deviations_of(result: Optional[str], test: Optional[str] = None) -> Tuple[Op
     """
     From a tested control's result (and the test, for the sample): (deviations, sample, kind), kind being
     "none" (no deviations noted), "deviation" or "unknown". A count is read from "2 of 25" / "2 ud af 25".
+    "No deviations noted" with a reservation is a deviation when the reservation gives one count, else unknown.
     """
     text = " ".join(str(result or "").split()).lower()
     sample = None
@@ -96,9 +117,17 @@ def deviations_of(result: Optional[str], test: Optional[str] = None) -> Tuple[Op
         sample = int(m[1])
     if not text:
         return None, sample, "unknown"
-    if any(p in text for p in NO_DEVIATION):
+    if NO_DEVIATION.search(text):
+        rest = NO_DEVIATION.sub(" ", text)
+        but = RESERVATION.search(rest)
+        counts = [(int(c[1]), int(c[2])) for c in COUNT.finditer(rest, but.end() if but else 0)
+                  if 0 < int(c[1]) <= int(c[2])]
+        if but and len(counts) == 1:
+            return counts[0][0], counts[0][1], "deviation"
+        if but or counts or any(w in rest for w in DEVIATION_WORDS):
+            return None, sample, "unknown"
         return 0, sample, "none"
-    m = re.search(r"(\d+)\s+(?:out of|of|ud af|af)\s+(?:the\s+|de\s+)?(\d+)", text)
+    m = COUNT.search(text)
     if m and int(m[1]) <= int(m[2]):
         return int(m[1]), int(m[2]), "deviation"
     if any(w in text for w in DEVIATION_WORDS):
@@ -283,18 +312,19 @@ def extract(content: bytes, filename: str = "report.pdf") -> Dict[str, Any]:
         keep("period_end", period[1], end is not None)
     if not end:
         notes.append("The period was not found: fill in period_start and period_end.")
-    opinion, page, sure = _count(pages, {
-        "adverse": r"adverse opinion|afkræftende konklusion",
-        "disclaimer": r"do not express an opinion|disclaimer of opinion|afstår fra at (?:give|udtrykke) en konklusion",
-        "qualified": r"qualified opinion|except for the|konklusion med forbehold|bortset fra",
-        "unqualified": r"in our opinion|efter vores opfattelse|det er vores opfattelse"})
-    if opinion == "unqualified":
-        # "in our opinion" is in every opinion; any qualifying wording wins over it
-        other, page2, _ = _count(pages, {"adverse": r"adverse opinion|afkræftende konklusion",
-                                         "disclaimer": r"do not express an opinion|disclaimer of opinion",
-                                         "qualified": r"qualified opinion|except for the|konklusion med forbehold"})
-        if other:
-            opinion, page, sure = other, page2, False
+    # "in our opinion" is in every opinion; any qualifying wording wins over it
+    opinion, page, sure = _count(pages, RESERVED_OPINIONS)
+    clean, clean_page, clean_sure = _count(pages, CLEAN_OPINION)
+    withheld, withheld_page, _ = _count(pages, NO_OPINION)
+    if opinion is None and clean:
+        opinion, page, sure = clean, clean_page, clean_sure and not withheld
+        if withheld:
+            notes.append(f"The auditor gives an opinion, but expresses none on something (page {withheld_page}): "
+                         "check that it is only a part that was not examined.")
+    elif opinion is None:
+        opinion, page, sure = withheld, withheld_page, False
+    elif clean:
+        sure = False
     keep("opinion", page, sure)
     if opinion is None:
         notes.append("The opinion was not found: fill in unqualified, qualified, adverse or disclaimer.")
