@@ -1499,5 +1499,10 @@
 "The calibrated frequency has moved outside the interval the decision was made on.": "Den kalibrerede hyppighed har flyttet sig ud af det interval, beslutningen byggede på.",
 "The decision is from {}, more than a year ago.": "Beslutningen er fra {}, for mere end et år siden.",
 "Probability of secondary loss after controls": "Sandsynlighed for sekundært tab efter kontroller",
-"Secondary loss after controls": "Sekundært tab efter kontroller"
+"Secondary loss after controls": "Sekundært tab efter kontroller",
+"{}: never synced": "{}: aldrig synkroniseret",
+"{}: synced {} UTC (today)": "{}: synkroniseret {} UTC (i dag)",
+"{}: synced {} UTC (1 day ago)": "{}: synkroniseret {} UTC (for 1 dag siden)",
+"{}: synced {} UTC ({} days ago)": "{}: synkroniseret {} UTC (for {} dage siden)",
+"Run `riskmesh sync` to fetch again.": "Kør `riskmesh sync` for at hente igen."
 }

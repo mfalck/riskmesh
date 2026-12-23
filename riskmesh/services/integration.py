@@ -12,6 +12,7 @@ Without [integration] nothing here has any effect.
 
 import dataclasses
 import os
+import uuid
 from contextlib import contextmanager
 from typing import Any, Dict, FrozenSet, Iterable, Iterator, List, Optional, Tuple
 
@@ -279,6 +280,35 @@ def _person_id(svc: Any, name: Optional[str]) -> Optional[str]:
     return found[0].id if found else None
 
 
+def sync_status(svc: Any, contractmesh_url: Optional[str], assurancemesh_url: Optional[str],
+                now: Optional[str] = None) -> List[Dict[str, Any]]:
+    """For each configured application: when RiskMesh last fetched from it, by whom, and how many days ago
+    (None: never). A copy is only as fresh as this, whether or not the sync changed anything."""
+    from datetime import datetime, timezone
+    last = last_syncs(svc)
+    today = datetime.fromisoformat(now) if now else datetime.now(timezone.utc)
+    out = []
+    for name, url in (("ContractMesh", contractmesh_url), ("AssuranceMesh", assurancemesh_url)):
+        if not url:
+            continue
+        seen = last.get(name)
+        days = None
+        if seen:
+            at = datetime.fromisoformat(seen["at"]).replace(tzinfo=timezone.utc)
+            days = max(0, (today - at).days)
+        out.append({"app": name, "address": url, "at": seen["at"] if seen else None,
+                    "by": seen["by"] if seen else None, "details": seen["details"] if seen else None,
+                    "days_ago": days})
+    return out
+
+
+def describe_sync(row: Dict[str, Any]) -> str:
+    if row["at"] is None:
+        return f"{row['app']}: never synced"
+    ago = "today" if row["days_ago"] == 0 else "1 day ago" if row["days_ago"] == 1 else f"{row['days_ago']} days ago"
+    return f"{row['app']}: synced {row['at'][:16].replace('T', ' ')} UTC ({ago}) by {row['by']}"
+
+
 def sync(svc: Any, contractmesh_url: Optional[str], assurancemesh_url: Optional[str],
          clients: Optional[Dict[str, Any]] = None, unit_id: Optional[str] = None,
          remove_missing: bool = False) -> Dict[str, Any]:
@@ -287,15 +317,40 @@ def sync(svc: Any, contractmesh_url: Optional[str], assurancemesh_url: Optional[
     or, if anything is refused, nothing. New services and controls go in unit_id. Per application the report
     has the number created and updated and, when there are any, `moved` (risks whose expected loss changed),
     `missing` (what is here but no longer there: deleted only with remove_missing) and `notes`.
+
+    The sync has one correlation id (the request's, or a new one), sent to the other applications and kept in
+    the audit entries here, so its calls can be followed in all three logs. The person who syncs is named to
+    them in X-On-Behalf-Of.
     """
+    saved = svc.correlation_id
+    svc.correlation_id = saved or str(uuid.uuid4())
+    try:
+        return _pull(svc, contractmesh_url, assurancemesh_url, clients or {}, unit_id, remove_missing)
+    finally:
+        svc.correlation_id = saved
+
+
+def _identify(client: Any, svc: Any) -> Any:
+    """The headers that tell the other application which action this is, and whom RiskMesh acts for."""
+    headers = getattr(client, "headers", None)
+    if headers is not None:
+        headers["X-Correlation-ID"] = svc.correlation_id
+        if svc.actor and svc.actor not in ("system", "anonymous"):
+            headers["X-On-Behalf-Of"] = svc.actor[:200]
+        else:
+            headers.pop("X-On-Behalf-Of", None)
+    return client
+
+
+def _pull(svc: Any, contractmesh_url: Optional[str], assurancemesh_url: Optional[str], clients: Dict[str, Any],
+          unit_id: Optional[str], remove_missing: bool) -> Dict[str, Any]:
     if unit_id:
         from ..domain.models import BusinessUnit
         if svc.repo.get(BusinessUnit, unit_id) is None:
             raise ValidationError(f"There is no unit {unit_id!r} (riskmesh unit list).")
-    clients = clients or {}
     report: Dict[str, Any] = {}
     if contractmesh_url:
-        c = clients.get("ContractMesh") or _client(contractmesh_url, "ContractMesh")
+        c = _identify(clients.get("ContractMesh") or _client(contractmesh_url, "ContractMesh"), svc)
         counts: Dict[str, Any] = {"created": 0, "updated": 0}
         suppliers, services = _get(c, "/api/v1/suppliers"), _get(c, "/api/v1/services")
         customers, agreements = _get(c, "/api/v1/customers"), _get(c, "/api/v1/agreements")
@@ -341,7 +396,7 @@ def sync(svc: Any, contractmesh_url: Optional[str], assurancemesh_url: Optional[
                                          ("notes", notes)) if v})
         report["ContractMesh"] = counts
     if assurancemesh_url:
-        a = clients.get("AssuranceMesh") or _client(assurancemesh_url, "AssuranceMesh")
+        a = _identify(clients.get("AssuranceMesh") or _client(assurancemesh_url, "AssuranceMesh"), svc)
         counts = {"created": 0, "updated": 0}
         gone: List[Dict[str, Any]] = []
         controls = _get(a, "/api/v1/controls")

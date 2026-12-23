@@ -107,6 +107,7 @@ GET    /api/incidents                                                         vi
 GET    /api/incidents/overview                                                viewer
 GET    /api/incidents/{incident_id}                                           viewer
 GET    /api/incidents/{incident_id}/deadlines                                 viewer
+GET    /api/integration/syncs                                                 viewer
 GET    /api/kris                                                              viewer
 GET    /api/kris/overview                                                     viewer
 GET    /api/kris/{kri_id}/readings                                            viewer

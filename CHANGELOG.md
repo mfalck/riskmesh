@@ -116,6 +116,20 @@
 
 ### Added
 
+- **One action followed through the three programs.** The API takes the caller's
+  correlation id (`X-Correlation-ID` or W3C `traceparent`), or makes one, sends
+  it back, and keeps it in every audit entry the request writes, with whom a
+  calling application says it acts for (`X-On-Behalf-Of`, a statement, never a
+  right). A sync sends one id, and the person who runs it, to ContractMesh and
+  AssuranceMesh. Entries get hash version 3, which covers both; earlier entries
+  still verify.
+- **When RiskMesh last synced**: `riskmesh sync --last`, `GET
+  /api/integration/syncs`, and at the bottom right of the desktop program, in
+  amber when it is more than a week ago or never.
+- **An analysis request can say what it answers.** `POST /api/simulations` takes
+  `request` (the application, the request's id, its question and the control
+  status it was based on). RiskMesh records it with the run in the audit log
+  and never calculates with it; a stored run can answer several requests.
 - **Settings and builds in the audit log.** The first change under other settings
   or another version of RiskMesh records them, and a stored run keeps a hash of
   the program that made it.
