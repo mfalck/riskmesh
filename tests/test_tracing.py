@@ -4,6 +4,7 @@ application acts for are kept in the audit log, sent on by a sync, and an analys
 recorded with the run it gets. Also when RiskMesh last synced. The data is invented.
 """
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from test_integration import FakeApp, assurancemesh, contractmesh
@@ -59,7 +60,7 @@ class Recording(FakeApp):
 
     def __init__(self, app):
         super().__init__(app.routes)
-        self.headers = {"Authorization": "Bearer invented"}
+        self.headers = httpx.Headers({"Authorization": "Bearer invented"})
 
 
 def test_a_sync_sends_one_correlation_id_and_whom_it_acts_for_and_keeps_it_here(svc):
