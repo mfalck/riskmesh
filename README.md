@@ -1436,7 +1436,10 @@ number, the closing date and the matrix, but not the history. The API is under
 > bound, and one under a contract that has ended is left out. A sync never builds a control's effect in. When AssuranceMesh says that a control is implemented, *Implement* on the
 > Decisions page builds its effect into its risks, once; do it only if the estimates do not include it already. When
 > it is no longer implemented there, `riskmesh sync` names the risks its effect is still in, and
-> `riskmesh sync --take-out-effects` takes it out. Without `[integration]` nothing changes. To move existing data: `riskmesh export`, then `import-riskmesh` in each
+> `riskmesh sync --take-out-effects` takes it out. `riskmesh sync --last` (and `GET /api/integration/syncs`) says
+> when each was last fetched, and the desktop program shows it at the bottom right, in amber after a week. An
+> analysis request from ContractMesh can name the request and the control status it was based on; RiskMesh records
+> them with the run in the audit log (`ANSWER`) and never calculates with them. Without `[integration]` nothing changes. To move existing data: `riskmesh export`, then `import-riskmesh` in each
 > of them, on copies first.
 
 For organisations that are a supplier themselves (for example to customers
@@ -2575,6 +2578,8 @@ Every change made through RiskMesh appends one entry per affected entity:
 | `user_id` | the logged-in user; without login `[user] name` or `anonymous` (API), the login name or `--user` (CLI, GUI), with the login name added when it is another: `Anna (login abc123)` |
 | `source` | `api`, `cli`, or `import:<file>:sha256:<hash of the imported content>` |
 | `reason` | why: `X-Change-Reason` header (URL-encoded) or `--reason` |
+| `correlation_id` | the request's id: the caller's `X-Correlation-ID` (or the trace id of a W3C `traceparent`), else a new one, sent back in the answer. A sync has one id, which it sends to ContractMesh and AssuranceMesh, so one action can be followed in all three logs |
+| `on_behalf_of` | whom a calling application says it acts for (`X-On-Behalf-Of`): recorded as its statement, never a right. A sync names the person who runs it to the others |
 | `changes` | field-level `{field: [before, after]}` |
 | `state_hash` | SHA-256 of the entity after the change |
 | `prev_hash`, `hash` | SHA-256 chain: each entry's hash covers all its fields and the previous hash |

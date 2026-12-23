@@ -2109,6 +2109,7 @@ def build_parser() -> argparse.ArgumentParser:
     syn.add_argument("--take-out-effects", action="store_true",
                      help="also take the built-in effect of controls that are no longer implemented out of their risks")
     syn.add_argument("--unit", help="the unit to put new services and controls in (can be changed afterwards)")
+    syn.add_argument("--last", action="store_true", help="only show when each application was last synced")
     exp = sub.add_parser("export", help="export all data to a JSON file")
     exp.add_argument("file")
     imp = sub.add_parser("import", help="import a JSON export (replaces data)")
@@ -2762,6 +2763,10 @@ def run(args, svc: RiskService) -> int:
         if svc.is_sandbox or not any(args.integration):
             raise ValidationError("Nothing to sync: name ContractMesh or AssuranceMesh under [integration] "
                                   "(a sandbox is not synced).")
+        if args.last:
+            for row in integration.sync_status(svc, *args.integration):
+                print(integration.describe_sync(row) + (f": {row['details']}" if row["details"] else ""))
+            return 0
         for app, counts in integration.sync(svc, args.integration[0], args.integration[1], unit_id=args.unit,
                                             remove_missing=args.remove_missing).items():
             print(f"{app}: {counts['created']} new, {counts['updated']} changed")

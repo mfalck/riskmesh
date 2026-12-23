@@ -126,7 +126,7 @@ def test_the_audit_log_records_the_users_id():
                     headers={"Authorization": f"Bearer {token}"})
     assert r.status_code in (200, 201), r.text
     entry = [e for e in svc.list_audit() if e.entity_type == "person"][-1]
-    assert (entry.user_id, entry.actor_id, entry.hash_version) == ("admin", admin.id, 2)
+    assert (entry.user_id, entry.actor_id, entry.hash_version) == ("admin", admin.id, audit.HASH_VERSION)
     assert svc.verify_audit()["ok"]
 
 

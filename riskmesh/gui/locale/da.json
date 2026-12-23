@@ -1490,5 +1490,10 @@
 "Record a decision someone has made: until when it holds and where it is written down are required, and it cannot be changed afterwards. The risk's expected loss and its loss in the worst 1% of years are kept with it; when either has risen by more than 5% since, the acceptance is up for a new decision.": "Registrér en beslutning, som nogen har truffet: Hvor længe den gælder, og hvor den er skrevet ned, skal angives, og den kan ikke ændres bagefter. Risikoens forventede tab og dens tab i de værste 1 % af årene gemmes med den; når et af dem siden er steget med mere end 5 %, skal der træffes en ny beslutning.",
 "Delete this test of the control?\n\nReason (recorded in the audit log):": "Slet denne test af kontrollen?\n\nBegrundelse (registreres i revisionsloggen):",
 "Delete this acceptance? Only for one recorded by mistake; withdraw one that no longer holds.\n\nReason (recorded in the audit log):": "Slet denne accept? Kun hvis den er registreret ved en fejl; træk en accept tilbage, hvis den ikke længere gælder.\n\nBegrundelse (registreres i revisionsloggen):",
-"Delete the finding '{}'?\n\nReason (recorded in the audit log):": "Slet fundet '{}'?\n\nBegrundelse (registreres i revisionsloggen):"
+"Delete the finding '{}'?\n\nReason (recorded in the audit log):": "Slet fundet '{}'?\n\nBegrundelse (registreres i revisionsloggen):",
+"{}: never synced": "{}: aldrig synkroniseret",
+"{}: synced {} UTC (today)": "{}: synkroniseret {} UTC (i dag)",
+"{}: synced {} UTC (1 day ago)": "{}: synkroniseret {} UTC (for 1 dag siden)",
+"{}: synced {} UTC ({} days ago)": "{}: synkroniseret {} UTC (for {} dage siden)",
+"Run `riskmesh sync` to fetch again.": "Kør `riskmesh sync` for at hente igen."
 }

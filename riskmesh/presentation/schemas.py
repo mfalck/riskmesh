@@ -1270,6 +1270,17 @@ class AuditEntryOut(_Out):
 
 # -- Simulation -------------------------------------------------------------
 
+class AnalysisRequestRef(_In):
+    """The request in another application (ContractMesh) that this analysis answers, and what it was based on.
+    RiskMesh records it with the run, as the caller's statement; nothing in it changes the calculation."""
+    app: str = Field(..., min_length=1, max_length=40, description="e.g. contractmesh")
+    id: str = Field(..., min_length=1, max_length=80, description="the request's id there")
+    question: Optional[str] = Field(None, max_length=2000)
+    control_status: List[Dict[str, Any]] = Field(
+        default_factory=list, max_length=500,
+        description="the status of the controls concerned, as the caller last read it from AssuranceMesh")
+
+
 class SimulationRequest(_In):
     engine: Literal["analytic", "monte_carlo"] = Field(
         "analytic", description="analytic = exact distributions via FFT; monte_carlo = simulation")
@@ -1281,6 +1292,7 @@ class SimulationRequest(_In):
     unit_id: Optional[str] = Field(None, description="Only risks in this unit and its children")
     cache: bool = Field(True, description="Reuse a stored run with the same data and settings")
     label: Optional[str] = Field(None, max_length=200, description="Name the run, e.g. 'Board meeting'")
+    request: Optional[AnalysisRequestRef] = Field(None, description="The request in another application this answers")
 
 
 class RunLabel(_In):

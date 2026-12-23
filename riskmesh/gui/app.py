@@ -36,6 +36,7 @@ from ..services.datasets import DATASETS
 from ..services.datasets import seed as seed_dataset
 from . import widgets
 from .dialogs import LoginDialog
+from .i18n import tr
 from .pages import (
     AcceptancesPage,
     AnalysisPage,
@@ -231,6 +232,7 @@ class MainWindow(QMainWindow):
         """After a change: refresh the visible page now; others refresh when opened."""
         self._names_changed()
         self._show_demo()  # an import or loading an example can change it
+        self._show_syncs()
         guarded(self, self.stack.currentWidget().refresh)
 
     def _show_demo(self) -> None:
@@ -383,6 +385,23 @@ class MainWindow(QMainWindow):
                        f"User: <b>{html.escape(str(self.svc.actor))}</b>{role}")
         label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.statusBar().addWidget(label)
+        self.sync_label = QLabel()
+        self.statusBar().addPermanentWidget(self.sync_label)
+        self._show_syncs()
+
+    def _show_syncs(self) -> None:
+        """When the copy of ContractMesh's and AssuranceMesh's data was last fetched (riskmesh sync)."""
+        from ..services.integration import describe_sync, sync_status
+        if not hasattr(self, "sync_label"):
+            return
+        rows = [] if self.svc.is_sandbox else sync_status(self.svc, self.settings.contractmesh_url,
+                                                          self.settings.assurancemesh_url)
+        old = [r for r in rows if r["days_ago"] is None or r["days_ago"] > 7]
+        parts = [tr(describe_sync(r).split(" by ")[0]) for r in rows]
+        self.sync_label.setText(" | ".join(parts))
+        self.sync_label.setToolTip("\n".join([*parts, tr("Run `riskmesh sync` to fetch again.")]))
+        self.sync_label.setStyleSheet("color: #b45309;" if old else "")
+        self.sync_label.setVisible(bool(rows))
 
     # -- actions -------------------------------------------------------------------
 
