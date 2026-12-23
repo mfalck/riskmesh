@@ -327,6 +327,7 @@ class ScoreOut(BaseModel):
     annual_probability: float
     typical_event_loss: float
     expected_annual_loss: float
+    rare_severe: bool = False
 
 
 class RiskScoresOut(BaseModel):
@@ -1276,8 +1277,9 @@ class AuditEntryOut(_Out):
 class SimulationRequest(_In):
     engine: Literal["analytic", "monte_carlo"] = Field(
         "analytic", description="analytic = exact distributions via FFT; monte_carlo = simulation")
-    n_trials: int = Field(10_000, ge=100, le=1_000_000, description="Monte Carlo only")
-    seed: Optional[int] = Field(None, description="Monte Carlo only")
+    n_trials: int = Field(50_000, ge=100, le=1_000_000, description="Monte Carlo only")
+    seed: Optional[int] = Field(42, description="Monte Carlo only: the same seed gives the same figures; null for "
+                                                "other years each time")
     vary_drivers: bool = Field(False, description="Analytic only: include the drivers' variation from year to "
                                                    "year, without simulation")
     residual: bool = True

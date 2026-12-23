@@ -157,7 +157,7 @@ class Scenarios(ServiceCore):
                                       service_id=sc.outage_service_id)
                 outage = {"source": st["source"]["name"], "hours": sc.outage_hours, "cost": st["total"],
                           "own_cost": st["own_cost"], "penalties": st["penalties"],
-                          "notification_deadlines_missed": st["notification_deadlines_missed"]}
+                          "notify_within": st["notify_within"]}
             except Exception:  # the supplier/service was deleted
                 missing.append("outage source")
         before = _today["summary"]

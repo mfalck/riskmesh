@@ -1667,7 +1667,7 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     @api.post("/simulations/compare", tags=["analysis"])
     @needs("viewer")
     @analysis
-    def compare(n_trials: int = 10_000, seed: int = 42, unit_id: Optional[str] = None,
+    def compare(n_trials: int = 50_000, seed: int = 42, unit_id: Optional[str] = None,
                       engine: str = "analytic", cache: bool = True, label: Optional[str] = None,
                       vary_drivers: bool = False):
         """

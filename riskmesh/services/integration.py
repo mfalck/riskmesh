@@ -126,6 +126,12 @@ def _source_head(client: Any) -> Optional[Dict[str, Any]]:
         if isinstance(said, dict) else None
 
 
+def _reason(owner: str, head: Optional[Dict[str, Any]]) -> str:
+    """Why these changes: who made them and why is in the other application's log, up to the entry named here."""
+    seq = (head or {}).get("head_seq")
+    return f"From {owner}" + (f", as of entry {seq} of its audit log" if seq is not None else "")
+
+
 def _record(svc: Any, owner: str, client: Any, head: Optional[Dict[str, Any]], counts: Dict[str, int],
             missing: int) -> None:
     """One entry in the audit log for each sync, also one that changed nothing: how fresh the copy is."""
@@ -334,7 +340,7 @@ def sync(svc: Any, contractmesh_url: Optional[str], assurancemesh_url: Optional[
                                           Supplier: [x["id"] for x in suppliers]}, remove_missing))
             _record(svc, "ContractMesh", c, head_c, counts, len(missing))
         before = _losses(svc)
-        with svc.syncing(), svc.context(source="sync:contractmesh", reason="From ContractMesh"):
+        with svc.syncing(), svc.context(source="sync:contractmesh", reason=_reason("ContractMesh", head_c)):
             svc.as_one_change(pull_contractmesh)
         counts.update({k: v for k, v in (("moved", _moved(before, _losses(svc))), ("missing", missing),
                                          ("notes", notes)) if v})
@@ -436,7 +442,7 @@ def sync(svc: Any, contractmesh_url: Optional[str], assurancemesh_url: Optional[
                 Control: [x["id"] for x in controls]}, remove_missing))
             _record(svc, "AssuranceMesh", a, head, counts, len(gone))
         before = _losses(svc)
-        with svc.syncing(), svc.context(source="sync:assurancemesh", reason="From AssuranceMesh"):
+        with svc.syncing(), svc.context(source="sync:assurancemesh", reason=_reason("AssuranceMesh", head)):
             svc.as_one_change(pull_assurancemesh)
         counts.update({k: v for k, v in (("moved", _moved(before, _losses(svc))), ("missing", gone)) if v})
         report["AssuranceMesh"] = counts

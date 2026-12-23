@@ -339,7 +339,8 @@ def seed_demo(svc: RiskService, today: Optional[date] = None) -> None:
                        impact_reduction=0.6, description="Fail-over within minutes instead of hours")
     svc.create_control(it.id, "Second hosting provider", control_type="CORRECTIVE", owner_id=jane.id,
                        risk_ids=[outage.id], implementation_cost=400_000, annual_cost=120_000,
-                       frequency_reduction=0.3, impact_reduction=0.3, description="Also the exit plan DORA asks for")
+                       frequency_reduction=0.3, impact_reduction=0.3, description="Also the exit plan DORA asks for. Valued as a rough "
+                       "share; once chosen, enter the provider on the service as a backup instead of keeping this effect")
     svc.create_control(finance.id, "Call-back verification of new payees", control_type="PREVENTIVE",
                        owner_id=john.id, risk_ids=[fraud.id], implementation_cost=20_000, annual_cost=15_000,
                        frequency_reduction=0.6, technique_ids=["T1534"])
@@ -417,22 +418,22 @@ def seed_demo(svc: RiskService, today: Optional[date] = None) -> None:
 def _demo_scan(D: Dates) -> bytes:
     """A small Qualys-style export: report header, then one row per vulnerability."""
     lines = ['"Scan Results","Demo Company A/S"', f'"Scan date","{D.us("11/15/2026")}"', "",
-             '"IP","DNS","QID","Title","Severity","Vuln Status","First Detected","Last Detected","Date Last Fixed"']
-    rows = [  # (host, qid, title, severity, first found, fixed)
-        ("srv-web01", "38170", "OpenSSL buffer overflow", 5, "9/2/2026", "9/9/2026"),
-        ("srv-web01", "38171", "Apache HTTP Server request smuggling", 5, "9/16/2026", "9/24/2026"),
-        ("srv-db01", "19501", "PostgreSQL privilege escalation", 5, "9/16/2026", "10/20/2026"),
-        ("srv-app02", "91001", "Windows SMB remote code execution", 5, "10/1/2026", "10/9/2026"),
-        ("srv-app02", "91002", "Windows kernel elevation of privilege", 5, "10/14/2026", "10/24/2026"),
-        ("srv-pay01", "91003", "Microsoft Exchange remote code execution", 5, "10/14/2026", ""),
-        ("srv-web02", "38172", "nginx resolver memory corruption", 5, "10/28/2026", "11/5/2026"),
-        ("srv-file01", "91004", "Windows Print Spooler remote code execution", 5, "10/28/2026", ""),
-        ("srv-web01", "38173", "TLS 1.0 enabled", 3, "6/20/2026", ""),
-        ("srv-db01", "19502", "PostgreSQL default port exposed", 2, "8/1/2026", ""),
+             '"IP","DNS","QID","Title","Severity","Vuln Status","First Detected","Last Detected","Date Last Fixed","CVE ID"']
+    rows = [  # (host, qid, title, severity, first found, fixed, CVE)
+        ("srv-web01", "38170", "OpenSSL buffer overflow", 5, "9/2/2026", "9/9/2026", "CVE-2022-3602"),
+        ("srv-web01", "38171", "Apache HTTP Server request smuggling", 5, "9/16/2026", "9/24/2026", "CVE-2023-25690"),
+        ("srv-db01", "19501", "PostgreSQL privilege escalation", 5, "9/16/2026", "10/20/2026", "CVE-2018-1058"),
+        ("srv-app02", "91001", "Windows SMB remote code execution", 5, "10/1/2026", "10/9/2026", "CVE-2017-0144"),
+        ("srv-app02", "91002", "Windows kernel elevation of privilege", 5, "10/14/2026", "10/24/2026", "CVE-2024-21338"),
+        ("srv-pay01", "91003", "Microsoft Exchange remote code execution", 5, "10/14/2026", "", "CVE-2021-34473"),
+        ("srv-web02", "38172", "nginx resolver memory corruption", 5, "10/28/2026", "11/5/2026", "CVE-2021-23017"),
+        ("srv-file01", "91004", "Windows Print Spooler remote code execution", 5, "10/28/2026", "", "CVE-2021-34527"),
+        ("srv-web01", "38173", "TLS 1.0 enabled", 3, "6/20/2026", "", ""),
+        ("srv-db01", "19502", "PostgreSQL default port exposed", 2, "8/1/2026", "", ""),
     ]
-    for host, qid, title, sev, first, fixed in rows:
+    for host, qid, title, sev, first, fixed, cve in rows:
         status = "Fixed" if fixed else "Active"
         first, fixed = D.us(first), D.us(fixed) if fixed else ""
         last = fixed or D.us("11/15/2026")
-        lines.append(f'"10.0.0.1","{host}","{qid}","{title}","{sev}","{status}","{first}","{last}","{fixed}"')
+        lines.append(f'"10.0.0.1","{host}","{qid}","{title}","{sev}","{status}","{first}","{last}","{fixed}","{cve}"')
     return ("\n".join(lines) + "\n").encode()
