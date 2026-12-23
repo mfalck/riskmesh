@@ -41,6 +41,8 @@ class AuditContext:
     source: str = "system"
     reason: Optional[str] = None
     actor_id: Optional[str] = None     # the signed-in user's id: a name can be given to someone else later
+    correlation_id: Optional[str] = None   # one action followed through RiskMesh, ContractMesh and AssuranceMesh
+    on_behalf_of: Optional[str] = None     # the person a calling application says it acts for (never a right)
 
 
 # One service is shared by all requests, and a request can wait (e.g. for an upload) while others run.
@@ -58,9 +60,10 @@ class _WriteState(threading.local):
 
 
 @contextmanager
-def request_context(actor: str = "anonymous", source: str = "api"):
-    """Everything inside (one request) has its own actor, source and reason."""
-    token = _request_context.set(AuditContext(actor, source))
+def request_context(actor: str = "anonymous", source: str = "api", correlation_id: Optional[str] = None,
+                    on_behalf_of: Optional[str] = None):
+    """Everything inside (one request) has its own actor, source and reason, and the request's correlation id."""
+    token = _request_context.set(AuditContext(actor, source, correlation_id=correlation_id, on_behalf_of=on_behalf_of))
     try:
         yield
     finally:
@@ -182,6 +185,22 @@ class ServiceCore(OwnedElsewhere, EvidenceRules):
         self._audit_context().source = value
 
     @property
+    def correlation_id(self) -> Optional[str]:
+        return self._audit_context().correlation_id
+
+    @correlation_id.setter
+    def correlation_id(self, value: Optional[str]) -> None:
+        self._audit_context().correlation_id = value
+
+    @property
+    def on_behalf_of(self) -> Optional[str]:
+        return self._audit_context().on_behalf_of
+
+    @on_behalf_of.setter
+    def on_behalf_of(self, value: Optional[str]) -> None:
+        self._audit_context().on_behalf_of = value
+
+    @property
     def reason(self) -> Optional[str]:
         return self._audit_context().reason
 
@@ -254,7 +273,8 @@ class ServiceCore(OwnedElsewhere, EvidenceRules):
                            user_id=self.actor, actor_id=self.actor_id,
                            timestamp=ts.isoformat(timespec="microseconds"),
                            seq=seq + 1, source=self.source, reason=self.reason, changes=changes,
-                           state_hash=state, prev_hash=prev, hash_version=audit.HASH_VERSION)
+                           state_hash=state, prev_hash=prev, hash_version=audit.HASH_VERSION,
+                           correlation_id=self.correlation_id, on_behalf_of=self.on_behalf_of)
         entry.hash = audit.entry_hash(entry)
         self.repo.save(entry)
         self._head = (entry.seq, entry.hash)

@@ -2279,6 +2279,20 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         run = self._require(AnalysisRun, run_id, "Analysis run")
         return {**run.report, "run": self.run_meta(run)}
 
+    def record_analysis_request(self, run_id: str, request: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Records that a run answers a request in another application, with the control status that request was
+        based on: in the audit log, as that application's statement. The run itself is not changed (a stored run
+        can answer several requests), and the status is never used in the calculation: RiskMesh reads controls
+        from AssuranceMesh itself.
+        """
+        run = self._require(AnalysisRun, run_id, "Analysis run")
+        said = {"app": str(request["app"]), "id": str(request["id"]), "question": request.get("question"),
+                "control_status": list(request.get("control_status") or [])}
+        self._audit("ANSWER", run.kind, run.id, f"run #{run.number} answers {said['app']} request {said['id']}",
+                    changes={"request": [None, said]}, state=audit.state_hash(run))   # the run as it still is
+        return {**said, "recorded": True}
+
     def label_run(self, run_id: str, label: Optional[str]) -> AnalysisRun:
         """Names a run, e.g. the figures presented at a board meeting."""
         run = self._require(AnalysisRun, run_id, "Analysis run")
@@ -2618,6 +2632,7 @@ WRITE_METHODS = (
     "create_control", "update_control", "delete_control", "create_risk_event", "update_risk_event",
     "delete_risk_event", "create_control_event", "update_control_event", "delete_control_event",
     "import_data", "label_run", "reset_all", "_store_run", "as_one_change", "mark_dataset",
+    "record_analysis_request",
 ) + (USER_WRITE_METHODS + ANCHOR_WRITE_METHODS + REPORTING_WRITE_METHODS + CLOSING_WRITE_METHODS
      + THIRD_PARTY_WRITE_METHODS
      + PORTFOLIO_WRITE_METHODS + INCIDENT_WRITE_METHODS
@@ -2633,7 +2648,7 @@ WRITE_METHODS = (
 # periods, and replacing or removing everything. Storing an analysis only needs to see the data.
 ADMIN_WRITES = frozenset(USER_WRITE_METHODS + ANCHOR_WRITE_METHODS + REPORTING_WRITE_METHODS + CLOSING_WRITE_METHODS
                          + ("reset_all", "mark_dataset", "rebuild_vulnerabilities"))
-VIEWER_WRITES = frozenset(("_store_run",))
+VIEWER_WRITES = frozenset(("_store_run", "record_analysis_request"))
 
 
 def _role_for(method: str, args: tuple, kwargs: Dict[str, Any]) -> str:

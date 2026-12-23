@@ -32,6 +32,7 @@ from contextvars import ContextVar
 from typing import Any, Callable, Dict, List, Literal, Optional, TypeVar, cast
 from urllib.parse import parse_qs, quote, unquote, urlencode
 
+from coremesh.http import correlation
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query, Request, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
@@ -153,12 +154,21 @@ class WorkspaceMiddleware:
                 status = message["status"]
             await send(message)
         try:
-            with request_context():  # who is calling is kept per request, never on the shared service
+            # who is calling is kept per request, never on the shared service; X-On-Behalf-Of is a statement of the
+            # calling application, recorded as such, and grants nothing
+            headers = dict(scope.get("headers") or [])
+            on_behalf_of = _printable(headers.get(b"x-on-behalf-of", b"").decode("utf-8", "replace"))[:200] or None
+            with request_context(correlation_id=correlation.current(), on_behalf_of=on_behalf_of):
                 await self.app(scope, receive, sending if self.changed else send)
         finally:
             self.current.reset(token)
         if self.changed and status < 400 and _changes_data(scope):
             self.changed(wid)
+
+
+def _printable(text: str) -> str:
+    """The text without control characters, so that it cannot break a log line or a CSV row."""
+    return "".join(c for c in text if c.isprintable()).strip()
 
 
 # requests with these methods change data, except under these paths (calculations, logins)
@@ -274,6 +284,8 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
             allow_headers=["*"],
         )
     app.add_middleware(SecurityHeadersMiddleware, docs=settings.show_docs)
+    # outermost: every answer, also an error, names the request's correlation id (taken from the caller, or new)
+    app.add_middleware(correlation.CorrelationIdMiddleware)
 
     # -- errors & auth ---------------------------------------------------
 
@@ -553,6 +565,13 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
             "scoring": {"likelihood_bands": svc.scoring.likelihood_bands,
                         "impact_bands": svc.scoring.impact_bands},
         }
+
+    @api.get("/integration/syncs", tags=["meta"])
+    async def integration_syncs():
+        """When the copy of what ContractMesh and AssuranceMesh own was last fetched, per configured application."""
+        from ..services.integration import sync_status
+        here = workspaces.settings_for(current_ws.get())
+        return sync_status(svc, here.contractmesh_url, here.assurancemesh_url)
 
     @app.get("/health", tags=["meta"])
     async def health():
@@ -1660,9 +1679,12 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     def simulate(body: s.SimulationRequest):
         """One report (residual or inherent). Stored as a run; reused while the data is unchanged."""
         d = body.model_dump()
-        return svc.run_analysis(mode="single", engine=d["engine"], n_trials=d["n_trials"], seed=d["seed"],
-                                residual=d["residual"], unit_id=d["unit_id"], use_cache=d["cache"],
-                                label=d["label"], vary_drivers=d["vary_drivers"])
+        report = svc.run_analysis(mode="single", engine=d["engine"], n_trials=d["n_trials"], seed=d["seed"],
+                                  residual=d["residual"], unit_id=d["unit_id"], use_cache=d["cache"],
+                                  label=d["label"], vary_drivers=d["vary_drivers"])
+        if d["request"]:
+            report["request"] = svc.record_analysis_request(report["run"]["id"], d["request"])
+        return report
 
     @api.post("/simulations/compare", tags=["analysis"])
     @needs("viewer")

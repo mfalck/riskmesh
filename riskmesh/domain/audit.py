@@ -14,7 +14,7 @@ from coremesh.audit import GENESIS, canonical, record_hash, sha256
 
 from .models import AuditEntry, Entity
 
-__all__ = ["GENESIS", "HASHED_FIELDS", "HASHED_FIELDS_V1", "HASHED_FIELDS_V2", "HASH_VERSION", "canonical", "diff", "entry_hash", "legacy_state_hash", "sha256",
+__all__ = ["GENESIS", "HASHED_FIELDS", "HASHED_FIELDS_V1", "HASHED_FIELDS_V2", "HASHED_FIELDS_V3", "HASH_VERSION", "canonical", "diff", "entry_hash", "legacy_state_hash", "sha256",
            "state_hash"]
 
 
@@ -56,8 +56,10 @@ HASHED_FIELDS_V1 = ("id", "created_at", "updated_at", "action", "entity_type", "
 # Version 2 also covers who the user was by id: a user name can be given to someone else after a user is
 # deleted, the id cannot.
 HASHED_FIELDS_V2 = HASHED_FIELDS_V1 + ("actor_id", "hash_version")
-HASH_VERSION = 2
-HASHED_FIELDS = {1: HASHED_FIELDS_V1, 2: HASHED_FIELDS_V2}
+# Version 3 also covers the request's correlation id and whom another application said it acted for.
+HASHED_FIELDS_V3 = HASHED_FIELDS_V2 + ("correlation_id", "on_behalf_of")
+HASH_VERSION = 3
+HASHED_FIELDS = {1: HASHED_FIELDS_V1, 2: HASHED_FIELDS_V2, 3: HASHED_FIELDS_V3}
 
 
 def entry_hash(entry: AuditEntry) -> str:

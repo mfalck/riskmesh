@@ -1533,5 +1533,10 @@
 "'{}': the average loss per event is higher after controls ({#}) than before ({#}).": "'{}': det gennemsnitlige tab pr. hændelse er højere efter kontroller ({#}) end før ({#}).",
 "{#} ({#}×{#}) · rare, severe": "{#} ({#}×{#}) · sjælden, alvorlig",
 "To be told, from when we find out: {}": "Skal have besked, regnet fra vi opdager det: {}",
-"A lower bound, as a probability cannot exceed 100%: {}": "En nedre grænse, da en sandsynlighed ikke kan overstige 100%: {}"
+"A lower bound, as a probability cannot exceed 100%: {}": "En nedre grænse, da en sandsynlighed ikke kan overstige 100%: {}",
+"{}: never synced": "{}: aldrig synkroniseret",
+"{}: synced {} UTC (today)": "{}: synkroniseret {} UTC (i dag)",
+"{}: synced {} UTC (1 day ago)": "{}: synkroniseret {} UTC (for 1 dag siden)",
+"{}: synced {} UTC ({} days ago)": "{}: synkroniseret {} UTC (for {} dage siden)",
+"Run `riskmesh sync` to fetch again.": "Kør `riskmesh sync` for at hente igen."
 }
