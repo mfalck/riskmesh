@@ -22,7 +22,7 @@ import json
 import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from .kri import find_columns, read_table
+from .kri import find_columns, iso_control, read_table
 
 MAX_CONTROLS = 5_000
 MAX_ID = 40
@@ -52,6 +52,29 @@ def key(ref: Any) -> str:
     text = re.sub(r"(?i)\bart(?:icle\b|\.|\b)\s*", "ART ", str(ref or ""))
     text = re.sub(r"\s+", "", text).upper()
     return re.sub(r"^A\.?(?=\d)", "", text)
+
+
+# How the names another application may give a framework are written before its numbers (docs/FRAMEWORKS.md)
+_PREFIXES = (
+    (r"ISO(?:\s*/\s*IEC)?\s*27001(?:\s*:\s*20\d\d)?", ""),
+    (r"NIST\s+(?:CSF|Cybersecurity\s+Framework)(?:\s*v?[\d.]+)?", ""),
+    (r"CIS(?:\s+(?:CSC|(?:Critical\s+Security\s+)?Controls?))?(?:\s*v?[\d.]+)?", "CIS"),
+    (r"(?:EU\s+)?GDPR", "GDPR"), (r"(?:EU\s+)?NIS\s?2", "NIS2"), (r"(?:EU\s+)?DORA", "DORA"))
+
+
+def reference(framework: str, ref: str) -> Optional[str]:
+    """
+    A reference that names its framework, as Control.iso_refs has it: 'A.8.13' for ISO/IEC 27001, 'CIS 7.1',
+    'GDPR Art. 32', and with the framework's own name for any other ('Access policy 4.2'), so that the
+    numbers of two frameworks never look the same. The edition is not part of it.
+    """
+    name, number = " ".join(str(framework or "").split()), " ".join(str(ref or "").split())
+    if not name or not number:
+        return None
+    prefix = next((p for pattern, p in _PREFIXES if re.fullmatch(pattern, name, re.I)), name)
+    if not prefix or number.casefold().startswith(f"{prefix} ".casefold()):
+        return iso_control(number)
+    return f"{prefix} {number}"
 
 
 def iso_27001_2022() -> List[Dict[str, str]]:

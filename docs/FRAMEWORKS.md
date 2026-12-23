@@ -103,6 +103,13 @@ ISO 27001:2022-shaped is kept as written, such as `A.12.6.1` or `CIS 7.1`.
 Art. 32`, `NIS2 21.2.a`), unless they are ISO 27001's. A bare `7.1` would also
 match ISO's A.7.1, and the import warns about it.
 
+**With AssuranceMesh**, `riskmesh sync` brings the references along to every
+framework, not only ISO 27001. AssuranceMesh keeps the framework apart from the
+number, so they are written together here: `CIS Controls` 7.1 becomes `CIS 7.1`,
+and any other framework gets its own name in front, such as `Access policy 4.2`
+for an internal policy. Write the numbers the same way in the catalogue. The
+edition is not part of the reference.
+
 ## From 2013 to 2022
 
 An ISMS built on ISO/IEC 27001:2013 often still has controls that refer to the

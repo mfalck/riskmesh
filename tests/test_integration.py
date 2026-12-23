@@ -6,6 +6,7 @@ RiskMesh next to ContractMesh and AssuranceMesh ([integration]): what they own i
 import httpx
 import pytest
 
+from riskmesh.domain import frameworks as fw
 from riskmesh.domain.errors import ConflictError, ValidationError
 from riskmesh.domain.models import (
     AssuranceReport,
@@ -63,11 +64,14 @@ def contractmesh(supplier_name="Example Hosting A/S", rto=4.0):
     })
 
 
-def assurancemesh(result="PASSED", implementation="IMPLEMENTED", state="ACTIVE"):
+ISO = {"framework": "ISO/IEC 27001", "version": "2022", "ref": "A.8.13"}
+
+
+def assurancemesh(result="PASSED", implementation="IMPLEMENTED", state="ACTIVE", refs=(ISO,)):
     return FakeApp({
         "/api/v1/controls": [{"id": CTL, "key": "CTL-BACKUP-01", "title": "Backup of customer data",
                               "state": state,
-                              "framework_refs": [{"framework": "ISO/IEC 27001", "version": "2022", "ref": "A.8.13"}]}],
+                              "framework_refs": list(refs)}],
         f"/api/v1/controls/{CTL}": {"versions": [{"description": "Backed up daily."}],
                                     "implementations": [{"state": implementation}],
                                     "tests": [{"id": TST, "method": "REPERFORMANCE", "result": result,
@@ -130,6 +134,20 @@ def test_a_second_sync_changes_only_what_changed_there(svc):
     assert again == {"ContractMesh": {"created": 0, "updated": 2}, "AssuranceMesh": {"created": 0, "updated": 1}}
     assert svc.repo.get(Supplier, SUP).name == "Example Hosting ApS"
     assert svc.repo.get(ControlEvent, TST).status == "FAILED"
+
+
+def test_references_to_every_framework_come_along_and_count_in_its_coverage(svc):
+    refs = [{**ISO, "ref": "8.13"}, ISO, {"framework": "CIS Controls", "version": "8.1", "ref": "11.2"},
+            {"framework": "GDPR", "version": "2016/679", "ref": "Art. 32"},
+            {"framework": "Access policy", "version": "3.1", "ref": "4.2"}]
+    _sync(svc, am=assurancemesh(refs=refs))
+    assert svc.repo.get(Control, CTL).iso_refs == ["A.8.13", "CIS 11.2", "GDPR Art. 32", "Access policy 4.2"]
+    for name, number in (("CIS 18", "CIS 11.2"), ("GDPR", "GDPR Article 32"), ("Access policy", "Access policy 4.2")):
+        content, _ = fw.from_sheet(f"Id\n{number}\n{number}9\n".encode(), "c.csv", name)
+        svc.import_reference_data(content, "c.json")
+        assert [r["status"] for r in svc.framework_coverage(name)["rows"]] == ["covered", "none"]
+    # nothing is changed again: the references are compared as they are stored
+    assert _sync(svc, am=assurancemesh(refs=refs))["AssuranceMesh"] == {"created": 0, "updated": 0}
 
 
 def test_what_the_others_own_is_refused_here(svc):

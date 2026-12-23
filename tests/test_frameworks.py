@@ -444,3 +444,15 @@ def test_risks_from_the_command_line(tmp_path, monkeypatch, capsys):
     risk = same.list_risks()[0]
     assert main(["frameworks", "decide", "A.8.8", "--relevant", "--risk", risk.name.upper()]) == 0
     assert f"because of {risk.name}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("framework, ref, written", [
+    ("ISO/IEC 27001", "A.8.13", "A.8.13"), ("ISO 27001", "8.13", "A.8.13"), ("ISO27001", "a 8.13", "A.8.13"),
+    ("CIS Controls", "7.1", "CIS 7.1"), ("CIS 18", "7.1", "CIS 7.1"), ("CIS CSC", "7.1", "CIS 7.1"),
+    ("cis controls v8", "CIS 7.1", "CIS 7.1"), ("GDPR", "Art. 32", "GDPR Art. 32"),
+    ("EU GDPR", "GDPR Art. 32", "GDPR Art. 32"), ("NIST CSF", "PR.AA-01", "PR.AA-01"),
+    ("NIS2", "21.2.a", "NIS2 21.2.a"), ("Access policy", "4.2", "Access policy 4.2"),
+    ("Access policy", "Access policy 4.2", "Access policy 4.2"), ("CISO handbook", "1.1", "CISO handbook 1.1"),
+    ("ISO/IEC 27002", "8.13", "ISO/IEC 27002 8.13")])
+def test_a_reference_is_written_so_that_two_frameworks_never_look_the_same(framework, ref, written):
+    assert fw.reference(framework, ref) == written

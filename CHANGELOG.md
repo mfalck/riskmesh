@@ -582,6 +582,11 @@
 
 ### Fixed
 
+- **References to every framework come along from AssuranceMesh.** `riskmesh sync`
+  brought only those to ISO/IEC 27001, without saying so, so the coverage of CIS
+  Controls, GDPR or an internal policy looked poorer than it was. They are now
+  written as docs/FRAMEWORKS.md has them (`CIS 7.1`, `GDPR Art. 32`, `Access
+  policy 4.2`). Run `riskmesh sync` once to fill them in.
 - **An assurance report's deviations and opinion are read more carefully.** "No
   exceptions noted, except for 2 of 25 requests" was read as no deviations; it
   is now 2 of 25, and a reservation without a clear count is left for a person

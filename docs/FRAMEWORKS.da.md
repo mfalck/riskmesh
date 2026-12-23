@@ -102,6 +102,13 @@ det samme. En reference, der ikke ligner et 2022-nummer, gemmes som skrevet, fx
 Art. 32`, `NIS2 21.2.a`), medmindre det er ISO 27001's. Et nøgent `7.1` ville
 også matche ISO's A.7.1, og importen advarer om det.
 
+**Med AssuranceMesh** henter `riskmesh sync` referencerne til alle rammeværker
+og ikke kun ISO 27001. AssuranceMesh holder rammeværket adskilt fra nummeret, så
+her skrives de sammen: `CIS Controls` 7.1 bliver til `CIS 7.1`, og andre
+rammeværker får deres eget navn foran, fx `Adgangspolitik 4.2` for en intern
+politik. Skriv numrene på samme måde i kataloget. Udgaven er ikke en del af
+referencen.
+
 ## Fra 2013 til 2022
 
 Et ISMS bygget på ISO/IEC 27001:2013 har ofte stadig kontroller, der henviser

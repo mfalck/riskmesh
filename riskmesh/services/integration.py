@@ -17,6 +17,7 @@ from contextlib import contextmanager
 from typing import Any, Dict, FrozenSet, Iterable, Iterator, List, Optional, Tuple
 
 from ..domain.errors import ConflictError, ValidationError
+from ..domain.frameworks import reference
 from ..domain.models import AssuranceReport, Control, ControlEvent, Customer, Finding, Risk, Service, Supplier
 
 ALL = frozenset({"*"})
@@ -417,7 +418,8 @@ def _pull(svc: Any, contractmesh_url: Optional[str], assurancemesh_url: Optional
                     status = "IN_PROGRESS"             # in place in some of its places only
                 if c.get("state") == "RETIRED":            # whatever its implementations still say
                     status = "RETIRED"
-                refs = [r["ref"] for r in c.get("framework_refs") or [] if r.get("framework") == "ISO/IEC 27001"]
+                refs = list(dict.fromkeys(x for r in c.get("framework_refs") or []
+                                          if (x := reference(r.get("framework"), r.get("ref")))))
                 description = versions[-1].get("description")
                 _upsert(svc, Control, c["id"], {"name": c["title"],
                                                 "description": None if description == NO_DESCRIPTION else description,
