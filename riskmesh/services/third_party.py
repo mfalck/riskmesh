@@ -484,7 +484,8 @@ class ThirdParty(ServiceCore):
                 add("medium", s, "supplier", "Processes personal data but the data location is unknown")
             if important and not s.certifications and s.id not in reported:
                 add("low", s, "supplier", "No certification or assurance report registered")
-            if not self._service_ids_hit_by_supplier(s.id, g):
+            hit = self._service_ids_hit_by_supplier(s.id, g)
+            if not hit and not any(g["direct_services"].get(x) for x in self._failed_with([s.id], g)):
                 add("low", s, "supplier", "Not linked to any service")
             elif s.tier == "CRITICAL" and not any(s.id in r.supplier_ids for r in g["risks"]):
                 add("medium", s, "supplier", "Critical supplier without a risk: what its failure costs, and how "
@@ -785,9 +786,10 @@ class ThirdParty(ServiceCore):
             # the same outage when no failover works (None: nothing fails over)
             "total_if_failover_fails": self._stress_total(services | set(saved), g, hours) if saved else None,
             "customers_without_penalty_terms": no_terms,
-            "notification_deadlines_missed": sorted(
-                g["customers"][c].name for c in affected
-                if g["customers"][c].notification_hours is not None and g["customers"][c].notification_hours < hours),
+            # who must be told, and how soon: the deadline runs from when we find out, not from how long it lasts
+            "notify_within": sorted(({"customer": g["customers"][c].name, "hours": g["customers"][c].notification_hours}
+                                     for c in affected if g["customers"][c].notification_hours is not None),
+                                    key=lambda x: (x["hours"], x["customer"])),
         }
 
 

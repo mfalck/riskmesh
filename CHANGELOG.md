@@ -44,6 +44,27 @@
 
 ### Changed
 
+- **A driver of the loss also changes how long outages last**, as a control's effect
+  does. **Figures move** for a risk with outage hours and a driver with a loss
+  sensitivity.
+- **A whole CVSS score in a scan is read as one.** "5" was taken as Qualys level 5
+  (critical) also in a CVSS column, and "7" was refused.
+- **An investment plan for the appetite also spends on objectives** outside their
+  tolerance.
+- **A control's effect on the P99** is limited to that of all controls together. A
+  value that is a lower bound, because a probability cannot exceed 100%, says so.
+- **A simulation has 50,000 years and seed 42 by default** (it was 10,000 and a new
+  seed each time), also in `POST /api/simulations`. `seed: null` gives other years.
+- **The stress test lists who must be told and within how many hours**
+  (`notify_within`), counted from the discovery. `notification_deadlines_missed`,
+  which held the deadline against the length of the outage, is gone from the API.
+- **The register marks a rare but severe risk** whose 5x5 score is low.
+- **The management report** gives each risk's chance a year, explains a P90 of 0, uses
+  one expected loss per risk, shows the margin of the shares, has the model card's
+  conditions in Danish, and says when the premium would break the appetite.
+- **A synced change names the entry** in the other application's audit log.
+- **A supplier backed up everywhere** is no longer "not linked to any service".
+- **The approximation's TVaR** is the average of exactly the worst 1% of years.
 - **The management report shows what needs a decision**, with who is responsible
   and when it is due; controls that failed their latest test and what that leaves
   out of the figures; limits changed since the last closing, by whom; head

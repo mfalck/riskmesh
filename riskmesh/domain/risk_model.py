@@ -731,6 +731,10 @@ def risk_scores(frequency: Dict[str, Any], impact,
         "annual_probability": annual_event_probability(frequency),
         "typical_event_loss": typical_event_loss(impact),
         "expected_annual_loss": expected_annual_loss(frequency, impact),
+        # seldom enough for the lowest likelihood band but one event costs what the two highest impact bands do: the
+        # score is low, and the risk can still decide the bad years
+        "rare_severe": likelihood == 1 and expected_annual_loss({"type": "poisson", "rate": 1.0}, impact)
+        >= sorted(impact_bands)[-2:][0],
     }
 
 

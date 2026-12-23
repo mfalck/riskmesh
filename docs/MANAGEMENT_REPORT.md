@@ -35,10 +35,13 @@ In the desktop application: *Reports > Management report…*. In the API:
    changed** since the last closed period (90 days when there is none): who
    changed them, from what to what, and how many risks had their estimates
    changed in the same time. A verdict can come from a moved limit.
-5. **The largest risks**: by expected loss, with unit, owner (or NO OWNER) and P90.
+5. **The largest risks**: by expected loss, with unit, owner (or NO OWNER), the
+   chance of it in a year and P90. P90 is 0 for a risk that happens more seldom
+   than every tenth year, however much it costs; a note says so.
 6. **By unit**: the units one level down, each with the units below it, and the
    risks placed on the unit above them ("own risks"), so nothing is left out.
-7. **Who causes the bad years**: each risk's share of the worst 1% of years.
+7. **Who causes the bad years**: each risk's share of the worst 1% of years, with
+   the simulation's 90% margin.
 8. **Controls worth doing next**: the planned controls with a cost and an
    effect, by net benefit a year, and the share of its stated effect each must
    deliver to pay for itself.
@@ -96,4 +99,5 @@ The files are written without an Office library (`riskmesh/domain/ooxml.py`):
 headings, paragraphs, tables and, on slides, text boxes, tables and bars drawn
 as shapes. They open in Word, PowerPoint and LibreOffice and can be edited
 there: the report is a first draft for the meeting, not a locked document.
-Names and other data are not translated; the report's own texts are.
+Names and other data are not translated; the report's own texts are, also the
+model card's conditions.

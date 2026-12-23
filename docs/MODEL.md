@@ -207,7 +207,8 @@ climate, a hosting platform). Each risk follows it with a frequency
 sensitivity f and a loss sensitivity i (elasticities: 1 = in proportion).
 
 **Level.** A driver at level L multiplies the risk's frequency by L^f and its
-loss per event by L^i. This is how an intervention or a scenario is tried
+loss per event by L^i, and the hours of its outages by the same L^i, as a
+control's effect on the loss does. This is how an intervention or a scenario is tried
 out. The stored estimates do not change.
 
 **Variation from year to year.** A driver with `uncertainty` u (the multiplier
@@ -250,6 +251,23 @@ the services of the event, so their failovers fail together as far as their
 chances allow (the lower chance implies the higher). That is the cautious end:
 each service's own chance is exact, and the tail is the heaviest of the joint
 distributions with those chances. Independent failures would make it lighter.
+
+A second supplier can be described in two ways, which do not give the same
+figures: as a control with a reduction (a rough share, for a plan), or as a
+backup on the service (the failover above, for one in place). Use one of them,
+not both.
+
+**Impact tolerance.** The events a year that take a service down for longer than
+its tolerance: for each risk that hits it, the events a year times the chance
+that the service's downtime (after a failover, when there is one) is above the
+tolerance. The risks are added as independent.
+
+**Major incidents under DORA** (`riskmesh/services/significance.py`). From the
+same events: an incident is major when it hits a critical service and meets two
+of three modelled criteria: the clients affected (all who use the service), the
+duration, and the economic impact. A critical service that is down for more than
+2 hours meets the first two, so the 24-hour limit decides nothing at the default
+thresholds. Data losses, reputation and geographical spread are not modelled.
 
 ## 6. Dependence between risks
 
@@ -568,6 +586,11 @@ in a known direction.
   others stay independent in the worst years, so the stress depends on which
   pairs are entered. The dialog and the model card say how many risks and how
   much of the expected loss are reached.
+- **An appetite after insurance leaves the premium out.** It is a certain cost and
+  not a loss. The report says when counting it would change the verdict.
+- **A probability has no room for more.** Taking a control out of a risk that is
+  estimated with a probability stops at 100%, so the control's value is a lower
+  bound there; its note says so. Use a rate for events that can happen twice.
 - **Penalties follow the customer, not the service.** One set of terms applies to
   whichever of the customer's services is down; monthly availability and
   service credits are not modelled.

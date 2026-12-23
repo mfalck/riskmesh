@@ -127,7 +127,36 @@ def _limit_to_residual(valued: List[Dict[str, Any]], risks: Dict[str, Dict[str, 
         v["limited_by_residual"] = [r["name"] for r in limited]
         v["limit_note"] = ("Its value is limited to what the estimate after controls says the controls remove from "
                            f"{', '.join(r['name'] for r in limited)}: their effects add up to more (see the residual "
-                           "check). The P99 figures are not limited.")
+                           "check).")
+        v["_limited"] = [r["id"] for r in limited]
+
+
+def _limit_p99(valued: List[Dict[str, Any]], risks: Dict[str, Dict[str, Any]]) -> None:
+    """
+    Without a control whose value was limited, the P99 is at most the one with its limited risks as they are
+    before controls: no control can take out more than all of them together. In place.
+    """
+    caps: Dict[Tuple[str, ...], float] = {}
+    for v in valued:
+        ids = tuple(sorted(v.pop("_limited", ())))
+        if not ids or v.get("p99_without") is None:
+            continue
+        if ids not in caps:
+            caps[ids] = _total_p99({**risks, **{i: _before_controls(risks[i]) for i in ids}})
+        limit = max(caps[ids], v["p99_with"])
+        if v["p99_without"] <= limit:
+            v["limit_note"] += " What it takes off the P99 is within that, and is not scaled down."
+            continue
+        v["p99_without_unlimited"], v["p99_without"] = v["p99_without"], limit
+        cut = limit - v["p99_with"]
+        v["cost_per_p99_reduction"] = max(v["annualised_cost"] - v["benefit"], 0.0) / cut if cut > 0 else None
+        v["limit_note"] += " So is what it takes off the P99."
+
+
+def _before_controls(risk: Dict[str, Any]) -> Dict[str, Any]:
+    """An engine risk whose figures after controls are those before them."""
+    return {**risk, "residual_frequency": risk["frequency"], "residual_impact": risk["impact"],
+            "residual_outage_hours": risk.get("outage_hours")}
 
 
 class Decisions(ServiceCore):
@@ -272,6 +301,15 @@ class Decisions(ServiceCore):
             if benefit > (c.annual_cost or 0) and c.implementation_cost else None,
             "_other": other,
         }
+        if implemented and self._has_direct(c):
+            kf = 1.0 - self._effect(c)[0]
+            certain = [state[rid]["name"] for rid in c.risk_ids if rid in state and not state[rid].get("events")
+                       for f in [state[rid].get("residual_frequency") or state[rid]["frequency"]]
+                       if f["type"] == "bernoulli" and float(f["p"]) > kf]
+            if certain:
+                out["probability_note"] = (
+                    f"Without it, {', '.join(certain)} would happen more than once a year, but the estimate allows one "
+                    "event a year at most: its value is a lower bound. Give the risk a rate instead of a probability.")
         if tail and ids:
             # one side is the current state, whose P99 the caller computed once
             current = base_p99 if base_p99 is not None else _total_p99(state)
@@ -302,6 +340,7 @@ class Decisions(ServiceCore):
                 v["_insured"] = paid if c.implementation_status == "IMPLEMENTED" else -paid
                 valued.append(v)
         _limit_to_residual(valued, risks, _already_in(controls))
+        _limit_p99(valued, risks)
         for v in valued:
             v["benefit_after_insurance"] = v["benefit"] - v.pop("_insured")
             v["net_after_insurance"] = v["benefit_after_insurance"] - v["annualised_cost"]
@@ -352,14 +391,18 @@ class Decisions(ServiceCore):
     def _appetite_excess(self, risks: Dict[str, Dict[str, Any]], units: Dict[str, Dict[str, Any]],
                          policies: Optional[List[Dict[str, Any]]] = None) -> float:
         """
-        How far the risks are outside the appetites: the sum of each appetite's worst ratio above 1. With
-        `policies` (also an empty list) the losses are taken net of them.
+        How far the risks are outside the appetites and the objectives' tolerances: the sum of the worst ratio of
+        each above 1. With `policies` (also an empty list) the losses are taken net of them for the appetites; an
+        objective is judged on the loss before insurance, as in the reports.
         """
-        if policies is not None:
-            found = self._net_appetites(risks, units, policies)
-        else:
-            found = _analyse(risks, units, self.appetites_for(None)).get("appetite", [])
-        return float(sum(max((a.get("worst_ratio") or 0.0) - 1.0, 0.0) for a in found))
+        goals = [o for o in self.objective_specs() if o.get("tolerance_probability") is not None]
+        appetites = self.appetites_for(None) if policies is None else []
+        report = _analyse(risks, units, appetites, goals) if appetites or goals else {}
+        found = report.get("appetite", []) if policies is None else self._net_appetites(risks, units, policies)
+        ratios = [a.get("worst_ratio") or 0.0 for a in found]
+        ratios += [o["tolerance"]["actual"] / max(o["tolerance"]["probability"], 1e-9)
+                   for o in report.get("objectives", []) if o["tolerance"]]
+        return float(sum(max(r - 1.0, 0.0) for r in ratios))
 
     def _recovered(self, policy: Dict[str, Any], ctx: Dict[str, Any], state: Dict[str, Dict[str, Any]]) -> float:
         """What a policy recovers in an average year of these risks (kept in ctx: a plan asks for it many times)."""
@@ -424,7 +467,8 @@ class Decisions(ServiceCore):
         still be wanted for the tail or the appetite, which is then the reason to choose it by hand). What
         is left out says why: over the budget (and what budget it would need) or a net loss.
         for_appetite: when the controls that pay for themselves leave an appetite breached, the rest of the
-        budget goes to the controls that bring the risks closest to the appetite per krone, even at a net cost,
+        budget goes to the controls that bring the risks closest to the appetites (and the objectives' tolerances,
+        which count the same way) per krone, even at a net cost,
         until it is kept or nothing helps; those steps say so (reason "appetite").
         include_insurance: the proposed policies can be chosen too. Then everything is judged on the loss that is
         left after insurance: a control does not save what the insurer would have paid, and the appetites are

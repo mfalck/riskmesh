@@ -497,7 +497,7 @@ def analytic_block(specs: Dict[str, Tuple[Dict[str, Any], Any]], policies: Seque
     block["total"]["loss_exceedance_curve"] = total_net.exceedance_curve()
     if appetites:
         block["appetite"] = _appetites(appetites, total_net.prob_exceed, _statistics(total_net, percentiles),
-                                       total_net.exceedance_curve())
+                                       total_net.exceedance_curve(), block["total"]["premium"])
     return block
 
 
@@ -534,7 +534,8 @@ def simulated_block(policies: Sequence[Dict[str, Any]], losses: Dict[str, np.nda
                  net_std_errors=sampling_errors(net, percentiles, stratified_draws=stratified_draws))
     if appetites:
         block["appetite"] = _appetites(appetites, lambda x: float((net > x).mean()),
-                                       loss_statistics(net, percentiles), loss_exceedance_curve(net))
+                                       loss_statistics(net, percentiles), loss_exceedance_curve(net),
+                                       block["total"]["premium"])
     return block
 
 
@@ -577,7 +578,15 @@ def _block(rows: List[Dict[str, Any]], gross: Dict[str, Any], net: Dict[str, Any
 
 
 def _appetites(appetites: List[Dict[str, Any]], prob_exceed: Callable[[float], float], stats: Dict[str, Any],
-               curve: List[Dict[str, float]]) -> List[Dict[str, Any]]:
-    """The organisation's appetites (not a unit's), checked against the net total."""
+               curve: List[Dict[str, float]], premium: float) -> List[Dict[str, Any]]:
+    """
+    The organisation's appetites (not a unit's), checked against the net total. The premium is a certain cost
+    and no loss, so it does not decide the verdict; `breached_with_premium` says what it would be if it did.
+    """
     from .appetite import evaluate
-    return [evaluate(a, prob_exceed, stats, curve) for a in appetites if not a.get("business_unit_id")]
+    out = []
+    for a in appetites:
+        if not a.get("business_unit_id"):
+            paid = evaluate(a, lambda x: prob_exceed(x - premium) if x > premium else 1.0, stats, [])
+            out.append({**evaluate(a, prob_exceed, stats, curve), "breached_with_premium": paid["breached"]})
+    return out

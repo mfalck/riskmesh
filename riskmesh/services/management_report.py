@@ -11,6 +11,7 @@ fingerprint and the audit position on the last page say exactly which data the r
 """
 
 import math
+import re
 from datetime import date, timedelta
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple
 
@@ -114,6 +115,8 @@ TEXT: Dict[str, Dict[str, str]] = {
                       "5% eller flere af de tilfælde, de tillader."},
     "s_tail": {"en": "{} risks cause half of the bad years; the largest is {} ({}).",
                "da": "{} risici står for halvdelen af de dårlige år; den største er {} ({})."},
+    "s_tail_one": {"en": "One risk causes half of the bad years: {} ({}).",
+                   "da": "Én risiko står for halvdelen af de dårlige år: {} ({})."},
     "s_change": {"en": "Since {} the expected loss has gone {} by {} ({}).",
                  "da": "Siden {} er det forventede tab gået {} med {} ({})."},
     "up": {"en": "up", "da": "op"}, "down": {"en": "down", "da": "ned"},
@@ -124,8 +127,10 @@ TEXT: Dict[str, Dict[str, str]] = {
                           "in a hundred is {} instead of {} (premiums included).",
                     "da": "Forsikring koster {} om året i præmie og dækker {} i et gennemsnitsår; med den er året ud af "
                           "hundrede {} i stedet for {} (præmie medregnet)."},
-    "s_ins_appetite": {"en": "With insurance, {} is within appetite.",
-                       "da": "Med forsikring er {} inden for appetitten."},
+    "s_ins_appetite": {"en": "With insurance, {} is within appetite, also when the premiums count as a loss.",
+                       "da": "Med forsikring er {} inden for appetitten, også når præmien regnes som et tab."},
+    "s_ins_appetite_not": {"en": "With insurance, {} is within appetite, but not when the premiums count as a loss.",
+                           "da": "Med forsikring er {} inden for appetitten, men ikke når præmien regnes som et tab."},
     "s_contradicted": {"en": "The figures rest on {} estimates after controls that the implemented controls "
                              "contradict and nobody has explained: {}.",
                        "da": "Tallene bygger på {} estimater efter kontroller, som de implementerede kontroller "
@@ -159,7 +164,12 @@ TEXT: Dict[str, Dict[str, str]] = {
                "da": "Appetit|Tab over|Accepteret chance|Chance ved estimaterne|Chance med usikkerheden|"},
     "within": {"en": "within", "da": "inden for"}, "outside": {"en": "OUTSIDE", "da": "UDENFOR"},
     "top": {"en": "The largest risks", "da": "De største risici"},
-    "t_head": {"en": "Risk|Unit|Owner|Expected a year|P90", "da": "Risiko|Enhed|Ejer|Forventet om året|P90"},
+    "t_head": {"en": "Risk|Unit|Owner|Chance a year|Expected a year|P90",
+               "da": "Risiko|Enhed|Ejer|Chance om året|Forventet om året|P90"},
+    "t_note": {"en": "P90 is what the risk costs in 1 of 10 years. It is 0 for a risk that happens more seldom than "
+                     "that, however much it costs when it does: see who causes the bad years.",
+               "da": "P90 er, hvad risikoen koster i 1 ud af 10 år. Den er 0 for en risiko, der sker sjældnere end "
+                     "det, uanset hvor dyr den er, når den sker: se hvem der giver de dårlige år."},
     "units": {"en": "By unit", "da": "Efter enhed"},
     "u_head": {"en": "Unit|Risks|Expected a year|P99 with the units below",
                "da": "Enhed|Risici|Forventet om året|P99 med enhederne under"},
@@ -168,6 +178,8 @@ TEXT: Dict[str, Dict[str, str]] = {
     "tail": {"en": "Who causes the bad years", "da": "Hvem står for de dårlige år"},
     "tl_head": {"en": "Risk|Share of the worst 1%|Expected a year",
                 "da": "Risiko|Andel af de værste 1%|Forventet om året"},
+    "tl_note": {"en": "The shares are simulated: ± is their 90% margin.",
+                "da": "Andelene er simuleret: ± er deres margen på 90%."},
     "controls": {"en": "Controls worth doing next", "da": "Kontroller, der er værd at gennemføre"},
     "c_head": {"en": "Control|Status|Removes a year|Costs a year|Net a year|Pays at",
                "da": "Kontrol|Status|Fjerner om året|Koster om året|Netto om året|Betaler sig ved"},
@@ -279,7 +291,7 @@ class ManagementReport:
         def currency_code(self) -> str: ...
         def engine_for(self, purpose: str, unit_id: Optional[str] = None,
                        full: Optional[bool] = None) -> Tuple[str, Optional[str], bool]: ...
-        def simulation_report(self, n_trials: int = 10_000, seed: Optional[int] = None, residual: bool = True,
+        def simulation_report(self, n_trials: int = 50_000, seed: Optional[int] = 42, residual: bool = True,
                               unit_id: Optional[str] = None, engine: str = "analytic",
                               vary_drivers: bool = False) -> Dict[str, Any]: ...
         def input_uncertainty(self, draws: int = 100, seed: int = 42, unit_id: Optional[str] = None,
@@ -327,7 +339,7 @@ class ManagementReport:
             return p.name if p else ""
         top = [{"id": r["id"], "name": r["name"], "unit": units[r["business_unit_id"]].name
                 if r.get("business_unit_id") in units else "", "owner": owner_of(r["id"]), "mean": r["mean"],
-                "p90": r["p90"]} for r in sorted(residual["risks"], key=lambda r: -r["mean"])[:TOP_RISKS]]
+                "p90": r["p90"], "chance": r.get("prob_any_loss")} for r in sorted(residual["risks"], key=lambda r: -r["mean"])[:TOP_RISKS]]
         root = unit_id
         rows = residual.get("business_units") or []
         children = [u for u in rows if u.get("parent_id") == root] if root else \
@@ -354,8 +366,11 @@ class ManagementReport:
                      "mean": u["own"]["mean"], "p99": u["own"]["p99"]}
                     for u in rows if u["id"] in above and direct.get(u["id"])]
         try:
-            tail = self.tail_contributions(n_trials=20_000, seed=42, unit_id=unit_id, level=99)
-            tail_rows = [{"name": t["name"], "share": t["share"], "mean": t.get("mean")} for t in tail["risks"][:5]]
+            tail = self.tail_contributions(n_trials=REPORT_TRIALS, seed=42, unit_id=unit_id, level=99)
+            means = {r["id"]: r["mean"] for r in residual["risks"]}   # one expected loss per risk in the report
+            tail_rows = [{"name": t["name"], "share": t["share"], "mean": means.get(t["id"], t.get("mean")),
+                          "margin": 1.645 * t["std_error"] / tail["tvar"] if t.get("std_error") and tail["tvar"]
+                          else None} for t in tail["risks"][:5]]
             half = (((tail.get("concentration") or {}).get("tail") or {}).get("risks") or {}).get("half_count")
         except ValidationError:
             tail_rows, half = [], None
@@ -431,6 +446,8 @@ class ManagementReport:
                 "policies": [{"name": p["name"], "premium": p.get("premium"), "recovered": p["recovered"]["mean"],
                               "net_cost": p.get("cost_of_transfer")} for p in ins["policies"]],
                 "appetite_within": [a["name"] for a in ins.get("appetite") or [] if not a["breached"]],
+                "appetite_within_with_premium": [a["name"] for a in ins.get("appetite") or []
+                                                 if not a["breached_with_premium"]],
             }
         reduction = before["mean"] - total["mean"]
         summary = [f.t("s_expected", f.rough(total["mean"]), len(residual["risks"]), f.rough(reduction),
@@ -454,11 +471,12 @@ class ManagementReport:
         if appetite and not outside and not uncertain and not unassessed and not likely:
             summary.append(f.t("s_appetite_ok"))
         if tail_rows:
-            summary.append(f.t("s_tail", half or len(tail_rows), tail_rows[0]["name"], f.pct(tail_rows[0]["share"])))
+            first = tail_rows[0]["name"], f.pct(tail_rows[0]["share"])
+            summary.append(f.t("s_tail_one", *first) if half == 1 else f.t("s_tail", half or len(tail_rows), *first))
         if previous and previous["currency"] == self.currency_code and previous["mean"]:
             delta = now - previous["mean"]
             summary.append(f.t("s_change", previous["period"], f.t("up" if delta >= 0 else "down"),
-                               f.money(abs(delta)), f.pct(delta / previous["mean"], 1))
+                               f.rough(abs(delta)), f.pct(delta / previous["mean"], 1))
                            if abs(delta) > NOISE * previous["mean"] else f.t("s_no_change", previous["period"]))
         if failed:
             summary.append(f.t("s_failed", len(failed), f.rough(sum(c["missing"] or 0 for c in failed))))
@@ -473,10 +491,11 @@ class ManagementReport:
                                f.rough(insurance["net_with_premium"]["p99"]), f.rough(insurance["gross"]["p99"])))
             for name in insurance["appetite_within"]:
                 if name in outside:
-                    summary.append(f.t("s_ins_appetite", name))
+                    summary.append(f.t("s_ins_appetite" if name in insurance["appetite_within_with_premium"]
+                                       else "s_ins_appetite_not", name))
         if next_controls:
             c = next_controls[0]
-            summary.append(f.t("s_control", c["name"], f.money(c.get("benefit")), f.money(c.get("annualised_cost"))))
+            summary.append(f.t("s_control", c["name"], f.rough(c.get("benefit")), f.money(c.get("annualised_cost"))))
         return {
             "language": language, "currency": self.currency_code,
             "scope": {"unit_id": unit_id, "name": unit.name if unit else f.t("whole")},
@@ -496,10 +515,26 @@ class ManagementReport:
                         for o in sorted({owner for owner, _ in self.owned.values()})],
             "contradicted": [{"name": r["risk"], "estimate": r["after_controls"], "implied": r["implied_by_controls"],
                               "reason": (r["explained"] or {}).get("reason")} for r in contradicted],
-            "insurance": insurance, "previous": previous, "conditions": card["conditions"],
+            "insurance": insurance, "previous": previous,
+            "conditions": self._conditions(card, language),
             "fingerprint": card["scope"].get("fingerprint"), "audit_seq": card["scope"].get("audit_seq"),
             "version": card["scope"].get("version"),
         }
+
+    @staticmethod
+    def _conditions(card: Dict[str, Any], language: str) -> Dict[str, List[str]]:
+        """The model card's conditions in the report's language (the texts are those of the desktop application)."""
+        if language == "en":
+            return card["conditions"]
+        from ..gui.i18n import translated  # texts only: it needs no Qt
+        slips = card["inputs"].get("implausible") or []
+
+        def say(text: str) -> str:
+            for x in slips:                  # each a sentence of its own inside the caution
+                text = text.replace(x, translated(x, language))
+            # 1,234,567 -> 1.234.567
+            return re.sub(r"(?<=\d),(?=\d{3}(?!\d))", ".", translated(text, language))
+        return {k: [say(x) for x in texts] for k, texts in card["conditions"].items()}
 
     @staticmethod
     def _above(unit_id: str, parent: Dict[str, Optional[str]]) -> List[str]:
@@ -643,8 +678,11 @@ class ManagementReport:
                                                     for x in d["limits_changed"]])
             doc.paragraph(f.t("y_note", d["estimates_changed"]), italic=True, size=9, color="595959")
         doc.heading(f.t("top"), 1)
-        doc.table([f.t("t_head").split("|")] + [[r["name"], r["unit"], r["owner"] or f.t("no_owner"), f.money(r["mean"]),
-                                                  f.money(r["p90"])] for r in d["top_risks"]], right=[3, 4])
+        doc.table([f.t("t_head").split("|")] + [[r["name"], r["unit"], r["owner"] or f.t("no_owner"),
+                                                  f.pct(r["chance"], 1), f.money(r["mean"]), f.money(r["p90"])]
+                                                 for r in d["top_risks"]], right=[3, 4, 5])
+        if any(r["mean"] > 0 and not r["p90"] for r in d["top_risks"]):
+            doc.paragraph(f.t("t_note"), italic=True, size=9, color="595959")
         if d["units"]:
             doc.heading(f.t("units"), 1)
             doc.table([f.t("u_head").split("|")] + [[u["name"], str(u["risks"]), f.money(u["mean"]), f.money(u["p99"])]
@@ -652,8 +690,11 @@ class ManagementReport:
             doc.paragraph(f.t("u_note"), italic=True, size=9, color="595959")
         if d["tail"]:
             doc.heading(f.t("tail"), 1)
-            doc.table([f.t("tl_head").split("|")] + [[x["name"], f.pct(x["share"]), f.money(x["mean"])]
-                                                      for x in d["tail"]], right=[1, 2])
+            doc.table([f.t("tl_head").split("|")] + [
+                [x["name"], f.pct(x["share"]) + (f" ± {f.pct(x['margin'])}" if x["margin"] else ""), f.money(x["mean"])]
+                for x in d["tail"]], right=[1, 2])
+            if any(x["margin"] for x in d["tail"]):
+                doc.paragraph(f.t("tl_note"), italic=True, size=9, color="595959")
         doc.heading(f.t("controls"), 1)
         if d["controls"]:
             doc.table([f.t("c_head").split("|")] + [[c["name"], self._status(f, c["status"]), f.money(c["benefit"]),

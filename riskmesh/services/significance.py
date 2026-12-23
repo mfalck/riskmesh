@@ -339,7 +339,9 @@ class Significance(ServiceCore):
                      "the others. Risks without outage hours are listed as not assessable, not counted as 0. The "
                      "thresholds are configurable ([dora]); have them confirmed legally. An outage affects all the "
                      "clients that use the service, so for a critical service with customers a downtime above "
-                     f"{t.critical_downtime_hours:g} hours is enough."
+                     f"{t.critical_downtime_hours:g} hours is enough"
+                     + (f", and the limit of {t.hours:g} hours for other services decides nothing here: an incident "
+                        "that hits no critical service is not major." if t.critical_downtime_hours <= t.hours else ".")
                      + (f" This is as if you were the financial entity. You serve {', '.join(served)}, which are under "
                         "DORA: as their ICT provider, use the provider's perspective." if served else "")),
         })

@@ -575,7 +575,8 @@ class RisksPage(Page):
             rows.append([r["name"], names.get(r["business_unit_id"], "?"), r.get("category") or "",
                          describe_frequency(r["frequency"]), describe_impact(r["impact"]),
                          f"{inh['score']} ({inh['likelihood']}×{inh['impact']})",
-                         f"{res['score']} ({res['likelihood']}×{res['impact']})",
+                         f"{res['score']} ({res['likelihood']}×{res['impact']})"
+                         + (" · rare, severe" if res["rare_severe"] else ""),
                          money(res["expected_annual_loss"])])
             colors[(i, 5)] = LEVEL_COLORS[inh["level"]]
             colors[(i, 6)] = LEVEL_COLORS[res["level"]]
@@ -1744,9 +1745,9 @@ class ThirdPartyPage(Page):
         lines += [f"  {x['name']} fails over and is down {x['failover_hours']:g} hours" for x in st["failing_over"]]
         if st["total_if_failover_fails"] is not None:
             lines.append(f"If no failover works, it costs {money(st['total_if_failover_fails']).strip()}")
-        if st["notification_deadlines_missed"]:
-            lines.append("Notification deadline shorter than the outage: "
-                         + ", ".join(st["notification_deadlines_missed"]))
+        if st["notify_within"]:
+            lines.append("To be told, from when we find out: "
+                         + ", ".join(f"{x['customer']} within {x['hours']:g} hours" for x in st["notify_within"]))
         if st["customers_without_penalty_terms"]:
             lines.append("No penalty terms registered for: " + ", ".join(st["customers_without_penalty_terms"]))
         self.exposure.setPlainText("\n".join(lines))
@@ -2361,8 +2362,10 @@ class DecisionsPage(Page):
                              if names else "")
         self.warning.setVisible(bool(names))
         limited = [c["name"] for c in v["controls"] if c.get("limit_note")]
-        self.table.setToolTip("Limited to what the estimate after controls removes: " + ", ".join(limited)
-                              if limited else "")
+        bound = [c["name"] for c in v["controls"] if c.get("probability_note")]
+        self.table.setToolTip("\n".join(x for x in (
+            "Limited to what the estimate after controls removes: " + ", ".join(limited) if limited else "",
+            "A lower bound, as a probability cannot exceed 100%: " + ", ".join(bound) if bound else "") if x))
         policies = (v.get("insurance") or {}).get("policies", [])
         self.insurance.setVisible(bool(policies))
         self.insurance.fill([[p["name"], title(p["status"]), money(p["expected_recovery"]), money(p["premium"]),
@@ -3404,8 +3407,9 @@ class ScenariosPage(Page):
             o = r["outage"]
             lines.append(f"Outage of {o['source']} for {o['hours']:g} hours: {money(o['cost']).strip()} "
                          f"(own cost {money(o['own_cost']).strip()}, penalties {money(o['penalties']).strip()})")
-            if o["notification_deadlines_missed"]:
-                lines.append(f"  Notification deadlines missed: {o['notification_deadlines_missed']}")
+            if o["notify_within"]:
+                lines.append("  ""To be told, from when we find out: "
+                             + ", ".join(f"{x['customer']} within {x['hours']:g} hours" for x in o["notify_within"]))
         lines += ["", f"{'':<16}{'Today':>20}{'Scenario':>20}"]
         for label, k in (("Expected loss", "mean"), ("P90", "p90"), ("P99", "p99")):
             lines.append(f"{label:<16}{money(b[k]).strip():>20}{money(a[k]).strip():>20}")

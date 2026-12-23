@@ -1240,8 +1240,9 @@ def _third_party(args, svc: RiskService) -> int:
             print(f"  fails over {x['name']} (down {x['failover_hours']:g} hours while it switches)")
         if st["total_if_failover_fails"] is not None:
             print(f"  if no failover works:{money(st['total_if_failover_fails'])}")
-        if st["notification_deadlines_missed"]:
-            print("  Notification deadline shorter than the outage: " + ", ".join(st["notification_deadlines_missed"]))
+        if st["notify_within"]:
+            print("  To be told, from when we find out: "
+                  + ", ".join(f"{x['customer']} within {x['hours']:g} hours" for x in st["notify_within"]))
         if st["customers_without_penalty_terms"]:
             print("  No penalty terms registered for: " + ", ".join(st["customers_without_penalty_terms"]))
     elif cmd == "concentration":
@@ -3127,8 +3128,9 @@ def run(args, svc: RiskService) -> int:
         for m in v["not_quantified"]:
             print(f"  not quantified: {m['name']} (missing {', '.join(m['missing'])})")
         for c in v["controls"]:
-            if c.get("limit_note"):
-                print(f"  {c['name']}: {c['limit_note']}")
+            for note in (c.get("limit_note"), c.get("probability_note")):
+                if note:
+                    print(f"  {c['name']}: {note}")
             if c["net_benefit"] > 0 >= c["net_after_insurance"]:
                 print(f"  {c['name']}: does not pay for itself after the insurance in force "
                       f"({money(c['net_after_insurance']).strip()}/yr net)")
