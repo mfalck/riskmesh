@@ -33,11 +33,11 @@ OWNED: Dict[str, Tuple[str, FrozenSet[str]]] = {
     ControlEvent.kind: ("AssuranceMesh", ALL),
     Finding.kind: ("AssuranceMesh", ALL),
     # what RiskMesh adds to a report for its own analysis stays its own: SOC 2 criteria, the subservice suppliers
-    # it knows, the bridge letter, the tested controls read from the PDF
+    # it knows, the bridge letter, the tested controls read from the PDF, and which of our controls do each CUEC
     AssuranceReport.kind: ("AssuranceMesh", frozenset({"name", "supplier_id", "standard", "report_type",
                                                         "period_start", "period_end", "issued_on", "auditor",
-                                                        "opinion", "subservice_method", "subservice_organisations",
-                                                        "cuecs"})),
+                                                        "opinion", "subservice_method",
+                                                        "subservice_organisations"})),
 }
 NO_DESCRIPTION = "(no description in RiskMesh)"   # what AssuranceMesh's import writes for a control without one
 TEST_TYPES = {"REPERFORMANCE": ("TEST",), "AUTOMATED": ("TEST",), "INSPECTION": ("REVIEW", "AUDIT"),
@@ -380,11 +380,19 @@ def sync(svc: Any, contractmesh_url: Optional[str], assurancemesh_url: Optional[
                         "sample_size": t.get("sample_size"),
                         # none counted without a sample: AssuranceMesh then says 0, which is not a result
                         "exceptions": t.get("exceptions") if t.get("sample_size") is not None else None,
+                        "dimension": t.get("dimension"),
                         "evidence": ", ".join(t.get("evidence_ids") or []) or None}, counts)
+            subjects = {r["id"]: r for r in reports}
+            here = {s.id for s in svc.repo.list(Supplier)}
             for f in findings:
+                on = subjects.get(f.get("report_id") or "")   # a finding from a report is on the report's supplier
                 accepted = (f.get("acceptance") or {}) if f.get("state") == "RISK_ACCEPTED" else {}
                 _upsert(svc, Finding, f["id"], {
                     "title": f["title"], "description": f.get("description"), "control_id": f.get("control_id"),
+                    "test_id": f.get("test_id"),
+                    "supplier_id": on["subject"]["id"] if on and on["subject"]["id"] in here else None,
+                    "report_name": on["title"] if on else None,
+                    "report_year": int(on["period_end"][:4]) if on and on.get("period_end") else None,
                     "severity": f.get("severity"), "reference": f.get("key"),
                     "status": {"OPEN": "OPEN", "IN_REMEDIATION": "IN_PROGRESS", "REMEDIATED": "IN_PROGRESS",
                                "VERIFIED": "CLOSED", "CLOSED": "CLOSED", "RISK_ACCEPTED": "ACCEPTED"}.get(
@@ -400,6 +408,15 @@ def sync(svc: Any, contractmesh_url: Optional[str], assurancemesh_url: Optional[
             for r in reports:
                 if r["subject"]["id"] not in {s.id for s in svc.repo.list(Supplier)}:
                     continue    # a supplier RiskMesh does not have (yet): comes with the next sync of ContractMesh
+                known_report = svc.repo.get(AssuranceReport, r["id"])
+                ours = {c["text"]: c.get("control_ids") or [] for c in (known_report.cuecs if known_report else [])}
+                tested = known_report.controls if known_report else []
+                excepted: Dict[str, Any] = {}
+                if all(c.get("from") == "AssuranceMesh" for c in tested):   # none read from the PDF here
+                    # it says which controls had exceptions, not how many: at least one, and no rate is worked out
+                    excepted = {"controls": [
+                        {"reference": x.get("control"), "control": x.get("control"), "result": x.get("text"),
+                         "deviations": 1, "sample": None, "from": "AssuranceMesh"} for x in r.get("exceptions") or []]}
                 _upsert(svc, AssuranceReport, r["id"], {
                     "name": r["title"], "supplier_id": r["subject"]["id"],
                     "standard": STANDARDS.get(r.get("kind"), "OTHER"),
@@ -411,7 +428,8 @@ def sync(svc: Any, contractmesh_url: Optional[str], assurancemesh_url: Optional[
                     "subservice_method": "carve-out" if r.get("carve_outs") else None,
                     "subservice_organisations": [x.strip() for x in (r.get("carve_outs") or "").split(";")
                                                  if x.strip()],
-                    "cuecs": [{"text": t, "control_ids": []} for t in r.get("user_entity_controls") or []]}, counts)
+                    "cuecs": [{"text": t, "control_ids": ours.get(t, [])}
+                              for t in r.get("user_entity_controls") or []], **excepted}, counts)
             gone.extend(_missing(svc, {
                 Finding: [x["id"] for x in findings], AssuranceReport: [x["id"] for x in reports],
                 ControlEvent: [t["id"] for d in details.values() for t in d.get("tests") or []],

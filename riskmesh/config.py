@@ -89,7 +89,8 @@ currency = "DKK"
 
 [nis2]
 # A single incident above this loss counts as significant (NIS2 art. 23(3); for some digital
-# providers Implementing Regulation (EU) 2024/2690: EUR 500,000 or 5% of turnover). In the currency above.
+# providers Implementing Regulation (EU) 2024/2690: EUR 500,000 or 5% of last year's
+# turnover, whichever is lower). In the currency above.
 significant_loss = 3750000
 # significant_outage_hours = 24      # optionally also an outage longer than this
 

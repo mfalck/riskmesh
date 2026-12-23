@@ -412,9 +412,21 @@ METRIC_INFO: Dict[str, Dict[str, Any]] = {
     # CISA KEV and FIRST EPSS (domain/exploit.py): whether a weakness is being exploited, not only how bad it is
     "known_exploited_open": {"label": "Open vulnerabilities known to be exploited (CISA KEV)", "unit": "count",
                              "higher_is_better": False, "params": {"severity": "INFO"}},
-    "expected_exploited": {"label": "Open vulnerabilities expected to be exploited in 30 days (EPSS)",
+    # EPSS is the chance that a CVE is seen exploited somewhere in the world, not at you: a threat level, and one
+    # per CVE however many hosts have it
+    "expected_exploited": {"label": "Open CVEs expected to be exploited somewhere in 30 days (EPSS)",
                            "unit": "count", "higher_is_better": False, "params": {"severity": "INFO"}},
 }
+
+
+def expected_exploited(vulnerabilities: Iterable[Dict[str, Any]]) -> float:
+    """How many of the distinct CVEs EPSS expects to be seen exploited somewhere in 30 days (each CVE once)."""
+    scores: Dict[str, float] = {}
+    for v in vulnerabilities:
+        if v.get("epss") is not None:
+            cve = str(v.get("cve") or v.get("id")).upper()
+            scores[cve] = max(scores.get(cve, 0.0), float(v["epss"]))
+    return float(sum(scores.values()))
 
 
 def _open_vuln_at(v: Dict[str, Any], day: str) -> bool:
@@ -449,8 +461,7 @@ def metric_value(metric: str, params: Dict[str, Any], day: str, vulnerabilities:
                          and v.get("kev_added") and v["kev_added"] <= day))
     if metric == "expected_exploited":
         # today's scores: EPSS gives no history here, so earlier months use them too
-        return float(sum(v.get("epss") or 0.0 for v in vulnerabilities
-                         if at_least(v["severity"], sev) and _open_vuln_at(v, day)))
+        return expected_exploited(v for v in vulnerabilities if at_least(v["severity"], sev) and _open_vuln_at(v, day))
     if metric in ("patched_within_days", "open_vulnerability_age", "open_vulnerabilities"):
         vulns = [v for v in vulnerabilities if at_least(v["severity"], sev)]
         if metric == "open_vulnerabilities":
@@ -535,6 +546,19 @@ def suggested_level(value: Optional[float], green: Optional[float], red: Optiona
 # the prior share of the time a control fails, by its effectiveness rating (1 weak .. 5 strong)
 PRIOR_FAILURE = {1: 0.5, 2: 0.3, 3: 0.15, 4: 0.08, 5: 0.03}
 PRIOR_WEIGHT = 4.0  # the prior counts as this many checks
+
+
+def test_counts(status: str, sample_size: Optional[int] = None, exceptions: Optional[int] = None,
+                dimension: Optional[str] = None) -> Tuple[float, float]:
+    """
+    (failures, checks) of one control test. A test of operation with a sample counts by its items: 3 exceptions in
+    40 are 3 failures in 40 checks. Without a sample, for a test of design, or when the result contradicts the
+    count (failed without an exception), it is one check: failed, half failed (partial) or passed.
+    """
+    if sample_size and exceptions is not None and (dimension or "OPERATING_EFFECTIVENESS") == "OPERATING_EFFECTIVENESS" \
+            and (exceptions > 0 or status == "PASSED"):
+        return float(min(exceptions, sample_size)), float(sample_size)
+    return {"FAILED": 1.0, "PARTIAL": 0.5}.get(status, 0.0), 1.0
 
 
 def failure_rate(failures: float, checks: float, rating: Optional[int]) -> Tuple[float, float]:

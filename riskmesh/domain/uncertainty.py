@@ -157,28 +157,35 @@ def propagate(risks: Dict[str, Dict[str, Any]], uncertainty: Dict[str, Dict[str,
     base = _figures(base_dist)
     results: Dict[str, List[float]] = {f: [] for f in FIGURES}
     breached = [0] * len(checked)
+    chance = [[0.0] * len(a.get("points") or []) for a in checked]
 
-    def verdicts(total: LossDistribution, parts: List[LossDistribution]) -> List[bool]:
-        """Whether each appetite is breached, with these losses of the risks."""
+    def verdicts(total: LossDistribution, parts: List[LossDistribution]) -> List[Dict[str, Any]]:
+        """Each appetite held against these losses of the risks."""
         dists = {u: total if len(scope_of[u]) == len(order) else add_up([parts[i] for i in scope_of[u]])
                  for u in {a.get("business_unit_id") for a in checked}}
         stats = {u: dist.statistics() for u, dist in dists.items()}
-        return [bool(evaluate(a, dists[a.get("business_unit_id")].prob_exceed, stats[a.get("business_unit_id")],
-                              [])["breached"]) for a in checked]
+        return [evaluate(a, dists[a.get("business_unit_id")].prob_exceed, stats[a.get("business_unit_id")], [])
+                for a in checked]
     for d in range(draws):
         parts = [annual(i, rid, d) for i, rid in enumerate(order)]
         dist = add_up(parts)
         for f, v in _figures(dist).items():
             results[f].append(v)
         for j, hit in enumerate(verdicts(dist, parts)):
-            breached[j] += hit
+            breached[j] += hit["breached"]
+            for i, p in enumerate(hit["points"]):
+                chance[j][i] += p["actual"] / draws
         if tick:
             tick(d + 1)
 
     ranges = {f: {"today": base[f], "p5": float(np.percentile(v, 5)), "p50": float(np.percentile(v, 50)),
                   "p95": float(np.percentile(v, 95))} for f, v in results.items()}
     now = verdicts(base_dist, [today[rid] for rid in order])
-    appetite = [{"id": a["id"], "name": a["name"], "breached_today": now[j], "share_breached": breached[j] / draws}
+    # `points`: the chance of a loss above each limit, over what the estimates allow (the draws' average)
+    appetite = [{"id": a["id"], "name": a["name"], "breached_today": now[j]["breached"],
+                 "share_breached": breached[j] / draws,
+                 "points": [{"loss": p["loss"], "tolerance": p["tolerance"], "actual": p["actual"],
+                             "with_uncertainty": chance[j][i]} for i, p in enumerate(now[j]["points"])]}
                 for j, a in enumerate(checked)]
     notes = []
     if draws < 200:
@@ -189,7 +196,10 @@ def propagate(risks: Dict[str, Dict[str, Any]], uncertainty: Dict[str, Dict[str,
         notes.append(f"The P99 is between {width ** 0.5:.1f} times lower and higher than its middle with 90% "
                      "probability, from the uncertainty of the estimates alone.")
     for a in appetite:
-        if 0.05 <= a["share_breached"] <= 0.95:
+        if 0.5 < a["share_breached"] <= 0.95:
+            notes.append(f"'{a['name']}' is breached in {a['share_breached']:.0%} of the draws: a breach is more likely "
+                         "than not.")
+        elif 0.05 <= a["share_breached"] <= 0.5:
             notes.append(f"'{a['name']}' is breached in {a['share_breached']:.0%} of the draws: within what the "
                          "estimates allow, the figures cannot say whether it is kept. Narrow the estimates that "
                          "matter most (see the sensitivity of each input) before deciding on it.")

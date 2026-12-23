@@ -57,6 +57,7 @@ class KrisFindings(ServiceCore):
     """Mixin for RiskService."""
 
     if TYPE_CHECKING:  # members of other service areas this one uses
+        def status_kept_elsewhere(self) -> Optional[str]: ...
         def update_control(self, control_id: str, **changes: Any) -> Control: ...
         def update_driver(self, driver_id: str, **changes: Any) -> Driver: ...
         @staticmethod
@@ -392,8 +393,8 @@ class KrisFindings(ServiceCore):
     def exploitable_vulnerabilities(self, limit: int = 50) -> Dict[str, Any]:
         """
         The open vulnerabilities that KEV says are exploited, or EPSS says are likely to be, most likely
-        first; and the totals: how many are in KEV, and how many of the open ones EPSS expects to be
-        exploited in the next 30 days.
+        first; and the totals: how many are in KEV, and how many of the open CVEs EPSS expects to be seen
+        exploited in the next 30 days: somewhere in the world, not at you, and each CVE once.
         """
         data = self.exploit_data()
         rows = [self._with_exploit(v, data) for v in self.repo.list(Vulnerability) if v.status == "OPEN"]
@@ -417,7 +418,8 @@ class KrisFindings(ServiceCore):
                 "kev_added", "kev_ransomware", "epss", "epss_percentile")
         return {"open": len(rows), "with_cve": len(with_cve), "in_kev": len(kev),
                 "in_kev_ransomware": sum(1 for r in kev if r["kev_ransomware"]),
-                "expected_exploited_30_days": sum(r["epss"] for r in scored),
+                "expected_exploited_30_days": k.expected_exploited(scored),
+                "cves": len({r["cve"].upper() for r in with_cve}),
                 "kev_version": data["kev_version"], "epss_date": data["epss_date"],
                 "vulnerabilities": [{x: r.get(x) for x in keep} for r in ranked[:max(1, min(limit, 1000))]],
                 "notes": notes}
@@ -680,10 +682,22 @@ class KrisFindings(ServiceCore):
                 "business_unit_id": x.business_unit_id, "owner_id": x.owner_id, "description": x.description,
             })
         suggestions = []
+        acting: Dict[str, List[str]] = {}
+        for c in self.repo.list(Control):
+            # where another application says what is implemented, built_in says whether the effect was built in
+            did = (c.built_in or {}).get("driver") or (
+                c.driver_id if c.driver_reduction and c.implementation_status == "IMPLEMENTED"
+                and not self.status_kept_elsewhere() else None)
+            if did:
+                acting.setdefault(did, []).append(c.name)
         for did, items in sorted(by_driver.items(), key=lambda kv: drivers[kv[0]].name.lower()):
             level = round(sum(v for _, v in items) / len(items), 3)
             suggestions.append({"driver_id": did, "name": drivers[did].name, "level": drivers[did].level,
-                                "suggested": level, "kris": [n for n, _ in items]})
+                                "suggested": level, "kris": [n for n, _ in items],
+                                "controls": acting.get(did, []),
+                                "note": "What the KRIs measure already has the effect of " + ", ".join(acting[did])
+                                        + " in it: the level they suggest replaces the effect that was built in, and "
+                                          "does not come on top of it." if did in acting else None})
         return {"as_of": day, "kris": rows, "driver_suggestions": suggestions,
                 "vulnerabilities": self.vulnerability_summary(), "findings": self.finding_summary(),
                 "metrics": {m: dict(info) for m, info in k.METRIC_INFO.items()}}
@@ -702,8 +716,9 @@ class KrisFindings(ServiceCore):
     def control_failure_rates(self, years: float = 3.0, by_reference: bool = False) -> List[Dict[str, Any]]:
         """
         Per control: tests (passed / partial / failed) and findings against it over the last
-        `years`, and the share of the time it fails. A finding counts as a failed check; a
-        partial test as half a failure. The prior comes from the effectiveness rating.
+        `years`, and the share of the time it fails. A test with a sample counts by its items and its
+        exceptions; one without as one check (a partial one half failed). A finding counts as a failed check,
+        unless it came from a test that is counted already. The prior comes from the effectiveness rating.
 
         A finding counts for the control named on it. With by_reference, a finding without a
         control also counts by its ISO reference, shared by the controls with that reference (each
@@ -716,8 +731,10 @@ class KrisFindings(ServiceCore):
         for ev in self.repo.list(ControlEvent):
             if ev.date[:10] >= since and ev.status in ("PASSED", "FAILED", "PARTIAL"):
                 tests.setdefault(ev.control_id, []).append(ev)
-        findings = [f for f in self.repo.list(Finding)
-                    if f.found_at >= since and not (f.supplier_id and not f.control_id)]
+        counted = {e.id for events in tests.values() for e in events}
+        recent = [f for f in self.repo.list(Finding)
+                  if f.found_at >= since and not (f.supplier_id and not f.control_id)]
+        findings = [f for f in recent if f.test_id not in counted]
         controls = sorted(self.repo.list(Control), key=lambda c: c.name.lower())
         refs_of = {c.id: {k.iso_control(r) for r in c.iso_refs if r} for c in controls}
         takes = {c.id: by_reference and c.control_type != "DETECTIVE" for c in controls}
@@ -734,12 +751,14 @@ class KrisFindings(ServiceCore):
             mine = named + by_ref
             weight = len(named) + sum(1.0 / sharing[f.id] for f in by_ref)
             t = tests.get(c.id, [])
-            failed = sum(1 for e in t if e.status == "FAILED") + 0.5 * sum(1 for e in t if e.status == "PARTIAL")
-            estimate, prior = k.failure_rate(failed + weight, len(t) + weight, c.effectiveness_rating)
+            counts = [k.test_counts(e.status, e.sample_size, e.exceptions, e.dimension) for e in t]
+            failed, checks = sum(x[0] for x in counts), sum(x[1] for x in counts)
+            estimate, prior = k.failure_rate(failed + weight, checks + weight, c.effectiveness_rating)
             works = 1.0 - estimate
             out.append({
                 "id": c.id, "name": c.name, "iso_refs": c.iso_refs, "status": c.implementation_status,
-                "tests": len(t), "failed_tests": failed, "findings": len(mine),
+                "tests": len(t), "failed_tests": failed, "checks": checks, "findings": len(mine),
+                "findings_from_tests": sum(1 for f in recent if f.control_id == c.id and f.test_id in counted),
                 "findings_by_reference": len(by_ref), "finding_weight": round(weight, 4),
                 "unnamed_with_reference": len(matching) - len(by_ref),
                 "reference_note": (
@@ -754,7 +773,7 @@ class KrisFindings(ServiceCore):
                 "frequency_reduction": c.frequency_reduction, "impact_reduction": c.impact_reduction,
                 "effective_frequency_reduction": (c.frequency_reduction or 0) * works
                 if c.frequency_reduction else None,
-                "evidence": round(len(t) + weight, 4),
+                "evidence": round(checks + weight, 4),
             })
         return out
 
@@ -763,7 +782,8 @@ class KrisFindings(ServiceCore):
         if row is None:
             self._require(Control, control_id, "Control")
             raise ValidationError("No failure rate for this control.")
-        basis = (f"failure rate from {row['tests']} tests ({row['failed_tests']:g} failed) and "
+        basis = (f"failure rate from {row['tests']} tests ({row['failed_tests']:g} failures in {row['checks']:g} "
+                 "checks) and "
                  f"{row['findings']} findings over {years:g} years"
                  + (" (findings also by ISO reference)" if by_reference else ""))
         with self.context(reason=f"{self.reason} - {basis}" if self.reason else basis):

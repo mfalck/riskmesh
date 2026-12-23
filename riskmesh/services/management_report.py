@@ -11,16 +11,19 @@ fingerprint and the audit position on the last page say exactly which data the r
 """
 
 import math
-from datetime import date
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from datetime import date, timedelta
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple
 
 from ..domain import ooxml
 from ..domain.errors import ValidationError
-from ..domain.models import BusinessUnit, Person, Risk
+from ..domain.models import Appetite, AuditEntry, BusinessUnit, Control, Finding, Objective, Person, Risk
 
 LANGUAGES = ("en", "da")
 TOP_RISKS = 10
 REPORT_TRIALS = 50_000      # when the reports mode simulates (as the customer report)
+NOISE = 0.005               # a change of the expected loss smaller than this is no change
+NOISE_P99 = 0.03            # the P99s come from different calculations (simulated, exact): closer is the same
+STALE_DAYS = 31             # figures fetched from another application longer ago than this need a new sync
 UNCERTAIN_SHARE = 0.05      # an appetite kept at the estimates but breached in this share of the draws is uncertain
 
 TEXT: Dict[str, Dict[str, str]] = {
@@ -45,6 +48,52 @@ TEXT: Dict[str, Dict[str, str]] = {
                              "da": "Tallene kan ikke sige, om {} overholdes: inden for det, estimaterne tillader, "
                                    "brydes den i {} af tilfældene. Gør de vigtigste estimater mere præcise, før der "
                                    "besluttes på den."},
+    "s_appetite_likely": {"en": "{} is probably breached: it is kept at the estimates themselves, but breached in {} of "
+                                "the cases they allow.",
+                          "da": "{} er sandsynligvis brudt: den holder ved selve estimaterne, men brydes i {} af de "
+                                "tilfælde, de tillader."},
+    "likely": {"en": "PROBABLY OUTSIDE ({})", "da": "SANDSYNLIGVIS UDENFOR ({})"},
+    "s_decide": {"en": "{} matters need a decision or follow-up (see the list).",
+                 "da": "{} forhold kræver en beslutning eller opfølgning (se listen)."},
+    "s_failed": {"en": "{} controls failed their latest test, wholly or partly. The figures count them as they are "
+                       "registered; at the failure rates their tests suggest, the expected loss is {} higher a year.",
+                 "da": "{} kontroller bestod ikke deres seneste test helt. Tallene regner med dem, som de er "
+                       "registreret; med de fejlrater, testene peger på, er det forventede tab {} højere om året."},
+    "s_no_change": {"en": "The expected loss is unchanged since {}.",
+                    "da": "Det forventede tab er uændret siden {}."},
+    "decide": {"en": "Needs a decision or follow-up", "da": "Kræver en beslutning eller opfølgning"},
+    "d_head": {"en": "What|Concerns|Responsible|Due", "da": "Hvad|Vedrører|Ansvarlig|Frist"},
+    "d_none": {"en": "Nothing registered needs a decision now.", "da": "Intet registreret kræver en beslutning nu."},
+    "d_appetite_outside": {"en": "Outside appetite: lower the risk, or change the appetite",
+                           "da": "Uden for appetitten: sænk risikoen, eller ændr appetitten"},
+    "d_appetite_likely": {"en": "Appetite probably breached", "da": "Appetitten er sandsynligvis brudt"},
+    "d_objective": {"en": "Objective outside its tolerance", "da": "Mål uden for sin tolerance"},
+    "d_acc_EXPIRED": {"en": "Risk acceptance has expired", "da": "Risikoaccept er udløbet"},
+    "d_acc_NOT_ACCEPTED": {"en": "To be accepted, but nobody has", "da": "Skal accepteres, men ingen har gjort det"},
+    "d_acc_TAIL_HIGHER": {"en": "Accepted, but the worst years are worse since",
+                          "da": "Accepteret, men de værste år er blevet værre siden"},
+    "d_acc": {"en": "Accepted, but the expected loss is higher since",
+              "da": "Accepteret, men det forventede tab er steget siden"},
+    "d_kri": {"en": "Key risk indicator in the red", "da": "Risikoindikator er rød"},
+    "d_finding": {"en": "Finding overdue", "da": "Fund er over fristen"},
+    "d_owner": {"en": "Large risk without an owner", "da": "Stor risiko uden ejer"},
+    "d_sync": {"en": "Data not fetched for over a month", "da": "Data er ikke hentet i over en måned"},
+    "d_left": {"en": "Control no longer in place, but still in the figures",
+               "da": "Kontrol er ikke længere på plads, men er stadig med i tallene"},
+    "no_owner": {"en": "NO OWNER", "da": "INGEN EJER"},
+    "failed": {"en": "Controls that did not pass their latest test",
+               "da": "Kontroller, der ikke bestod deres seneste test"},
+    "f_head": {"en": "Control|Tested|Failure rate used|Tests suggest|Loss a year not in the figures",
+               "da": "Kontrol|Testet|Fejlrate brugt|Testene peger på|Tab om året, der ikke er i tallene"},
+    "yardstick": {"en": "Limits changed since {}", "da": "Grænser ændret siden {}"},
+    "y_head": {"en": "What|Changed|By|Was|Now", "da": "Hvad|Ændret|Af|Var|Nu"},
+    "y_note": {"en": "A verdict above can come from a changed limit rather than from less risk. The estimates of {} "
+                     "risks were changed in the same time.",
+               "da": "En vurdering ovenfor kan skyldes en ændret grænse og ikke mindre risiko. Estimaterne for {} "
+                     "risici er ændret i samme tidsrum."},
+    "own_risks": {"en": "{} (own risks)", "da": "{} (egne risici)"},
+    "source": {"en": "From {}, last fetched {} UTC.", "da": "Fra {}, senest hentet {} UTC."},
+    "source_never": {"en": "From {}: never fetched.", "da": "Fra {}: aldrig hentet."},
     "s_range": {"en": "The estimates are uncertain: with 90% probability the expected loss is between {} and {}, and "
                       "the year in a hundred between {} and {}.",
                 "da": "Estimaterne er usikre: med 90% sandsynlighed ligger det forventede tab mellem {} og {}, og "
@@ -106,8 +155,8 @@ TEXT: Dict[str, Dict[str, str]] = {
     "appetite": {"en": "Risk appetite", "da": "Risikoappetit"},
     "a_none": {"en": "No risk appetite is set for this scope.", "da": "Der er ikke sat en risikoappetit for dette "
                                                                        "omfang."},
-    "a_head": {"en": "Appetite|Loss above|Accepted chance|Actual chance|", "da": "Appetit|Tab over|Accepteret "
-                                                                                "chance|Faktisk chance|"},
+    "a_head": {"en": "Appetite|Loss above|Accepted chance|Chance at the estimates|Chance with their uncertainty|",
+               "da": "Appetit|Tab over|Accepteret chance|Chance ved estimaterne|Chance med usikkerheden|"},
     "within": {"en": "within", "da": "inden for"}, "outside": {"en": "OUTSIDE", "da": "UDENFOR"},
     "top": {"en": "The largest risks", "da": "De største risici"},
     "t_head": {"en": "Risk|Unit|Owner|Expected a year|P90", "da": "Risiko|Enhed|Ejer|Forventet om året|P90"},
@@ -120,8 +169,12 @@ TEXT: Dict[str, Dict[str, str]] = {
     "tl_head": {"en": "Risk|Share of the worst 1%|Expected a year",
                 "da": "Risiko|Andel af de værste 1%|Forventet om året"},
     "controls": {"en": "Controls worth doing next", "da": "Kontroller, der er værd at gennemføre"},
-    "c_head": {"en": "Control|Status|Removes a year|Costs a year|Net a year",
-               "da": "Kontrol|Status|Fjerner om året|Koster om året|Netto om året"},
+    "c_head": {"en": "Control|Status|Removes a year|Costs a year|Net a year|Pays at",
+               "da": "Kontrol|Status|Fjerner om året|Koster om året|Netto om året|Betaler sig ved"},
+    "c_note": {"en": "Pays at: the share of its stated effect the control must deliver to pay for itself. Near 100% "
+                     "there is no margin for the effect being overstated.",
+               "da": "Betaler sig ved: den andel af den angivne virkning, kontrollen skal levere for at tjene sig "
+                     "hjem. Tæt på 100% er der ingen margin, hvis virkningen er overvurderet."},
     "c_none": {"en": "No planned control removes more than it costs a year (or none has a cost and an effect yet).",
                "da": "Ingen planlagt kontrol fjerner mere, end den koster om året (eller ingen har endnu en omkostning "
                      "og en effekt)."},
@@ -207,6 +260,16 @@ class Formatter:
         return text.replace(".", ",") if self.language == "da" else text
 
 
+def stale_sources(svc: Any) -> List[str]:
+    """The applications whose data was last fetched more than STALE_DAYS ago, or never: name and day."""
+    from .integration import last_syncs
+    owners = sorted({owner for owner, _ in getattr(svc, "owned", {}).values()})
+    known = last_syncs(svc) if owners else {}
+    limit = (date.today() - timedelta(days=STALE_DAYS)).isoformat()
+    return [f"{o} ({known[o]['at'][:10] if o in known else '–'})" for o in owners
+            if o not in known or known[o]["at"][:10] < limit]
+
+
 class ManagementReport:
     if TYPE_CHECKING:  # members of other service areas this one uses
         from ..storage.base import Repository
@@ -230,6 +293,14 @@ class ManagementReport:
         def control_values(self, tail: bool = True) -> Dict[str, Any]: ...
         def residual_consistency(self, tolerance: float = 0.25) -> List[Dict[str, Any]]: ...
         def list_periods(self) -> List[Any]: ...
+        owned: Dict[str, Any]
+        def acceptance_reviews(self, today: Optional[date] = None) -> List[Dict[str, Any]]: ...
+        def kri_overview(self, as_of: Optional[str] = None, months: int = 12) -> Dict[str, Any]: ...
+        def control_failure_rates(self, years: float = 3.0, by_reference: bool = False) -> List[Dict[str, Any]]: ...
+        def latest_control_tests(self) -> Dict[str, Any]: ...
+        def effects_left(self) -> List[Dict[str, Any]]: ...
+        def risk_scores(self, risk: Risk, g: Optional[Dict[str, Any]] = None) -> Dict[str, Any]: ...
+        def _graph(self) -> Dict[str, Any]: ...
         def period_facts(self, key: Optional[str] = None, level: Optional[str] = None) -> List[Any]: ...
         def get_business_unit(self, unit_id: str) -> BusinessUnit: ...
 
@@ -273,6 +344,15 @@ class ManagementReport:
         by_unit = sorted(({"id": u["id"], "name": u["name"], "risks": counts.get(u["id"], 0),
                            "mean": u["rolled_up"]["mean"], "p99": u["rolled_up"]["p99"]} for u in children),
                          key=lambda u: -u["mean"])
+        # the risks placed on the units above these: without them the table does not add up to the total
+        shown = {u["id"] for u in children}
+        direct: Dict[str, int] = {}
+        for r in residual["risks"]:
+            direct[r.get("business_unit_id")] = direct.get(r.get("business_unit_id"), 0) + 1
+        above = {uid for u in children for uid in self._above(u["id"], parent)} - shown
+        by_unit += [{"id": u["id"], "name": f.t("own_risks", u["name"]), "risks": direct[u["id"]],
+                     "mean": u["own"]["mean"], "p99": u["own"]["p99"]}
+                    for u in rows if u["id"] in above and direct.get(u["id"])]
         try:
             tail = self.tail_contributions(n_trials=20_000, seed=42, unit_id=unit_id, level=99)
             tail_rows = [{"name": t["name"], "share": t["share"], "mean": t.get("mean")} for t in tail["risks"][:5]]
@@ -305,6 +385,8 @@ class ManagementReport:
                 if r.get("today") and total.get(k) is not None:
                     bands[k] = {"low": total[k] * r["p5"] / r["today"], "high": total[k] * r["p95"] / r["today"]}
             shares = {a["id"]: a["share_breached"] for a in ranges["appetite"]}
+        chances = {(a["id"], p["loss"]): p["with_uncertainty"] for a in (ranges or {}).get("appetite", [])
+                   for p in a["points"]}
 
         def status(a: Dict[str, Any]) -> str:
             share = shares.get(a.get("id") or "")
@@ -312,10 +394,11 @@ class ManagementReport:
                 return "outside"
             if share is None:   # the ranges could not be calculated: kept at the estimates, but not relied on
                 return "not_assessed"
-            return "uncertain" if share >= UNCERTAIN_SHARE else "within"
+            return "likely" if share > 0.5 else "uncertain" if share >= UNCERTAIN_SHARE else "within"
         appetite = [{"name": a["name"], "statement": a.get("statement"), "breached": a["breached"],
                      "share_breached": shares.get(a.get("id") or ""), "status": status(a),
-                     "points": [{k: p[k] for k in ("loss", "tolerance", "actual", "breached")} for p in a["points"]]}
+                     "points": [{**{k: p[k] for k in ("loss", "tolerance", "actual", "breached")},
+                                 "with_uncertainty": chances.get((a.get("id"), p["loss"]))} for p in a["points"]]}
                     for a in residual.get("appetite") or []]
         previous = None
         closed = sorted((p for p in self.list_periods() if p.status == "closed"), key=lambda p: p.end)
@@ -327,6 +410,14 @@ class ManagementReport:
                 previous = {"period": last.key, "mean": fact.eal_residual, "p99": fact.p99,
                             "net_mean": fact.eal_net, "net_p99": fact.p99_net,
                             "currency": last.currency or self.currency_code}
+        # held against the exact expected loss, as the closing is, not against this report's simulated one
+        graph = self._graph()
+        now = sum(float(self.risk_scores(stored[i], graph)["residual"]["expected_annual_loss"] or 0)
+                  for i in in_scope if i in stored)
+        since = closed[-1].end if closed else (date.today() - timedelta(days=90)).isoformat()
+        failed = self._failed_controls(values, in_scope)
+        decisions = self._to_decide(f, appetite, residual, top, in_scope, people)
+        limits, estimates = self._changed_limits(f, since, in_scope)
         card = self.model_card(unit_id=unit_id)
         ins = residual.get("insurance") or {}
         insurance = None
@@ -357,14 +448,22 @@ class ManagementReport:
             summary.append(f.t("s_appetite_uncertain", a["name"], f.pct(a["share_breached"])))
         if unassessed:
             summary.append(f.t("s_appetite_unassessed", ", ".join(unassessed)))
-        if appetite and not outside and not uncertain and not unassessed:
+        likely = [a for a in appetite if a["status"] == "likely"]
+        for a in likely:
+            summary.append(f.t("s_appetite_likely", a["name"], f.pct(a["share_breached"])))
+        if appetite and not outside and not uncertain and not unassessed and not likely:
             summary.append(f.t("s_appetite_ok"))
         if tail_rows:
             summary.append(f.t("s_tail", half or len(tail_rows), tail_rows[0]["name"], f.pct(tail_rows[0]["share"])))
         if previous and previous["currency"] == self.currency_code and previous["mean"]:
-            delta = total["mean"] - previous["mean"]
+            delta = now - previous["mean"]
             summary.append(f.t("s_change", previous["period"], f.t("up" if delta >= 0 else "down"),
-                               f.money(abs(delta)), f.pct(delta / previous["mean"], 1)))
+                               f.money(abs(delta)), f.pct(delta / previous["mean"], 1))
+                           if abs(delta) > NOISE * previous["mean"] else f.t("s_no_change", previous["period"]))
+        if failed:
+            summary.append(f.t("s_failed", len(failed), f.rough(sum(c["missing"] or 0 for c in failed))))
+        if decisions:
+            summary.append(f.t("s_decide", len(decisions)))
         unexplained = [r["risk"] for r in contradicted if not r["explained"]]
         if unexplained:
             summary.append(f.t("s_contradicted", len(unexplained), ", ".join(unexplained[:3])
@@ -388,13 +487,117 @@ class ManagementReport:
             "reduction": reduction, "risk_count": len(residual["risks"]), "summary": summary,
             "appetite": appetite, "top_risks": top, "units": by_unit, "tail": tail_rows, "tail_half": half,
             "controls": [{"name": c["name"], "status": c.get("status"), "benefit": c.get("benefit"),
-                          "cost": c.get("annualised_cost"), "net": c.get("net_benefit")} for c in next_controls],
+                          "cost": c.get("annualised_cost"), "net": c.get("net_benefit"),
+                          "break_even": c["annualised_cost"] / c["benefit"] if c.get("benefit") else None}
+                         for c in next_controls],
+            "decisions": decisions, "failed_controls": failed, "limits_changed": limits, "since": since,
+            "estimates_changed": estimates, "expected_now": now,
+            "sources": [{"name": o, "at": ((card.get("sources") or {}).get(o) or {}).get("at")}
+                        for o in sorted({owner for owner, _ in self.owned.values()})],
             "contradicted": [{"name": r["risk"], "estimate": r["after_controls"], "implied": r["implied_by_controls"],
                               "reason": (r["explained"] or {}).get("reason")} for r in contradicted],
             "insurance": insurance, "previous": previous, "conditions": card["conditions"],
             "fingerprint": card["scope"].get("fingerprint"), "audit_seq": card["scope"].get("audit_seq"),
             "version": card["scope"].get("version"),
         }
+
+    @staticmethod
+    def _above(unit_id: str, parent: Dict[str, Optional[str]]) -> List[str]:
+        out: List[str] = []
+        up = parent.get(unit_id)
+        while up and up not in out:
+            out.append(up)
+            up = parent.get(up)
+        return out
+
+    def _failed_controls(self, values: Dict[str, Any], in_scope: Set[str]) -> List[Dict[str, Any]]:
+        """
+        The implemented controls whose latest test was not passed, and what the figures leave out: a failed test
+        moves no estimate by itself. `missing` is the expected loss a year that comes on top when the control
+        fails as often as its tests and findings suggest (None: its effect is not in the figures in kroner).
+        """
+        tests = self.latest_control_tests()
+        rates = {r["id"]: r for r in self.control_failure_rates()}
+        worth = {c["id"]: c["benefit"] for c in values.get("controls", [])}
+        out = []
+        for c in sorted(self.repo.list(Control), key=lambda c: c.name.lower()):
+            t = tests.get(c.id)
+            if t is None or t.status not in ("FAILED", "PARTIAL") or c.implementation_status != "IMPLEMENTED" \
+                    or (c.risk_ids and not in_scope & set(c.risk_ids)):
+                continue
+            used, suggested = c.failure_rate or 0.0, rates[c.id]["failure_rate"]
+            missing = worth[c.id] * max(suggested - used, 0.0) / (1.0 - used) if c.id in worth and used < 1 else None
+            out.append({"id": c.id, "name": c.name, "tested": t.date[:10], "status": t.status, "used": used,
+                        "suggested": suggested, "missing": missing})
+        return out
+
+    def _to_decide(self, f: Formatter, appetite: List[Dict[str, Any]], report: Dict[str, Any],
+                   top: List[Dict[str, Any]], in_scope: Set[str], people: Dict[str, Person]) -> List[Dict[str, Any]]:
+        """What somebody has to decide or follow up on, with who is responsible and when it is due."""
+        def who(person_id: Optional[str]) -> str:
+            p = people.get(person_id or "")
+            return p.name if p else ""
+        today = date.today().isoformat()
+        out: List[Dict[str, Any]] = []
+
+        def add(key: str, name: str, owner: str = "", due: Optional[str] = None) -> None:
+            out.append({"kind": key, "what": f.t(key), "name": name, "owner": owner, "due": due})
+        owners = {a.name: who(a.owner_id) for a in self.repo.list(Appetite)}
+        for a in appetite:
+            if a["status"] in ("outside", "likely"):
+                add(f"d_appetite_{a['status']}", a["name"], owners.get(a["name"], ""))
+        goals = {o.id: o for o in self.repo.list(Objective)}
+        for o in report.get("objectives") or []:
+            if (o.get("tolerance") or {}).get("breached"):
+                add("d_objective", o["name"], who(goals[o["id"]].owner_id) if o["id"] in goals else "")
+        risks = {r.id: r for r in self.repo.list(Risk)}
+        for row in self.acceptance_reviews():
+            if row["risk_id"] in in_scope:
+                key = f"d_acc_{row['problem']}"
+                add(key if key in TEXT else "d_acc", row["risk"], who(risks[row["risk_id"]].owner_id), row["valid_until"])
+        for k in self.kri_overview(months=0)["kris"]:
+            if k["status"] == "red":
+                add("d_kri", k["name"], who(k["owner_id"]))
+        for x in sorted(self.repo.list(Finding), key=lambda x: x.due_at or ""):
+            if x.status in ("OPEN", "IN_PROGRESS") and x.due_at and x.due_at[:10] < today:
+                add("d_finding", x.title, who(x.owner_id), x.due_at[:10])
+        for r in top[:5]:
+            if not r["owner"]:
+                add("d_owner", r["name"])
+        for row in self.effects_left():
+            add("d_left", row["name"])
+        for text in stale_sources(self):
+            add("d_sync", text)
+        return out
+
+    def _changed_limits(self, f: Formatter, since: str, in_scope: Set[str]) -> Tuple[List[Dict[str, Any]], int]:
+        """
+        The appetites and tolerances changed since that day, by whom and from what, and how many risks had their
+        estimates changed: who is measured can move what they are measured by, and the report must show it.
+        """
+        def limit(value: Any) -> str:
+            if isinstance(value, list):
+                return "; ".join(f"{f.money(p.get('loss'))}: {f.pct(p.get('probability'), 1)}" for p in value) or "–"
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                return "–" if value is None else str(value)
+            return f.pct(value, 1) if 0 < value <= 1 else f.money(value)
+        fields = {Appetite.kind: ("points",), Objective.kind: ("tolerance_loss", "tolerance_probability")}
+        out = []
+        for cls in (Appetite, Objective):
+            names = {x.id: str(getattr(x, "name", "")) for x in self.repo.list(cls)}
+            for e in self.repo.list(AuditEntry, entity_type=cls.kind):
+                if e.action != "UPDATE" or e.timestamp[:10] <= since or e.entity_id not in names:
+                    continue
+                for field in fields[cls.kind]:
+                    if field in (e.changes or {}):
+                        was, is_now = (e.changes or {})[field]
+                        out.append({"name": names[e.entity_id], "on": e.timestamp[:10], "by": e.user_id,
+                                    "was": limit(was), "now": limit(is_now)})
+        moved = {e.entity_id for e in self.repo.list(AuditEntry, entity_type=Risk.kind)
+                 if e.action == "UPDATE" and e.timestamp[:10] > since and e.entity_id in in_scope
+                 and {"frequency", "impact", "residual_frequency", "residual_impact", "events", "method_inputs"}
+                 & set(e.changes or {})}
+        return out, len(moved)
 
     # -- Word -------------------------------------------------------------------------------------
 
@@ -406,6 +609,12 @@ class ManagementReport:
         doc.paragraph(f.t("made", d["made"], d["version"], d["currency"]), italic=True, size=9, color="595959")
         doc.heading(f.t("summary"), 1)
         doc.bullets(d["summary"])
+        doc.heading(f.t("decide"), 1)
+        if d["decisions"]:
+            doc.table([f.t("d_head").split("|")] + [[x["what"], x["name"], x["owner"] or f.t("no_owner"), x["due"] or "–"]
+                                                    for x in d["decisions"]])
+        else:
+            doc.paragraph(f.t("d_none"))
         doc.heading(f.t("key"), 1)
         t = d["total"]
         b = d["bands"]
@@ -422,14 +631,19 @@ class ManagementReport:
             for a in d["appetite"]:
                 for p in a["points"]:
                     rows.append([a["name"], f.money(p["loss"]), f.pct(p["tolerance"], 1), f.pct(p["actual"], 1),
-                                 self._verdict(f, a, p)])
-                    colors.append(ooxml.RED if p["breached"] else
+                                 f.pct(p["with_uncertainty"], 1), self._verdict(f, a, p)])
+                    colors.append(ooxml.RED if p["breached"] or a["status"] == "likely" else
                                   ooxml.GREEN if a["status"] == "within" else ooxml.AMBER)
-            doc.table(rows, right=[1, 2, 3], colors=colors)
+            doc.table(rows, right=[1, 2, 3, 4], colors=colors)
         else:
             doc.paragraph(f.t("a_none"))
+        if d["limits_changed"]:
+            doc.heading(f.t("yardstick", d["since"]), 1)
+            doc.table([f.t("y_head").split("|")] + [[x["name"], x["on"], x["by"], x["was"], x["now"]]
+                                                    for x in d["limits_changed"]])
+            doc.paragraph(f.t("y_note", d["estimates_changed"]), italic=True, size=9, color="595959")
         doc.heading(f.t("top"), 1)
-        doc.table([f.t("t_head").split("|")] + [[r["name"], r["unit"], r["owner"] or f.t("none"), f.money(r["mean"]),
+        doc.table([f.t("t_head").split("|")] + [[r["name"], r["unit"], r["owner"] or f.t("no_owner"), f.money(r["mean"]),
                                                   f.money(r["p90"])] for r in d["top_risks"]], right=[3, 4])
         if d["units"]:
             doc.heading(f.t("units"), 1)
@@ -443,10 +657,14 @@ class ManagementReport:
         doc.heading(f.t("controls"), 1)
         if d["controls"]:
             doc.table([f.t("c_head").split("|")] + [[c["name"], self._status(f, c["status"]), f.money(c["benefit"]),
-                                                     f.money(c["cost"]), f.money(c["net"])] for c in d["controls"]],
-                      right=[2, 3, 4])
+                                                     f.money(c["cost"]), f.money(c["net"]), f.pct(c["break_even"])]
+                                                    for c in d["controls"]], right=[2, 3, 4, 5])
+            doc.paragraph(f.t("c_note"), italic=True, size=9, color="595959")
         else:
             doc.paragraph(f.t("c_none"))
+        if d["failed_controls"]:
+            doc.heading(f.t("failed"), 1)
+            doc.table([f.t("f_head").split("|")] + self._failed_rows(f, d), right=[2, 3, 4])
         if d["insurance"]:
             i = d["insurance"]
             doc.heading(f.t("insurance"), 1)
@@ -466,9 +684,12 @@ class ManagementReport:
                                          (f.t("k_net_p99"), p["net_p99"], d["insurance"]["net"]["p99"])):
                     after.append([label, f.money(then), f.money(now), f.money(now - then) if then is not None else "–"])
             doc.table([f.t("ch_head", p["period"]).split("|"),
-                       [f.t("k_expected"), f.money(p["mean"]), f.money(t["mean"]), f.money(t["mean"] - p["mean"])],
+                       [f.t("k_expected"), f.money(p["mean"]), f.money(d["expected_now"]),
+                        f.money(d["expected_now"] - p["mean"]) if abs(d["expected_now"] - p["mean"])
+                        > NOISE * abs(p["mean"]) else "0"],
                        [f.t("k_p99"), f.money(p["p99"]), f.money(t["p99"]),
-                        f.money(t["p99"] - p["p99"]) if p["p99"] is not None else "–"], *after], right=[1, 2, 3])
+                        "–" if p["p99"] is None else f.money(t["p99"] - p["p99"])
+                        if abs(t["p99"] - p["p99"]) > NOISE_P99 * abs(p["p99"]) else "≈ 0"], *after], right=[1, 2, 3])
         if d["contradicted"]:
             doc.heading(f.t("contradicted"), 1)
             doc.table([f.t("cr_head").split("|")] + [[r["name"], f.money(r["estimate"]), f.money(r["implied"]),
@@ -490,6 +711,8 @@ class ManagementReport:
     def _verdict(f: Formatter, a: Dict[str, Any], p: Dict[str, Any]) -> str:
         if p["breached"]:
             return f.t("outside")
+        if a["status"] == "likely":
+            return f.t("likely", f.pct(a["share_breached"]))
         if a["status"] == "uncertain":
             return f.t("uncertain", f.pct(a["share_breached"]))
         if a["status"] == "not_assessed":
@@ -506,7 +729,14 @@ class ManagementReport:
         dep = f.t("dep_off") if d["dependence_note"] and d["dependence_note"].startswith("Exact") else (
             f.t("dep_on") if d["dependence_note"] else f.t("dep_none"))
         lines = f.t("m_lines", dep, (d["fingerprint"] or "")[:16], d["audit_seq"]).split("|")
+        lines[1:1] = [f.t("source", s["name"], s["at"][:16].replace("T", " ")) if s["at"] else
+                      f.t("source_never", s["name"]) for s in d["sources"]]
         return lines[:-1] + [f.t("m_range")] + lines[-1:] if d["bands"] else lines
+
+    @staticmethod
+    def _failed_rows(f: Formatter, d: Dict[str, Any]) -> List[List[Any]]:
+        return [[c["name"], c["tested"], f.pct(c["used"]), f.pct(c["suggested"]), f.money(c["missing"])]
+                for c in d["failed_controls"]]
 
     # -- PowerPoint -------------------------------------------------------------------------------
 
@@ -518,6 +748,12 @@ class ManagementReport:
         s = deck.slide(f"{f.t('title')} {f.t('for', d['scope']['name'])}")
         s.text(0.5, 1.4, 12.3, 0.5, [f.t("made", d["made"], d["version"], d["currency"])], size=12, color="595959")
         s.text(0.5, 2.1, 12.3, 4.6, ["• " + line for line in d["summary"]], size=18)
+        s = deck.slide(f.t("decide"))
+        if d["decisions"]:
+            s.table(0.5, 1.5, [4.6, 4.2, 2.1, 1.4], [f.t("d_head").split("|")] + [
+                [x["what"], x["name"][:60], x["owner"] or f.t("no_owner"), x["due"] or "–"] for x in d["decisions"][:12]])
+        else:
+            s.text(0.5, 1.6, 12.3, 1, [f.t("d_none")], size=16)
         s = deck.slide(f.t("key"))
         t = d["total"]
         tiles = [("mean", f.t("k_expected"), ooxml.ACCENT), ("p80", f.t("k_p80"), "2E75B6"),
@@ -537,8 +773,8 @@ class ManagementReport:
             for a in d["appetite"]:
                 for p in a["points"]:
                     rows.append([a["name"], f.money(p["loss"]), f.pct(p["tolerance"], 1), f.pct(p["actual"], 1),
-                                 self._verdict(f, a, p)])
-            s.table(0.5, 1.5, [4.3, 2.2, 2.0, 2.0, 1.8], rows[:14], right=[1, 2, 3])
+                                 f.pct(p["with_uncertainty"], 1), self._verdict(f, a, p)])
+            s.table(0.5, 1.5, [3.2, 2.0, 1.6, 1.7, 1.7, 2.1], rows[:14], right=[1, 2, 3, 4])
         else:
             s.text(0.5, 1.6, 12.3, 1, [f.t("a_none")], size=16)
         s = deck.slide(f.t("top"))
@@ -564,11 +800,16 @@ class ManagementReport:
                 s.text(11.2, y + 0.1, 1.6, 0.5, [f.pct(x["share"])], size=14, align="r")
         s = deck.slide(f.t("controls"))
         if d["controls"]:
-            s.table(0.5, 1.5, [4.6, 1.9, 2.0, 1.9, 1.9], [f.t("c_head").split("|")] + [
-                [c["name"], self._status(f, c["status"]), f.money(c["benefit"]), f.money(c["cost"]), f.money(c["net"])]
-                for c in d["controls"]], right=[2, 3, 4])
+            s.table(0.5, 1.5, [3.9, 1.7, 1.8, 1.8, 1.8, 1.3], [f.t("c_head").split("|")] + [
+                [c["name"], self._status(f, c["status"]), f.money(c["benefit"]), f.money(c["cost"]), f.money(c["net"]),
+                 f.pct(c["break_even"])] for c in d["controls"]], right=[2, 3, 4, 5])
+            s.text(0.5, 6.2, 12.3, 0.6, [f.t("c_note")], size=11, color="595959")
         else:
             s.text(0.5, 1.6, 12.3, 1, [f.t("c_none")], size=16)
+        if d["failed_controls"]:
+            s = deck.slide(f.t("failed"))
+            s.table(0.5, 1.5, [4.3, 1.8, 1.9, 1.9, 2.4], [f.t("f_head").split("|")] + self._failed_rows(f, d)[:12],
+                    right=[2, 3, 4])
         if d["insurance"]:
             i = d["insurance"]
             s = deck.slide(f.t("insurance"))

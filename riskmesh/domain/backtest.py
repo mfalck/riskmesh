@@ -115,7 +115,9 @@ def evaluate(forecasts: Sequence[Dict[str, Any]], outcomes: Dict[str, Dict[str, 
                "loss": loss if losses_comparable else None, "unknown_loss": int(o.get("unknown_loss", 0)),
                "from_register": int(o.get("from_register", 0)), "from_risk_events": int(o.get("from_risk_events", 0))}
         for level, _ in LEVELS:
-            row[f"over_{level}"] = (loss > float(f.get(level) or 0.0)) if losses_comparable else None
+            over = loss > float(f.get(level) or 0.0)
+            # an incident without an amount: the loss is at least `loss`, so only "above" can be told
+            row[f"over_{level}"] = None if not losses_comparable or (row["unknown_loss"] and not over) else over
         rows.append(row)
 
     pairs = [(r["prob_any_loss"], r["events"] > 0) for r in rows]
@@ -124,14 +126,35 @@ def evaluate(forecasts: Sequence[Dict[str, Any]], outcomes: Dict[str, Dict[str, 
         "frequency": count_test([p for p, _ in pairs], sum(1 for _, hit in pairs if hit)) if rows else None,
         "brier": brier(pairs),
         "calibration": calibration(pairs),
-        "exceedance": {},
+        "exceedance": {}, "exceedance_probs": {},
     }
     for level, q in LEVELS:
         if not losses_comparable or not forecasts:
             out["exceedance"][level] = None
             continue
-        probs = [exceedance_probability(f, level, q) for f in forecasts]
-        out["exceedance"][level] = count_test(probs, sum(1 for r in rows if r[f"over_{level}"]))
+        # a risk with an unknown amount is left out whichever way it points: keeping only those known to be above
+        # would tilt the test the other way
+        tested = [(f, r) for f, r in zip(forecasts, rows) if not r["unknown_loss"]]
+        probs = [exceedance_probability(f, level, q) for f, _ in tested]
+        out["exceedance"][level] = {**count_test(probs, sum(1 for _, r in tested if r[f"over_{level}"])),
+                                    "left_out": len(rows) - len(tested)}
+        out["exceedance_probs"][level] = probs
+    return out
+
+
+def pooled(results: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    """
+    The same tests over several test years together (each a result of `evaluate`), which find smaller errors than
+    one year can. The years are taken as independent, also when the same risk is in several of them.
+    """
+    out: Dict[str, Any] = {"years": len(results), "frequency": None}
+    risks = [r for x in results for r in x["risks"]]
+    if risks:
+        out["frequency"] = count_test([r["prob_any_loss"] for r in risks], sum(1 for r in risks if r["events"] > 0))
+    for level, _ in LEVELS:
+        known = [x for x in results if x["exceedance"].get(level)]
+        probs = [p for x in known for p in x["exceedance_probs"][level]]
+        out[level] = count_test(probs, sum(x["exceedance"][level]["observed"] for x in known)) if probs else None
     return out
 
 

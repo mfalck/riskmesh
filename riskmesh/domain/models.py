@@ -16,6 +16,7 @@ RISK_EVENT_TYPES = ("INCIDENT", "NEAR_MISS", "AUDIT_FINDING")
 RISK_EVENT_STATUSES = ("OPEN", "INVESTIGATING", "CLOSED")
 CONTROL_EVENT_TYPES = ("TEST", "REVIEW", "AUDIT")
 CONTROL_EVENT_STATUSES = ("PASSED", "FAILED", "PARTIAL", "IN_PROGRESS")
+TEST_DIMENSIONS = ("OPERATING_EFFECTIVENESS", "DESIGN", "IMPLEMENTATION")
 SERVICE_CRITICALITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW")
 SUPPLIER_TIERS = ("CRITICAL", "IMPORTANT", "STANDARD")
 # regimes a customer is subject to; they decide what the customer will ask of us
@@ -718,6 +719,9 @@ class ControlEvent(Entity):
     sample_size: Optional[int] = None
     exceptions: Optional[int] = None
     evidence: Optional[str] = None               # where it is kept
+    # what was tested, as AssuranceMesh says: OPERATING_EFFECTIVENESS, or DESIGN / IMPLEMENTATION, where the sample
+    # says nothing about how often the control fails. Not set: operation
+    dimension: Optional[str] = None
 
 
 @dataclass
@@ -995,6 +999,7 @@ class Finding(Entity):
     reference: Optional[str] = None      # its id in the report, e.g. "ISAE-2025-03"
     iso_control: Optional[str] = None    # e.g. "A.8.8"
     control_id: Optional[str] = None
+    test_id: Optional[str] = None        # the control test it came from: the two are one failure, not two
     business_unit_id: Optional[str] = None
     supplier_id: Optional[str] = None
     owner_id: Optional[str] = None
@@ -1251,6 +1256,7 @@ REFERENCES = [
     (Observation, "supplier_id", Supplier, False, "OBSERVED_AT"),
     (Observation, "risk_id", Risk, False, "EVIDENCE_FOR"),
     (Finding, "control_id", Control, False, "FINDING_ON"),
+    (Finding, "test_id", ControlEvent, False, "FOUND_BY"),
     (Finding, "business_unit_id", BusinessUnit, False, "FOUND_AT"),
     (Finding, "supplier_id", Supplier, False, "FOUND_AT"),
     (Finding, "owner_id", Person, False, "OWNED_BY"),

@@ -208,7 +208,7 @@ def test_the_appetite_of_a_unit_is_checked_in_the_draws_too():
         a, = svc.input_uncertainty(unit_id=unit_id)["appetite"]
         assert not a["breached_today"] and 0.2 < a["share_breached"] < 0.8
         d = svc.management_report(unit_id=unit_id)
-        assert d["appetite"][0]["status"] == "uncertain"
+        assert d["appetite"][0]["status"] == ("likely" if a["share_breached"] > 0.5 else "uncertain")
         assert "The losses are within every risk appetite." not in d["summary"]
 
 

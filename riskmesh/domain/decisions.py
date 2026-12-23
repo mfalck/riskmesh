@@ -20,7 +20,7 @@ import copy
 import math
 from typing import Any, Dict, List, Optional
 
-from .risk_model import MAX_MIXTURE_PARTS
+from .risk_model import MAX_MIXTURE_PARTS, SCIPY_DISTRIBUTIONS
 
 FREQ_KEYS = {"poisson": "rate", "bernoulli": "p", "negbin": "rate"}
 SCALE_KEYS = {"lognorm_p10_p90": ("p10", "p90"), "lognorm_min_p50_p90": ("min", "p50", "p90"),
@@ -53,7 +53,12 @@ def scale_impact(spec: Dict[str, Any], k: float) -> Optional[Dict[str, Any]]:
                 "scale": round(float(spec["scale"]) * k, 4)} if body else None
     keys = SCALE_KEYS.get(str(spec.get("dist")))
     if not keys:
-        return None
+        if spec.get("dist") not in SCIPY_DISTRIBUTIONS:
+            return None
+        # every one of these has a location and a scale: k times both is k times the loss
+        params = dict(spec.get("params") or {})
+        return {**spec, "params": {**params, "loc": float(params.get("loc", 0.0)) * k,
+                                   "scale": float(params.get("scale", 1.0)) * k}}
     return {**spec, **{key: round(float(spec[key]) * k, 4) for key in keys}}
 
 

@@ -506,7 +506,10 @@ in a known direction.
    the year (Poisson), or at most once (Bernoulli). Clusters of events beyond
    what an uncertain rate (`negbin`) or a driver gives are not modelled.
 2. **The losses of the events in a year are independent** and identically
-   distributed, given the year's driver shocks.
+   distributed, given the year's driver shocks. So are the outcomes of one
+   event (a leak, an outage, a fine): a large attack makes neither the leak
+   likelier nor dearer. Where they go together the tail is too light; describe
+   the large attack as an event of its own, with its own losses.
 3. **The tail of a loss distribution beyond the estimated points is the
    tail of the chosen family.** For a lognormal, two points fix it. P99 and
    TVaR of the year depend strongly on it.
@@ -523,6 +526,11 @@ in a known direction.
    multiplier. The multipliers average 1, so the expected loss is the estimate.
 7. **Controls act as multipliers** on frequency and loss per event, combine
    multiplicatively, and fail independently of the events and of each other.
+   A failure rate scales the effect in every year: a control never fails for a
+   whole year, or for several risks at once, so the tail is somewhat too light
+   where many risks rest on one control. A driver with variation on those risks
+   models that. The failure rates before any test (from the effectiveness
+   rating) are our judgement, not taken from a source.
 8. **Method translations** (ISO 27005 bands, FAIR's PERTs) are as precise as
    the method's inputs; qualitative assessments give indicative figures.
 9. **Figures are for one year**, with today's estimates. Nothing is
@@ -547,7 +555,24 @@ in a known direction.
   calibration starts from that, so the same events never count twice.
 - **Parameter uncertainty is partial.** An uncertain rate (`negbin`, FAIR) is
   included in the distribution. Uncertainty about a loss distribution's
-  parameters is not: a lognormal's P10 and P90 are taken as known.
+  parameters is not: a lognormal's P10 and P90 are taken as known. The ranges of
+  `riskmesh uncertainty` add how wrong each estimate may be in size, but not in
+  the shape of its tail, and add the risks up as independent, so they are rather
+  too narrow. The factors behind them (1.5, 2 and 3 by source) are our judgement.
+- **An uncertain rate has a widest range.** The gamma distribution reaches a
+  P90 of about 2.8 times the average; a wider one is refused, not cut.
+- **The tail check needs losses.** The observed tail is called heavier or lighter
+  only when losses drawn from the estimate itself would look so in at most 5%
+  of cases. With 50 losses a moderate difference is "undecided".
+- **The t-copula and tail stress reach only risks with a correlation.** The
+  others stay independent in the worst years, so the stress depends on which
+  pairs are entered. The dialog and the model card say how many risks and how
+  much of the expected loss are reached.
+- **Penalties follow the customer, not the service.** One set of terms applies to
+  whichever of the customer's services is down; monthly availability and
+  service credits are not modelled.
+- **A supplier's failure always takes down what depends on it**, except where
+  suppliers back each other up; a chance that it does not cannot be given.
 - **The analytic engine's dependence is limited.** It includes drivers and
   correlations only up to 300 levels (in practice, up to three drivers acting
   on one risk and moderately tangled correlations), and tail dependence up to

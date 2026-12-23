@@ -903,7 +903,7 @@ class ObservationCreate(_In):
     category: str
     count: int = Field(1, ge=0)
     loss: Optional[float] = Field(None, ge=0)
-    outage_hours: Optional[float] = Field(None, gt=0, lt=1e6)   # hours down per event
+    outage_hours: Optional[float] = Field(None, ge=0, lt=1e6)   # hours down per event; 0: nothing was down
     penalties_paid: Optional[float] = Field(None, ge=0)          # of the loss, paid to customers
     business_unit_id: Optional[str] = None
     supplier_id: Optional[str] = None
@@ -917,7 +917,7 @@ class ObservationUpdate(_In):
     category: Optional[str] = None
     count: Optional[int] = Field(None, ge=0)
     loss: Optional[float] = Field(None, ge=0)
-    outage_hours: Optional[float] = Field(None, gt=0, lt=1e6)   # hours down per event
+    outage_hours: Optional[float] = Field(None, ge=0, lt=1e6)   # hours down per event; 0: nothing was down
     penalties_paid: Optional[float] = Field(None, ge=0)          # of the loss, paid to customers
     business_unit_id: Optional[str] = None
     supplier_id: Optional[str] = None
@@ -1222,6 +1222,7 @@ class ControlEventCreate(_In):
     sample_size: Optional[int] = Field(None, ge=0)
     exceptions: Optional[int] = Field(None, ge=0)
     evidence: Optional[str] = Field(None, description="where the evidence is kept")
+    dimension: Optional[str] = Field(None, description="what was tested: OPERATING_EFFECTIVENESS (when empty), DESIGN or IMPLEMENTATION")
 
 
 class ControlEventUpdate(_In):
@@ -1235,6 +1236,7 @@ class ControlEventUpdate(_In):
     sample_size: Optional[int] = Field(None, ge=0)
     exceptions: Optional[int] = Field(None, ge=0)
     evidence: Optional[str] = Field(None, description="where the evidence is kept")
+    dimension: Optional[str] = Field(None, description="what was tested: OPERATING_EFFECTIVENESS (when empty), DESIGN or IMPLEMENTATION")
 
 
 class ControlEventOut(_Out):
@@ -1248,6 +1250,7 @@ class ControlEventOut(_Out):
     sample_size: Optional[int] = Field(None)
     exceptions: Optional[int] = Field(None)
     evidence: Optional[str] = Field(None, description="where the evidence is kept")
+    dimension: Optional[str] = Field(None, description="what was tested: OPERATING_EFFECTIVENESS (when empty), DESIGN or IMPLEMENTATION")
 
 
 # -- Audit ------------------------------------------------------------------
@@ -1394,6 +1397,7 @@ class FindingCreate(_In):
     reference: Optional[str] = None
     iso_control: Optional[str] = None
     control_id: Optional[str] = None
+    test_id: Optional[str] = Field(None, description="the control test it came from; the two count as one failure")
     business_unit_id: Optional[str] = None
     supplier_id: Optional[str] = None
     owner_id: Optional[str] = None
@@ -1414,6 +1418,7 @@ class FindingUpdate(_In):
     reference: Optional[str] = None
     iso_control: Optional[str] = None
     control_id: Optional[str] = None
+    test_id: Optional[str] = Field(None, description="the control test it came from; the two count as one failure")
     business_unit_id: Optional[str] = None
     supplier_id: Optional[str] = None
     owner_id: Optional[str] = None

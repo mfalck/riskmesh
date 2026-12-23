@@ -659,6 +659,10 @@ class ControlsPage(Page):
             self.edit_buttons.append(b)
             tbar.addWidget(b)
         tl.addLayout(tbar)
+        self.left = QLabel()        # controls that are gone, but whose effect is still in the figures
+        self.left.setWordWrap(True)
+        self.left.setVisible(False)
+        self.layout_.addWidget(self.left)
         self.tests = Table(["Date", "Kind", "Result", "Description"])
         self.tests.doubleClicked.connect(lambda *_: self.edit_test())
         tl.addWidget(self.tests)
@@ -689,6 +693,10 @@ class ControlsPage(Page):
             if t:
                 colors[(i, 5)] = {"PASSED": "#bbf7d0", "PARTIAL": "#fef08a", "FAILED": "#fecaca"}.get(t.status, "")
         self.table.fill(rows, keys=[c.id for c in controls], colors={k: v for k, v in colors.items() if v})
+        gone = [x["name"] for x in self.svc.effects_left()]
+        self.left.setText("No longer in place, but their effect is still in the figures: " + ", ".join(gone)
+                          + ". `riskmesh sync --take-out-effects` takes it out." if gone else "")
+        self.left.setVisible(bool(gone))
         self.show_tests()
 
     def show_tests(self) -> None:
@@ -712,7 +720,8 @@ class ControlsPage(Page):
                        else "none yet")
             tests = f"{row['tests']} test" + ("" if row["tests"] == 1 else "s")
             findings = f"{row['findings']} finding" + ("" if row["findings"] == 1 else "s")
-            self.failure.setText(f"Last 3 years: {tests} ({row['failed_tests']:g} failed) and {findings}. "
+            self.failure.setText(f"Last 3 years: {tests} ({row['failed_tests']:g} failures in "
+                                 f"{row['checks']:g} checks) and {findings}. "
                                  f"Estimated failure rate {row['failure_rate']:.0%} (the share of the time it does "
                                  f"not work); the control's own failure rate: {current}."
                                  + (f" {row['reference_note']}" if row["reference_note"] else ""))
@@ -1472,6 +1481,13 @@ class ForecastChecksPage(Page):
             lines += [html.escape(describe_count_test("Risks with an incident", b["frequency"])),
                       html.escape(describe_count_test("Risks with a loss over their P90", b["exceedance"]["p90"])),
                       html.escape(describe_count_test("Risks with a loss over their P99", b["exceedance"]["p99"]))]
+            together = self.svc.backtest_all()
+            if together["years"] > 1:
+                lines += [f"<b>{together['years']} test years together</b> ({', '.join(together['periods'])}), which "
+                          "find smaller errors than one:",
+                          html.escape(describe_count_test("Risks with an incident", together["frequency"])),
+                          html.escape(describe_count_test("Risks with a loss over their P90", together["p90"])),
+                          html.escape(describe_count_test("Risks with a loss over their P99", together["p99"]))]
             if b["brier"] is not None:
                 lines.append(f"Brier score {b['brier']:.3f} (0 is perfect; always guessing 50% gives 0.25).")
         t = b["total"]
@@ -1747,6 +1763,12 @@ class ThirdPartyPage(Page):
             lines.append(f"{x['name']}{'' if x['direct'] else ' (fourth party)'}: {len(x['services_hit'])} services, "
                          f"{x['customer_count']} customers{share}; own expected loss "
                          f"{money(x['own_expected_loss']).strip()}, outage {money(x['outage_cost']).strip()}")
+            if x["p99_of_its_risks"] is not None:
+                lines.append(f"    the risks that start at it or hit what it carries: P99 "
+                             f"{money(x['p99_of_its_risks']).strip()} a year ({len(x['risks'])} risks)")
+            if x["exit_scenario"]:
+                lines.append(f"    lost for good, until the exit is done ({x['exit_scenario']['hours'] / 168:g} weeks): "
+                             f"up to {money(x['exit_scenario']['total']).strip()}")
             if x["saved_by_redundancy"]:
                 lines.append(f"    saved by a backup: {', '.join(x['saved_by_redundancy'])}; "
                              f"{money(x['outage_cost_if_failover_fails']).strip()} if the failover fails")
@@ -1755,6 +1777,11 @@ class ThirdPartyPage(Page):
         lines += [f"Tier: {m['name']} is {m['note']}" for m in r["tier_mismatches"]]
         lines += [f"Shared subcontractor: {s['service']} is backed up by {' and '.join(s['backups'])}, but all "
                   f"depend on {s['subcontractor']}" for s in r["shared_subcontractors"]]
+        for label, field in (("One group", "parent_company"), ("One country", "country")):
+            for x in r["by_parent_company" if field == "parent_company" else "by_country"]:
+                share = f", {x['share_of_contract_value']:.0%} of the contract value" \
+                    if x["share_of_contract_value"] is not None else ""
+                lines.append(f"{label}: {x[field]}: {', '.join(x['suppliers'])}; {len(x['services_hit'])} services{share}")
         lines += [f"Note: {n}" for n in r["notes"]]
         self.exposure.setPlainText("\n".join(lines))
 
@@ -2382,8 +2409,17 @@ class DecisionsPage(Page):
             if h["no_longer_pays"]:
                 lines += ["No longer paying for themselves then: " + ", ".join(h["no_longer_pays"])]
         if "within_appetite_after" in p:
-            lines += ["", "Within the appetite after the plan." if p["within_appetite_after"] else
-                      "Still outside after the plan: " + ", ".join(p["still_breached"])]
+            unsure = ", ".join(f"{a['name']} ({a['share_breached']:.0%})" for a in p["uncertain_after"])
+            if not p["within_appetite_after"]:
+                lines += ["", "Still outside after the plan: " + ", ".join(p["still_breached"])]
+            elif not unsure:
+                lines += ["", "Within the appetite after the plan."]
+            if unsure:
+                lines += ["", "Kept at the estimates after the plan, but uncertain (breached in this share of what they "
+                              f"allow): {unsure}"]
+            if a.get("p99_dependent") is not None:
+                lines += [f"With the dependence between the risks: P99 {money(b['p99_dependent']).strip()} -> "
+                          f"{money(a['p99_dependent']).strip()}"]
         if p.get("insurance"):
             i = p["insurance"]
             lines += ["", f"With the insurance in force (premium {money(i['premium']).strip()} a year): net expected "
@@ -3058,6 +3094,8 @@ class EvidencePage(Page):
             lines.append(c["prior_note"])
         if c.get("pooled_note"):
             lines.append(c["pooled_note"])
+        lines += [n for n in (c.get("left_out_note"), *((c.get("outage") or {}).get(k) for k in
+                                                       ("share_note", "pooled_note"))) if n]
         lines += tail_fit_lines(c["tail"])
         self.tail_btn.setEnabled(bool(c["tail"].get("suggested")) and self.can_edit)
         lines += [""] + [f"  {o['date']}  {o['category']:<18} x{o['count']:<4} {money(o['loss']) if o['loss'] else '':>14}"
@@ -3140,7 +3178,10 @@ def tail_fit_lines(t: Dict[str, Any]) -> list:
         lines.append(f"  {q.upper()} per event: fitted {money(fitted).strip() if fitted is not None else '-'}"
                      + (f", current estimate {money(current).strip()}" if current is not None else ""))
     if t["verdict"]:
-        lines.append(f"  The observed tail is {t['verdict']} than the current estimate.")
+        lines.append("  The losses are too few to tell the observed tail from the current estimate."
+                     if t["verdict"] == "undecided" else
+                     "  The observed tail is similar to the current estimate." if t["verdict"] == "similar" else
+                     f"  The observed tail is {t['verdict']} than the current estimate.")
     lines += [f"  Warning: {w}" for w in t["warnings"]]
     return lines
 
@@ -3640,7 +3681,8 @@ class KrisPage(Page):
             return
         if QMessageBox.question(self, "Apply driver level",
                                 f"Set the driver '{s['name']}' from level {s['level']:g} to {s['suggested']:g}, as "
-                                f"suggested by {', '.join(s['kris'])}?") == QMessageBox.Yes:
+                                f"suggested by {', '.join(s['kris'])}?"
+                                + (f"\n\n{s['note']}" if s["note"] else "")) == QMessageBox.Yes:
             if guarded(self, lambda: self.svc.apply_kri_suggestion(s["driver_id"])):
                 self.changed()
 

@@ -233,7 +233,7 @@ def test_calibration_of_a_method_risk_is_refused_with_the_reason():
 
 
 @pytest.mark.parametrize("from_method", [False, True])
-def test_an_effect_the_loss_distribution_cannot_take_is_refused(from_method):
+def test_an_effect_on_the_loss_works_for_a_named_distribution(from_method):
     """It was silently ignored, for quantitative risks as well."""
     odd = {"dist": "expon", "params": {"scale": 1000}}
 
@@ -254,13 +254,10 @@ def test_an_effect_the_loss_distribution_cannot_take_is_refused(from_method):
           else {"frequency": {"type": "poisson", "rate": 1.0}, "impact": odd})
     risk = svc.create_risk(unit.id, "R", **kw)
     c = control(svc, risk, frequency_reduction=0.5, impact_reduction=0.5)
-    before, n = estimates(svc, risk), len(svc.list_audit())
-    with pytest.raises(ValidationError, match="expon"):
-        svc.implement_control(c.id)
-    assert estimates(svc, risk) == before and len(svc.list_audit()) == n
-    assert svc.get_control(c.id).implementation_status == "PLANNED"
-    svc.implement_control(control(svc, risk, "Only fewer events").id)  # the frequency is no problem
-    assert eal(svc, risk) == pytest.approx(500, rel=1e-3)
+    value = next(v for v in svc.control_values()["controls"] if v["id"] == c.id)
+    assert value["benefit"] == pytest.approx(750, rel=1e-3)
+    svc.implement_control(c.id)
+    assert eal(svc, risk) == pytest.approx(250, rel=1e-3)
 
 
 # -- effects that were lost ----------------------------------------------------------------------------------
