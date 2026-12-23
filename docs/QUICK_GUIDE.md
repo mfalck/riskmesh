@@ -116,7 +116,7 @@ total. *Dependence* includes the risks that have their bad years together.
 *Appetite* holds statements such as "IT losses above 2m at most once in 50
 years". RiskMesh compares them with the calculated loss curve. In the demo,
 *IT risk tolerance* is exceeded: the chance of losing more than 2m is about
-2.5%, not 2%.
+2.4%, not 2%, and that of losing more than 0.5m about 17%, not 10%.
 
 ## 9. The bad years
 

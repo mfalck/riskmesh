@@ -61,9 +61,10 @@ def everything():
     svc._create(AssuranceReport, name="SOC 2 2025", supplier_id=a.id, service_ids=[service.id],
                 subservice_supplier_ids=[b.id], import_file_id=file.id,
                 cuecs=[{"text": "Remove the access of leavers", "control_ids": [control.id]}])
+    test = svc.create_control_event(control.id, "2026-01-01", event_type="TEST", status="FAILED")
     svc.create_finding("Late patching", "2026-01-01", control_id=control.id, owner_id=person.id,
                        supplier_id=a.id, business_unit_id=unit.id, service_id=service.id,
-                       customer_id=svc.repo.list(Customer)[0].id, import_file_id=file.id)
+                       customer_id=svc.repo.list(Customer)[0].id, import_file_id=file.id, test_id=test.id)
     svc._create(Incident, title="Outage", detected_at="2026-01-01T10:00", risk_id=risk.id, owner_id=person.id,
                 service_ids=[service.id])
     svc._create(Kri, name="Patched in time", business_unit_id=unit.id)

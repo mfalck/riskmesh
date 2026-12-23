@@ -265,11 +265,13 @@ class FAIR(RiskMethod):
     distribution. Residual: the vulnerability and/or threat event frequency
     after controls (FAIR-CAM's resistance), and optionally lower losses.
 
-    Loss per event has a tail (version 3): by default a lognormal through the range, with the minimum
-    and maximum as a 90% interval (the 5th and 95th percentile), so a loss beyond the maximum is possible,
-    as cyber losses are. With a minimum of 0, the most likely value is taken as the median. `loss_tail`
-    "pert" keeps the bounded PERT, which never goes beyond the maximum; so does an assessment with a PERT
-    shape, and version 2 assessments keep it.
+    Loss per event has a tail (version 3): by default a lognormal that starts at the minimum, peaks at the
+    most likely value and has the maximum as its 95th percentile, so a loss beyond the maximum is possible,
+    as cyber losses are. A most likely value far below the maximum makes that tail heavier, so lowering it can
+    raise the expected loss; and one at an end of the range leaves no tail to fit, so the bounded PERT is used.
+    `summary` therefore says which shape is used with its median, mean and P99. `loss_tail` "pert" keeps the
+    bounded PERT, which never goes beyond the maximum; so does an assessment with a PERT shape, and version 2
+    assessments keep it.
 
     Version 1 combined the two losses into one PERT, whose most likely value
     was forced into its range. That could make the expected loss several
@@ -291,6 +293,10 @@ class FAIR(RiskMethod):
         {"name": "residual_vulnerability", "label": "Vulnerability after controls", "kind": "share_range", "required": False},
         {"name": "residual_tef", "label": "Threat event frequency after controls", "kind": "range", "required": False},
         {"name": "residual_primary_loss", "label": "Primary loss after controls", "kind": "range", "required": False},
+        {"name": "residual_secondary_probability", "label": "Probability of secondary loss after controls",
+         "kind": "share", "required": False},
+        {"name": "residual_secondary_loss", "label": "Secondary loss after controls", "kind": "range",
+         "required": False},
         {"name": "pert_shape", "label": "PERT shape (4 = classic; lower = flatter, for less confident estimates)",
          "kind": "number", "required": False},
         {"name": "loss_tail", "label": "Losses beyond the maximum", "kind": "choice", "required": False,
@@ -316,10 +322,16 @@ class FAIR(RiskMethod):
             raise ValueError("Give both the probability of secondary loss and its size, or neither.")
         if p is not None:
             out["secondary_probability"], out["secondary_loss"] = p, sl
-        for f, hi in (("residual_vulnerability", 1), ("residual_tef", 10_000), ("residual_primary_loss", 1e13)):
+        for f, hi in (("residual_vulnerability", 1), ("residual_tef", 10_000), ("residual_primary_loss", 1e13),
+                      ("residual_secondary_loss", 1e13)):
             r = _range(inputs, f, 0, hi, required=False)
             if r is not None:
                 out[f] = r
+        rp = _num(inputs, "residual_secondary_probability", 0, 1, required=False)
+        if rp is not None:
+            out["residual_secondary_probability"] = rp
+        if p is None and (rp is not None or "residual_secondary_loss" in out):
+            raise ValueError("Give the secondary loss and its probability before controls too.")
         if out["primary_loss"]["max"] <= 0:
             raise ValueError("primary_loss must be above 0.")
         shape = _num(inputs, "pert_shape", 0.5, 100, required=False)
@@ -335,7 +347,7 @@ class FAIR(RiskMethod):
                 raise ValueError(f"loss_tail needs version {self.version} of the FAIR method.")
             out["loss_tail"] = tail
         if self._tail(out) == "lognormal":
-            for f in ("primary_loss", "secondary_loss", "residual_primary_loss"):
+            for f in ("primary_loss", "secondary_loss", "residual_primary_loss", "residual_secondary_loss"):
                 if out.get(f) and self._sigma(out[f]) > MAX_TAIL_SIGMA:
                     r = out[f]
                     raise ValueError(
@@ -427,10 +439,13 @@ class FAIR(RiskMethod):
                 self._parts(tef, vuln, primary, p, s, shape, tail)
         freq, impact = parts(inputs["tef"], inputs["vulnerability"], inputs["primary_loss"], p_sec, sec)
         out = {"frequency": freq, "impact": impact, "residual_frequency": None, "residual_impact": None}
-        if any(k in inputs for k in ("residual_vulnerability", "residual_tef", "residual_primary_loss")):
+        if any(k in inputs for k in ("residual_vulnerability", "residual_tef", "residual_primary_loss",
+                                     "residual_secondary_probability", "residual_secondary_loss")):
             rf, ri = parts(inputs.get("residual_tef", inputs["tef"]),
                            inputs.get("residual_vulnerability", inputs["vulnerability"]),
-                           inputs.get("residual_primary_loss", inputs["primary_loss"]), p_sec, sec)
+                           inputs.get("residual_primary_loss", inputs["primary_loss"]),
+                           inputs.get("residual_secondary_probability", p_sec),
+                           inputs.get("residual_secondary_loss", sec))
             out["residual_frequency"], out["residual_impact"] = rf, ri
         return out
 
@@ -443,6 +458,17 @@ class FAIR(RiskMethod):
             r = _pert_mean(inputs.get("residual_tef", inputs["tef"]), k) * \
                 _pert_mean(inputs.get("residual_vulnerability", inputs["vulnerability"]), k)
             text += f" -> {r:.2f}/yr after controls"
+        if not self.outdated(inputs):
+            from .risk_model import build_impact_distribution
+            tail = self._tail(inputs)
+            spec = self._loss(inputs["primary_loss"], k, tail)
+            dist = build_impact_distribution(spec)
+            if dist is not None:
+                shape = "lognormal tail" if spec["dist"] == "lognorm_min_p50_p90" else "bounded PERT"
+                if tail == "lognormal" and shape == "bounded PERT":
+                    shape += ", as the most likely value is at an end of the range"
+                text += (f"; primary loss: median {float(dist.median()):,.0f}, mean {float(dist.mean()):,.0f}, "
+                         f"P99 {float(dist.ppf(0.99)):,.0f} ({shape})")
         return text
 
 

@@ -44,6 +44,48 @@
 
 ### Changed
 
+- **The management report shows what needs a decision**, with who is responsible
+  and when it is due; controls that failed their latest test and what that leaves
+  out of the figures; limits changed since the last closing, by whom; head
+  office's own risks; and how old data from other applications is. An appetite
+  kept at the estimates but breached in more than half of the cases they allow is
+  now *probably outside*. See docs/MANAGEMENT_REPORT.md.
+- **Closing on data not fetched for a month needs a reason**, as does closing while
+  the effect of a control that is gone is still in the estimates.
+- **The investment plan** shows P99 with the dependence between risks, and says
+  when an appetite is kept only at the estimates.
+- **DORA: the share of clients is of those that use the affected service**
+  (Delegated Regulation (EU) 2024/1772, art. 9(1)(a)), so an outage of a critical
+  service above two hours is a major incident. **Your figures may rise.** NIS2
+  names the risks judged by their amount only, and that the lower of EUR 500,000
+  and 5% of turnover applies.
+- **A test with a sample counts by its items** in a control's failure rate, and a
+  finding that came from a counted test no longer counts twice.
+- **An assurance report counts as current only when it gives assurance**: not when
+  the opinion is adverse, disclaimed or missing, nor a type 1 for a critical
+  supplier. Services it does not cover are named.
+- **Reports from AssuranceMesh keep their exceptions**, their findings are on the
+  supplier, and which of your controls do a CUEC is kept across syncs.
+- **Supplier concentration** finds a supplier's risks through what it takes down,
+  with their P99, a scenario of losing the supplier until the exit is done, and
+  groups by parent company and country. A backup that runs on the other one, or
+  is owned by the same group, is named. So are a backup without failover figures,
+  a critical supplier without a risk, and a risk on a service without outage hours.
+- **The check of the loss tail is a test**: it used to call the tail heavier or
+  lighter in about half of the cases where the estimate was right.
+- **A kept estimate comes back** after a year, or when the data has moved.
+- **Outages are calibrated from single events**; a row of several gives only an
+  average. An observation can say 0 hours, so its loss counts.
+- **Backtests** leave risks with unknown amounts out of the loss tests, and take
+  several test years together.
+- **An uncertain rate wider than the model can express is refused**; it used to be
+  cut without a word. Slips in ordinary distributions (gains, a few extreme losses
+  that decide the average) are named on the model card.
+- **A control works on any named loss distribution**; its effect used to be 0 on a
+  gamma, for example. FAIR controls can act on the secondary loss, and the
+  method's line says the median, mean, P99 and shape used.
+- **EPSS counts each CVE once** and says that it is about exploitation somewhere,
+  not at you. **Your indicator's value may fall**; check its limits.
 - **Closing a period.** Not before it has begun; early or more than two months
   late only with a reason, and marked. Where users sign in, a closing needs an
   anchor (`[audit] require_anchor`). The scales are kept with the period, and a

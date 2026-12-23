@@ -30,7 +30,11 @@ def build(svc):
 def test_effects_scale_specs():
     assert dec.scale_frequency({"type": "bernoulli", "p": 0.6}, 2) == {"type": "bernoulli", "p": 1.0}
     assert dec.scale_impact({"dist": "pert", "min": 10, "mode": 20, "max": 40}, 0.5)["max"] == 20
-    assert dec.scale_impact({"dist": "expon", "params": {}}, 0.5) is None
+    # a named distribution scales by its location and scale; one that is not known does not
+    assert dec.scale_impact({"dist": "gamma", "params": {"a": 2, "scale": 1000, "loc": 10}}, 0.5) == \
+        {"dist": "gamma", "params": {"a": 2, "scale": 500, "loc": 5}}
+    assert dec.scale_impact({"dist": "expon", "params": {}}, 0.5)["params"] == {"loc": 0, "scale": 0.5}
+    assert dec.scale_impact({"dist": "unknown"}, 0.5) is None
     r = {"frequency": {"type": "poisson", "rate": 2}, "impact": FIXED, "outage_hours": {"dist": "fixed", "value": 10}}
     after = dec.apply_effect(r, 0.5, 0.2)
     assert after["residual_frequency"]["rate"] == 1 and after["residual_impact"]["value"] == 80_000

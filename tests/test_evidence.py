@@ -249,7 +249,7 @@ def test_an_outage_model_far_from_the_observed_cost_is_flagged(svc):
     c = svc.calibrate_risk(risk.id, today=TODAY)
     assert len(c["outage"]["outages"]) == 3 and c["impact"] is None      # the loss is a fixed value: by hand
     with pytest.raises(ValidationError, match="outage_hours"):
-        svc.create_observation("2026-05-02", "hosting outage", outage_hours=0)
+        svc.create_observation("2026-05-02", "hosting outage", outage_hours=-1)
     with pytest.raises(ValidationError, match="penalties_paid"):
         svc.create_observation("2026-05-02", "hosting outage", loss=100, penalties_paid=200)
 

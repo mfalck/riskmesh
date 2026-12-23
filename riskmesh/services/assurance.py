@@ -271,6 +271,12 @@ class AssuranceReports(ServiceCore):
                 issues.append(f"no bridge letter for the time since {end.isoformat()}")
             if r.opinion in ("qualified", "adverse", "disclaimer"):
                 issues.append(f"{r.opinion} opinion")
+            elif not r.opinion:
+                issues.append("no opinion recorded: it is not known what the auditor concluded")
+            bought = {s.id: s.name for s in self.repo.list(Service) if r.supplier_id in s.supplier_ids}
+            outside = sorted(name for sid, name in bought.items() if sid not in r.service_ids)
+            if r.service_ids and outside:
+                issues.append("does not cover: " + ", ".join(outside))
             if r.report_type == "1" and suppliers.get(r.supplier_id) and suppliers[r.supplier_id].tier == "CRITICAL":
                 issues.append("type 1 only, for a critical supplier: the controls' operation was not tested")
             silent = [c for c in r.controls if c.get("deviations") and not c.get("management_response")]
@@ -283,7 +289,11 @@ class AssuranceReports(ServiceCore):
                 issues.append("carved out, not registered: " + ", ".join(r.subservice_organisations))
             if r.status == "draft":
                 issues.append("still a draft")
-            if covered and (day - covered).days <= OUT_OF_DATE and r.status != "draft":
+            # a report that gives no assurance does not count as one: adverse, no opinion, or design only
+            sup = suppliers.get(r.supplier_id)
+            assures = r.opinion in ("unqualified", "qualified") and not (
+                r.report_type == "1" and sup is not None and sup.tier == "CRITICAL")
+            if covered and (day - covered).days <= OUT_OF_DATE and r.status != "draft" and assures:
                 current_for.add(r.supplier_id)
             rows.append({"id": r.id, "name": r.name, "supplier_id": r.supplier_id,
                          "supplier": suppliers[r.supplier_id].name if r.supplier_id in suppliers else None,

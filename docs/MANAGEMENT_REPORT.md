@@ -21,25 +21,41 @@ In the desktop application: *Reports > Management report…*. In the API:
    are, whether the losses are within the risk appetite, how few risks cause
    half of the bad years, the change since the last closed period, and the
    control most worth doing next.
-2. **Key figures**: the expected loss with and without controls, P80, P99,
+2. **Needs a decision or follow-up**: appetites that are or probably are breached,
+   objectives outside their tolerance, acceptances that have expired or no
+   longer hold, red risk indicators, overdue findings, the largest risks
+   without an owner, controls that are gone while their effect is still in the
+   figures, and data from another application not fetched for a month. Each
+   with who is responsible and when it is due.
+3. **Key figures**: the expected loss with and without controls, P80, P99,
    TVaR 99 and the chance of any loss in a year; each with its 90% range.
-3. **Risk appetite**: each tolerance point, accepted and actual chance, and
-   whether it is within, outside or uncertain.
-4. **The largest risks**: by expected loss, with unit, owner and P90.
-5. **By unit**: the units one level down, each with the units below it.
-6. **Who causes the bad years**: each risk's share of the worst 1% of years.
-7. **Controls worth doing next**: the planned controls with a cost and an
-   effect, by net benefit a year.
-8. **Insurance** (when there is any in force): the premiums, what the policies
+4. **Risk appetite**: each tolerance point, the accepted chance, the chance at
+   the estimates and the chance when their uncertainty is counted, and whether
+   it is within, uncertain, probably outside or outside. Then the **limits
+   changed** since the last closed period (90 days when there is none): who
+   changed them, from what to what, and how many risks had their estimates
+   changed in the same time. A verdict can come from a moved limit.
+5. **The largest risks**: by expected loss, with unit, owner (or NO OWNER) and P90.
+6. **By unit**: the units one level down, each with the units below it, and the
+   risks placed on the unit above them ("own risks"), so nothing is left out.
+7. **Who causes the bad years**: each risk's share of the worst 1% of years.
+8. **Controls worth doing next**: the planned controls with a cost and an
+   effect, by net benefit a year, and the share of its stated effect each must
+   deliver to pay for itself.
+9. **Controls that did not pass their latest test**: the failure rate the figures
+   use, the one the tests suggest, and the loss a year the difference makes. A
+   failed test moves no estimate by itself.
+10. **Insurance** (when there is any in force): the premiums, what the policies
    recover, and the figures with and without them.
-9. **Since the last closed period**: the expected loss and P99 then and now, also
-   after insurance.
-10. **Estimates after controls that the controls contradict** (when there are
+11. **Since the last closed period**: the expected loss and P99 then and now, also
+   after insurance. The expected loss is the exact one, as in the closing; a
+   difference within the calculations' own error is shown as none.
+12. **Estimates after controls that the controls contradict** (when there are
     any): the estimate, what the implemented controls imply, and the reason
     given, or that there is none. The summary says so too when a reason is missing.
-11. **How far the figures can be relied on**: the conditions from the model
+13. **How far the figures can be relied on**: the conditions from the model
     card (what the figures are fit for, and what to be careful with).
-12. **About the figures**: whether the dependence is included, and the data
+14. **About the figures**: when data from other applications was last fetched, whether the dependence is included, and the data
     fingerprint and audit log position the report was made from.
 
 ## The figures
@@ -62,11 +78,12 @@ calibration, with the errors of estimates of the same basis taken as shared
 README). The range is that of `riskmesh uncertainty` around its own figure,
 applied to the report's figure.
 
-An appetite, of the whole organisation or of a unit, has three verdicts. *Outside*: breached at the estimates. *Within*:
+An appetite, of the whole organisation or of a unit, has four verdicts. *Outside*: breached at the estimates. *Within*:
 kept at the estimates and in at least 95% of the cases they allow.
 *Uncertain*: kept at the estimates but breached in 5% or more of those cases;
 the report says how often and that the estimates that matter most should be
-narrowed before deciding on it. A board that reads "within" can rely on it.
+narrowed before deciding on it. *Probably outside*: kept at the estimates but
+breached in more than half of the cases. A board that reads "within" can rely on it.
 If the ranges cannot be calculated, the report says that the uncertainty was
 not assessed and does not call the appetite within.
 

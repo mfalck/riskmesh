@@ -16,12 +16,14 @@ from collections import defaultdict
 from datetime import date, timedelta
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Set, Tuple, Union
 
-from ..domain import consequences, risk_model
+from ..domain import analytic, consequences, risk_model
+from ..domain.compound import add_up
 from ..domain.errors import ConflictError, ValidationError
 from ..domain.models import (
     REGULATIONS,
     SERVICE_CRITICALITIES,
     SUPPLIER_TIERS,
+    AssuranceReport,
     Control,
     Customer,
     Risk,
@@ -452,6 +454,7 @@ class ThirdParty(ServiceCore):
         def d(v):
             return date.fromisoformat(v[:10]) if v else None
 
+        reported = {r.supplier_id for r in self.repo.list(AssuranceReport)}
         for s in g["suppliers"].values():
             important = s.tier in ("CRITICAL", "IMPORTANT")
             if d(s.next_review) and d(s.next_review) < today:
@@ -479,11 +482,24 @@ class ThirdParty(ServiceCore):
                     add("low", s, "supplier", "The exit plan names no alternative")
             if s.processes_personal_data and not s.data_locations:
                 add("medium", s, "supplier", "Processes personal data but the data location is unknown")
-            if important and not s.certifications:
+            if important and not s.certifications and s.id not in reported:
                 add("low", s, "supplier", "No certification or assurance report registered")
             if not self._service_ids_hit_by_supplier(s.id, g):
                 add("low", s, "supplier", "Not linked to any service")
+            elif s.tier == "CRITICAL" and not any(s.id in r.supplier_ids for r in g["risks"]):
+                add("medium", s, "supplier", "Critical supplier without a risk: what its failure costs, and how "
+                                             "often, is not in the figures")
+        for r in g["risks"]:
+            if self._services_disrupted(r, g) and not r.outage_hours and not r.residual_outage_hours:
+                add("medium", r, "risk", "Hits services but has no outage hours: the outage costs nothing in the "
+                                         "figures")
         for svc in g["services"].values():
+            if self._redundancy_groups(svc):
+                gaps = [text for value, text in ((svc.failover_hours, "how long the failover takes"),
+                                                 (svc.failover_failure, "how often it fails")) if value is None]
+                if gaps:
+                    add("medium", svc, "service", f"Backed up, but not {' or '.join(gaps)}: the figures take the "
+                                                  "failover as immediate and faultless where it is not given")
             if svc.criticality in ("CRITICAL", "HIGH") and svc.rto_hours is None:
                 add("medium", svc, "service", "Critical service without a recovery time objective (RTO)")
             if not g["customers_of"].get(svc.id):
@@ -798,13 +814,33 @@ class ThirdParty(ServiceCore):
             if risk.id not in eal:
                 eal[risk.id] = float(self.risk_scores(risk, g)["residual"]["expected_annual_loss"] or 0)
             return eal[risk.id]
+        annual: Dict[str, Any] = {}
+
+        def p99_of(risks: List[Risk]) -> Optional[float]:
+            """The P99 a year of these risks together, after controls, added up as independent."""
+            if not risks:
+                return None
+            try:
+                for r in risks:
+                    if r.id not in annual:
+                        specs = self.engine_risks([r])
+                        annual[r.id] = analytic.annual_loss(analytic._specs(specs[r.id], True)) if r.id in specs else None
+                parts = [annual[r.id] for r in risks if annual[r.id] is not None]
+                return float(add_up(parts).quantile(0.99)) if parts else None
+            except (analytic.AccuracyError, ValueError):
+                return None
+
+        def supports_of(sup: Supplier) -> Set[str]:
+            """What it carries when nothing backs it up for that long: a failover is for an outage, not an exit."""
+            return set(self._service_ids_hit_by_supplier(sup.id, g))
         rows = []
         for sup in g["suppliers"].values():
             hit = self._service_ids_hit_by_supplier(sup.id, g)
             saved = self._saved_by_redundancy(sup.id, g)
             summary = self._impact_summary(hit, g)
             own = [r for r in g["risks"] if sup.id in r.supplier_ids]
-            at_stake = [r for r in g["risks"] if set(r.service_ids) & set(hit)]
+            at_stake = [r for r in g["risks"] if self._services_disrupted(r, g) & set(hit)]
+            touching = list({r.id: r for r in own + at_stake}.values())
             backed = self._failover_of(saved, g)
             stress = consequences.stress(self._terms_for_services(set(hit), g, backed), hours) if hit or backed \
                 else []
@@ -822,7 +858,13 @@ class ThirdParty(ServiceCore):
                 "critical_function_customers": summary["critical_function_customers"],
                 "own_expected_loss": sum(eal_of(r) for r in own),
                 "expected_loss_of_services_hit": sum(eal_of(r) for r in at_stake),
+                "p99_of_its_risks": p99_of(touching), "risks": sorted(r.name for r in touching),
                 "outage_cost": sum(r["loss"] for r in stress),
+                # leaving it for good (bankruptcy, sanctions): everything it supports down for the whole exit
+                "exit_scenario": {"hours": sup.exit_weeks * 168.0, "exit_cost": sup.exit_cost,
+                                  "outage_cost": self._stress_total(supports_of(sup), g, sup.exit_weeks * 168.0),
+                                  "total": self._stress_total(supports_of(sup), g, sup.exit_weeks * 168.0)
+                                  + (sup.exit_cost or 0.0)} if sup.exit_weeks else None,
                 "of_which_failover": sum(r["loss"] for r in stress if r["kind"] == "service" and r["id"] in backed),
                 "outage_cost_if_failover_fails": self._stress_total(supports, g, hours) if saved else None,
                 "_supports": {"critical": any(x in critical for x in supports), "any": bool(supports),
@@ -855,16 +897,27 @@ class ThirdParty(ServiceCore):
         single = [{"id": r["id"], "name": r["name"], "direct": r["direct"],
                    "why": ([f"takes down the critical service(s) {', '.join(r['critical_services_hit'])}"]
                            if r["critical_services_hit"] else [])
+                          + ([f"takes down critical functions of {r['critical_function_customers']} customer(s)"]
+                             if r["critical_function_customers"] else [])
                           + ([f"{r['share_of_contract_value']:.0%} of the contract value depends on it"]
                              if (r["share_of_contract_value"] or 0) >= SINGLE_POINT_SHARE else [])}
-                  for r in rows if r["critical_services_hit"] or (r["share_of_contract_value"] or 0) >= SINGLE_POINT_SHARE]
-        shared = []
+                  for r in rows if r["critical_services_hit"] or r["critical_function_customers"] or (r["share_of_contract_value"] or 0) >= SINGLE_POINT_SHARE]
+        shared, same_group = [], []
         for svc in g["services"].values():
             for group in self._redundancy_groups(svc):
                 backups = [b for b in group if b in g["suppliers"]]
                 if len(backups) < 2:
                     continue
-                behind = [set(self._chain([b], g["suppliers"])) - {b} for b in backups]
+                parents: Dict[str, List[str]] = defaultdict(list)
+                for b in backups:
+                    parent = (g["suppliers"][b].parent_company or "").strip()
+                    if parent:
+                        parents[parent.casefold()].append(b)
+                same_group += [{"service": svc.name, "parent_company": g["suppliers"][ids[0]].parent_company,
+                                "backups": sorted(g["suppliers"][b].name for b in ids)}
+                               for ids in parents.values() if len(ids) > 1]
+                # each with itself: a backup that runs on the other one is no backup
+                behind = [set(self._chain([b], g["suppliers"])) | {b} for b in backups]
                 common = set.intersection(*behind)
                 for sub in sorted(common, key=lambda x: g["suppliers"][x].name):
                     shared.append({"service": svc.name, "subcontractor": g["suppliers"][sub].name,
@@ -874,6 +927,32 @@ class ThirdParty(ServiceCore):
         if shared:
             notes.append(f"{len(shared)} backup arrangement(s) share a subcontractor: its failure takes down the "
                          "service with all its backups, so the redundancy does not hold.")
+        if same_group:
+            notes.append(f"{len(same_group)} backup arrangement(s) are with companies of one group, which can fail "
+                         "together: " + "; ".join(f"{x['service']} ({x['parent_company']})" for x in same_group) + ".")
+        no_time = sorted(s.name for s in g["services"].values()
+                         if self._redundancy_groups(s) and s.failover_hours is None)
+        if no_time:
+            notes.append("The failover is taken to be immediate for " + ", ".join(no_time) + ": give the hours it takes "
+                         "(failover_hours on the service).")
+
+        def grouped(field: str) -> List[Dict[str, Any]]:
+            """Suppliers with one parent company or country, and what they carry together."""
+            groups: Dict[str, List[Supplier]] = defaultdict(list)
+            for s in g["suppliers"].values():
+                value = (getattr(s, field) or "").strip()
+                if value:
+                    groups[value.casefold()].append(s)
+            out = []
+            for members in groups.values():
+                if len(members) < 2:
+                    continue
+                services = set(self._service_ids_hit_by([m.id for m in members], g))
+                value = self._impact_summary(services, g)["contract_value"]
+                out.append({field: getattr(members[0], field), "suppliers": sorted(m.name for m in members),
+                            "services_hit": sorted(g["services"][x].name for x in services), "contract_value": value,
+                            "share_of_contract_value": value / total_value if total_value else None})
+            return sorted(out, key=lambda x: (-x["contract_value"], str(x[field])))
         unjudged = sorted(s.name for s in g["services"].values()
                           if self._redundancy_groups(s) and s.failover_failure is None)
         if unjudged:
@@ -887,7 +966,8 @@ class ThirdParty(ServiceCore):
                        "note": r["tier_note"]} for r in rows
                       if rank[r["suggested_tier"]] > rank.get(r["tier"], 0)]
         return {"hours": hours, "suppliers": rows, "single_points_of_failure": single, "tier_mismatches": mismatches,
-                "shared_subcontractors": shared, "largest_share_of_contract_value": largest if total_value else None,
+                "shared_subcontractors": shared, "same_group_backups": same_group,
+                "by_parent_company": grouped("parent_company"), "by_country": grouped("country"), "largest_share_of_contract_value": largest if total_value else None,
                 "contract_value": total_value, "notes": notes}
 
 

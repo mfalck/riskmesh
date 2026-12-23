@@ -171,7 +171,8 @@ class RoleDashboard:
             cards.append(card("appetite", "Outside appetite", len(outside), "count",
                               f"of {len(appetites)} risk appetites" if appetites else "no risk appetite is set",
                               "bad" if outside else ("good" if appetites else "")))
-            appetite_rows = [[a["name"], "outside" if a["breached"] else "within", a.get("worst_ratio")]
+            # how uncertain that is takes the report's calculation: here it is what the estimates say
+            appetite_rows = [[a["name"], "outside" if a["breached"] else "kept at the estimates", a.get("worst_ratio")]
                              for a in appetites]
         previous = self._role_last_closed()
         if previous is not None:

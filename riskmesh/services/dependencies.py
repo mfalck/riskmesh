@@ -103,6 +103,7 @@ NOT_LINKS: Set[Tuple[Type[Entity], str]] = {
     (Incident, "owner_id"), (Objective, "business_unit_id"), (Objective, "owner_id"),
     (Observation, "business_unit_id"), (Observation, "supplier_id"), (Observation, "risk_id"),
     (Finding, "business_unit_id"), (Finding, "owner_id"), (Finding, "import_file_id"),
+    (Finding, "test_id"),                                                   # the test is shown on the control
     (AssuranceReport, "subservice_supplier_ids"), (AssuranceReport, "import_file_id"),
     (Kri, "business_unit_id"), (Kri, "owner_id"), (KriReading, "kri_id"),
     (Weakness, "business_unit_id"), (Weakness, "owner_id"),

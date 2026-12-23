@@ -27,6 +27,7 @@ Only a suggestion: nothing changes until someone accepts it.
 import math
 from typing import Any, Dict, Optional, Sequence, Tuple
 
+import numpy as np
 from scipy import stats
 
 Z90 = stats.norm.ppf(0.9)   # 1.2816: P10/P90 are mu -/+ Z90 * sigma
@@ -154,6 +155,8 @@ def calibrate_impact(impact: Dict[str, Any], losses: Sequence[float],
 TAIL_MIN_LOSSES = 50       # observed losses needed before the tail is fitted
 TAIL_SHARE = 0.20          # the threshold: the losses above it are the largest 20%
 TAIL_MIN_EXCEEDANCES = 10
+TAIL_DRAWS = 20_000        # simulated tails of the estimate, to hold the observed one against
+TAIL_SIGNIFICANCE = 0.05   # heavier or lighter is said only when chance gives it at most this often
 HEAVIER, LIGHTER = 1.25, 0.8   # GPD P99 / current P99 beyond these: the tail is heavier / lighter
 
 
@@ -165,11 +168,29 @@ def _gpd_quantile(p: float, u: float, xi: float, sigma: float, zeta: float) -> f
     return u + sigma / xi * (tail ** (-xi) - 1.0)
 
 
+def _tail_p_values(survival: Sequence[float]) -> Tuple[float, float]:
+    """
+    How unlikely losses this far out are if the estimate is right: (as heavy or heavier, as light or lighter).
+    survival: the estimate's own chance of a loss above each observed one. If the estimate is right, those above
+    its P90 are each -ln(survival) - ln(10) out with an exponential distribution, whatever the estimate's shape;
+    the sum of them is held against TAIL_DRAWS sums simulated so. A fixed seed: the same losses, the same answer.
+    """
+    n = len(survival)
+    out = -np.log(np.maximum(np.asarray(survival, dtype=float), 1e-300)) - math.log(10.0)
+    observed = float(np.maximum(out, 0.0).sum())
+    rng = np.random.default_rng(42)
+    beyond = rng.binomial(n, 0.1, TAIL_DRAWS)
+    sums = np.where(beyond > 0, rng.gamma(np.maximum(beyond, 1)), 0.0)
+    return float((sums >= observed).mean()), float((sums <= observed).mean())
+
+
 def fit_tail(impact: Dict[str, Any], losses: Sequence[float]) -> Dict[str, Any]:
     """
     Peaks over threshold: a GPD fitted (maximum likelihood) to how far the largest 20% of the
     observed losses per event exceed the threshold u, the smallest of them. Its P99 and P99.9 per
-    event are compared with the current estimate's: `verdict` is heavier, lighter or similar.
+    event are compared with the current estimate's: `verdict` is heavier, lighter, similar or undecided (the
+    ratio points one way, but losses drawn from the estimate itself do so too in more than 5% of cases: see
+    _tail_p_values).
 
     The shape xi says how heavy the tail is: 0 like an exponential, > 0 a power law (a lognormal
     behaves like a small positive xi at these levels). Its 90% interval uses the asymptotic standard
@@ -198,6 +219,7 @@ def fit_tail(impact: Dict[str, Any], losses: Sequence[float]) -> Dict[str, Any]:
     zeta = k / len(data)
     se = (1.0 + xi) / math.sqrt(k) if xi > -0.5 else None
     gpd = {f"p{q:g}": _gpd_quantile(q / 100, u, xi, sigma, zeta) if xi < 1 else None for q in (99, 99.9)}
+    current_dist = None
     try:
         current_dist = risk_model.build_impact_distribution(impact)
         current = {f"p{q:g}": float(current_dist.ppf(q / 100)) for q in (99, 99.9)} if current_dist else None
@@ -206,6 +228,13 @@ def fit_tail(impact: Dict[str, Any], losses: Sequence[float]) -> Dict[str, Any]:
     ratio = gpd["p99"] / current["p99"] if current and gpd["p99"] and current["p99"] > 0 else None
     verdict = None if ratio is None else "heavier" if ratio > HEAVIER else "lighter" if ratio < LIGHTER \
         else "similar"
+    p_heavier = p_lighter = None
+    if current_dist is not None and (verdict or xi >= 1):
+        p_heavier, p_lighter = _tail_p_values([float(x) for x in current_dist.sf(np.asarray(data))])
+        if (p_heavier if verdict == "heavier" else p_lighter if verdict == "lighter" else 0.0) > TAIL_SIGNIFICANCE:
+            verdict = "undecided"
+        if verdict is None and p_heavier <= TAIL_SIGNIFICANCE:
+            verdict = "heavier"      # so heavy that its P99 is not worked out (an infinite mean)
     warnings = []
     if xi >= 1:
         warnings.append("xi >= 1: the fitted tail has an infinite mean, so it cannot be used as it is.")
@@ -233,7 +262,8 @@ def fit_tail(impact: Dict[str, Any], losses: Sequence[float]) -> Dict[str, Any]:
     return {**out, "status": "fitted", "threshold": u, "exceedances": k, "share_above": zeta,
             "xi": xi, "sigma": sigma,
             "xi_interval": [float(xi - Z90_TWO_SIDED * se), float(xi + Z90_TWO_SIDED * se)] if se is not None else None,
-            "gpd": gpd, "current": current, "ratio_p99": ratio, "verdict": verdict, "warnings": warnings,
+            "gpd": gpd, "current": current, "ratio_p99": ratio, "p_heavier": p_heavier, "p_lighter": p_lighter, "verdict": verdict,
+            "warnings": warnings,
             "suggested": suggested}
 
 
@@ -268,6 +298,7 @@ def disagreement(frequency: Dict[str, Any], tail: Optional[Dict[str, Any]] = Non
                 f"{low:.3f} - {high:.3f}: {frequency['events']} events in {frequency['years']:.1f} years")})
     if tail and tail.get("verdict") == "heavier":
         reasons.append({"kind": "tail_heavier", "text": (
-            f"The largest observed losses have a heavier tail than the estimate: P99 per event "
-            f"{tail['ratio_p99']:.1f} times the estimate's")})
+            "The largest observed losses have a heavier tail than the estimate: "
+            + (f"P99 per event {tail['ratio_p99']:.1f} times the estimate's" if tail.get("ratio_p99")
+               else "so heavy that the fitted one has no average"))})
     return reasons

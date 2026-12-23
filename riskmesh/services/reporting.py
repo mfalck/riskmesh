@@ -227,6 +227,7 @@ class Reporting(ServiceCore):
         require_anchor: bool
         def _check_closing_time(self, key: str, start: date, end: date, note: Optional[str]) -> List[str]: ...
         def _check_closer(self, run: AnalysisRun) -> List[str]: ...
+        def _check_sources(self, key: str, note: Optional[str]) -> List[str]: ...
         def control_effectiveness(self) -> Optional[float]: ...
         def create_anchor(self, reason: Optional[str] = None) -> AuditAnchor: ...
         def list_risk_views(self, **filters: Any) -> List[Dict[str, Any]]: ...
@@ -312,7 +313,8 @@ class Reporting(ServiceCore):
         if run is None:
             raise ConflictError("The figures have not been prepared, or something has changed since (data, method "
                                 "or package versions). Prepare the closing first.")
-        remarks = self._check_closing_time(key, start, end, note) + self._check_closer(run)
+        remarks = (self._check_closing_time(key, start, end, note) + self._check_sources(key, note)
+                   + self._check_closer(run))
         accepted = self._check_accepted(run, accept)
         run = self.label_run(run.id, f"Period {key}")
         facts = self._build_facts(key, start, end, run.report)
@@ -572,7 +574,8 @@ class Reporting(ServiceCore):
                          "so the losses are not tested.")
         unknown = sum(o["unknown_loss"] for o in outcomes.values())
         if unknown:
-            notes.append(f"{unknown} incidents have no amount and count as no loss.")
+            notes.append(f"{unknown} incidents have no amount: their risks are left out of the tests of P90 and P99, "
+                         "and the total loss is at least the amount shown.")
         if not_forecast:
             notes.append(f"{len(not_forecast)} risks had incidents but were not in the forecast.")
         if in_both:
@@ -594,6 +597,22 @@ class Reporting(ServiceCore):
                       "position": backtest.position(actual, total) if comparable and complete else None},
             "not_forecast": not_forecast, "notes": notes,
         }
+
+    def backtest_all(self, today: Optional[date] = None) -> Dict[str, Any]:
+        """The tests of `backtest` over every closed period with a complete test year, taken together. Only reads."""
+        results, periods = [], []
+        end: Optional[str] = None
+        for p in sorted((p for p in self.list_periods() if p.status == "closed" and p.run_id), key=lambda p: p.end):
+            try:
+                b = self.backtest(p.key, today=today)
+            except (ConflictError, ValidationError):
+                continue
+            # test years that overlap would count the same incidents twice: only the first of them is used
+            if b["complete"] and (end is None or b["test_year"]["start"] > end):
+                results.append(b)
+                periods.append(p.key)
+                end = b["test_year"]["end"]
+        return {"periods": periods, **backtest.pooled(results)}
 
     def period_accuracy(self) -> List[Dict[str, Any]]:
         """

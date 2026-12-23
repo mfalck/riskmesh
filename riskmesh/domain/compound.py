@@ -428,15 +428,17 @@ def _solve(spectrum: _Spectrum, width: float, at_start: float, n: int) -> Tuple[
 
 
 def _checked(spectrum: _Spectrum, start: float, width: float, zero: float, mean: float, var: float,
-             prob_no_event: float, tail_mean: float, size: float, spread: float) -> LossDistribution:
+             prob_no_event: float, tail_mean: float, size: float, spread: float,
+             at_start: float = 0.0) -> LossDistribution:
     """
     Solves with finer and finer grids until two in a row agree, and the mean and the variance are
-    right. The grids start at `start` and the first is `width` wide. `zero` is P(loss = 0), `size`
+    right. The grids start at `start` and the first is `width` wide. `zero` is P(loss = 0), `at_start` that
+    of exactly `start` when that is not 0 (a loss that is certain to come), `size`
     the mean of the absolute losses, and `spread` the variance without the losses in `tail_mean`.
     """
     def solve(n: int) -> Optional[LossDistribution]:
         try:
-            x, cdf = _solve(spectrum, width, zero if start == 0 else 0.0, n)
+            x, cdf = _solve(spectrum, width, zero if start == 0 else at_start, n)
         except AccuracyError:  # too coarse
             return None
         # what the grids leave out (about YEAR_EPS) has no point of its own: it is in tail_mean
@@ -713,4 +715,5 @@ def add_up(losses: Sequence[LossDistribution]) -> LossDistribution:
     width += 0.0 if not any(offset) else width * len(losses) / POINTS
     zero = float(np.prod([p[x == 0].sum() for x, p in kept]))
     size = sum(float(np.dot(np.abs(d.x), d.pmf)) + abs(d.tail_mean) for d in losses)
-    return _checked(spectrum, sum(offset), width, zero, mean, var, none, tail_mean, size, spread)
+    lump = float(np.prod([p[x == a].sum() for (x, p), a in zip(kept, offset)]))
+    return _checked(spectrum, sum(offset), width, zero, mean, var, none, tail_mean, size, spread, lump)

@@ -146,7 +146,7 @@ def test_an_open_or_unknown_period_cannot_be_backtested(closed):
 
 def test_cli_and_api(closed, capsys):
     closed.create_risk_event(closed.list_risks()[0].id, "In", "2027-02-01", financial_impact=500.0)
-    _period_backtest(closed.backtest("2026-11", today=AFTER))
+    _period_backtest(closed.backtest("2026-11", today=AFTER), closed.backtest_all(today=AFTER))
     out = capsys.readouterr().out
     assert "Risks with an incident" in out and "over their P99" in out and "independent" in out
     with TestClient(create_app(closed, Settings(backend="memory"))) as client:
