@@ -342,7 +342,10 @@ def _identify(client: Any, svc: Any) -> Any:
     if headers is not None:
         headers["X-Correlation-ID"] = svc.correlation_id
         if svc.actor and svc.actor not in ("system", "anonymous"):
-            headers["X-On-Behalf-Of"] = svc.actor[:200]
+            # httpx takes only ASCII text in a header unless told otherwise. The receivers read it as Latin-1
+            # (Starlette), which has the letters of Western European names; any other letter becomes "?"
+            headers.encoding = "latin-1"
+            headers["X-On-Behalf-Of"] = svc.actor[:200].encode("latin-1", "replace").decode("latin-1")
         else:
             headers.pop("X-On-Behalf-Of", None)
     return client
