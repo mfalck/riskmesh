@@ -40,6 +40,7 @@ OWNED: Dict[str, Tuple[str, FrozenSet[str]]] = {
                                                         "subservice_organisations"})),
 }
 NO_DESCRIPTION = "(no description in RiskMesh)"   # what AssuranceMesh's import writes for a control without one
+RECORDED_HERE = "recorded in RiskMesh"            # and as who performed a test that was moved from RiskMesh
 TEST_TYPES = {"REPERFORMANCE": ("TEST",), "AUTOMATED": ("TEST",), "INSPECTION": ("REVIEW", "AUDIT"),
               "OBSERVATION": ("REVIEW", "AUDIT"), "INQUIRY": ("REVIEW", "AUDIT")}
 STANDARDS = {"ISAE_3402": "ISAE 3402", "ISAE_3000": "ISAE 3000", "SOC_1": "SOC 1", "SOC_2": "SOC 2", "SOC_3": "SOC 3"}
@@ -370,18 +371,22 @@ def sync(svc: Any, contractmesh_url: Optional[str], assurancemesh_url: Optional[
                 for t in d.get("tests") or []:
                     types = TEST_TYPES.get(t.get("method"), ("REVIEW",))
                     known = svc.repo.get(ControlEvent, t["id"])
-                    _upsert(svc, ControlEvent, t["id"], {
-                        "control_id": c["id"], "date": t.get("performed_on"),   # an AUDIT stays an AUDIT
-                        "event_type": known.event_type if known and known.event_type in types else types[0],
-                        "status": {"PASSED": "PASSED", "FAILED": "FAILED", "PASSED_WITH_EXCEPTIONS": "PARTIAL"}.get(
-                            t.get("result"), "IN_PROGRESS"),
-                        "description": t.get("description"), "tester": t.get("performed_by"),
+                    # a test moved from RiskMesh: AssuranceMesh was not given how it was done and has stand-ins
+                    # (a method, a dimension, no sample), so what is recorded here stays
+                    how = {} if t.get("performed_by") == RECORDED_HERE else {
+                        "tester": t.get("performed_by"),
                         "method": (t.get("method") or "").replace("_", " ").lower() or None,
                         "sample_size": t.get("sample_size"),
                         # none counted without a sample: AssuranceMesh then says 0, which is not a result
                         "exceptions": t.get("exceptions") if t.get("sample_size") is not None else None,
                         "dimension": t.get("dimension"),
-                        "evidence": ", ".join(t.get("evidence_ids") or []) or None}, counts)
+                        "evidence": ", ".join(t.get("evidence_ids") or []) or None}
+                    _upsert(svc, ControlEvent, t["id"], {
+                        "control_id": c["id"], "date": t.get("performed_on"),   # an AUDIT stays an AUDIT
+                        "event_type": known.event_type if known and known.event_type in types else types[0],
+                        "status": {"PASSED": "PASSED", "FAILED": "FAILED", "PASSED_WITH_EXCEPTIONS": "PARTIAL"}.get(
+                            t.get("result"), "IN_PROGRESS"),
+                        "description": t.get("description"), **how}, counts)
             subjects = {r["id"]: r for r in reports}
             here = {s.id for s in svc.repo.list(Supplier)}
             for f in findings:
