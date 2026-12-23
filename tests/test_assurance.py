@@ -82,6 +82,81 @@ def test_a_danish_isae_3402_report_is_read():
     assert any("CUEC" in n for n in d["notes"])
 
 
+@pytest.mark.parametrize("result, expected", [
+    ("No exceptions noted.", (0, 25, "none")),
+    ("No exceptions or deviations were noted.", (0, 25, "none")),
+    ("No exceptions noted (0 of 25).", (0, 25, "none")),
+    ("Ingen afvigelser konstateret.", (0, 25, "none")),
+    ("Ingen væsentlige afvigelser.", (0, 25, "none")),
+    ("No exceptions noted, except for 2 of 25 requests.", (2, 25, "deviation")),
+    ("Except for 2 of 30 requests, no exceptions noted.", (2, 30, "deviation")),
+    ("Ingen afvigelser, bortset fra 2 ud af 30 anmodninger.", (2, 30, "deviation")),
+    ("No deviations noted; however, one was late.", (None, 25, "unknown")),
+    ("No deviations noted in 23 of 25 requests; however, two were late.", (None, 25, "unknown")),
+    ("No exceptions noted, except for 1 of 10 joiners and 2 of 15 leavers.", (None, 25, "unknown")),
+    ("No exceptions noted in May. One deviation in June.", (None, 25, "unknown")),
+    ("No exceptions noted for access. 2 of 25 requests were late.", (None, 25, "unknown")),
+    ("Ingen afvigelser, dog var en forsinket.", (None, 25, "unknown")),
+    ("Ingen bemærkninger, men en gennemgang manglede.", (None, 25, "unknown")),
+    ("2 of 40 leavers kept access.", (2, 40, "deviation")),
+    ("One review was late.", (None, 25, "unknown")),
+])
+def test_a_clean_phrase_does_not_hide_the_reservation_beside_it(result, expected):
+    assert asr.deviations_of(result, "Inspected a sample of 25 requests") == expected
+
+
+def test_a_reservation_in_a_tested_control_reaches_the_draft():
+    d = asr.extract(make_pdf([[("table", [
+        ["No.", "Control activity", "Tests performed", "Results of tests"],
+        ["A1", "Access is approved", "Inspected requests", "No exceptions, except 2 of 25."],
+        ["A2", "Adgang fjernes", "Inspected leavers", "Ingen afvigelser, dog en forsinket."]], W)]]))
+    assert [(c["deviations"], c["sample"], c["sure"]) for c in d["controls"]] == [(2, 25, True), (None, None, False)]
+    assert any("1 tested controls" in n for n in d["notes"])
+
+
+@pytest.mark.parametrize("lines, opinion, sure", [
+    (["We have issued an unqualified opinion."], "unqualified", True),
+    (["Unqualified opinion", "In our opinion, the controls operated effectively."], "unqualified", True),
+    (["In our opinion, the controls operated effectively.", "Test 4: no exceptions except for the one late request."],
+     "unqualified", True),
+    (["Det er vores opfattelse, at kontrollerne har fungeret effektivt.",
+      "Test 4: ingen afvigelser bortset fra en forsinket anmodning."], "unqualified", True),
+    (["Konklusion uden forbehold"], "unqualified", True),
+    (["Basis for qualified opinion", "In our opinion, the controls operated effectively."], "qualified", False),
+    (["In our opinion, except for the matter described above, the controls", "operated effectively."],
+     "qualified", False),
+    (["Except for the matter described above, in our opinion the controls operated effectively."],
+     "qualified", False),
+    (["Efter vores opfattelse har kontrollerne i perioden fra 1. januar 2025", "til 31. december 2025, bortset fra "
+      "det beskrevne forhold, fungeret effektivt."], "qualified", False),
+    (["Konklusion med forbehold", "Det er vores opfattelse, at kontrollerne har fungeret."], "qualified", False),
+])
+def test_the_opinion_is_qualified_only_by_its_own_words(lines, opinion, sure):
+    d = asr.extract(make_pdf([lines]))
+    assert (d["opinion"], d["found"]["opinion"]["sure"]) == (opinion, sure)
+
+
+@pytest.mark.parametrize("lines, opinion, noted", [
+    (["In our opinion, the controls operated effectively.",
+      "Section V was not examined and, accordingly, we do not express an opinion on it."], "unqualified", True),
+    (["Det er vores opfattelse, at kontrollerne har fungeret effektivt.",
+      "Afsnit 5 er ikke omfattet, og vi udtrykker derfor ingen konklusion herom."], "unqualified", True),
+    (["Basis for qualified opinion", "In our opinion, the controls operated effectively.",
+      "We do not express an opinion on Section V.", "We do not express an opinion on Section VI."], "qualified", False),
+    (["Disclaimer of opinion", "We do not express an opinion on the controls."], "disclaimer", False),
+    (["Accordingly, we do not express an opinion."], "disclaimer", False),
+    (["Disclaimer of opinion", "In our opinion, the evidence was not sufficient."], "disclaimer", False),
+    (["Grundlag for manglende konklusion", "Vi afstår fra at udtrykke en konklusion."], "disclaimer", False),
+    (["Vi udtrykker ingen konklusion om kontrollerne."], "disclaimer", False),
+])
+def test_a_part_that_was_not_examined_is_not_a_disclaimer(lines, opinion, noted):
+    d = asr.extract(make_pdf([lines]))
+    assert d["opinion"] == opinion
+    assert any("expresses none on something (page 1)" in n for n in d["notes"]) == noted
+    if opinion != "disclaimer":
+        assert not d["found"]["opinion"]["sure"]
+
+
 def test_what_is_not_a_readable_pdf_is_refused(svc):
     with pytest.raises(ValidationError, match="not a PDF"):
         svc.extract_assurance_report(b"hello", "x.pdf")
