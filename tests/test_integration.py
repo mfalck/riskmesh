@@ -6,7 +6,7 @@ RiskMesh next to ContractMesh and AssuranceMesh ([integration]): what they own i
 import httpx
 import pytest
 
-from riskmesh.domain.errors import ConflictError, ValidationError
+from riskmesh.domain.errors import ConflictError, NotFoundError, ValidationError
 from riskmesh.domain.models import (
     AssuranceReport,
     Control,
@@ -102,8 +102,23 @@ def test_new_services_and_controls_need_a_unit_and_nothing_is_half_done(svc):
     with pytest.raises(ValidationError, match="give the unit"):
         _sync(svc, unit=False)
     assert svc.repo.list(Supplier) == []          # the suppliers before it were not kept either
-    with pytest.raises(ValidationError, match="no unit"):
+    with pytest.raises(NotFoundError, match="No unit has or had"):
         sync(svc, "https://contractmesh.example.test", None, clients={"ContractMesh": contractmesh()}, unit_id="x")
+
+
+def test_the_unit_can_be_given_by_name_or_number_and_must_be_open(svc):
+    def pull(unit):
+        return sync(svc, "https://contractmesh.example.test", None, clients={"ContractMesh": contractmesh()},
+                    unit_id=unit)
+    closed = svc.create_business_unit("Closed department")
+    svc.close_business_unit(closed.id, None, None)
+    with pytest.raises(ValidationError, match="is closed"):
+        pull("Closed department")
+    assert svc.repo.list(Service) == []
+    unit = svc.create_business_unit("Pilot department")
+    pull("pilot department")
+    assert {s.business_unit_id for s in svc.repo.list(Service)} == {unit.id}
+    pull(unit.number)           # and by its number
 
 
 def test_sync_brings_in_what_the_others_own_with_their_ids(svc):

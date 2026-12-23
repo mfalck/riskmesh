@@ -62,6 +62,7 @@
 - **The management report** gives each risk's chance a year, explains a P90 of 0, uses
   one expected loss per risk, shows the margin of the shares, has the model card's
   conditions in Danish, and says when the premium would break the appetite.
+- **`riskmesh sync --unit` takes the unit's name or number**, not only its id.
 - **A synced change names the entry** in the other application's audit log.
 - **A supplier backed up everywhere** is no longer "not linked to any service".
 - **The approximation's TVaR** is the average of exactly the worst 1% of years.

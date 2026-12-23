@@ -320,9 +320,9 @@ def sync(svc: Any, contractmesh_url: Optional[str], assurancemesh_url: Optional[
          remove_missing: bool = False) -> Dict[str, Any]:
     """
     Pulls what the configured applications own into RiskMesh, in one transaction per application: all of it
-    or, if anything is refused, nothing. New services and controls go in unit_id. Per application the report
-    has the number created and updated and, when there are any, `moved` (risks whose expected loss changed),
-    `missing` (what is here but no longer there: deleted only with remove_missing) and `notes`.
+    or, if anything is refused, nothing. New services and controls go in unit_id (a name, a number or an id). Per application
+    the report has the number created and updated and, when there are any, `moved` (risks whose expected loss
+    changed), `missing` (what is here but no longer there: deleted only with remove_missing) and `notes`.
 
     The sync has one correlation id (the request's, or a new one), sent to the other applications and kept in
     the audit entries here, so its calls can be followed in all three logs. The person who syncs is named to
@@ -351,9 +351,9 @@ def _identify(client: Any, svc: Any) -> Any:
 def _pull(svc: Any, contractmesh_url: Optional[str], assurancemesh_url: Optional[str], clients: Dict[str, Any],
           unit_id: Optional[str], remove_missing: bool) -> Dict[str, Any]:
     if unit_id:
-        from ..domain.models import BusinessUnit
-        if svc.repo.get(BusinessUnit, unit_id) is None:
-            raise ValidationError(f"There is no unit {unit_id!r} (riskmesh unit list).")
+        named, unit_id = unit_id, svc.find_unit(unit_id)
+        if unit_id not in {u.id for u in svc._open_units()}:
+            raise ValidationError(f"The unit {named!r} is closed: give one that is open.")
     report: Dict[str, Any] = {}
     if contractmesh_url:
         c = _identify(clients.get("ContractMesh") or _client(contractmesh_url, "ContractMesh"), svc)

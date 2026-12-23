@@ -2130,7 +2130,8 @@ def build_parser() -> argparse.ArgumentParser:
                      help="delete here what the application that owns it no longer has (without it, it is listed)")
     syn.add_argument("--take-out-effects", action="store_true",
                      help="also take the built-in effect of controls that are no longer implemented out of their risks")
-    syn.add_argument("--unit", help="the unit to put new services and controls in (can be changed afterwards)")
+    syn.add_argument("--unit", help="the unit to put new services and controls in: its name, number or id (can be "
+                                       "changed afterwards)")
     syn.add_argument("--last", action="store_true", help="only show when each application was last synced")
     exp = sub.add_parser("export", help="export all data to a JSON file")
     exp.add_argument("file")
