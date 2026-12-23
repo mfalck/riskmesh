@@ -94,6 +94,7 @@ class Closing(ServiceCore):
     if TYPE_CHECKING:  # members of other service areas this one uses
         copula: Any   # dependence.Copula, see RiskService.copula
         def _with_copula(self, copula: Any) -> ContextManager[None]: ...
+        def effects_left(self) -> List[Dict[str, Any]]: ...
         def _scoped_risks(self, unit_id: Optional[str]) -> List[Risk]: ...
         def _scoped_engine(self, risks: List[Risk], unit_id: Optional[str]) -> Dict[str, Dict[str, Any]]: ...
         def _open_units(self) -> List[Any]: ...
@@ -470,6 +471,21 @@ class Closing(ServiceCore):
         if ODD_TIMES_NEED_A_REASON and not ((note or "").strip() or (self.reason or "").strip()):
             raise ValidationError(f"{remark} Give the reason as the note; it is kept with the period.")
         return [remark]
+
+    def _check_sources(self, key: str, note: Optional[str]) -> List[str]:
+        """
+        A closing on data another application keeps needs that data to be fresh: fetched within a month, and
+        without effects of controls that are no longer in place. Otherwise it needs a reason and is marked.
+        """
+        from .management_report import STALE_DAYS, stale_sources
+        remarks = [f"Not fetched for more than {STALE_DAYS} days: {x}." for x in stale_sources(self)]
+        left = [x["name"] for x in self.effects_left()] if getattr(self, "owned", None) else []
+        if left:
+            remarks.append(f"Still in the estimates though no longer in place: {', '.join(left)}.")
+        if remarks and not ((note or "").strip() or (self.reason or "").strip()):
+            raise ValidationError(f"Period {key}: {' '.join(remarks)} Run `riskmesh sync` first (with "
+                                  "--take-out-effects), or give the reason as the note; it is kept with the period.")
+        return remarks
 
     def _check_closer(self, run: AnalysisRun) -> List[str]:
         """With segregation of duties someone else than who prepared the figures closes the period."""

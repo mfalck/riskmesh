@@ -119,8 +119,8 @@ samtidig.
 
 *Appetit* rummer udsagn som "IT-tab over 2 mio. kr. højst én gang på 50 år".
 RiskMesh sammenligner dem med den beregnede tabskurve. I demoen er *IT risk
-tolerance* overskredet: chancen for at tabe mere end 2 mio. kr. er ca. 2,5 %,
-ikke 2 %.
+tolerance* overskredet: chancen for at tabe mere end 2 mio. kr. er ca. 2,4 %,
+ikke 2 %, og for mere end 0,5 mio. kr. ca. 17 %, ikke 10 %.
 
 ## 9. De dårlige år
 

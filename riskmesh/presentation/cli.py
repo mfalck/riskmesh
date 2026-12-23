@@ -479,6 +479,19 @@ def print_supplier_concentration(r: Dict[str, Any]) -> None:
     for s in r["shared_subcontractors"]:
         print(f"Shared subcontractor: {s['service']} is backed up by {' and '.join(s['backups'])}, but all depend "
               f"on {s['subcontractor']}")
+    for x in r["suppliers"]:
+        if x["p99_of_its_risks"] is not None or x["exit_scenario"]:
+            print(f"{x['name']}: " + "; ".join(t for t in (
+                f"P99 {money(x['p99_of_its_risks']).strip()} a year of the {len(x['risks'])} risks that start at it or hit "
+                "what it carries" if x["p99_of_its_risks"] is not None else "",
+                f"lost for good, until the exit is done ({x['exit_scenario']['hours'] / 168:g} weeks): up to "
+                f"{money(x['exit_scenario']['total']).strip()}" if x["exit_scenario"] else "") if t))
+    for field, rows in (("parent_company", r["by_parent_company"]), ("country", r["by_country"])):
+        for x in rows:
+            share = f", {x['share_of_contract_value']:.0%} of the contract value" \
+                if x["share_of_contract_value"] is not None else ""
+            print(f"One {'group' if field == 'parent_company' else 'country'}: {x[field]}: {', '.join(x['suppliers'])}; "
+                  f"{len(x['services_hit'])} services{share}")
     for note in r["notes"]:
         print(f"Note: {note}")
 
@@ -1347,7 +1360,7 @@ def _period(args, svc: RiskService) -> int:
     elif cmd == "accuracy":
         _period_accuracy(svc)
     elif cmd == "backtest":
-        _period_backtest(svc.backtest(args.key))
+        _period_backtest(svc.backtest(args.key), svc.backtest_all())
     elif cmd == "transitions":
         if (args.type and (args.a or args.b)) or (not args.type and not (args.a and args.b)):
             print("Error: give two periods, or --type", file=sys.stderr)
@@ -1424,7 +1437,7 @@ VERDICTS = {"as_expected": "as expected", "more_than_expected": "MORE THAN EXPEC
             "fewer_than_expected": "FEWER THAN EXPECTED"}
 
 
-def _period_backtest(b: Dict[str, Any]) -> None:
+def _period_backtest(b: Dict[str, Any], together: Dict[str, Any]) -> None:
     year = b["test_year"]
     print(f"Forecast of period {b['period']} (run #{b['run_number']}, {b['method']}), after controls, "
           f"against the incidents of {year['start']} to {year['end']}")
@@ -1440,6 +1453,11 @@ def _period_backtest(b: Dict[str, Any]) -> None:
     test("Risks with an incident", b["frequency"])
     test("Risks with a loss over their P90", b["exceedance"]["p90"])
     test("Risks with a loss over their P99", b["exceedance"]["p99"])
+    if together["years"] > 1:
+        print(f"  {together['years']} test years together ({', '.join(together['periods'])}):")
+        test("Risks with an incident", together["frequency"])
+        test("Risks with a loss over their P90", together["p90"])
+        test("Risks with a loss over their P99", together["p99"])
     if b["brier"] is not None:
         print(f"  Brier score {b['brier']:.3f} (0 is perfect; always guessing 50% gives 0.25)")
     t = b["total"]
@@ -1512,7 +1530,10 @@ def _print_tail_fit(t: Dict[str, Any]) -> None:
         print(f", current estimate {cur:,.0f}" if cur is not None else "")
     if t["verdict"]:
         print(f"  The observed tail is {t['verdict']} than the current estimate"
-              + ("." if t["verdict"] == "similar" else f" (P99 x {t['ratio_p99']:.2f})."))
+              + ("." if t["verdict"] == "similar" or not t["ratio_p99"] else f" (P99 x {t['ratio_p99']:.2f}).")
+              if t["verdict"] != "undecided" else
+              f"  The fitted P99 is {t['ratio_p99']:.2f} times the estimate's, but {t['count']} losses are too few to "
+              "tell that from chance.")
     for w in t["warnings"]:
         print(f"  Warning: {w}")
     if t["suggested"]:
@@ -2886,6 +2907,8 @@ def run(args, svc: RiskService) -> int:
         for sg in o["driver_suggestions"]:
             print(f"Driver {sg['name']}: level {sg['level']:g}, KRIs suggest {sg['suggested']:g} "
                   f"(riskmesh kris --apply \"{sg['name']}\")")
+            if sg["note"]:
+                print(f"  {sg['note']}")
     elif args.command == "vulns":
         if args.vulns_command == "import":
             unit = None
@@ -2909,7 +2932,7 @@ def run(args, svc: RiskService) -> int:
             ex = svc.exploitable_vulnerabilities(args.limit)
             print(f"{ex['open']} open vulnerabilities, {ex['with_cve']} with a CVE: {ex['in_kev']} known to be exploited "
                   f"(CISA KEV {ex['kev_version'] or 'not uploaded'}), {ex['in_kev_ransomware']} of them in ransomware; "
-                  f"{ex['expected_exploited_30_days']:.1f} expected to be exploited in 30 days "
+                  f"{ex['expected_exploited_30_days']:.1f} of {ex['cves']} CVEs expected to be exploited somewhere in 30 days "
                   f"(EPSS {ex['epss_date'] or 'not uploaded'}).")
             for vu in ex["vulnerabilities"]:
                 mark = ("KEV" + ("+R" if vu["kev_ransomware"] else "")) if vu["kev_added"] else ""
@@ -3134,7 +3157,14 @@ def run(args, svc: RiskService) -> int:
                       + ("within the appetite" if h["within_appetite"] else "outside the appetite")
                       + (f"; no longer paying for themselves: {', '.join(h['no_longer_pays'])}"
                          if h["no_longer_pays"] else ""))
-                print("  within the appetite after the plan" if p["within_appetite_after"] else
+                for u in p["uncertain_after"]:
+                    print(f"  kept at the estimates after the plan, but uncertain: {u['name']} (breached in "
+                          f"{u['share_breached']:.0%} of what they allow)")
+                if p["after"].get("p99_dependent") is not None:
+                    print(f"  P99 with the dependence between the risks: {p['before']['p99_dependent']:,.0f} -> "
+                          f"{p['after']['p99_dependent']:,.0f}")
+                print(("  within the appetite after the plan" + (" at the estimates" if p["uncertain_after"] else ""))
+                      if p["within_appetite_after"] else
                       f"  still outside after the plan: {', '.join(p['still_breached'])}")
             if p.get("insurance"):
                 i = p["insurance"]
@@ -3306,6 +3336,9 @@ def run(args, svc: RiskService) -> int:
             print(c["prior_note"])
         if c.get("pooled_note"):
             print(c["pooled_note"])
+        for text in (c.get("left_out_note"), *((c.get("outage") or {}).get(k) for k in ("share_note", "pooled_note"))):
+            if text:
+                print(text)
         _print_tail_fit(c["tail"])
         _print_outage_backtest(c.get("outage"))
         check = svc.calibration_check(risk.id, args.expert_years, _calibration=c)
@@ -3314,6 +3347,8 @@ def run(args, svc: RiskService) -> int:
         if check["status"] == "kept":
             rv = check["review"]
             print(f"Decided on {rv['date']} ({rv['decision']}): {rv.get('reason') or '-'}; no new events since.")
+        if check["reopened"]:
+            print(check["reopened"])
         if check["incidents_note"]:
             print(check["incidents_note"])
         if args.apply and args.keep:

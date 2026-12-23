@@ -4,7 +4,7 @@ NIS2 significance: how often a single incident is big enough to be significant.
 NIS2 art. 23(3) calls an incident significant when it causes (or can cause)
 severe disruption or financial loss; for several digital providers
 Implementing Regulation (EU) 2024/2690 adds thresholds such as a direct loss
-above EUR 500,000 (or 5% of turnover). That is about ONE event, not a year,
+above EUR 500,000 or 5% of turnover, whichever is lower. That is about ONE event, not a year,
 so it is the loss per event that matters here, not annual percentiles.
 
 Per risk: the share of its events whose loss exceeds the threshold (or whose
@@ -105,8 +105,8 @@ def per_year(freq: Dict[str, Any], share: float):
     return m, 1.0 - math.exp(-m)
 
 
-# The economic threshold of a major incident by currency, when it is not configured: EUR 100,000 as we read
-# Delegated Regulation (EU) 2024/1772 art. 7 (have it confirmed), and about the same in DKK.
+# The economic threshold of a major incident by currency, when it is not configured: EUR 100,000 (Delegated
+# Regulation (EU) 2024/1772 art. 9(6)), and about the same in DKK.
 DORA_ECONOMIC_LOSS = {"EUR": 100_000.0, "DKK": 750_000.0}
 
 
@@ -114,10 +114,12 @@ DORA_ECONOMIC_LOSS = {"EUR": 100_000.0, "DKK": 750_000.0}
 class DoraThresholds:
     """
     The criteria of a major ICT-related incident that RiskMesh can model (DORA art. 18 and Delegated
-    Regulation (EU) 2024/1772, as we read them; confirm them legally): an incident is major when it affects
-    critical services and meets the thresholds of at least two other criteria. Of those, three are modelled:
-    the clients affected (a share of all customers), the duration (or a downtime of a critical service) and
-    the economic impact. The economic threshold is in the workspace's currency: None takes it from
+    Regulation (EU) 2024/1772 art. 8 and 9; confirm them legally): an incident is major when it affects
+    critical services and either meets the thresholds of at least two other criteria, or is a successful
+    malicious unauthorised access that may lead to data losses (art. 8(1)(a), not modelled). Of the other
+    criteria, three are modelled: the clients affected (more than client_share of those that use the affected
+    service, art. 9(1)(a): an outage affects all of them), the duration (or a downtime of a service that
+    supports a critical function, art. 9(3)) and the economic impact (art. 9(6)). The economic threshold is in the workspace's currency: None takes it from
     DORA_ECONOMIC_LOSS for that currency (for another currency it must be configured). Data losses,
     reputational impact and geographical spread are not modelled, so an incident can be major for those
     reasons too.
@@ -264,8 +266,10 @@ class Significance(ServiceCore):
                            "minimum_criteria": t.minimum_criteria},
             "residual": residual,
             "not_modelled": ["data losses", "reputational impact", "geographical spread (two or more member states)",
-                             "malicious unauthorised access to a critical service (as we read the regulation it can "
-                             "make an incident major by itself)"],
+                             "malicious unauthorised access to a critical service that may lead to data losses (it "
+                             "makes an incident major by itself, art. 8(1)(a))",
+                             "recurring incidents with the same root cause (two or more in 6 months count as one, "
+                             "art. 8(2))"],
         }
         if economic is None:
             out["not_modelled"].insert(0, f"the economic impact (no threshold for {self.currency_code}: set "
@@ -310,7 +314,7 @@ class Significance(ServiceCore):
             for lo, hi, _, clients in outcomes:
                 down = (of_critical > 0) & (u >= lo) & (u < hi)
                 met = ((of_any > t.hours) | (of_critical > t.critical_downtime_hours)).astype(int) + econ
-                if clients > t.client_share:
+                if clients > 0 and t.client_share < 1:   # all the clients of the service that is down
                     met = met + 1
                 major |= down & (met >= t.minimum_criteria)
             share = float(major.mean())
@@ -322,6 +326,7 @@ class Significance(ServiceCore):
                          "client_share": client_share, "share_of_events": share,
                          "expected_per_year": expected, "prob_at_least_one": p_any})
         rows.sort(key=lambda x: x["expected_per_year"], reverse=True)
+        served = sorted(c.name for c in g["customers"].values() if "DORA" in c.regulations)
         out.update({
             "risks": rows, "not_assessable": not_assessable,
             "total": {"expected_per_year": expected_total, "prob_at_least_one": 1.0 - p_none,
@@ -332,7 +337,11 @@ class Significance(ServiceCore):
                      "critical service and meets at least two other criteria. Three of the six criteria are "
                      "modelled (clients affected, duration, economic impact); an incident can also be major through "
                      "the others. Risks without outage hours are listed as not assessable, not counted as 0. The "
-                     "thresholds are our reading and are configurable ([dora]); have them confirmed legally."),
+                     "thresholds are configurable ([dora]); have them confirmed legally. An outage affects all the "
+                     "clients that use the service, so for a critical service with customers a downtime above "
+                     f"{t.critical_downtime_hours:g} hours is enough."
+                     + (f" This is as if you were the financial entity. You serve {', '.join(served)}, which are under "
+                        "DORA: as their ICT provider, use the provider's perspective." if served else "")),
         })
         return out
 
@@ -403,6 +412,8 @@ class Significance(ServiceCore):
             return (r.category or "").lower() == "cyber" or bool(r.service_ids or r.supplier_ids or r.threat_ids) \
                 or any(a not in physical for a in r.asset_ids)
         excluded = sorted(r.name for r in stored if not ict(r))
+        amount_only = sorted(r.name for r in stored if ict(r)
+                             and not ((residual and r.residual_outage_hours) or r.outage_hours))
         risks = self.engine_risks([r for r in stored if ict(r)])
         g = self._graph()
         by_id = {r.id: r for r in stored}
@@ -425,6 +436,14 @@ class Significance(ServiceCore):
             "residual": residual,
             "risks": rows,
             "excluded": excluded,
+            # without outage hours only the loss of these can make them significant, never the disruption
+            "assessed_on_amount_only": amount_only,
+            "not_modelled": ["successful, suspectedly malicious and unauthorised access that can cause severe "
+                             "operational disruption (2024/2690 art. 3(1)(e))", "trade secrets taken out (b)",
+                             "death or considerable damage to health (c, d)",
+                             "recurring incidents: two or more in 6 months with the same apparent root cause that "
+                             "together exceed the financial loss (art. 4)",
+                             "the criteria of each kind of provider (art. 5-14)"],
             "total": {"expected_per_year": expected_total, "prob_at_least_one": 1.0 - p_none,
                       "once_in_years": (1.0 / expected_total) if expected_total > 0 else None},
             "note": ("A single incident is counted as significant above the threshold; NIS2 art. 23(3) and, for "
@@ -432,6 +451,9 @@ class Significance(ServiceCore):
                      "network and information systems count: cyber risks and risks linked to a service, a "
                      "supplier, a threat or a non-physical asset; the others are listed as excluded (link a risk "
                      "to what it takes down to include it). An outage counts for as long as a service is down: only "
-                     "the failover, when it works. Recurring incidents with one cause are not combined. "
-                     "Confirm the thresholds that apply."),
+                     "the failover, when it works. "
+                     + (f"{len(amount_only)} risk(s) have no outage hours, so only their amount is assessed: "
+                        f"{', '.join(amount_only)}. " if amount_only else "")
+                     + "The regulation's financial threshold is EUR 500,000 or 5% of last year's turnover, whichever is "
+                       "lower. Confirm the thresholds that apply."),
         }

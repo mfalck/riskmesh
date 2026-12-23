@@ -37,6 +37,9 @@ from .core import ServiceCore
 MAX_POINTS_PER_ROW = 1000
 
 
+REVIEW_AGAIN_DAYS = 365   # a kept or applied estimate that still disagrees is looked at again after this
+
+
 class Evidence(ServiceCore):
     """Mixin for RiskService (uses _create/_update/_delete/_require/repo/_descendant_ids/update_risk)."""
 
@@ -66,8 +69,9 @@ class Evidence(ServiceCore):
             self._non_negative(e.penalties_paid, "penalties_paid")
             if e.outage_hours is not None:
                 if isinstance(e.outage_hours, bool) or not isinstance(e.outage_hours, (int, float)) \
-                        or not 0 < float(e.outage_hours) < 1e6:
-                    raise ValidationError("outage_hours must be above 0: the hours the outage lasted per event.")
+                        or not 0 <= float(e.outage_hours) < 1e6:
+                    raise ValidationError("outage_hours must be 0 or more: the hours the outage lasted per event "
+                                          "(0: it took nothing down).")
                 e.outage_hours = float(e.outage_hours)
             if e.penalties_paid is not None and e.loss is not None and e.penalties_paid > e.loss:
                 raise ValidationError("penalties_paid is part of the loss, so it cannot be more than the loss.")
@@ -233,7 +237,7 @@ class Evidence(ServiceCore):
             current=getattr(risk, freq_field))
         outage = self._outage_backtest(risk, in_window, expert_events)
         losses: List[float] = []
-        pooled_rows = pooled_events = 0
+        pooled_rows = pooled_events = no_hours = below_model = 0
         for o in in_window:
             if o.loss is not None and o.count > 1:
                 # a row with several events gives their total only: n copies of the average would hide how
@@ -247,9 +251,11 @@ class Evidence(ServiceCore):
                     # the observed loss includes the outage's cost: what is left of it is the ordinary loss.
                     # Without the outage's length that cannot be told apart, so it is left out.
                     if o.outage_hours is None:
+                        no_hours += 1
                         continue
                     own -= outage["cost_at"](o.outage_hours)
                     if own <= 0:
+                        below_model += 1
                         continue
                 losses.append(own)
         if outage:
@@ -291,6 +297,12 @@ class Evidence(ServiceCore):
             "prior_note": prior_note,
             "impact_note": None if impact else "The loss is not a lognormal range (low P10 / high P90): "
                                                "compare it with the observed losses by hand.",
+            "left_out_note": " ".join(x for x in (
+                f"{no_hours} loss(es) without outage hours are left out of the loss per event: enter 0 hours for an "
+                "event that took nothing down, so its loss counts." if no_hours else "",
+                f"{below_model} loss(es) are smaller than the model's cost of the outage alone and are left out, "
+                "which makes the suggested loss too high: check the cost per hour." if below_model else "") if x)
+            or None,
             "pooled_note": (f"{pooled_rows} row(s) with {pooled_events} events give only a total loss: they count "
                             "for the rate but not for the loss per event, whose spread they cannot show. Record "
                             "events one per row to use their losses.") if pooled_rows else None,
@@ -327,10 +339,17 @@ class Evidence(ServiceCore):
             return sev.expected_at(hours, "customer")
 
         rows, durations = [], []
+        pooled = 0
+        known = [o for o in observations if o.outage_hours is not None and o.count > 0]
+        with_outage = sum(o.count for o in known if (o.outage_hours or 0) > 0)
+        events = sum(o.count for o in known)
         for o in observations:
-            if o.outage_hours is None or o.count <= 0:
+            if not o.outage_hours or o.count <= 0:   # not known, or nothing was down
                 continue
-            durations += [o.outage_hours] * min(o.count, MAX_POINTS_PER_ROW)
+            if o.count == 1:
+                durations.append(o.outage_hours)
+            else:   # as for the loss: a row with several outages gives an average, which hides their spread
+                pooled += 1
             row: Dict[str, Any] = {"id": o.id, "date": o.date, "count": o.count, "hours": o.outage_hours,
                                    "predicted": ordinary + cost_at(o.outage_hours),
                                    "predicted_penalties": penalties_at(o.outage_hours),
@@ -350,8 +369,16 @@ class Evidence(ServiceCore):
                     "per hour of the services, the customers' penalties and the ordinary loss of the risk.")
         calibrated = cal.calibrate_impact(self._before_data(risk, field), durations, [], expert_events,
                                           current=spec) if durations else None
+        share: Dict[str, Any] = {"current": risk.outage_share if risk.outage_share is not None else 1.0, "events": events,
+                 "with_outage": with_outage, "observed": with_outage / events if events else None}
         return {
-            "field": field, "current": spec, "duration": calibrated,
+            "field": field, "current": spec, "duration": calibrated, "share": share,
+            "share_note": (f"{with_outage} of the {events} events with known hours took services down "
+                           f"({with_outage / events:.0%}), against {share['current']:.0%} in the estimate "
+                           "(outage_share).") if events >= 5 and abs(with_outage / events - share["current"]) > 0.2
+            else None,
+            "pooled_note": (f"{pooled} row(s) with several outages give only their average length: they do not count "
+                            "for the duration. Record outages one per row.") if pooled else None,
             "duration_note": None if calibrated or not durations else
             "The outage duration is not a lognormal range (low P10 / high P90): compare it with the observed "
             "hours by hand.",
@@ -462,7 +489,8 @@ class Evidence(ServiceCore):
         made since the last event was recorded. Only reads.
 
         status: no_data (no events of our own over a period), fits, disagrees (to review) or kept (it
-        disagrees, but a decision was made and no events have been recorded since).
+        disagrees, but a decision was made within a year, and neither new events nor the years without any
+        have changed what the data says; otherwise `reopened` says why it is back).
         """
         risk = self.get_risk(risk_id)
         c = _calibration or self.calibrate_risk(risk_id, expert_years, expert_events, today=today)
@@ -476,11 +504,21 @@ class Evidence(ServiceCore):
         new_events = review is not None and (
             f["events"] > int(review.get("events") or 0)
             or (last_event or "") > (review.get("last_event") or ""))
+        # years without events are evidence too: a decision is looked at again after a year, or when what the
+        # data says has moved outside the interval it was made on
+        reopened = None
+        if review and not new_events:
+            then = review.get("interval") or []
+            if review.get("date") and ((today or date.today()) - date.fromisoformat(review["date"][:10])).days \
+                    > REVIEW_AGAIN_DAYS:
+                reopened = f"The decision is from {review['date'][:10]}, more than a year ago."
+            elif len(then) == 2 and not then[0] <= f["calibrated_rate"] <= then[1]:
+                reopened = "The calibrated frequency has moved outside the interval the decision was made on."
         if not c["years"]:
             status = "no_data"
         elif not reasons:
             status = "fits"
-        elif review and not new_events:
+        elif review and not new_events and not reopened:
             status = "kept"
         else:
             status = "disagrees"
@@ -513,7 +551,7 @@ class Evidence(ServiceCore):
                        "suggested_duration": (c["outage"]["duration"] or {}).get("suggested")}
             if c.get("outage") else None,
             "apply_blocked": c["apply_blocked"], "window_note": c["window_note"], "incidents_note": note,
-            "review": review, "new_events_since_review": bool(new_events),
+            "review": review, "new_events_since_review": bool(new_events), "reopened": reopened,
             "settings": c["settings"],
         }
 

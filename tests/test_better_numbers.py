@@ -28,7 +28,11 @@ def test_negbin_from_a_range_and_back():
     s = rm.negbin_from_range(2.0, 4.0)
     assert s["type"] == "negbin" and rm.rate_p90_of(s) == pytest.approx(4.0, rel=1e-4)
     assert rm.negbin_from_range(2.0, 2.0) == {"type": "poisson", "rate": 2.0}
-    assert rm.negbin_from_range(2.0, 50.0)["shape"] == pytest.approx(0.45)  # capped at the widest
+    with pytest.raises(ValueError, match=r"at most 5\.53"):   # wider than the model can express: never changed in silence
+        rm.negbin_from_range(2.0, 50.0)
+    widest = rm.negbin_from_range(2.0, 5.53)
+    assert widest["shape"] == pytest.approx(0.45, abs=0.002)
+    assert rm.normalise_frequency(widest)["rate_p90"] == pytest.approx(widest["rate_p90"])   # stored, it is still taken
     assert rm.annual_event_probability(s) < rm.annual_event_probability({"type": "poisson", "rate": 2.0})
 
 

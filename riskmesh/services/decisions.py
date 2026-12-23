@@ -11,16 +11,19 @@ The investment plan picks planned (and in-progress) controls greedily by
 expected loss removed per unit of cost, each time on top of those already
 picked, so two controls on the same risk are not counted twice; it stops at
 the budget (cost in the first year: implementation plus annual cost). It then
-shows the total, the appetite and the objectives before and after. The tail
-figures come from the exact analytic engine, which treats risks as
-independent.
+shows the total, the appetite and the objectives before and after. Choosing uses the
+exact analytic engine, which treats risks as independent; the plan's own
+figures before and after are simulated with the same draws and with the
+drivers and correlations when the risks depend on each other, and each
+appetite says whether it is kept, uncertain or breached when the
+uncertainty of the estimates is counted.
 """
 
 import json
 import math
 from dataclasses import replace
 from datetime import date
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple
 
 import numpy as np
 
@@ -46,6 +49,8 @@ def _eal(risk: Dict[str, Any]) -> float:
 
 
 CAP_TRIALS, CAP_SEED = 100_000, 42   # when an annual penalty cap matters, which takes a simulation
+PLAN_DRAWS = 50          # of the uncertainty of the estimates after the plan: enough to tell the three apart
+UNCERTAIN_SHARE = 0.05   # an appetite kept at the estimates but breached in this share of the draws is uncertain
 
 
 def _caps_off(risks: Dict[str, Dict[str, Any]]) -> float:
@@ -70,7 +75,20 @@ def _total_p99(risks: Dict[str, Dict[str, Any]]) -> float:
     return dist.quantile(0.99)
 
 
-def _limit_to_residual(valued: List[Dict[str, Any]], risks: Dict[str, Dict[str, Any]]) -> None:
+def _already_in(controls: List[Control]) -> Dict[str, Set[str]]:
+    """
+    By risk: the implemented controls its one estimate was made with, before another control's effect was built
+    in on top (built_in["already_in"]). Its figures before that control are after these.
+    """
+    out: Dict[str, Set[str]] = {}
+    for c in controls:
+        for rid, ids in ((c.built_in or {}).get("already_in") or {}).items():
+            out.setdefault(rid, set()).update(ids)
+    return out
+
+
+def _limit_to_residual(valued: List[Dict[str, Any]], risks: Dict[str, Dict[str, Any]],
+                       already: Dict[str, Set[str]]) -> None:
     """
     The implemented controls together cannot be worth more on a risk than the difference between its loss
     before controls and its estimate after them: that estimate is what they are taken out of. When they add
@@ -84,7 +102,8 @@ def _limit_to_residual(valued: List[Dict[str, Any]], risks: Dict[str, Dict[str, 
     direct = [v for v in valued if v["status"] == "IMPLEMENTED" and not v.get("driver")]
     for v in direct:
         for r in v["risks"]:
-            on[r["id"]] = on.get(r["id"], 0.0) + r["eal_without"] - r["eal_with"]
+            if v["id"] not in already.get(r["id"], ()):   # what is in the estimate before controls too is no part of it
+                on[r["id"]] = on.get(r["id"], 0.0) + r["eal_without"] - r["eal_with"]
     factor: Dict[str, float] = {}
     for rid, total in on.items():
         r = risks.get(rid)
@@ -95,7 +114,7 @@ def _limit_to_residual(valued: List[Dict[str, Any]], risks: Dict[str, Dict[str, 
         if total > gap * (1 + 1e-9) + 1e-6:
             factor[rid] = gap / total
     for v in direct:
-        limited = [r for r in v["risks"] if r["id"] in factor]
+        limited = [r for r in v["risks"] if r["id"] in factor and v["id"] not in already.get(r["id"], ())]
         if not limited:
             continue
         cut = sum((1 - factor[r["id"]]) * (r["eal_without"] - r["eal_with"]) for r in limited)
@@ -115,6 +134,9 @@ class Decisions(ServiceCore):
     """Mixin for RiskService."""
 
     if TYPE_CHECKING:  # members of other service areas this one uses
+        copula: Any
+        def correlation_pairs(self, risk_ids: List[str]) -> List[Tuple[str, str, float]]: ...
+        def _calibrated_interval(self, risk_id: str) -> Optional[Tuple[float, float]]: ...
         def _state_at(self, levels: Optional[Dict[str, float]] = None) -> Dict[str, Dict[str, Any]]: ...
         def appetites_for(self, unit_id: Optional[str] = None) -> List[Dict[str, Any]]: ...
         def objective_specs(self, risk_ids=None) -> List[Dict[str, Any]]: ...
@@ -279,7 +301,7 @@ class Decisions(ServiceCore):
                            for p in ctx["policies"] if moved & set(p["risk_ids"]))
                 v["_insured"] = paid if c.implementation_status == "IMPLEMENTED" else -paid
                 valued.append(v)
-        _limit_to_residual(valued, risks)
+        _limit_to_residual(valued, risks, _already_in(controls))
         for v in valued:
             v["benefit_after_insurance"] = v["benefit"] - v.pop("_insured")
             v["net_after_insurance"] = v["benefit_after_insurance"] - v["annualised_cost"]
@@ -531,7 +553,8 @@ class Decisions(ServiceCore):
                                               "the rest of the budget goes to what brings the risks closest to it "
                                               "per krone" if for_appetite else "") +
                        (". Savings and appetites are net of insurance" if net else "") +
-                       ". Tail figures from the analytic engine (risks independent)."}
+                       ". Chosen with the risks as independent; when they depend on each other, the P99 and the "
+                       "appetites before and after count that too."}
         worth_more = [x for x in left_out if x["reason"] == "over the budget" and (x["net_benefit"] or 0) > 0]
         if worth_more:
             best_left = worth_more[0]
@@ -542,12 +565,17 @@ class Decisions(ServiceCore):
             reports: Dict[str, Dict[str, Any]] = {}
             for key, risks in (("before", before), ("after", state)):
                 reports[key] = _analyse(risks, units, self.appetites_for(None), self.objective_specs())
+            tails, how = self._plan_tails(before, state, units)
+            shares, unsure = self._plan_shares(state, units) if not net else ({}, None)
             for key, r in reports.items():
                 appetites = (self._net_appetites(before if key == "before" else state, units,
                                                  in_force if key == "before" else ctx["policies"])
                              if net else r.get("appetite", []))
+                kept = {a["id"]: a for a in tails[key].get("appetite", [])} if key in tails and not net else {}
                 out[key] = {"mean": r["total"]["mean"], "p90": r["total"]["p90"], "p99": r["total"]["p99"],
-                            "appetite": [{"name": a["name"], "breached": a["breached"]} for a in appetites],
+                            "p99_dependent": tails[key]["total"]["p99"] if key in tails else None,
+                            "appetite": [self._plan_appetite(a, kept.get(a.get("id")), shares if key == "after" else {})
+                                         for a in appetites],
                             "objectives": [{"name": o["name"], "breached": bool(o["tolerance"] and
                                                                                 o["tolerance"]["breached"]),
                                             "mean": o["mean"]} for o in r.get("objectives", [])]}
@@ -557,6 +585,10 @@ class Decisions(ServiceCore):
             # the decision the board has to take: is the plan enough to be within the appetite?
             out["within_appetite_after"] = not still
             out["still_breached"] = still
+            # kept at the estimates, but breached in a share of the draws when their uncertainty is counted
+            out["uncertain_after"] = [{"name": a["name"], "share_breached": a["share_breached"]}
+                                      for a in out["after"]["appetite"] if a["status"] == "uncertain"]
+            out["dependence_note"], out["uncertainty_note"] = how, unsure
             if in_force or self.policy_specs(list(before), "PROPOSED"):
                 # gross and net of the insurance before and after the plan (after it, with the policies it chose),
                 # and the other proposed policies valued on top of it, as alternatives to what was left out
@@ -571,6 +603,47 @@ class Decisions(ServiceCore):
             if half:
                 out["half_effect"] = half
         return out
+
+    def _plan_tails(self, before: Dict[str, Dict[str, Any]], after: Dict[str, Dict[str, Any]],
+                    units: Dict[str, Dict[str, Any]]) -> Tuple[Dict[str, Dict[str, Any]], Optional[str]]:
+        """
+        The figures before and after the plan with the drivers' variation and the correlations, simulated with the
+        same draws; nothing when the risks are independent (the exact figures are right then).
+        """
+        pairs = self.correlation_pairs(list(before))
+        varies = any(link["sigma"] and (link["f"] or link["i"]) for r in before.values() for link in r.get("drivers") or [])
+        if not (pairs or varies):
+            return {}, None
+        appetites = self.appetites_for(None)
+        out = {key: risk_model.run_simulation(risks, units, CAP_TRIALS, CAP_SEED, True, correlations=pairs,
+                                              copula=self.copula).report(appetites=appetites)
+               for key, risks in (("before", before), ("after", after))}
+        return out, (f"The risks depend on each other (drivers or correlations): simulated, {CAP_TRIALS:,} years, the "
+                     "same draws before and after.")
+
+    def _plan_shares(self, state: Dict[str, Dict[str, Any]], units: Dict[str, Dict[str, Any]]
+                     ) -> Tuple[Dict[str, float], Optional[str]]:
+        """Per appetite, the share of the draws in which it is breached after the plan (domain/uncertainty.py)."""
+        from ..domain import uncertainty
+        appetites = self.appetites_for(None)
+        if not appetites:
+            return {}, None
+        factors = {rid: uncertainty.factors(r, self._calibrated_interval(rid)) for rid, r in state.items()}
+        try:
+            out = uncertainty.propagate(state, factors, appetites, draws=PLAN_DRAWS, units=units)
+        except (ValueError, analytic.AccuracyError) as e:
+            return {}, f"The uncertainty of the estimates could not be counted: {e}"
+        return {a["id"]: a["share_breached"] for a in out["appetite"]}, None
+
+    @staticmethod
+    def _plan_appetite(a: Dict[str, Any], dependent: Optional[Dict[str, Any]], shares: Dict[str, float]
+                       ) -> Dict[str, Any]:
+        """One appetite of the plan: breached when it is so with or without the dependence between the risks."""
+        breached = bool(a["breached"] or (dependent or {}).get("breached"))
+        share = shares.get(a.get("id") or "")
+        return {"name": a["name"], "breached": breached, "share_breached": share,
+                "status": "outside" if breached else
+                "uncertain" if share is not None and share >= UNCERTAIN_SHARE else "within"}
 
     def _search_for_appetite(self, items: List[Any], start: Dict[str, Any], budget: float, net: bool,
                              excess_of: Any) -> Dict[str, Any]:
@@ -685,9 +758,25 @@ class Decisions(ServiceCore):
             if self._has_direct(c):
                 share = c.in_place or 0.0
                 fr, ir = self._built_effect(c, share)
+                # a risk with one estimate: it was made with the controls that are implemented now in place
+                others = [x for x in self.repo.list(Control) if x.id != c.id and self._has_direct(x)
+                          and x.implementation_status == "IMPLEMENTED"]
+                earlier = _already_in(others)
+                already = {}
+                for rid in c.risk_ids:
+                    r = self.repo.get(Risk, rid)
+                    if r is None:
+                        continue
+                    single = not (r.residual_frequency or r.residual_impact or r.residual_outage_hours
+                                  or any(e.get("residual_frequency") or e.get("residual_impact")
+                                         for e in r.events or []))
+                    here = {x.id for x in others if rid in x.risk_ids} if single else earlier.get(rid, set())
+                    if here:
+                        already[rid] = sorted(here)
                 moved = [rid for rid in c.risk_ids if self._move_effect(rid, c, fr, ir, c.event_ids, remove=False)]
                 built_in = {"frequency": fr, "impact": ir, "share": share, "risk_ids": moved,
-                            "event_ids": list(c.event_ids), "date": date.today().isoformat()}
+                            "event_ids": list(c.event_ids), "date": date.today().isoformat(),
+                            **({"already_in": already} if already else {})}
             if dp and elsewhere:      # says that it was done: the status does not
                 built_in = {"frequency": 0.0, "impact": 0.0, "share": 0.0, "risk_ids": [], "event_ids": [],
                             "date": date.today().isoformat(), **built_in, "driver": dp[0]}
@@ -926,13 +1015,14 @@ class Decisions(ServiceCore):
         """
         controls = [c for c in self.repo.list(Control)
                     if c.implementation_status == "IMPLEMENTED" and self._has_direct(c)]
+        already = _already_in(controls)
         out = []
         risks = self.repo.list(Risk)
         graph = self._graph() if any(r.outage_hours or r.residual_outage_hours for r in risks) else None
         for risk in sorted(risks, key=lambda r: r.name.lower()):
             if not (risk.residual_frequency or risk.residual_impact or risk.residual_outage_hours):
                 continue
-            acting = [c for c in controls if risk.id in c.risk_ids]
+            acting = [c for c in controls if risk.id in c.risk_ids and c.id not in already.get(risk.id, ())]
             try:
                 d = {**risk.to_dict(), "consequences": {"terms": self.consequence_terms(risk, graph)}}
                 before = risk_model.expected_annual_loss(d["frequency"], Severity.from_risk(d, False))

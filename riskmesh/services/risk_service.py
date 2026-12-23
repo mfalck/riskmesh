@@ -35,6 +35,7 @@ from ..domain.models import (
     REFERENCES,
     RISK_EVENT_STATUSES,
     RISK_EVENT_TYPES,
+    TEST_DIMENSIONS,
     VERIFIED_TYPES,
     AnalysisRun,
     ApiToken,
@@ -187,8 +188,22 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
     def copula_info(self) -> Dict[str, Any]:
         """The copula in use, in words too, and what can be chosen."""
         return {**self.copula.as_dict(), "name": self.copula.name(), "default": self.copula.is_default,
-                "choices": list(copulas.COPULAS),
+                "choices": list(copulas.COPULAS), "reach": self._copula_reach(self.repo.list(Risk)),
                 "degrees_of_freedom_range": [copulas.LEAST_DEGREES_OF_FREEDOM, copulas.MOST_DEGREES_OF_FREEDOM]}
+
+    def _copula_reach(self, risks: List[Risk], means: Optional[Dict[str, float]] = None) -> Dict[str, Any]:
+        """
+        How much of the portfolio the t-copula or the tail stress can reach: only risks with a correlation. The
+        others keep their independence in the worst years too, so the stress depends on which pairs are entered.
+        """
+        ids = [r.id for r in risks]
+        paired = {i for a, b, rho in self.correlation_pairs(ids) if rho for i in (a, b)}
+        if means is None:
+            g = self._graph()
+            means = {r.id: float(self.risk_scores(r, g)["residual"]["expected_annual_loss"] or 0) for r in risks}
+        total = sum(means.values())
+        return {"risks": len(paired), "of": len(ids),
+                "share_of_expected_loss": sum(means.get(i, 0.0) for i in paired) / total if total else 0.0}
 
     def _copula_params(self) -> Dict[str, Any]:
         """For a run's settings: the copula, only when it is not the default (earlier runs keep their fingerprints)."""
@@ -658,6 +673,8 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
                     raise ValidationError(f"{name} must be a whole number, 0 or more.")
             if e.sample_size is not None and (e.exceptions or 0) > e.sample_size:
                 raise ValidationError("A test cannot have more exceptions than items in its sample.")
+            if e.dimension is not None:
+                self._enum(e.dimension, TEST_DIMENSIONS, "dimension")
         elif not (self._validate_portfolio(e) or self._validate_incident(e) or self._validate_evidence(e)
                      or self._validate_objective(e) or self._validate_insurance(e) or self._validate_acceptance(e)
                      or self._validate_threat(e) or self._validate_driver(e)
@@ -1511,6 +1528,15 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
             return out
         return self._remembered("sensitivity", {"swing": float(swing)}, unit_id, calculate)
 
+    def _calibrated_interval(self, risk_id: str) -> Optional[Tuple[float, float]]:
+        """The 90% interval of the risk's frequency from calibration with incidents, when there is one."""
+        try:
+            c = self.calibrate_risk(risk_id)
+        except (ValidationError, ValueError):
+            return None   # no calibration for this risk: its source decides
+        interval = (c.get("frequency") or {}).get("interval")
+        return (float(interval[0]), float(interval[1])) if c.get("has_evidence") and interval else None
+
     def input_uncertainty(self, draws: int = 100, seed: int = 42, unit_id: Optional[str] = None,
                           stop: Optional[Callable[[], bool]] = None,
                           progress: Optional[Callable[[int, str], None]] = None,
@@ -1535,14 +1561,7 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
             for r in risks:
                 if r.id not in engine:  # a customer's own loss leaves some out
                     continue
-                calibrated = None
-                try:
-                    c = self.calibrate_risk(r.id)
-                    if c.get("has_evidence") and (c.get("frequency") or {}).get("interval"):
-                        calibrated = tuple(c["frequency"]["interval"])
-                except (ValidationError, ValueError):
-                    pass  # no calibration for this risk: its source decides
-                factors[r.id] = uncertainty.factors(engine[r.id], calibrated)
+                factors[r.id] = uncertainty.factors(engine[r.id], self._calibrated_interval(r.id))
             def tick(done: int) -> None:
                 if stop is not None and stop():
                     from .closing import PreparationStopped
@@ -1589,6 +1608,22 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         if before[1] > LARGE_LOSS_BANDS * max(self.scoring.impact_bands):
             found.append(f"'{risk.name}': an average loss of {before[1]:,.0f} per event, more than {LARGE_LOSS_BANDS} "
                          "times the highest band of the scale.")
+        for prefix, when in (("", "before"), ("residual_", "after")):
+            spec = getattr(risk, prefix + "impact")
+            if not spec or risk.events:
+                continue
+            try:
+                dist = risk_model.build_impact_distribution(spec)
+                low, p95, mean = (float(dist.ppf(0.001)), float(dist.ppf(0.95)), float(dist.mean())) if dist \
+                    else (float(spec["value"]),) * 3
+            except (ValueError, TypeError, KeyError, AttributeError, ArithmeticError):
+                continue
+            if low < 0:
+                found.append(f"'{risk.name}': the loss per event {when} controls can be negative, a gain that is set "
+                             "off against other risks.")
+            if mean > p95 > 0:
+                found.append(f"'{risk.name}': the average loss per event {when} controls ({mean:,.0f}) is above what 95 of "
+                             f"100 events cost ({p95:,.0f}): a few extreme losses decide it. Narrow the range or cap it.")
         for i, what in enumerate(("events a year", "average loss per event")):
             if after[i] > before[i] * 1.001:
                 found.append(f"'{risk.name}': the {what} is higher after controls ({after[i]:,.2f}) than before "
@@ -1734,6 +1769,7 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
             "method": {"engine": engine, "engine_name": engine_name, "description": description, "dependence": why,
                        "dependence_included": included,
                        "copula": {**copula.as_dict(), "name": copula.name(),
+                                  "reach": self._copula_reach(risks, means),
                                   "applies": bool(self.correlation_pairs([r.id for r in risks]))}},
             "inputs": {"risks": len(risks), "by_source": by_source,
                        "share_of_expected_loss": share,

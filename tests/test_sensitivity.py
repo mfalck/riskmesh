@@ -45,9 +45,11 @@ def test_an_estimate_that_decides_the_appetite_is_named():
     assert flipped and any("decide" in n and "Ransomware" in n for n in r["notes"])
 
 
-def test_a_loss_that_cannot_be_scaled_keeps_it_and_says_so():
+def test_any_named_loss_is_scaled_and_one_that_cannot_be_keeps_it_and_says_so(monkeypatch):
     risks = {"a": {"id": "a", "name": "Odd", "frequency": {"type": "poisson", "rate": 1},
                    "impact": {"dist": "expon", "params": {"scale": 50_000}}}}
+    assert all(x["scalable"] for x in sensitivity.tornado(risks)["inputs"])
+    monkeypatch.setattr(sensitivity, "scale_impact", lambda spec, k: None)
     r = sensitivity.tornado(risks)
     assert [(x["input"], x["scalable"]) for x in r["inputs"]] == [("frequency", True), ("loss", False)]
     assert any("cannot be scaled" in n for n in r["notes"])

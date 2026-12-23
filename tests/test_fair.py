@@ -177,7 +177,9 @@ def test_controls_drivers_and_outages_work_on_it():
     half = decisions.scale_impact(PS, 0.5)
     assert build_impact_distribution(half).mean() == pytest.approx(build_impact_distribution(PS).mean() / 2)
     assert half["probability"] == PS["probability"] and PS["primary"]["p10"] == 50_000  # a copy
-    assert decisions.scale_impact({**PS, "secondary": {"dist": "expon", "params": {"scale": 5}}}, 0.5) is None
+    named = {**PS, "secondary": {"dist": "expon", "params": {"scale": 5}}}   # a named distribution is scaled too
+    assert build_impact_distribution(decisions.scale_impact(named, 0.5)).mean() == pytest.approx(
+        build_impact_distribution(named).mean() / 2)
     term = {"key": "s", "kind": "service", "id": "s", "name": "S", "per_hour": 10_000, "grace": 0.0, "cap": None}
     freq = {"type": "poisson", "rate": 0.8}
     risk = {"id": "r", "name": "R", "frequency": freq, "impact": PS, "outage_hours": {"dist": "fixed", "value": 7},

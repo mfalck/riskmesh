@@ -615,8 +615,13 @@ def negbin_from_range(rate: float, rate_p90: float) -> Dict[str, Any]:
         k = float(np.exp(log_k))
         return stats.gamma.ppf(0.9, k, scale=rate / k) - rate_p90
     # P90/mean of a gamma falls with the shape from about 2.7 (shape ~0.45) towards 1; a wider
-    # range than that is not reachable, so it is capped at the widest the model can express
+    # range than that is not reachable, and is refused rather than changed in silence
     lo, hi = np.log(0.45), np.log(1e6)
+    widest = float(stats.gamma.ppf(0.9, 0.45, scale=rate / 0.45))
+    if rate_p90 > widest * 1.001:
+        raise ValueError(f"a rate of {rate:g} a year with a high estimate (P90) of {rate_p90:g} is wider than the model "
+                         f"can express: at most {widest:.3g} for this rate. The rate is the average; if {rate:g} is the "
+                         "most likely or middle value, the average is higher: give that, or split the risk in two")
     log_k = lo if gap(lo) <= 0 else brentq(gap, lo, hi)
     spec = {"type": "negbin", "rate": round(rate, 6), "shape": round(float(np.exp(log_k)), 6)}
     spec["rate_p90"] = round(rate_p90_of(spec), 6)

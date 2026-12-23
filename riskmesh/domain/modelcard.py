@@ -68,6 +68,11 @@ def conditions(facts: Dict[str, Any]) -> Dict[str, List[str]]:
             and (copula.get("copula", "gaussian") != "gaussian" or copula.get("tail_stress"))):
         cautions.append(f"The correlations are joined by a {copula['name']}: the tail of the total is heavier "
                         "than with the Gaussian copula, by assumption rather than from data.")
+        reach = copula.get("reach")
+        if reach and reach["risks"] < reach["of"]:
+            cautions.append(f"That reaches only the {reach['risks']} of {reach['of']} risks that have a correlation "
+                            f"({_pct(reach['share_of_expected_loss'])} of the expected loss); the others stay "
+                            "independent also in the worst years, however strong the stress.")
 
     outcomes = facts["outcomes"]
     last = outcomes.get("last_check")
@@ -97,12 +102,17 @@ def conditions(facts: Dict[str, Any]) -> Dict[str, List[str]]:
     if ranges:
         p99 = ranges["figures"]["p99"]
         cautions.append(f"From the uncertainty of the estimates alone, the P99 lies between {p99['p5']:,.0f} and "
-                        f"{p99['p95']:,.0f} (90%); quote it as a range.")
+                        f"{p99['p95']:,.0f} (90%); quote it as a range. It is rather too narrow: only the size of "
+                        "each estimate is taken as uncertain, not the shape of its tail or the dependence between risks, "
+                        "and the risks are added up as independent.")
         for a in ranges["appetite"]:
             if UNDECIDED[0] <= a["share_breached"] <= UNDECIDED[1]:
                 cautions.append(f"Whether '{a['name']}' is kept cannot be decided with these estimates (breached "
                                 f"in {_pct(a['share_breached'])} of the draws): narrow the estimates that matter "
                                 "most first.")
+    else:
+        cautions.append("The amounts are single figures from uncertain estimates; how wide they are is not worked out "
+                        "here (the model card with checks does it).")
     if facts.get("non_monetary"):
         cautions.append(f"{facts['non_monetary']} risks also have consequences that are not money; they are not "
                         "in the amounts and must be read beside them.")

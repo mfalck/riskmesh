@@ -1747,6 +1747,12 @@ class ControlTestDialog(BaseDialog):
         self.date.setPlaceholderText("YYYY-MM-DD")
         self.event_type = _enum_combo(CONTROL_EVENT_TYPES, e.event_type if e else "TEST")
         self.status = _enum_combo(CONTROL_EVENT_STATUSES, e.status if e else "PASSED")
+        self.dimension = QComboBox()
+        for text, value in (("Operating effectiveness", "OPERATING_EFFECTIVENESS"), ("Design", "DESIGN"),
+                            ("Implementation", "IMPLEMENTATION")):
+            self.dimension.addItem(text, value)
+        self.dimension.setCurrentIndex(max(0, self.dimension.findData(e.dimension if e else None)))
+        self.had_dimension = e.dimension if e else None
         self.description = QPlainTextEdit((e.description or "") if e else "")
         self.description.setFixedHeight(60)
         self.recorded = e.status if e else None
@@ -1757,13 +1763,15 @@ class ControlTestDialog(BaseDialog):
         self.exceptions = _count_edit(e.exceptions if e else None, "how many of them failed")
         self.evidence = QLineEdit((e.evidence or "") if e else "")
         self.evidence.setPlaceholderText("where the evidence is kept")
-        hint = QLabel("Passed, failed and partial results count in the control's failure rate (a partial one as half "
-                      "a failure; a finding against the control counts as a failure); one in progress does not "
-                      "count yet.")
+        hint = QLabel("Passed, failed and partial results count in the control's failure rate: a test of operating "
+                      "effectiveness with a sample by its items and exceptions, any other as one check (a partial one "
+                      "as half a failure). A finding against the control counts as a failure, unless it came from a "
+                      "test that is counted. One in progress does not count yet.")
         hint.setWordWrap(True)
         role(hint, "muted")
         for label, w in (("Control", self.control), ("Date", self.date), ("Kind", self.event_type),
-                         ("Result", self.status), ("Description", self.description), ("Tester", self.tester),
+                         ("What was tested", self.dimension), ("Result", self.status),
+                         ("Description", self.description), ("Tester", self.tester),
                          ("Method", self.method), ("Sample size", self.sample), ("Exceptions", self.exceptions),
                          ("Evidence", self.evidence), ("", hint)):
             self.form.addRow(label, w)
@@ -1774,6 +1782,9 @@ class ControlTestDialog(BaseDialog):
                "status": self.status.currentData(), "description": self.description.toPlainText().strip() or None,
                "tester": self.tester.text().strip() or None, "method": self.method.text().strip() or None,
                "sample_size": _count(self.sample), "exceptions": _count(self.exceptions),
+               # an earlier test that does not say stays so, unless something else is chosen
+               "dimension": None if self.editing and self.had_dimension is None and self.dimension.currentIndex() == 0
+               else self.dimension.currentData(),
                "evidence": self.evidence.text().strip() or None}
         if not self.editing:
             out["control_id"] = self.control.currentData()
@@ -3114,7 +3125,8 @@ class ExploitableDialog(QDialog):
         summary = QLabel(
             f"{ex['open']} open vulnerabilities, {ex['with_cve']} with a CVE. {ex['in_kev']} are known to be exploited "
             f"(CISA KEV {ex['kev_version'] or '–'}), {ex['in_kev_ransomware']} of them in ransomware. "
-            f"{ex['expected_exploited_30_days']:.1f} are expected to be exploited in the next 30 days "
+            f"{ex['expected_exploited_30_days']:.1f} of the {ex['cves']} CVEs are expected to be exploited somewhere, "
+            "not necessarily here, in the next 30 days "
             f"(EPSS {ex['epss_date'] or '–'}).")
         summary.setWordWrap(True)
         layout.addWidget(summary)
@@ -3289,7 +3301,7 @@ class DoraMajorIncidentsDialog(QDialog):
         row.addWidget(self.inherent)
         row.addStretch(1)
         layout.addLayout(row)
-        self.table = Table(["Risk", "Critical services", "Clients affected", "Share of incidents", "A year",
+        self.table = Table(["Risk", "Critical services", "Share of all customers", "Share of incidents", "A year",
                             "Chance a year"], numeric=(2, 3, 4, 5))
         layout.addWidget(self.table, 2)
         self.detail = QPlainTextEdit()
@@ -3305,7 +3317,7 @@ class DoraMajorIncidentsDialog(QDialog):
                                           perspective=self.perspective.currentData())
         t = r["thresholds"]
         economic = f"{t['economic_loss']:,.0f} {r['currency']}" if t["economic_loss"] is not None else "not set"
-        lines = [f"Thresholds: economic impact above {economic}, more than {t['client_share']:.0%} of the clients, "
+        lines = [f"Thresholds: economic impact above {economic}, more than {t['client_share']:.0%} of the clients that use the service, "
                  f"longer than {t['hours']:g} hours or a critical service down more than "
                  f"{t['critical_downtime_hours']:g} hours.", f"Not modelled: {', '.join(r['not_modelled'])}."]
         if r["perspective"] == "provider":
@@ -3320,7 +3332,7 @@ class DoraMajorIncidentsDialog(QDialog):
                 if c["not_assessable"]:
                     lines.append(f"{c['name']}: not assessable (no outage hours): {', '.join(c['not_assessable'])}.")
         else:
-            self.table.set_headers(["Risk", "Critical services", "Clients affected", "Share of incidents", "A year",
+            self.table.set_headers(["Risk", "Critical services", "Share of all customers", "Share of incidents", "A year",
                                     "Chance a year"], numeric=(2, 3, 4, 5))
             self.table.fill([[x["name"], ", ".join(x["critical_services"]), f"{x['client_share']:.0%}",
                               f"{x['share_of_events']:.1%}", f"{x['expected_per_year']:.3f}",
@@ -3518,6 +3530,12 @@ class CopulaDialog(BaseDialog):
         self.stress.setValue(round(float(current.get("tail_stress") or 0) * 100))
         self.stress.setToolTip("How far every correlation moves towards 1 in the stressed years (0: no stress).")
         self.form.addRow("Tail stress", self.stress)
+        reach = current["reach"]
+        reached = QLabel(f"Only risks with a correlation are reached: {reach['risks']} of {reach['of']}, with "
+                         f"{reach['share_of_expected_loss']:.0%} of the expected loss. The others stay independent also "
+                         "in the worst years.")
+        reached.setWordWrap(True)
+        self.form.addRow(reached)
         note = QLabel("Stored runs keep the copula they were made with, and closed periods keep their figures.")
         note.setWordWrap(True)
         self.form.addRow(note)

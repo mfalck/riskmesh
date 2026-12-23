@@ -106,7 +106,7 @@ class CalibrationReviewDialog(QDialog):
             last.setTextFormat(Qt.PlainText)   # the reason is someone's text, not markup
             last.setWordWrap(True)
             lay.addWidget(last)
-        for note in (c["apply_blocked"], c["incidents_note"]):
+        for note in (c["reopened"], c["apply_blocked"], c["incidents_note"]):
             if note:
                 label = muted_label(note)
                 label.setWordWrap(True)

@@ -1,6 +1,5 @@
 """The desktop GUI's views of the backtest, transitions, concentration and the fitted loss tail (offscreen)."""
 
-import functools
 import os
 from datetime import date
 
@@ -57,7 +56,7 @@ def test_forecast_checks_backtest_and_transitions(window, monkeypatch):
     assert page.bt_period.currentText() == "2026-Q3" and "2027-09-30" in page.bt_summary.text()
     assert page.bt_risks.rowCount() == 7 and page.bt_calibration.rowCount() == 0
     # after the test year
-    monkeypatch.setattr(svc, "backtest", functools.partial(type(svc).backtest, svc, today=date(2028, 1, 1)))
+    monkeypatch.setattr(svc, "backtest", lambda key, today=None: type(svc).backtest(svc, key, today=date(2028, 1, 1)))
     page.backtest()
     text = page.bt_summary.text()
     assert "Risks with an incident: 2 of 7" in text  # the demo's incident of October 2026 and the fire and "Brier" in text and "independent" in text

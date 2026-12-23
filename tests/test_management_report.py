@@ -96,7 +96,8 @@ def test_word_file(demo):
 def test_powerpoint_file(demo):
     files = check_package(demo.management_report_pptx(), "ppt/presentation.xml")
     slides = sorted(n for n in files if n.startswith("ppt/slides/slide"))
-    assert len(slides) == 10      # the demo has insurance, and estimates its controls contradict: a slide of each
+    # the demo has insurance, estimates its controls contradict, decisions to make and a failed control: a slide of each
+    assert len(slides) == 12
     for name in slides:                                   # shape ids are unique on each slide
         tree = ElementTree.fromstring(files[name].encode())
         ids = [e.get("id") for e in tree.iter("{http://schemas.openxmlformats.org/presentationml/2006/main}cNvPr")]
@@ -122,7 +123,9 @@ def test_change_since_the_last_closed_period():
     svc.close_period("2026-11")
     d = svc.management_report()
     assert d["previous"]["period"] == "2026-11"
-    assert any(line.startswith("Since 2026-11") for line in d["summary"])
+    # nothing was changed: the exact figure is the closed one, not a simulation's sampling error from it
+    assert "The expected loss is unchanged since 2026-11." in d["summary"]
+    assert d["expected_now"] == pytest.approx(d["previous"]["mean"], rel=0.005)
     assert "Since the last closed period" in parts(svc.management_report_docx())["word/document.xml"]
     assert svc.verify_audit()["ok"]
 
