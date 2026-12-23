@@ -19,7 +19,7 @@ from riskmesh.domain.models import (
     Supplier,
 )
 from riskmesh.services import RiskService
-from riskmesh.services.integration import owned_elsewhere, sync
+from riskmesh.services.integration import _identify, owned_elsewhere, sync
 from riskmesh.storage import JsonRepository, MemoryRepository
 
 SUP, SVC, CUS = "11111111-0000-4000-8000-000000000001", "11111111-0000-4000-8000-000000000002", \
@@ -414,6 +414,19 @@ def test_each_sync_is_recorded_with_the_state_it_read(svc):
     assert len(entries) == 2 and entries[0].details == "AssuranceMesh: 0 created, 0 updated"
     assert entries[0].changes["source"][1]["head_hash"] == "ab" * 32
     assert set(last_syncs(svc)) == {"ContractMesh", "AssuranceMesh"} and svc.verify_audit()["ok"]
+
+
+@pytest.mark.parametrize("name, received", [("S\u00f8ren \u00c5berg", "S\u00f8ren \u00c5berg"), ("Pawe\u0142", "Pawe?")])
+def test_a_name_outside_ascii_does_not_stop_the_sync(svc, name, received):
+    seen = []
+
+    def answer(request):      # as Starlette reads a header in the other applications
+        seen.append(dict((k.lower(), v.decode("latin-1")) for k, v in request.headers.raw)[b"x-on-behalf-of"])
+        return httpx.Response(200, json=[])
+    svc.actor, svc.correlation_id = name, "c-1"
+    client = httpx.Client(base_url="https://example.test", transport=httpx.MockTransport(answer))
+    _identify(client, svc).get("/")
+    assert seen == [received]
 
 
 def test_a_control_in_place_in_some_of_its_places_is_not_implemented(svc):
