@@ -129,6 +129,12 @@ def _source_head(client: Any) -> Optional[Dict[str, Any]]:
         if isinstance(said, dict) else None
 
 
+def _reason(owner: str, head: Optional[Dict[str, Any]]) -> str:
+    """Why these changes: who made them and why is in the other application's log, up to the entry named here."""
+    seq = (head or {}).get("head_seq")
+    return f"From {owner}" + (f", as of entry {seq} of its audit log" if seq is not None else "")
+
+
 def _record(svc: Any, owner: str, client: Any, head: Optional[Dict[str, Any]], counts: Dict[str, int],
             missing: int) -> None:
     """One entry in the audit log for each sync, also one that changed nothing: how fresh the copy is."""
@@ -315,9 +321,9 @@ def sync(svc: Any, contractmesh_url: Optional[str], assurancemesh_url: Optional[
          remove_missing: bool = False) -> Dict[str, Any]:
     """
     Pulls what the configured applications own into RiskMesh, in one transaction per application: all of it
-    or, if anything is refused, nothing. New services and controls go in unit_id. Per application the report
-    has the number created and updated and, when there are any, `moved` (risks whose expected loss changed),
-    `missing` (what is here but no longer there: deleted only with remove_missing) and `notes`.
+    or, if anything is refused, nothing. New services and controls go in unit_id (a name, a number or an id). Per application
+    the report has the number created and updated and, when there are any, `moved` (risks whose expected loss
+    changed), `missing` (what is here but no longer there: deleted only with remove_missing) and `notes`.
 
     The sync has one correlation id (the request's, or a new one), sent to the other applications and kept in
     the audit entries here, so its calls can be followed in all three logs. The person who syncs is named to
@@ -337,7 +343,10 @@ def _identify(client: Any, svc: Any) -> Any:
     if headers is not None:
         headers["X-Correlation-ID"] = svc.correlation_id
         if svc.actor and svc.actor not in ("system", "anonymous"):
-            headers["X-On-Behalf-Of"] = svc.actor[:200]
+            # httpx takes only ASCII text in a header unless told otherwise. The receivers read it as Latin-1
+            # (Starlette), which has the letters of Western European names; any other letter becomes "?"
+            headers.encoding = "latin-1"
+            headers["X-On-Behalf-Of"] = svc.actor[:200].encode("latin-1", "replace").decode("latin-1")
         else:
             headers.pop("X-On-Behalf-Of", None)
     return client
@@ -346,9 +355,9 @@ def _identify(client: Any, svc: Any) -> Any:
 def _pull(svc: Any, contractmesh_url: Optional[str], assurancemesh_url: Optional[str], clients: Dict[str, Any],
           unit_id: Optional[str], remove_missing: bool) -> Dict[str, Any]:
     if unit_id:
-        from ..domain.models import BusinessUnit
-        if svc.repo.get(BusinessUnit, unit_id) is None:
-            raise ValidationError(f"There is no unit {unit_id!r} (riskmesh unit list).")
+        named, unit_id = unit_id, svc.find_unit(unit_id)
+        if unit_id not in {u.id for u in svc._open_units()}:
+            raise ValidationError(f"The unit {named!r} is closed: give one that is open.")
     report: Dict[str, Any] = {}
     if contractmesh_url:
         c = _identify(clients.get("ContractMesh") or _client(contractmesh_url, "ContractMesh"), svc)
@@ -391,7 +400,7 @@ def _pull(svc: Any, contractmesh_url: Optional[str], assurancemesh_url: Optional
                                           Supplier: [x["id"] for x in suppliers]}, remove_missing))
             _record(svc, "ContractMesh", c, head_c, counts, len(missing))
         before = _losses(svc)
-        with svc.syncing(), svc.context(source="sync:contractmesh", reason="From ContractMesh"):
+        with svc.syncing(), svc.context(source="sync:contractmesh", reason=_reason("ContractMesh", head_c)):
             svc.as_one_change(pull_contractmesh)
         counts.update({k: v for k, v in (("moved", _moved(before, _losses(svc))), ("missing", missing),
                                          ("notes", notes)) if v})
@@ -498,7 +507,7 @@ def _pull(svc: Any, contractmesh_url: Optional[str], assurancemesh_url: Optional
                 Control: [x["id"] for x in controls]}, remove_missing))
             _record(svc, "AssuranceMesh", a, head, counts, len(gone))
         before = _losses(svc)
-        with svc.syncing(), svc.context(source="sync:assurancemesh", reason="From AssuranceMesh"):
+        with svc.syncing(), svc.context(source="sync:assurancemesh", reason=_reason("AssuranceMesh", head)):
             svc.as_one_change(pull_assurancemesh)
         counts.update({k: v for k, v in (("moved", _moved(before, _losses(svc))), ("missing", gone)) if v})
         report["AssuranceMesh"] = counts

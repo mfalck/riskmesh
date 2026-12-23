@@ -39,12 +39,29 @@ _SEVERITY_WORDS = {
     "low": "LOW", "minimal": "LOW", "lav": "LOW",
     "info": "INFO", "informational": "INFO", "information": "INFO", "none": "INFO", "log": "INFO",
 }
-# Qualys severities 1-5 (5 = urgent); CVSS 0-10 when there is a decimal point
+# Qualys severities 1-5 (5 = urgent); a CVSS score 0-10 is told by its decimals or its column (see is_cvss)
 _QUALYS = {5: "CRITICAL", 4: "HIGH", 3: "MEDIUM", 2: "LOW", 1: "INFO", 0: "INFO"}
 
 
-def severity(raw: Any) -> str:
-    """CRITICAL .. INFO from a word, a Qualys level 1-5 or a CVSS score (with a decimal point)."""
+def _number(raw: Any) -> Optional[float]:
+    try:
+        return float(str(raw).strip().replace(",", "."))
+    except ValueError:
+        return None
+
+
+def is_cvss(values: Iterable[Any], heading: Any = "") -> bool:
+    """
+    Whether a severity column holds CVSS scores and not Qualys levels: its heading says so, or one of its
+    numbers has decimals or is above 5. Then a whole number in it, such as 5 or 7, is a score too.
+    """
+    if "cvss" in str(heading or "").lower():
+        return True
+    return any(n is not None and (n > 5 or re.search(r"[.,]", str(v))) for v in values for n in [_number(v)])
+
+
+def severity(raw: Any, cvss: bool = False) -> str:
+    """CRITICAL .. INFO from a word, a CVSS score (cvss, decimals or above 5), or else a Qualys level 1-5."""
     text = str(raw if raw is not None else "").strip()
     if not text:
         raise ValueError("no severity")
@@ -57,12 +74,12 @@ def severity(raw: Any) -> str:
         value = float(text.replace(",", "."))
     except ValueError:
         raise ValueError(f"unknown severity {text!r} (use critical, high, medium, low or info)") from None
-    if "." in text or "," in text:  # CVSS score
+    if not 0 <= value <= 10:
+        raise ValueError(f"unknown severity {text!r} (a number is a Qualys level 1-5 or a CVSS score 0-10)")
+    if cvss or value > 5 or "." in text or "," in text:
         return ("CRITICAL" if value >= 9 else "HIGH" if value >= 7 else "MEDIUM" if value >= 4
                 else "LOW" if value > 0 else "INFO")
-    if int(value) in _QUALYS and value == int(value):
-        return _QUALYS[int(value)]
-    raise ValueError(f"unknown severity {text!r}")
+    return _QUALYS[int(value)]
 
 
 def at_least(sev: str, threshold: str) -> bool:
@@ -206,6 +223,7 @@ def parse_scan(content: bytes, filename: str = "", scan_date: Optional[str] = No
         i = cols.get(key)
         return row[i] if i is not None and i < len(row) else None
 
+    cvss = is_cvss((cell(r, "severity") for r in rows[header + 1:]), cell(rows[header], "severity"))
     for n, row in enumerate(rows[header + 1:], start=header + 2):
         if not any(str(c or "").strip() for c in row):
             continue
@@ -214,7 +232,7 @@ def parse_scan(content: bytes, filename: str = "", scan_date: Optional[str] = No
         if not host or not title:
             continue  # summary or footer lines
         try:
-            sev = severity(cell(row, "severity"))
+            sev = severity(cell(row, "severity"), cvss)
             raw_status = str(cell(row, "status") or "").strip().lower()
             status = ("FIXED" if raw_status in _FIXED_WORDS else "OPEN") if raw_status else None
             fixed = parse_date(cell(row, "fixed_at"))
@@ -346,6 +364,7 @@ def parse_findings(content: bytes, filename: str = "", default_source: str = "AU
         v = cell(row, key)
         return str(v).strip() if v is not None and str(v).strip() else None
 
+    cvss = is_cvss((cell(r, "severity") for r in rows[header + 1:]), cell(rows[header], "severity"))
     for n, row in enumerate(rows[header + 1:], start=header + 2):
         title = text(row, "title")
         if not title:
@@ -354,7 +373,7 @@ def parse_findings(content: bytes, filename: str = "", default_source: str = "AU
             found = parse_date(cell(row, "found_at")) or report_date
             if not found:
                 raise ValueError("no date found (add a 'Found' column or give the report date)")
-            sev = severity(cell(row, "severity")) if text(row, "severity") else None
+            sev = severity(cell(row, "severity"), cvss) if text(row, "severity") else None
             try:
                 status = finding_status(cell(row, "status")) if text(row, "status") else None
             except ValueError:

@@ -1337,9 +1337,9 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
                                   "them down, so the customer's own loss cannot be estimated.")
         return out
 
-    def simulate(self, n_trials: int = 10_000, seed: Optional[int] = None,
+    def simulate(self, n_trials: int = 50_000, seed: Optional[int] = 42,
                  residual: bool = True, unit_id: Optional[str] = None) -> risk_model.SimulationResult:
-        """Monte Carlo simulation of all risks (or those under unit_id)."""
+        """Monte Carlo simulation of all risks (or those under unit_id). seed None: other years each time."""
         if not 100 <= n_trials <= 1_000_000:
             raise ValidationError("n_trials must be between 100 and 1,000,000.")
         risks = self._scoped_risks(unit_id)
@@ -2015,8 +2015,7 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
             total = sim.total_losses()
             row = {"mean": float(total.mean()), "std": float(total.std())}
             row.update({f"p{q}": risk_model.sample_percentile(total, q) for q in approximation.PERCENTILES})
-            var99 = row["p99"]
-            row["tvar99"] = float(total[total >= var99].mean())
+            row["tvar99"] = risk_model.loss_statistics(total)["tvar99"]   # exactly the worst 1% of the years
             result["monte_carlo"] = {**row, "n_trials": n_trials, "seed": seed}
         result["notes"] = notes
         return result
@@ -2041,7 +2040,7 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
                     "concentration": t.get("concentration")}
         return heatmap.build(engine, residual, tail, {u.id: u.name for u in self.repo.list(BusinessUnit)})
 
-    def simulation_report(self, n_trials: int = 10_000, seed: Optional[int] = None,
+    def simulation_report(self, n_trials: int = 50_000, seed: Optional[int] = 42,
                           residual: bool = True, unit_id: Optional[str] = None,
                           engine: str = "analytic", vary_drivers: bool = False) -> Dict[str, Any]:
         """

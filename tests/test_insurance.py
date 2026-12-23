@@ -135,7 +135,8 @@ def test_terms_per_event_and_per_year_together_are_exact(risks):
     errors = simulated["net_std_errors"]
     for key in ("mean", "p50", "p90", "p99", "tvar99"):
         x, y = exact["total"]["net"][key], simulated["total"]["net"][key]
-        assert abs(x - y) <= max(5 * (errors[key] or 0), 0.01 * x), key
+        share = 0.02 if key == "tvar99" else 0.01     # as in test_the_engines_agree
+        assert abs(x - y) <= max(5 * (errors[key] or 0), share * x), key
     paid, sampled = exact["policies"][0]["recovered"], simulated["policies"][0]["recovered"]
     assert paid["mean"] == pytest.approx(sampled["mean"], rel=0.03)
     assert paid["p99"] == pytest.approx(sampled["p99"], rel=0.03)

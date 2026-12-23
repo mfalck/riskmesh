@@ -7,7 +7,7 @@ import httpx
 import pytest
 
 from riskmesh.domain import frameworks as fw
-from riskmesh.domain.errors import ConflictError, ValidationError
+from riskmesh.domain.errors import ConflictError, NotFoundError, ValidationError
 from riskmesh.domain.models import (
     AssuranceReport,
     Control,
@@ -20,7 +20,7 @@ from riskmesh.domain.models import (
     Supplier,
 )
 from riskmesh.services import RiskService
-from riskmesh.services.integration import owned_elsewhere, sync
+from riskmesh.services.integration import _identify, owned_elsewhere, sync
 from riskmesh.storage import JsonRepository, MemoryRepository
 
 SUP, SVC, CUS = "11111111-0000-4000-8000-000000000001", "11111111-0000-4000-8000-000000000002", \
@@ -106,8 +106,23 @@ def test_new_services_and_controls_need_a_unit_and_nothing_is_half_done(svc):
     with pytest.raises(ValidationError, match="give the unit"):
         _sync(svc, unit=False)
     assert svc.repo.list(Supplier) == []          # the suppliers before it were not kept either
-    with pytest.raises(ValidationError, match="no unit"):
+    with pytest.raises(NotFoundError, match="No unit has or had"):
         sync(svc, "https://contractmesh.example.test", None, clients={"ContractMesh": contractmesh()}, unit_id="x")
+
+
+def test_the_unit_can_be_given_by_name_or_number_and_must_be_open(svc):
+    def pull(unit):
+        return sync(svc, "https://contractmesh.example.test", None, clients={"ContractMesh": contractmesh()},
+                    unit_id=unit)
+    closed = svc.create_business_unit("Closed department")
+    svc.close_business_unit(closed.id, None, None)
+    with pytest.raises(ValidationError, match="is closed"):
+        pull("Closed department")
+    assert svc.repo.list(Service) == []
+    unit = svc.create_business_unit("Pilot department")
+    pull("pilot department")
+    assert {s.business_unit_id for s in svc.repo.list(Service)} == {unit.id}
+    pull(unit.number)           # and by its number
 
 
 def test_sync_brings_in_what_the_others_own_with_their_ids(svc):
@@ -417,6 +432,19 @@ def test_each_sync_is_recorded_with_the_state_it_read(svc):
     assert len(entries) == 2 and entries[0].details == "AssuranceMesh: 0 created, 0 updated"
     assert entries[0].changes["source"][1]["head_hash"] == "ab" * 32
     assert set(last_syncs(svc)) == {"ContractMesh", "AssuranceMesh"} and svc.verify_audit()["ok"]
+
+
+@pytest.mark.parametrize("name, received", [("S\u00f8ren \u00c5berg", "S\u00f8ren \u00c5berg"), ("Pawe\u0142", "Pawe?")])
+def test_a_name_outside_ascii_does_not_stop_the_sync(svc, name, received):
+    seen = []
+
+    def answer(request):      # as Starlette reads a header in the other applications
+        seen.append(dict((k.lower(), v.decode("latin-1")) for k, v in request.headers.raw)[b"x-on-behalf-of"])
+        return httpx.Response(200, json=[])
+    svc.actor, svc.correlation_id = name, "c-1"
+    client = httpx.Client(base_url="https://example.test", transport=httpx.MockTransport(answer))
+    _identify(client, svc).get("/")
+    assert seen == [received]
 
 
 def test_a_control_in_place_in_some_of_its_places_is_not_implemented(svc):

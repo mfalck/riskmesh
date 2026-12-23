@@ -1240,8 +1240,9 @@ def _third_party(args, svc: RiskService) -> int:
             print(f"  fails over {x['name']} (down {x['failover_hours']:g} hours while it switches)")
         if st["total_if_failover_fails"] is not None:
             print(f"  if no failover works:{money(st['total_if_failover_fails'])}")
-        if st["notification_deadlines_missed"]:
-            print("  Notification deadline shorter than the outage: " + ", ".join(st["notification_deadlines_missed"]))
+        if st["notify_within"]:
+            print("  To be told, from when we find out: "
+                  + ", ".join(f"{x['customer']} within {x['hours']:g} hours" for x in st["notify_within"]))
         if st["customers_without_penalty_terms"]:
             print("  No penalty terms registered for: " + ", ".join(st["customers_without_penalty_terms"]))
     elif cmd == "concentration":
@@ -2129,7 +2130,8 @@ def build_parser() -> argparse.ArgumentParser:
                      help="delete here what the application that owns it no longer has (without it, it is listed)")
     syn.add_argument("--take-out-effects", action="store_true",
                      help="also take the built-in effect of controls that are no longer implemented out of their risks")
-    syn.add_argument("--unit", help="the unit to put new services and controls in (can be changed afterwards)")
+    syn.add_argument("--unit", help="the unit to put new services and controls in: its name, number or id (can be "
+                                       "changed afterwards)")
     syn.add_argument("--last", action="store_true", help="only show when each application was last synced")
     exp = sub.add_parser("export", help="export all data to a JSON file")
     exp.add_argument("file")
@@ -3127,8 +3129,9 @@ def run(args, svc: RiskService) -> int:
         for m in v["not_quantified"]:
             print(f"  not quantified: {m['name']} (missing {', '.join(m['missing'])})")
         for c in v["controls"]:
-            if c.get("limit_note"):
-                print(f"  {c['name']}: {c['limit_note']}")
+            for note in (c.get("limit_note"), c.get("probability_note")):
+                if note:
+                    print(f"  {c['name']}: {note}")
             if c["net_benefit"] > 0 >= c["net_after_insurance"]:
                 print(f"  {c['name']}: does not pay for itself after the insurance in force "
                       f"({money(c['net_after_insurance']).strip()}/yr net)")

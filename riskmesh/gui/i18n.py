@@ -17,6 +17,7 @@ tests/test_gui_i18n.py checks that every text the application shows with the dem
 translation, so a new text without one fails CI.
 """
 
+import functools
 import json
 import re
 from pathlib import Path
@@ -109,6 +110,28 @@ def tr(text: Any, data: bool = False) -> Any:
             _cache.clear()
         _cache[text] = hit
     return hit
+
+
+@functools.cache
+def _texts(code: str) -> Tuple[Dict[str, str], List[Tuple["re.Pattern[str]", str]]]:
+    table = load(code)
+    patterns = [(_regex(k), v) for k, v in table.items() if PART.search(k)]
+    return table, sorted(patterns, key=lambda p: -len(p[0].pattern.replace(NUMBER, "(.*?)")))
+
+
+def translated(text: str, code: str) -> str:
+    """One text in a language, whatever language the windows are in (for reports); what stands in a pattern is kept."""
+    if code == "en" or code not in LANGUAGES:
+        return text
+    table, patterns = _texts(code)
+    if text in table:
+        return table[text]
+    for regex, value in patterns:
+        m = regex.match(text)
+        if m:
+            parts = iter(m.groups())
+            return PART.sub(lambda _, parts=parts: next(parts), value)
+    return text
 
 
 def _translate(text: str) -> str:

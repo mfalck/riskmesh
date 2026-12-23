@@ -116,7 +116,10 @@ class Drivers(ServiceCore):
 
     @staticmethod
     def _apply_driver_levels(d: Dict[str, Any], links: List[Dict[str, Any]]) -> Dict[str, Any]:
-        """Scales the risk's specs by its drivers' levels and attaches the links for the Monte Carlo engine."""
+        """
+        Scales the risk's specs by its drivers' levels and attaches the links for the Monte Carlo engine. The loss
+        multiplier also lengthens or shortens the outages, as a control's effect on the loss does.
+        """
         kf = math.prod(link["level"] ** link["f"] for link in links)
         ki = math.prod(link["level"] ** link["i"] for link in links)
         if abs(kf - 1) > 1e-12:
@@ -124,7 +127,7 @@ class Drivers(ServiceCore):
                 if d.get(f):
                     d[f] = dec.scale_frequency(d[f], kf)
         if abs(ki - 1) > 1e-12:
-            for f in ("impact", "residual_impact"):
+            for f in ("impact", "residual_impact", "outage_hours", "residual_outage_hours"):
                 if d.get(f):
                     d[f] = dec.scale_impact(d[f], ki) or d[f]
         if d.get("events") and (abs(kf - 1) > 1e-12 or abs(ki - 1) > 1e-12):
