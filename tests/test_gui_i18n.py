@@ -123,6 +123,62 @@ def test_third_parties_in_danish_shows_what_is_chosen(danish):
         page._ops(), page._dialog()
 
 
+def test_every_third_party_finding_is_in_danish(danish):
+    """Read from the code, as no data set gives them all."""
+    import ast
+    import itertools
+    import textwrap
+
+    from riskmesh.services.third_party import ThirdParty
+    code = ast.parse(textwrap.dedent(inspect.getsource(ThirdParty.third_party_findings)))
+
+    def text(node):
+        if isinstance(node, ast.JoinedStr):
+            return "".join(v.value if isinstance(v, ast.Constant) else "2027-01-04" for v in node.values)
+        return node.value if isinstance(node, ast.Constant) else ""
+    found = [text(n.args[3]) for n in ast.walk(code) if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "add"]
+    gaps = ("how long the failover takes", "how often it fails")
+    lacks = ("audit rights", "exit support", "incident notification deadline")
+    found = [t for t in found if t and not t.startswith("Backed up")]
+    assert len(found) >= 18
+    found += [f"Backed up, but not {t}: the figures take the failover as immediate and faultless where it is not given"
+              for t in (*gaps, " or ".join(gaps))]
+    found += ["DORA customer, contract lacks: " + ", ".join(some)
+              for n in (1, 2, 3) for some in itertools.combinations(lacks, n)]
+    assert [t for t in found if i18n.tr(t) == t] == []
+
+
+@pytest.mark.parametrize("name", ["Third parties", "Controls", "Objectives", "Owners", "Appetite"])
+def test_the_lists_are_in_danish(danish, name):
+    from riskmesh.domain.models import ENTITY_TYPES
+    from riskmesh.gui.app import MainWindow
+    from riskmesh.services.demo import seed_demo
+    w = MainWindow(Settings(backend="memory", user_name="tester"))
+    seed_demo(w.svc)
+    w.refresh_all()
+    w.nav.setCurrentRow(w.PAGES.index(name))
+    data = {str(v).strip() for cls in ENTITY_TYPES for e in w.svc.repo.list(cls) for v in e.to_dict().values()}
+    i18n.translate(w)
+    shown = {t.item(r, c).text().strip() for t in w.pages[w.PAGES.index(name)].findChildren(QtWidgets.QTableWidget)
+             for r in range(t.rowCount()) for c in range(t.columnCount()) if t.item(r, c)}
+    w.close()
+    assert len(shown) > 5
+    assert [t for t in sorted(shown - data) if re.search("[a-z]{2}", t) and i18n.missing(t)] == []
+
+
+def test_columns_are_as_wide_as_the_danish_texts(danish):
+    from riskmesh.gui.widgets import Table
+    table = Table(["Name", "Type", "Name"])
+    table.fill([["Example Hosting", "risk", "x"], ["Other", "supplier", "y"]])
+    before = table.columnWidth(1)
+    table.item(1, 1).setText("no")
+    table.fit()
+    narrow = table.columnWidth(1)
+    table.item(1, 1).setText("supplier")
+    i18n.translate(table)
+    assert table.item(1, 1).text() == "leverandør" and table.columnWidth(1) > max(before, narrow)
+
+
 def test_english_is_left_as_it_is(app):
     i18n.set_language("en")
     assert i18n.tr("New risk") == "New risk"
