@@ -176,6 +176,12 @@ def _upsert(svc: Any, cls: Any, entity_id: str, fields: Dict[str, Any], counts: 
         counts["updated"] += 1
 
 
+def numbered(key: Optional[str], title: str) -> str:
+    """A control's name with its number there first, as people refer to it: "DRI-02 Restore test"."""
+    key = (key or "").strip()
+    return title if not key or title.casefold().startswith(key.casefold()) else f"{key} {title}"
+
+
 def _default(cls: Any, name: str) -> Any:
     f = next(f for f in dataclasses.fields(cls) if f.name == name)
     if f.default_factory is not dataclasses.MISSING:
@@ -430,7 +436,7 @@ def _pull(svc: Any, contractmesh_url: Optional[str], assurancemesh_url: Optional
                 refs = list(dict.fromkeys(x for r in c.get("framework_refs") or []
                                           if (x := reference(r.get("framework"), r.get("ref")))))
                 description = versions[-1].get("description")
-                _upsert(svc, Control, c["id"], {"name": c["title"],
+                _upsert(svc, Control, c["id"], {"name": numbered(c.get("key"), c["title"]),
                                                 "description": None if description == NO_DESCRIPTION else description,
                                                 "iso_refs": refs, "implementation_status": status}, counts,
                         unit_id)

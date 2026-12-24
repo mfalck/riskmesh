@@ -278,9 +278,13 @@ class Table(QTableWidget):
                 if c == 0 and keys is not None:
                     item.setData(Qt.UserRole, keys[r])
                 self.setItem(r, c, item)
-        self.resizeColumnsToContents()
-        self.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)  # names get the spare width
+        self.fit()
         self.setSortingEnabled(True)
+
+    def fit(self) -> None:
+        """Columns as wide as what is in them (again when it is translated); names get the spare width."""
+        self.resizeColumnsToContents()
+        self.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
 
     def selected_key(self) -> Any:
         row = self.currentRow()

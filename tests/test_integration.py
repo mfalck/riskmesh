@@ -20,7 +20,7 @@ from riskmesh.domain.models import (
     Supplier,
 )
 from riskmesh.services import RiskService
-from riskmesh.services.integration import _identify, owned_elsewhere, sync
+from riskmesh.services.integration import _identify, numbered, owned_elsewhere, sync
 from riskmesh.storage import JsonRepository, MemoryRepository
 
 SUP, SVC, CUS = "11111111-0000-4000-8000-000000000001", "11111111-0000-4000-8000-000000000002", \
@@ -136,11 +136,18 @@ def test_sync_brings_in_what_the_others_own_with_their_ids(svc):
     assert svc.repo.get(Customer, CUS).penalty_per_hour == 5000.0
     control = svc.repo.get(Control, CTL)
     assert control.iso_refs == ["A.8.13"] and control.implementation_status == "IMPLEMENTED"
+    assert control.name == "CTL-BACKUP-01 Backup of customer data"
     assert svc.repo.get(ControlEvent, TST).status == "PASSED"
     assert svc.repo.get(Finding, FND).status == "IN_PROGRESS"
     sources = {e.source for e in svc.list_audit() if e.entity_type in ("supplier", "control")}
     assert sources == {"sync:contractmesh", "sync:assurancemesh"}
     assert svc.verify_audit()["ok"]
+
+
+def test_a_control_has_its_number_first_and_once():
+    assert numbered("DRI-02", "Restore test") == "DRI-02 Restore test"
+    assert numbered("DRI-02", "dri-02 Restore test") == "dri-02 Restore test"
+    assert numbered(None, "Restore test") == numbered(" ", "Restore test") == "Restore test"
 
 
 def test_a_second_sync_changes_only_what_changed_there(svc):
@@ -237,7 +244,7 @@ def test_a_control_retired_there_is_retired_here_and_its_effect_taken_out_when_a
     _sync(svc, am=assurancemesh(state="RETIRED"))              # its implementation still says implemented
     assert svc.repo.get(Control, CTL).implementation_status == "RETIRED"
     assert loss() == pytest.approx(before / 2)                 # a sync moves no figures, and says so
-    assert [(c["name"], c["risks"]) for c in svc.effects_left()] == [("Backup of customer data",
+    assert [(c["name"], c["risks"]) for c in svc.effects_left()] == [("CTL-BACKUP-01 Backup of customer data",
                                                                       ["Loss of customer data"])]
     assert len(svc.take_out_effects()) == 1
     assert loss() == pytest.approx(before) and svc.effects_left() == [] and svc.take_out_effects() == []

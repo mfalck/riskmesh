@@ -215,15 +215,18 @@ def translate(root: Any) -> None:
                 for i in range(w.count()):
                     _set(lambda i=i, w=w: w.tabText(i), lambda t, i=i, w=w: w.setTabText(i, t))
             elif isinstance(w, QTableWidget):
+                changed = False
                 for c in range(w.columnCount()):
                     item = w.horizontalHeaderItem(c)
                     if item is not None:
-                        _set(item.text, item.setText)
+                        changed |= _set(item.text, item.setText)
                 for r in range(w.rowCount()):
                     for c in range(w.columnCount()):
                         item = w.item(r, c)
                         if item is not None:
-                            _set(item.text, item.setText, data=True)
+                            changed |= _set(item.text, item.setText, data=True)
+                if changed and hasattr(w, "fit"):       # its widths were those of the English texts
+                    w.fit()
             elif isinstance(w, QTreeWidget):
                 data = w.objectName() != "Nav"     # the sidebar shows only the application's own pages
                 head = w.headerItem()
@@ -251,12 +254,15 @@ def translate(root: Any) -> None:
             continue
 
 
-def _set(get: Callable[[], str], put: Callable[[str], Any], data: bool = False) -> None:
+def _set(get: Callable[[], str], put: Callable[[str], Any], data: bool = False) -> bool:
+    """Whether the text was changed."""
     text = get()
     if text:
         new = tr(text, data)
         if new != text:
             put(new)
+            return True
+    return False
 
 
 def _install() -> None:

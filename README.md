@@ -1426,7 +1426,7 @@ number, the closing date and the matrix, but not the history. The API is under
 > the same library, CoreMesh. Name them under `[integration]` in the configuration, with a token of role
 > viewer for each in `RISKMESH_CONTRACTMESH_TOKEN` and `RISKMESH_ASSURANCEMESH_TOKEN`, and
 > `riskmesh sync --unit <unit>` brings in what they own (new services and controls go in that unit, which you
-> can change). RiskMesh then keeps a copy with the same ids, works on it as before (also when they are down),
+> can change). A control's name starts with its number in AssuranceMesh. RiskMesh then keeps a copy with the same ids, works on it as before (also when they are down),
 > and refuses changes to what they own, saying where to make them. What RiskMesh models stays its own: a
 > service's redundancy, failover and outage cost, a control's effects, cost and lifetime.
 > A sync brings the contracts' terms, so it can move a risk's figures: a new penalty or cap changes what an
