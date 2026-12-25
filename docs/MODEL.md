@@ -353,7 +353,16 @@ unit or the total, before or after controls.
 
 P50 and P80 (the typical and the bad year) are the robust figures; P99 and
 TVaR rest on the least certain parts of the estimates (the tails of the loss
-distributions and the drivers' uncertainty) and should be read as such.
+distributions and the drivers' uncertainty) and should be read as such. The
+overview and the management report therefore use P50, P80 and P90 as the key
+figures and show P99 and TVaR apart.
+
+**How often must it happen?** A control that costs C a year and saves s each time
+its risk happens pays for itself from C / s events a year. Its expected saving is
+proportional to the frequency, so for a control in the register this is its cost
+over its benefit, times the frequency without it. With several risks it is their
+total frequency, with their proportions kept. An annual penalty cap, and a
+probability (at most one event a year), make it approximate.
 
 The same definitions hold in every engine (Monte Carlo since
 `statistics: worst-share-1`, see section 13).

@@ -15,6 +15,7 @@ engine of the pages one clicks through for the bad year and appetite. A role her
 permission: what someone may change is still their user role.
 """
 
+import math
 from datetime import date, timedelta
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
@@ -43,6 +44,14 @@ def card(key: str, label: str, value: Any, unit: str = "count", hint: str = "", 
 def table(key: str, title: str, columns: List[str], rows: List[List[Any]], money: Tuple[int, ...] = (),
           empty: str = "") -> Dict[str, Any]:
     return {"key": key, "title": title, "columns": columns, "rows": rows, "money": list(money), "empty": empty}
+
+
+def _two_digits(value: float) -> float:
+    """As precise as a bad year can be known: 1,234,567 -> 1,200,000."""
+    if not value:
+        return value
+    step = 10 ** max(0, math.floor(math.log10(abs(value))) - 1)
+    return float(round(value / step) * step)
 
 
 class RoleDashboard:
@@ -164,8 +173,8 @@ class RoleDashboard:
             # the appetite verdict for the management: with the dependence, as in the reports
             engine, _, vary = self.engine_for("reports")
             report = self.simulation_report(10_000, 42, engine=engine, vary_drivers=vary)
-            cards.append(card("p99", "A year in a hundred (P99)", report["total"]["p99"], "money",
-                              "the loss is this or more once in 100 years"))
+            cards.append(card("p90", "A bad year (P90)", _two_digits(report["total"]["p90"]), "money",
+                              "the loss is this or more in 1 year of 10; roughly"))
             appetites = report.get("appetite") or []
             outside = [a for a in appetites if a["breached"]]
             cards.append(card("appetite", "Outside appetite", len(outside), "count",

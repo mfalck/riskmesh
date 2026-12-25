@@ -31,7 +31,7 @@ def test_management(svc):
     c = cards(d)
     summary = svc.dashboard_summary()
     assert c["expected"]["value"] == pytest.approx(summary["expected_annual_loss_total"])
-    assert c["p99"]["value"] > c["expected"]["value"]
+    assert c["p90"]["value"] > c["expected"]["value"]
     assert c["appetite"]["value"] == 1 and c["appetite"]["level"] == "bad"
     top = d["tables"][0]["rows"]
     assert [r[3] for r in top] == sorted((r[3] for r in top), reverse=True) and len(top) == 5

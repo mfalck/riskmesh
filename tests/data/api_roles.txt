@@ -83,6 +83,7 @@ GET    /api/dashboard                                                         vi
 GET    /api/dashboard/role                                                    viewer
 GET    /api/decisions/controls                                                viewer
 GET    /api/decisions/insurance                                               viewer
+GET    /api/decisions/needed-frequency                                        viewer
 GET    /api/decisions/plan                                                    viewer
 GET    /api/demo                                                              viewer
 GET    /api/demo/tour                                                         viewer

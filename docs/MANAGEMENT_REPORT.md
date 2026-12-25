@@ -27,8 +27,9 @@ In the desktop application: *Reports > Management report…*. In the API:
    without an owner, controls that are gone while their effect is still in the
    figures, and data from another application not fetched for a month. Each
    with who is responsible and when it is due.
-3. **Key figures**: the expected loss with and without controls, P80, P99,
-   TVaR 99 and the chance of any loss in a year; each with its 90% range.
+3. **Key figures**: the expected loss with and without controls, a typical year
+   (P50), one year in five (P80), a bad year (P90) and the chance of any loss in a
+   year; the amounts with their 90% range.
 4. **Risk appetite**: each tolerance point, the accepted chance, the chance at
    the estimates and the chance when their uncertainty is counted, and whether
    it is within, uncertain, probably outside or outside. Then the **limits
@@ -40,18 +41,21 @@ In the desktop application: *Reports > Management report…*. In the API:
    than every tenth year, however much it costs; a note says so.
 6. **By unit**: the units one level down, each with the units below it, and the
    risks placed on the unit above them ("own risks"), so nothing is left out.
-7. **Who causes the bad years**: each risk's share of the worst 1% of years, with
+7. **The rare years**: P99 and TVaR 99, apart from the key figures and with a note:
+   few or no data reach that far, so they are an order of magnitude and a
+   direction. Then **who causes the worst years**: each risk's share of the worst 1% of years, with
    the simulation's 90% margin.
 8. **Controls worth doing next**: the planned controls with a cost and an
-   effect, by net benefit a year, and the share of its stated effect each must
-   deliver to pay for itself.
+   effect, by net benefit a year, the share of its stated effect each must
+   deliver to pay for itself, and how often its risks must happen for that, beside
+   how often they are estimated to.
 9. **Controls that did not pass their latest test**: the failure rate the figures
    use, the one the tests suggest, and the loss a year the difference makes. A
    failed test moves no estimate by itself.
 10. **Insurance** (when there is any in force): the premiums, what the policies
    recover, and the figures with and without them.
-11. **Since the last closed period**: the expected loss and P99 then and now, also
-   after insurance. The expected loss is the exact one, as in the closing; a
+11. **Since the last closed period**: the expected loss and P90 then and now; after
+   insurance the expected loss and P99. The expected loss is the exact one, as in the closing; a
    difference within the calculations' own error is shown as none.
 12. **Estimates after controls that the controls contradict** (when there are
     any): the estimate, what the implemented controls imply, and the reason
@@ -67,7 +71,7 @@ Nothing is estimated for the report. It calculates as every other report: the
 `[calculation] reports` mode picks the engine (with the dependence where the
 risks depend on each other; see "Fast while browsing, full for reports" in the
 README), and a simulation uses 50,000 years and a fixed seed, so the same data
-gives the same report. The P99 of a unit cannot be added to another unit's: the
+gives the same report. The P90 of a unit cannot be added to another unit's: the
 report says so under the table.
 
 ## How uncertain the figures are

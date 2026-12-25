@@ -292,6 +292,8 @@ class Decisions(ServiceCore):
             "failure_rate": c.failure_rate, "in_place": c.in_place, "event_ids": list(c.event_ids),
             "driver": ({"id": dp[0], "name": ctx["drivers"][dp[0]].name, "reduction": c.driver_reduction}
                        if dp else None),
+            # how often one of its risks happens without it, by the estimates
+            "frequency_without": sum(dec.events_a_year(without[rid]) for rid in ids),
             "implementation_cost": c.implementation_cost, "annual_cost": c.annual_cost,
             "lifetime_years": c.lifetime_years, "annualised_cost": cost,
             "benefit": benefit, "net_benefit": benefit - cost,
@@ -344,6 +346,10 @@ class Decisions(ServiceCore):
         for v in valued:
             v["benefit_after_insurance"] = v["benefit"] - v.pop("_insured")
             v["net_after_insurance"] = v["benefit_after_insurance"] - v["annualised_cost"]
+            # what it saves follows how often its risks happen, so the frequency at which it just pays is known
+            # exactly (with several risks: when all of them happen more or less often in the same proportion)
+            often = v["frequency_without"]
+            v["needed_frequency"] = dec.needed_frequency(v["annualised_cost"], v["benefit"] / often) if often else None
         valued.sort(key=lambda v: v["net_benefit"], reverse=True)
         contradicted = self.contradicted_residuals()
         self._mark_contradicted(valued, contradicted)
@@ -369,6 +375,23 @@ class Decisions(ServiceCore):
             # insurance as the alternative to a control: what it recovers and does to the tail, for its premium
             out["insurance"] = self.insurance_values(state=risks)
         return out
+
+    def needed_frequency(self, annual_cost: float, loss: float, effect: float = 1.0) -> Dict[str, Any]:
+        """
+        How often an event must happen before a yearly cost pays for itself, without an estimate of how often it
+        does: annual_cost over what the investment saves each time (loss x effect, the share of it that is removed).
+        """
+        for name, value in (("annual_cost", annual_cost), ("loss", loss), ("effect", effect)):
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+                raise ValidationError(f"{name} must be a number above 0.")
+        if effect > 1:
+            raise ValidationError("effect must be a share from 0 to 1 (e.g. 0.8 for 80%).")
+        needed = dec.needed_frequency(annual_cost, loss * effect)
+        if needed is None:
+            raise ValidationError("The investment saves nothing.")
+        return {"annual_cost": annual_cost, "loss": loss, "effect": effect, "saved_per_event": loss * effect,
+                "events_a_year": needed, "years_between": 1 / needed, "chance_a_year": 1 - math.exp(-needed),
+                "text": dec.how_often(needed)}
 
     def _net_appetites(self, risks: Dict[str, Dict[str, Any]], units: Dict[str, Dict[str, Any]],
                        policies: List[Dict[str, Any]]) -> List[Dict[str, Any]]:

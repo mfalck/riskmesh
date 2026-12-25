@@ -42,7 +42,7 @@ def test_analysis_page_runs_and_reuses(window):
     page = window.pages[window.PAGES.index("Analysis")]
     page.run(use_cache=True)
     page.run(use_cache=True)
-    assert page.stats.rowCount() == 5 and page.history.rowCount() == 1
+    assert page.stats.rowCount() == 6 and page.history.rowCount() == 1
     assert "stored result" in page.run_info.text()
 
 

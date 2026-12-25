@@ -314,6 +314,15 @@ def test_open_pages_say_nothing_about_the_installation():
         assert len(app.openapi()["paths"]) > 100
 
 
+def test_the_api_page_can_sign_in_with_a_token_only_when_there_is_a_login():
+    for mode, shown in (("local", True), ("none", False)):
+        _, app = make(mode, api_docs=True)
+        spec = app.openapi()
+        assert ("HTTPBearer" in spec.get("components", {}).get("securitySchemes", {})) == shown
+        assert ("security" in spec["paths"]["/api/risks"]["get"]) == shown
+        assert "security" not in spec["paths"]["/api/auth/login"]["post"]
+
+
 def test_every_answer_has_security_headers():
     _, app = make(api_docs=True, cors_origins=["http://web.example"])
     c = TestClient(app, raise_server_exceptions=False)
