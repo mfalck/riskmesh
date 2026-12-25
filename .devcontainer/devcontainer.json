@@ -1,0 +1,12 @@
+// GitHub Codespaces: RiskMesh with PostgreSQL and invented example data, ready to try (docs/DOCKER.md).
+// No image is named, so Codespaces uses its default one, which has Docker and does not count as storage.
+{
+  "name": "RiskMesh trial",
+  "hostRequirements": { "cpus": 2 },
+  "postStartCommand": "bash .devcontainer/start.sh",
+  // a forwarded port is private: only the codespace's owner can open it. Keep it so
+  "forwardPorts": [8000],
+  "portsAttributes": {
+    "8000": { "label": "RiskMesh API (add /docs)", "onAutoForward": "notify" }
+  }
+}
