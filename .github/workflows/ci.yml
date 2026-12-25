@@ -156,6 +156,24 @@ jobs:
         run: |
           docker compose run --rm backup once
           docker compose run --rm backup check
+      # what a codespace runs (.devcontainer): from nothing, and again with the data there
+      - name: The trial for GitHub Codespaces starts with example data
+        run: |
+          docker compose down -v
+          sudo rm -rf .env config
+          bash .devcontainer/start.sh
+          risks() {
+            token=$(curl -fsS -X POST http://localhost:8000/api/auth/login -H 'Content-Type: application/json' \
+              -d "{\"username\":\"admin\",\"password\":\"$(sed -n 's/^RISKMESH_ADMIN_PASSWORD=//p' .env)\"}" \
+              | python3 -c 'import json,sys;print(json.load(sys.stdin)["token"])')
+            curl -fsS http://localhost:8000/api/risks -H "Authorization: Bearer $token" \
+              | python3 -c 'import json,sys;print(len(json.load(sys.stdin)))'
+          }
+          first=$(risks)
+          test "$first" -gt 3
+          curl -fsS http://localhost:8000/docs | grep -q swagger
+          bash .devcontainer/start.sh
+          test "$(risks)" = "$first"
       - name: Logs on failure
         if: failure()
         run: docker compose logs

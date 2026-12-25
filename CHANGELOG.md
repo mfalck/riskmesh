@@ -140,6 +140,9 @@
 
 ### Added
 
+- **Try RiskMesh in the browser.** A GitHub codespace starts it with PostgreSQL and
+  invented example data, with nothing to install (docs/DOCKER.md). With login on, the
+  API's page `/docs` has an *Authorize* button for the token.
 - **The links drawn.** On the *Dependencies* page, *Follow the links* has a
   *Drawing* tab next to the lists: the chosen item in the middle, what stands
   behind it to the left and what it touches to the right, one column per step,

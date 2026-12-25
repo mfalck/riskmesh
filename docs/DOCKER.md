@@ -33,6 +33,31 @@ docker compose run --rm -e RISKMESH_PROTECT_AUDIT=false db-setup
 docker compose run --rm db-setup
 ```
 
+## Try it without installing anything
+
+GitHub Codespaces runs the whole setup on a Linux machine you use from the
+browser. A personal GitHub account has free hours every month; see
+[GitHub's page](https://docs.github.com/en/billing/concepts/product-billing/github-codespaces).
+
+1. On the repository's page: *Code*, *Codespaces*, *Create codespace on main*.
+   It chooses random passwords, builds the image, starts RiskMesh with PostgreSQL
+   and loads **invented example data**. This takes some minutes the first time.
+2. Show the administrator's password in the terminal: `grep ADMIN .env`.
+3. Open port 8000 from the *Ports* tab and add `/docs` to the address. Run
+   `POST /api/auth/login` with the user `admin` and the password, copy the
+   `token` from the answer, choose *Authorize* and paste it. Then every call on the
+   page can be tried.
+4. Or use the command line, which asks for the password:
+   `docker compose exec api riskmesh --user admin decisions`.
+5. Stop or delete the codespace when you are done, so it does not use your hours.
+
+It is the API and the command line; the desktop application is not part of the
+image. Use invented data only, and leave the port *private*: a public port is
+open to everyone who has the address. If something fails, run
+`bash .devcontainer/start.sh` again; it keeps what is there.
+
+The rest of this guide is for your own computer.
+
 ## 1. Install Docker
 
 ### Windows 10 or 11

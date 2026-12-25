@@ -38,6 +38,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse, Response
+from fastapi.security import HTTPBearer
 
 from .. import __version__
 from .. import bootstrap as sandboxes
@@ -354,7 +355,10 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
             people.require_role(getattr(request.state, "user", None), "admin")
 
     # every /api route (except /api/auth/*) goes through authorize()
-    api = APIRouter(prefix="/api", dependencies=[Depends(authorize)])
+    # (HTTPBearer only gives /docs its Authorize button; it checks nothing)
+    api = APIRouter(prefix="/api", dependencies=[Depends(authorize)]
+                    + ([Depends(HTTPBearer(auto_error=False, description="The token from /api/auth/login"))]
+                       if auth_on else []))
     auth = APIRouter(prefix="/api/auth", tags=["auth"])
 
     def _users_not_here() -> None:
