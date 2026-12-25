@@ -11,7 +11,7 @@ their user role (viewer, editor, admin).
 
 ## Management
 
-The expected loss a year after controls, the bad year (P99), how many risk
+The expected loss a year after controls, the bad year (P90, rounded), how many risk
 appetites are exceeded, the change in the expected loss since the last closed
 period, open incidents and overdue findings. Then the five largest risks with
 unit and owner, and each risk appetite.

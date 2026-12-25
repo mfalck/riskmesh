@@ -193,8 +193,8 @@ picture.
 
 Management does not need technique IDs. It needs:
 
-- **What cyber costs us**: the expected loss a year, and the bad year (one in a
-  hundred), on *Overview* (show as Management).
+- **What cyber costs us**: the expected loss a year, and the bad year (one in
+  ten), on *Overview* (show as Management).
 - **Whether we are within appetite**: e.g. "IT losses above 2m at most once in
   50 years" on *Appetite*.
 - **What to do next**: *Decisions* ranks the planned controls by the loss they

@@ -32,6 +32,7 @@ from .. import bootstrap
 from ..bootstrap import make_service
 from ..config import FILE_NAME, load_settings, user_config_dir, write_template
 from ..domain import backtest, closing, files, heatmap, insurance, jsonfile, kri, reference, risk_model
+from ..domain.decisions import how_often
 from ..domain.errors import AuthenticationError, DomainError, NotFoundError, ValidationError
 from ..domain.models import AnalysisRun
 from ..services import RiskService
@@ -499,7 +500,7 @@ def print_supplier_concentration(r: Dict[str, Any]) -> None:
 def print_uncertainty(r: dict, factors: bool = False) -> None:
     """The figures as ranges from the uncertainty of the estimates."""
     print(f"The figures as ranges from the uncertainty of the estimates ({r['draws']} draws, seed {r['seed']})")
-    names = {"mean": "Expected annual loss", "p50": "Median (P50)", "p80": "P80", "p99": "P99", "tvar99": "TVaR 99"}
+    names = {"mean": "Expected annual loss", "p50": "Median (P50)", "p80": "P80", "p90": "P90", "p99": "P99", "tvar99": "TVaR 99"}
     print(f"{'':24}{'Today':>16}{'Low (5%)':>16}{'Middle':>16}{'High (95%)':>16}")
     for key, v in r["figures"].items():
         print(f"{names[key]:24}{money(v['today']):>16}{money(v['p5']):>16}{money(v['p50']):>16}{money(v['p95']):>16}")
@@ -1925,6 +1926,9 @@ def build_parser() -> argparse.ArgumentParser:
     decp.add_argument("--budget", type=float, help="show the investment plan for this first-year budget")
     decp.add_argument("--for-appetite", action="store_true",
                       help="spend what is left of the budget on keeping the appetite, even at a net cost")
+    decp.add_argument("--must-happen", type=float, nargs="+", metavar=("COST", "LOSS"),
+                      help="how often an event must happen before a cost a year pays for itself: the cost a year, the "
+                           "loss of one event and, optionally, the share of it that is removed (0-1)")
     decp.add_argument("--insurance", action="store_true",
                       help="let the plan choose proposed insurance too; savings and appetites are then net of insurance")
     insp = sub.add_parser("insurance", help="insurance policies on the risks: gross, net and premium")
@@ -3119,6 +3123,14 @@ def run(args, svc: RiskService) -> int:
                 for ob, oa in zip(b["objectives"], a["objectives"]):
                     if ob["breached"] != oa["breached"]:
                         print(f"  objective '{oa['name']}' {'back within' if not oa['breached'] else 'now outside'} tolerance")
+    elif args.command == "decisions" and args.must_happen:
+        if len(args.must_happen) not in (2, 3):
+            print("Error: --must-happen takes the cost a year, the loss of one event and, optionally, the share "
+                  "removed.", file=sys.stderr)
+            return 1
+        need = svc.needed_frequency(*args.must_happen)
+        print(f"It pays for itself if the event happens at least {need['text']} (it saves "
+              f"{money(need['saved_per_event']).strip()} each time).")
     elif args.command == "decisions":
         v = svc.control_values()
         print(f"{'Control':<38}{'Status':<13}{'Loss removed':>13}{'Cost/yr':>11}{'Net':>12}{'P99 effect':>13}")
@@ -3126,6 +3138,13 @@ def run(args, svc: RiskService) -> int:
             p99 = c.get("p99_without", 0) - c.get("p99_with", 0)
             print(f"{c['name'][:37]:<38}{c['status'].lower():<13}{money(c['benefit'])[-13:]:>13}"
                   f"{money(c['annualised_cost'])[-11:]:>11}{money(c['net_benefit'])[-12:]:>12}{money(p99)[-13:]:>13}")
+        paying = [c for c in v["controls"] if c["needed_frequency"]]
+        if paying:
+            print("\nPays for itself if its risks happen at least:")
+            for c in paying:
+                print(f"  {c['name'][:37]:<38}{how_often(c['needed_frequency']):<24}"
+                      f"estimated {how_often(c['frequency_without'])}")
+            print()
         for m in v["not_quantified"]:
             print(f"  not quantified: {m['name']} (missing {', '.join(m['missing'])})")
         for c in v["controls"]:

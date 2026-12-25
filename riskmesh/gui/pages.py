@@ -62,6 +62,7 @@ from .dialogs import (
     KriReadingDialog,
     ManagementReportDialog,
     ModelCardDialog,
+    NeededFrequencyDialog,
     NodeDialog,
     ObjectiveDialog,
     ObservationDialog,
@@ -99,6 +100,7 @@ from .widgets import (
     guarded,
     heading,
     money,
+    often,
     show_error,
     title,
 )
@@ -860,8 +862,9 @@ def sampling_note(report: Dict[str, Any]) -> str:
 
 
 class AnalysisPage(Page):
-    STATS = [("mean", "Expected annual loss"), ("p50", "Median (P50)"), ("p90", "Bad year (P90)"),
-             ("p99", "Value at Risk (P99)"), ("tvar99", "Expected shortfall (TVaR 99)")]
+    STATS = [("mean", "Expected annual loss"), ("p50", "Typical year (P50)"), ("p80", "One year in five (P80)"),
+             ("p90", "Bad year (P90)"), ("p99", "Rare years: P99"), ("tvar99", "Rare years: TVaR 99")]
+    RARE = ("p99", "tvar99")     # shown apart: few data reach that far
 
     def __init__(self, svc, on_change, defaults: Dict[str, Any]):
         super().__init__(svc, on_change)
@@ -910,13 +913,15 @@ class AnalysisPage(Page):
         top = QWidget()
         top_l = QHBoxLayout(top)
         self.stats = Table(["Figure", "Without controls", "With controls", "Reduction"], numeric=[1, 2, 3])
+        self.stats.setToolTip("P99 and TVaR 99 are an order of magnitude and a direction: few or no data reach that far, "
+                              "so they follow from the shape chosen for the losses. Do not plan by them")
         top_l.addWidget(self.stats, 2)
         self.chart = QChartView()
         self.chart.setRenderHint(QPainter.Antialiasing)
         self.chart.setMinimumHeight(260)
         top_l.addWidget(self.chart, 3)
         split.addWidget(top)
-        self.per_risk = Table(["Risk", "Expected", "P90", "P99", "P(loss)"], numeric=[1, 2, 3, 4])
+        self.per_risk = Table(["Risk", "Expected", "P(loss)", "P80", "P90", "Rare years: P99"], numeric=[1, 2, 3, 4, 5])
         split.addWidget(self.per_risk)
         hist = QWidget()
         hist_l = QVBoxLayout(hist)
@@ -979,11 +984,14 @@ class AnalysisPage(Page):
             f"<b>Run #{run['number']}</b>{label} · {how}, {run['created_at'][:16].replace('T', ' ')} by "
             f"{html.escape(run['created_by'])} · {status} · fingerprint <code>{run['fingerprint'][:12]}</code>")
         inh, res = report["inherent"]["total"], report["residual"]["total"]
-        self.stats.fill([[label_, money(inh[k]), money(res[k]), money(inh[k] - res[k])] for k, label_ in self.STATS])
-        rows = [[r["name"], money(r["mean"]), money(r["p90"]), money(r["p99"]), f"{r['prob_any_loss'] * 100:.0f}%"]
+        self.stats.fill([[label_, money(inh[k]), money(res[k]), money(inh[k] - res[k])] for k, label_ in self.STATS],
+                        colors={(i, j): "#f1f5f9" for i, (k, _) in enumerate(self.STATS) if k in self.RARE
+                                for j in range(4)})
+        rows = [[r["name"], money(r["mean"]), f"{r['prob_any_loss'] * 100:.0f}%", money(r["p80"]), money(r["p90"]),
+                 money(r["p99"])]
                 for r in report["residual"]["risks"]]
         cons = report["residual"].get("consequences") or {}
-        extra = [[f"{label}: {c['name']}", money(c["mean"]), money(c["p90"]), money(c["p99"]), ""]
+        extra = [[f"{label}: {c['name']}", money(c["mean"]), "", money(c["p80"]), money(c["p90"]), money(c["p99"])]
                  for kind, label in (("customers", "↳ penalty"), ("services", "↳ own cost")) for c in cons.get(kind, [])]
         # outage consequences are already part of the risks above; listed to show who carries them
         self.per_risk.fill(rows + extra, colors={(len(rows) + i, 0): "#f1f5f9" for i in range(len(extra))})
@@ -2290,8 +2298,9 @@ class DecisionsPage(Page):
         super().__init__(svc, on_change)
         self.layout_.addWidget(heading("Decisions"))
         intro = QLabel("A control's value is the expected loss it removes from its risks, against its cost per year "
-                       "(annual cost + implementation cost spread over its lifetime). P99 effect: how much it lowers "
-                       "the 1-in-100 year total. Give controls a cost and an effect in the control form.")
+                       "(annual cost + implementation cost spread over its lifetime). Pays if it happens: how often its "
+                       "risks must happen without it, at the least, for it to pay for itself. For a rare and large "
+                       "event that is easier to judge than how likely it is. Give controls a cost and an effect in the control form.")
         intro.setWordWrap(True)
         self.layout_.addWidget(intro)
         bar = QHBoxLayout()
@@ -2326,13 +2335,18 @@ class DecisionsPage(Page):
         bar.addWidget(self.with_insurance)
         bar.addWidget(plan)
         bar.addStretch()
+        needed = QPushButton("How often must it happen?")
+        needed.setToolTip("How often an event must happen before a cost a year pays for itself, also for a risk that "
+                          "nobody can say how likely is")
+        needed.clicked.connect(lambda: NeededFrequencyDialog(self.svc, self).exec())
+        bar.addWidget(needed)
         bar.addWidget(explain)
         bar.addWidget(implement)
         self.layout_.addLayout(bar)
         self.layout_.addWidget(self.warning)
         split = QSplitter(Qt.Vertical)
-        self.table = Table(["Control", "Status", "Loss removed /yr", "Cost /yr", "Net /yr", "Return", "P99 effect",
-                            "Cost per P99"], numeric=[2, 3, 4, 5, 6, 7])
+        self.table = Table(["Control", "Status", "Loss removed /yr", "Cost /yr", "Net /yr", "Return",
+                            "Pays if it happens", "Estimated", "P99 effect"], numeric=[2, 3, 4, 5, 6, 7, 8])
         split.addWidget(self.table)
         # insurance as the alternative to a control: what it recovers and takes off the tail, for its premium
         self.insurance = Table(["Insurance", "Status", "Recovers /yr", "Premium /yr", "Net /yr", "Loss ratio",
@@ -2354,7 +2368,8 @@ class DecisionsPage(Page):
             colors[(i, 4)] = "#bbf7d0" if c["net_benefit"] > 0 else "#fecaca"
             rows.append([c["name"], title(c["status"]), money(c["benefit"]), money(c["annualised_cost"]),
                          money(c["net_benefit"]), "" if c["rosi"] is None else f"{c['rosi']:+.0%}",
-                         money(c.get("p99_without", 0) - c.get("p99_with", 0)), per_p99(c.get("cost_per_p99_reduction"))])
+                         often(c["needed_frequency"]), often(c["frequency_without"]),
+                         money(c.get("p99_without", 0) - c.get("p99_with", 0))])
         self.table.fill(rows, keys=[c["id"] for c in v["controls"]], colors=colors)
         self.contradicted = v["contradicted_residuals"]
         names = [r["risk"] for r in self.contradicted]

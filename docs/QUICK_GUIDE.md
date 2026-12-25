@@ -121,7 +121,8 @@ years". RiskMesh compares them with the calculated loss curve. In the demo,
 ## 9. The bad years
 
 *Analysis > Run* calculates the whole register: the expected loss, the bad
-year (P90, P99), and the loss curve. *Aggregation* and *Heat map* show it by
+year (P90), and the loss curve. P99 is shown apart: few data reach that far, so read
+it as a direction, not an amount. *Aggregation* and *Heat map* show it by
 unit and level. *Sensitivity* shows which estimates the total depends on most:
 spend your time on those.
 
@@ -139,7 +140,7 @@ Closed figures never change, and the next report shows the change since.
 *Reports > Management report…* writes a Word document or a PowerPoint
 presentation for the executive board, in English or Danish. It contains a
 summary in sentences, the key figures, appetite, the largest risks, who causes
-the bad years, the controls worth doing next, and how far the figures can be
+the worst years, the controls worth doing next, and how far the figures can be
 relied on.
 
 ## 11. Keep it alive

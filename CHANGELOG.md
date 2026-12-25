@@ -44,6 +44,20 @@
 
 ### Changed
 
+- **P50, P80 and P90 are the key figures; P99 and TVaR stand apart.** The
+  management overview shows the bad year as P90 (it was P99), and the management
+  report has P50, P80 and P90, rounded and with their ranges. P99 and TVaR 99 are
+  in a section on the rare years that says how far to trust them. They are still
+  calculated, closed and used for insurance. **"A bad year" in the report now
+  means one in ten, not one in a hundred.**
+- **How often must it happen before an investment pays?** *Decisions*, `riskmesh
+  decisions`, the API and the management report show it for every control, beside
+  the estimate. *How often must it happen?* and `riskmesh decisions --must-happen`
+  answer it for amounts you type, for the rare and large events whose likelihood
+  nobody knows.
+- **CoreMesh 0.2.0**, by address and checksum as before, the version ContractMesh and
+  AssuranceMesh now use, so the three can be installed in one environment. It only adds
+  to 0.1.0 (single sign-on and sign-in records for those two); nothing RiskMesh uses changed.
 - **A driver of the loss also changes how long outages last**, as a control's effect
   does. **Figures move** for a risk with outage hours and a driver with a loss
   sensitivity.
@@ -140,6 +154,9 @@
 
 ### Added
 
+- **Try RiskMesh in the browser.** A GitHub codespace starts it with PostgreSQL and
+  invented example data, with nothing to install (docs/DOCKER.md). With login on, the
+  API's page `/docs` has an *Authorize* button for the token.
 - **The links drawn.** On the *Dependencies* page, *Follow the links* has a
   *Drawing* tab next to the lists: the chosen item in the middle, what stands
   behind it to the left and what it touches to the right, one column per step,

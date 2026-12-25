@@ -16,6 +16,7 @@ from datetime import date, timedelta
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple
 
 from ..domain import ooxml
+from ..domain.decisions import how_often
 from ..domain.errors import ValidationError
 from ..domain.models import Appetite, AuditEntry, BusinessUnit, Control, Finding, Objective, Person, Risk
 
@@ -23,8 +24,9 @@ LANGUAGES = ("en", "da")
 TOP_RISKS = 10
 REPORT_TRIALS = 50_000      # when the reports mode simulates (as the customer report)
 NOISE = 0.005               # a change of the expected loss smaller than this is no change
-NOISE_P99 = 0.03            # the P99s come from different calculations (simulated, exact): closer is the same
+NOISE_TAIL = 0.03           # the percentiles come from different calculations (simulated, exact): closer is the same
 STALE_DAYS = 31             # figures fetched from another application longer ago than this need a new sync
+SWAP = str.maketrans(".,", ",.")   # 1,200.5 -> 1.200,5
 UNCERTAIN_SHARE = 0.05      # an appetite kept at the estimates but breached in this share of the draws is uncertain
 
 TEXT: Dict[str, Dict[str, str]] = {
@@ -38,8 +40,8 @@ TEXT: Dict[str, Dict[str, str]] = {
                            "before controls).",
                    "da": "Vi forventer at tabe {} om året fra {} risici; kontrollerne på plads fjerner {} ({} af "
                          "risikoen før kontroller)."},
-    "s_bad": {"en": "In a bad year (1 in 100) the loss is {} or more; the average of those years is {}.",
-              "da": "I et dårligt år (1 ud af 100) er tabet {} eller mere; gennemsnittet af de år er {}."},
+    "s_bad": {"en": "In a bad year (1 in 10) the loss is {} or more; in a typical year it is {}.",
+              "da": "I et dårligt år (1 ud af 10) er tabet {} eller mere; i et typisk år er det {}."},
     "s_appetite_ok": {"en": "The losses are within every risk appetite.",
                       "da": "Tabene er inden for alle risikoappetitter."},
     "s_appetite_out": {"en": "Outside appetite: {}.", "da": "Uden for appetitten: {}."},
@@ -96,9 +98,9 @@ TEXT: Dict[str, Dict[str, str]] = {
     "source": {"en": "From {}, last fetched {} UTC.", "da": "Fra {}, senest hentet {} UTC."},
     "source_never": {"en": "From {}: never fetched.", "da": "Fra {}: aldrig hentet."},
     "s_range": {"en": "The estimates are uncertain: with 90% probability the expected loss is between {} and {}, and "
-                      "the year in a hundred between {} and {}.",
+                      "the bad year between {} and {}.",
                 "da": "Estimaterne er usikre: med 90% sandsynlighed ligger det forventede tab mellem {} og {}, og "
-                      "året ud af hundrede mellem {} og {}."},
+                      "det dårlige år mellem {} og {}."},
     "range": {"en": "{} (90%: {} to {})", "da": "{} (90%: {} til {})"},
     "s_appetite_unassessed": {"en": "Kept at the estimates, but how uncertain that is could not be calculated: {}.",
                               "da": "Overholdt ved estimaterne, men det kunne ikke beregnes, hvor usikkert det er: "
@@ -113,10 +115,10 @@ TEXT: Dict[str, Dict[str, str]] = {
                       "kalibrering, hvor fejl i estimater med samme grundlag regnes som fælles); beløb er afrundet "
                       "til to betydende cifre. En appetit er usikker, når den holder ved estimaterne, men brydes i "
                       "5% eller flere af de tilfælde, de tillader."},
-    "s_tail": {"en": "{} risks cause half of the bad years; the largest is {} ({}).",
-               "da": "{} risici står for halvdelen af de dårlige år; den største er {} ({})."},
-    "s_tail_one": {"en": "One risk causes half of the bad years: {} ({}).",
-                   "da": "Én risiko står for halvdelen af de dårlige år: {} ({})."},
+    "s_tail": {"en": "{} risks cause half of the worst years (1 in 100); the largest is {} ({}).",
+               "da": "{} risici står for halvdelen af de værste år (1 ud af 100); den største er {} ({})."},
+    "s_tail_one": {"en": "One risk causes half of the worst years (1 in 100): {} ({}).",
+                   "da": "Én risiko står for halvdelen af de værste år (1 ud af 100): {} ({})."},
     "s_change": {"en": "Since {} the expected loss has gone {} by {} ({}).",
                  "da": "Siden {} er det forventede tab gået {} med {} ({})."},
     "up": {"en": "up", "da": "op"}, "down": {"en": "down", "da": "ned"},
@@ -152,7 +154,9 @@ TEXT: Dict[str, Dict[str, str]] = {
     "k_inherent": {"en": "Expected loss without controls", "da": "Forventet tab uden kontroller"},
     "k_net_expected": {"en": "Expected loss after insurance", "da": "Forventet tab efter forsikring"},
     "k_net_p99": {"en": "A year in a hundred after insurance", "da": "Et år ud af hundrede efter forsikring"},
-    "k_p80": {"en": "A normal bad year (P80)", "da": "Et almindeligt dårligt år (P80)"},
+    "k_p50": {"en": "A typical year (P50)", "da": "Et typisk år (P50)"},
+    "k_p80": {"en": "One year in five (P80)", "da": "Et år ud af fem (P80)"},
+    "k_p90": {"en": "A bad year, one in ten (P90)", "da": "Et dårligt år, ét ud af ti (P90)"},
     "k_p99": {"en": "A year in a hundred (P99)", "da": "Et år ud af hundrede (P99)"},
     "k_tvar": {"en": "Average of those years (TVaR 99)", "da": "Gennemsnit af de år (TVaR 99)"},
     "k_any": {"en": "Chance of any loss in a year", "da": "Chance for et tab i løbet af et år"},
@@ -167,26 +171,42 @@ TEXT: Dict[str, Dict[str, str]] = {
     "t_head": {"en": "Risk|Unit|Owner|Chance a year|Expected a year|P90",
                "da": "Risiko|Enhed|Ejer|Chance om året|Forventet om året|P90"},
     "t_note": {"en": "P90 is what the risk costs in 1 of 10 years. It is 0 for a risk that happens more seldom than "
-                     "that, however much it costs when it does: see who causes the bad years.",
+                     "that, however much it costs when it does: see who causes the worst years.",
                "da": "P90 er, hvad risikoen koster i 1 ud af 10 år. Den er 0 for en risiko, der sker sjældnere end "
-                     "det, uanset hvor dyr den er, når den sker: se hvem der giver de dårlige år."},
+                     "det, uanset hvor dyr den er, når den sker: se hvem der giver de værste år."},
     "units": {"en": "By unit", "da": "Efter enhed"},
-    "u_head": {"en": "Unit|Risks|Expected a year|P99 with the units below",
-               "da": "Enhed|Risici|Forventet om året|P99 med enhederne under"},
-    "u_note": {"en": "Each unit includes the units below it, so the P99s cannot be added up.",
-               "da": "Hver enhed indeholder enhederne under den, så P99 kan ikke lægges sammen."},
-    "tail": {"en": "Who causes the bad years", "da": "Hvem står for de dårlige år"},
+    "u_head": {"en": "Unit|Risks|Expected a year|P90 with the units below",
+               "da": "Enhed|Risici|Forventet om året|P90 med enhederne under"},
+    "u_note": {"en": "Each unit includes the units below it, so the P90s cannot be added up. P90 "
+                     "is 0 when a loss is rarer than one year in ten.",
+               "da": "Hver enhed indeholder enhederne under den, så P90 kan ikke lægges sammen. "
+                     "P90 er 0, når et tab er sjældnere end ét år ud af ti."},
+    "far": {"en": "The rare years", "da": "De sjældne år"},
+    "far_note": {"en": "Read these as an order of magnitude and a direction, not as an amount to plan by. Few or no "
+                       "data reach this far, so they follow from the shape chosen for the losses. They are used to "
+                       "judge insurance and to compare with earlier periods. For a rare and large event, ask instead "
+                       "how often it must happen before an investment pays (see the controls).",
+                 "da": "Læs dem som en størrelsesorden og en retning, ikke som et beløb at planlægge efter. Der er få "
+                       "eller ingen data så langt ude, så de følger af den form, der er valgt for tabene. De bruges "
+                       "til at vurdere forsikring og til at sammenligne med tidligere perioder. Spørg i stedet ved en "
+                       "sjælden og stor hændelse, hvor ofte den skal ske, før en investering kan betale sig (se "
+                       "kontrollerne)."},
+    "tail": {"en": "Who causes the worst years", "da": "Hvem står for de værste år"},
     "tl_head": {"en": "Risk|Share of the worst 1%|Expected a year",
                 "da": "Risiko|Andel af de værste 1%|Forventet om året"},
     "tl_note": {"en": "The shares are simulated: ± is their 90% margin.",
                 "da": "Andelene er simuleret: ± er deres margen på 90%."},
     "controls": {"en": "Controls worth doing next", "da": "Kontroller, der er værd at gennemføre"},
-    "c_head": {"en": "Control|Status|Removes a year|Costs a year|Net a year|Pays at",
-               "da": "Kontrol|Status|Fjerner om året|Koster om året|Netto om året|Betaler sig ved"},
+    "c_head": {"en": "Control|Status|Removes a year|Costs a year|Net a year|Pays at|Pays if it happens|Estimated",
+               "da": "Kontrol|Status|Fjerner om året|Koster om året|Netto om året|Betaler sig ved|Betaler sig, hvis det sker|Skønnet"},
     "c_note": {"en": "Pays at: the share of its stated effect the control must deliver to pay for itself. Near 100% "
-                     "there is no margin for the effect being overstated.",
+                     "there is no margin for the effect being overstated. Pays if it happens: how often its risks must happen "
+                     "without the control, at the least, for it to pay for itself, beside how often they are "
+                     "estimated to.",
                "da": "Betaler sig ved: den andel af den angivne virkning, kontrollen skal levere for at tjene sig "
-                     "hjem. Tæt på 100% er der ingen margin, hvis virkningen er overvurderet."},
+                     "hjem. Tæt på 100% er der ingen margin, hvis virkningen er overvurderet. Betaler sig, hvis det sker: "
+                     "hvor ofte dens risici mindst skal ske uden kontrollen, før den tjener sig hjem, ved siden af "
+                     "hvor ofte de skønnes at ske."},
     "c_none": {"en": "No planned control removes more than it costs a year (or none has a cost and an effect yet).",
                "da": "Ingen planlagt kontrol fjerner mere, end den koster om året (eller ingen har endnu en omkostning "
                      "og en effekt)."},
@@ -196,10 +216,10 @@ TEXT: Dict[str, Dict[str, str]] = {
     "fit": {"en": "Fit for", "da": "Egnet til"}, "cautions": {"en": "Be careful with", "da": "Vær varsom med"},
     "method": {"en": "About the figures", "da": "Om tallene"},
     "m_lines": {"en": "The figures are calculated from each risk's estimates of how often it happens and what it "
-                      "costs, with the controls in place. Percentiles (P80, P99) cannot be added up across risks or "
+                      "costs, with the controls in place. Percentiles (P80, P90) cannot be added up across risks or "
                       "units; the expected loss can.|{}|Data fingerprint {} · audit log entry {}.",
                 "da": "Tallene er beregnet ud fra hver risikos estimater af, hvor ofte den sker, og hvad den koster, "
-                      "med de kontroller, der er på plads. Percentiler (P80, P99) kan ikke lægges sammen på tværs af "
+                      "med de kontroller, der er på plads. Percentiler (P80, P90) kan ikke lægges sammen på tværs af "
                       "risici eller enheder; det forventede tab kan.|{}|Datafingeraftryk {} · revisionslog "
                       "post {}."},
     "dep_on": {"en": "Correlations and drivers that vary from year to year are included.",
@@ -264,6 +284,14 @@ class Formatter:
         if not band:
             return self.rough(value)
         return self.t("range", self.rough(value), self.rough(band["low"]), self.rough(band["high"]))
+
+    def often(self, events: Optional[float]) -> str:
+        """How often: "every 40 years"."""
+        if not events:
+            return "–"
+        from ..gui.i18n import translated  # texts only: it needs no Qt
+        text = how_often(events)
+        return translated(text.translate(SWAP), self.language) if self.language == "da" else text
 
     def pct(self, value: Optional[float], digits: int = 0) -> str:
         if value is None:
@@ -354,7 +382,7 @@ class ManagementReport:
                 counts[uid] = counts.get(uid, 0) + 1
                 uid = parent.get(uid)
         by_unit = sorted(({"id": u["id"], "name": u["name"], "risks": counts.get(u["id"], 0),
-                           "mean": u["rolled_up"]["mean"], "p99": u["rolled_up"]["p99"]} for u in children),
+                           "mean": u["rolled_up"]["mean"], "p90": u["rolled_up"]["p90"], "p99": u["rolled_up"]["p99"]} for u in children),
                          key=lambda u: -u["mean"])
         # the risks placed on the units above these: without them the table does not add up to the total
         shown = {u["id"] for u in children}
@@ -363,7 +391,7 @@ class ManagementReport:
             direct[r.get("business_unit_id")] = direct.get(r.get("business_unit_id"), 0) + 1
         above = {uid for u in children for uid in self._above(u["id"], parent)} - shown
         by_unit += [{"id": u["id"], "name": f.t("own_risks", u["name"]), "risks": direct[u["id"]],
-                     "mean": u["own"]["mean"], "p99": u["own"]["p99"]}
+                     "mean": u["own"]["mean"], "p90": u["own"]["p90"], "p99": u["own"]["p99"]}
                     for u in rows if u["id"] in above and direct.get(u["id"])]
         try:
             tail = self.tail_contributions(n_trials=REPORT_TRIALS, seed=42, unit_id=unit_id, level=99)
@@ -395,7 +423,7 @@ class ManagementReport:
         bands: Dict[str, Dict[str, float]] = {}
         shares: Dict[str, float] = {}
         if ranges:
-            for k in ("mean", "p80", "p99", "tvar99"):
+            for k in ("mean", "p50", "p80", "p90", "p99", "tvar99"):
                 r = ranges["figures"].get(k) or {}
                 if r.get("today") and total.get(k) is not None:
                     bands[k] = {"low": total[k] * r["p5"] / r["today"], "high": total[k] * r["p95"] / r["today"]}
@@ -422,7 +450,7 @@ class ManagementReport:
             facts = self.period_facts(last.key, "unit" if unit_id else "total")
             fact = next((x for x in facts if not unit_id or x.entity_id == unit_id), None)
             if fact is not None and fact.eal_residual is not None:
-                previous = {"period": last.key, "mean": fact.eal_residual, "p99": fact.p99,
+                previous = {"period": last.key, "mean": fact.eal_residual, "p90": fact.p90, "p99": fact.p99,
                             "net_mean": fact.eal_net, "net_p99": fact.p99_net,
                             "currency": last.currency or self.currency_code}
         # held against the exact expected loss, as the closing is, not against this report's simulated one
@@ -452,10 +480,10 @@ class ManagementReport:
         reduction = before["mean"] - total["mean"]
         summary = [f.t("s_expected", f.rough(total["mean"]), len(residual["risks"]), f.rough(reduction),
                        f.pct(reduction / before["mean"] if before["mean"] else None)),
-                   f.t("s_bad", f.rough(total["p99"]), f.rough(total.get("tvar99")))]
-        if "mean" in bands and "p99" in bands:
+                   f.t("s_bad", f.rough(total["p90"]), f.rough(total["p50"]))]
+        if "mean" in bands and "p90" in bands:
             summary.append(f.t("s_range", f.rough(bands["mean"]["low"]), f.rough(bands["mean"]["high"]),
-                               f.rough(bands["p99"]["low"]), f.rough(bands["p99"]["high"])))
+                               f.rough(bands["p90"]["low"]), f.rough(bands["p90"]["high"])))
         outside = [a["name"] for a in appetite if a["status"] == "outside"]
         uncertain = [a for a in appetite if a["status"] == "uncertain"]
         unassessed = [a["name"] for a in appetite if a["status"] == "not_assessed"]
@@ -502,12 +530,14 @@ class ManagementReport:
             "made": date.today().isoformat(), "engine": residual.get("engine"), "dependence_note": note,
             "total": {k: total.get(k) for k in ("mean", "p50", "p80", "p90", "p99", "tvar99", "prob_any_loss")},
             "bands": bands, "ranges_note": ranges["note"] if ranges else None,
-            "inherent": {k: before.get(k) for k in ("mean", "p80", "p99", "tvar99")},
+            "inherent": {k: before.get(k) for k in ("mean", "p80", "p90", "p99", "tvar99")},
             "reduction": reduction, "risk_count": len(residual["risks"]), "summary": summary,
             "appetite": appetite, "top_risks": top, "units": by_unit, "tail": tail_rows, "tail_half": half,
             "controls": [{"name": c["name"], "status": c.get("status"), "benefit": c.get("benefit"),
                           "cost": c.get("annualised_cost"), "net": c.get("net_benefit"),
-                          "break_even": c["annualised_cost"] / c["benefit"] if c.get("benefit") else None}
+                          "break_even": c["annualised_cost"] / c["benefit"] if c.get("benefit") else None,
+                          "often": c["frequency_without"],
+                          "needed": c["needed_frequency"]}
                          for c in next_controls],
             "decisions": decisions, "failed_controls": failed, "limits_changed": limits, "since": since,
             "estimates_changed": estimates, "expected_now": now,
@@ -655,8 +685,8 @@ class ManagementReport:
         b = d["bands"]
         doc.label_value([(f.t("k_expected"), f.band(t["mean"], b.get("mean"))),
                          (f.t("k_inherent"), f.rough(d["inherent"]["mean"])),
-                         (f.t("k_p80"), f.band(t["p80"], b.get("p80"))), (f.t("k_p99"), f.band(t["p99"], b.get("p99"))),
-                         (f.t("k_tvar"), f.band(t["tvar99"], b.get("tvar99"))),
+                         (f.t("k_p50"), f.band(t["p50"], b.get("p50"))),
+                         (f.t("k_p80"), f.band(t["p80"], b.get("p80"))), (f.t("k_p90"), f.band(t["p90"], b.get("p90"))),
                          (f.t("k_any"), f.pct(t["prob_any_loss"])), (f.t("k_risks"), str(d["risk_count"]))])
         doc.heading(f.t("appetite"), 1)
         if d["appetite"]:
@@ -679,15 +709,19 @@ class ManagementReport:
             doc.paragraph(f.t("y_note", d["estimates_changed"]), italic=True, size=9, color="595959")
         doc.heading(f.t("top"), 1)
         doc.table([f.t("t_head").split("|")] + [[r["name"], r["unit"], r["owner"] or f.t("no_owner"),
-                                                  f.pct(r["chance"], 1), f.money(r["mean"]), f.money(r["p90"])]
+                                                  f.pct(r["chance"], 1), f.money(r["mean"]), f.rough(r["p90"])]
                                                  for r in d["top_risks"]], right=[3, 4, 5])
         if any(r["mean"] > 0 and not r["p90"] for r in d["top_risks"]):
             doc.paragraph(f.t("t_note"), italic=True, size=9, color="595959")
         if d["units"]:
             doc.heading(f.t("units"), 1)
-            doc.table([f.t("u_head").split("|")] + [[u["name"], str(u["risks"]), f.money(u["mean"]), f.money(u["p99"])]
+            doc.table([f.t("u_head").split("|")] + [[u["name"], str(u["risks"]), f.money(u["mean"]), f.rough(u["p90"])]
                                                      for u in d["units"]], right=[1, 2, 3])
             doc.paragraph(f.t("u_note"), italic=True, size=9, color="595959")
+        doc.heading(f.t("far"), 1)
+        doc.label_value([(f.t("k_p99"), f.band(t["p99"], b.get("p99"))),
+                         (f.t("k_tvar"), f.band(t["tvar99"], b.get("tvar99")))])
+        doc.paragraph(f.t("far_note"), italic=True, size=9, color="595959")
         if d["tail"]:
             doc.heading(f.t("tail"), 1)
             doc.table([f.t("tl_head").split("|")] + [
@@ -698,8 +732,9 @@ class ManagementReport:
         doc.heading(f.t("controls"), 1)
         if d["controls"]:
             doc.table([f.t("c_head").split("|")] + [[c["name"], self._status(f, c["status"]), f.money(c["benefit"]),
-                                                     f.money(c["cost"]), f.money(c["net"]), f.pct(c["break_even"])]
-                                                    for c in d["controls"]], right=[2, 3, 4, 5])
+                                                     f.money(c["cost"]), f.money(c["net"]), f.pct(c["break_even"]),
+                                                     f.often(c["needed"]), f.often(c["often"])]
+                                                    for c in d["controls"]], right=[2, 3, 4, 5, 6, 7])
             doc.paragraph(f.t("c_note"), italic=True, size=9, color="595959")
         else:
             doc.paragraph(f.t("c_none"))
@@ -728,9 +763,9 @@ class ManagementReport:
                        [f.t("k_expected"), f.money(p["mean"]), f.money(d["expected_now"]),
                         f.money(d["expected_now"] - p["mean"]) if abs(d["expected_now"] - p["mean"])
                         > NOISE * abs(p["mean"]) else "0"],
-                       [f.t("k_p99"), f.money(p["p99"]), f.money(t["p99"]),
-                        "–" if p["p99"] is None else f.money(t["p99"] - p["p99"])
-                        if abs(t["p99"] - p["p99"]) > NOISE_P99 * abs(p["p99"]) else "≈ 0"], *after], right=[1, 2, 3])
+                       [f.t("k_p90"), f.money(p["p90"]), f.money(t["p90"]),
+                        "–" if p["p90"] is None else f.money(t["p90"] - p["p90"])
+                        if abs(t["p90"] - p["p90"]) > NOISE_TAIL * abs(p["p90"]) else "≈ 0"], *after], right=[1, 2, 3])
         if d["contradicted"]:
             doc.heading(f.t("contradicted"), 1)
             doc.table([f.t("cr_head").split("|")] + [[r["name"], f.money(r["estimate"]), f.money(r["implied"]),
@@ -797,8 +832,8 @@ class ManagementReport:
             s.text(0.5, 1.6, 12.3, 1, [f.t("d_none")], size=16)
         s = deck.slide(f.t("key"))
         t = d["total"]
-        tiles = [("mean", f.t("k_expected"), ooxml.ACCENT), ("p80", f.t("k_p80"), "2E75B6"),
-                 ("p99", f.t("k_p99"), ooxml.AMBER), ("tvar99", f.t("k_tvar"), ooxml.RED)]
+        tiles = [("mean", f.t("k_expected"), ooxml.ACCENT), ("p50", f.t("k_p50"), ooxml.GREEN),
+                 ("p80", f.t("k_p80"), "2E75B6"), ("p90", f.t("k_p90"), ooxml.AMBER)]
         for i, (key, label, color) in enumerate(tiles):
             x = 0.5 + i * 3.1
             s.box(x, 1.6, 2.9, 1.5, color, f.short(t[key]), size=26)
@@ -807,7 +842,8 @@ class ManagementReport:
             s.text(x, 3.2, 2.9, 0.9, lines, size=13, align="ctr")
         s.text(0.5, 4.3, 12.3, 2.4, [
             f"{f.t('k_inherent')}: {f.money(d['inherent']['mean'])}",
-            f"{f.t('k_any')}: {f.pct(t['prob_any_loss'])}   ·   {f.t('k_risks')}: {d['risk_count']}"], size=16)
+            f"{f.t('k_any')}: {f.pct(t['prob_any_loss'])}   ·   {f.t('k_risks')}: {d['risk_count']}",
+            f"{f.t('far')}: {f.t('k_p99')} {f.rough(t['p99'])}"], size=16)
         s = deck.slide(f.t("appetite"))
         if d["appetite"]:
             rows: List[List[Any]] = [f.t("a_head").split("|")]
@@ -829,7 +865,7 @@ class ManagementReport:
         if d["units"]:
             s = deck.slide(f.t("units"))
             s.table(0.5, 1.5, [5.3, 1.4, 2.8, 2.8], [f.t("u_head").split("|")] + [
-                [u["name"], str(u["risks"]), f.money(u["mean"]), f.money(u["p99"])] for u in d["units"][:12]],
+                [u["name"], str(u["risks"]), f.money(u["mean"]), f.rough(u["p90"])] for u in d["units"][:12]],
                 right=[1, 2, 3])
             s.text(0.5, 6.4, 12.3, 0.4, [f.t("u_note")], size=11, color="595959")
         if d["tail"]:
@@ -841,9 +877,10 @@ class ManagementReport:
                 s.text(11.2, y + 0.1, 1.6, 0.5, [f.pct(x["share"])], size=14, align="r")
         s = deck.slide(f.t("controls"))
         if d["controls"]:
-            s.table(0.5, 1.5, [3.9, 1.7, 1.8, 1.8, 1.8, 1.3], [f.t("c_head").split("|")] + [
+            s.table(0.5, 1.5, [3.0, 1.3, 1.5, 1.5, 1.5, 0.9, 1.4, 1.2], [f.t("c_head").split("|")] + [
                 [c["name"], self._status(f, c["status"]), f.money(c["benefit"]), f.money(c["cost"]), f.money(c["net"]),
-                 f.pct(c["break_even"])] for c in d["controls"]], right=[2, 3, 4, 5])
+                 f.pct(c["break_even"]), f.often(c["needed"]), f.often(c["often"])] for c in d["controls"]],
+                right=[2, 3, 4, 5, 6, 7])
             s.text(0.5, 6.2, 12.3, 0.6, [f.t("c_note")], size=11, color="595959")
         else:
             s.text(0.5, 1.6, 12.3, 1, [f.t("c_none")], size=16)
