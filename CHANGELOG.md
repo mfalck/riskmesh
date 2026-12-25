@@ -140,6 +140,13 @@
 
 ### Added
 
+- **The links drawn.** On the *Dependencies* page, *Follow the links* has a
+  *Drawing* tab next to the lists: the chosen item in the middle, what stands
+  behind it to the left and what it touches to the right, one column per step,
+  each line with the link's words. Failed items are red, items that need
+  attention orange, and those covered by a backup supplier dashed. Double-click
+  an item to follow it. It draws the same analysis as the lists and only reads.
+
 - **One action followed through the three programs.** The API takes the caller's
   correlation id (`X-Correlation-ID` or W3C `traceparent`), or makes one, sends
   it back, and keeps it in every audit entry the request writes, with whom a

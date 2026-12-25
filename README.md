@@ -1870,6 +1870,8 @@ riskmesh dependencies "Nordic Cloud A/S" --direct      # only the direct links
 API: `GET /api/dependencies`, `/api/dependencies/items` and
 `/api/dependencies/{id}?max_distance=2`. The desktop application has a
 *Dependencies* page under *Risk register*: double-click a row to go on from it.
+Its *Drawing* tab draws the same links: the item in the middle, what stands
+behind it to the left, what it touches to the right, one column per step.
 
 ## Objectives: what the risks threaten
 
