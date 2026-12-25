@@ -1,6 +1,6 @@
 # Currency - design draft
 
-Status: **approved 2026-12-08; being built.** Steps 1-2 of the order of work (section 7) are done. ROADMAP item 4 ("Currency").
+Status: **approved 2026-12-08; being built.** Steps 1-2 of the order of work (section 7) are done; what is left is in the [roadmap](../ROADMAP.md) under *Currency*.
 
 ## Decisions taken
 

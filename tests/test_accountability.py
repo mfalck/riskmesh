@@ -1,4 +1,4 @@
-"""One owner in each structure, and consequences that are not money (ROADMAP item 7). Invented data only."""
+"""One owner in each structure, and consequences that are not money. Invented data only."""
 import json
 
 import pytest

@@ -1,4 +1,4 @@
-# Risks that grow over time: a multi-year horizon - design draft
+# Risks that grow over time: a multi-year horizon
 
 Status: **steps 1 and 2 of 5 built** (section 5). The decisions below were approved on 14 December 2026.
 
