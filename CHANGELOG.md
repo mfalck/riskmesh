@@ -55,6 +55,9 @@
   the estimate. *How often must it happen?* and `riskmesh decisions --must-happen`
   answer it for amounts you type, for the rare and large events whose likelihood
   nobody knows.
+- **CoreMesh 0.2.0**, by address and checksum as before, the version ContractMesh and
+  AssuranceMesh now use, so the three can be installed in one environment. It only adds
+  to 0.1.0 (single sign-on and sign-in records for those two); nothing RiskMesh uses changed.
 - **A driver of the loss also changes how long outages last**, as a control's effect
   does. **Figures move** for a risk with outage hours and a driver with a loss
   sensitivity.
