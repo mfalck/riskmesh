@@ -202,9 +202,13 @@
   answers (the joint tail of two Bernoulli risks, from the bivariate normal and
   t) and the engines against each other (`tests/test_tail_dependence.py`,
   docs/MODEL.md section 6).
-- **Controls from AssuranceMesh show their number**, first in the name: "DRI-02 Restore test". The next
+- **Controls from AssuranceMesh show their number**, first in the name: "DRI-02 Restore test", except
+  those moved from RiskMesh, whose key is only their name again. The next
   `riskmesh sync` renames those that are here. Commands that take a control's name then
   need the new one, or the id.
+- **A control's type comes from AssuranceMesh** with `riskmesh sync`, and is changed there. Before, every
+  control was preventive here until someone changed it. **If you moved controls to AssuranceMesh before this,
+  check their type there first**: corrective and directive ones became preventive in the move.
 - **More of the desktop program is in Danish**: every finding on *Third parties*, and the lists on *Controls*,
   *Objectives*, *Owners* and *Appetite*.
 - **ContractMesh and AssuranceMesh.** With `[integration]` in the configuration, suppliers, services and

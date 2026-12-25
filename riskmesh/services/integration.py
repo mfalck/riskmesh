@@ -12,6 +12,7 @@ Without [integration] nothing here has any effect.
 
 import dataclasses
 import os
+import re
 import uuid
 from contextlib import contextmanager
 from typing import Any, Dict, FrozenSet, Iterable, Iterator, List, Optional, Tuple
@@ -31,7 +32,8 @@ OWNED: Dict[str, Tuple[str, FrozenSet[str]]] = {
                                                "service_ids", "contract_value", "notification_hours", "audit_rights",
                                                "exit_support", "penalty_per_hour", "penalty_grace_hours",
                                                "penalty_cap", "penalty_annual_cap"})),
-    Control.kind: ("AssuranceMesh", frozenset({"name", "description", "iso_refs", "implementation_status"})),
+    Control.kind: ("AssuranceMesh", frozenset({"name", "description", "iso_refs", "implementation_status",
+                                               "control_type"})),
     ControlEvent.kind: ("AssuranceMesh", ALL),
     Finding.kind: ("AssuranceMesh", ALL),
     # what RiskMesh adds to a report for its own analysis stays its own: SOC 2 criteria, the subservice suppliers
@@ -177,9 +179,15 @@ def _upsert(svc: Any, cls: Any, entity_id: str, fields: Dict[str, Any], counts: 
 
 
 def numbered(key: Optional[str], title: str) -> str:
-    """A control's name with its number there first, as people refer to it: "DRI-02 Restore test"."""
+    """
+    A control's name with its number there first, as people refer to it: "DRI-02 Restore test". One that was moved
+    from RiskMesh has no number, but a key made of its title (RM-RESTORE-TEST), which would only say it twice.
+    """
     key = (key or "").strip()
-    return title if not key or title.casefold().startswith(key.casefold()) else f"{key} {title}"
+    made = "RM-" + (re.sub(r"[^A-Z0-9]+", "-", title.upper()).strip("-")[:40] or "X")
+    if not key or title.casefold().startswith(key.casefold()) or re.fullmatch(re.escape(made) + r"(-\d+)?", key):
+        return title
+    return f"{key} {title}"
 
 
 def _default(cls: Any, name: str) -> Any:
@@ -438,7 +446,8 @@ def _pull(svc: Any, contractmesh_url: Optional[str], assurancemesh_url: Optional
                 description = versions[-1].get("description")
                 _upsert(svc, Control, c["id"], {"name": numbered(c.get("key"), c["title"]),
                                                 "description": None if description == NO_DESCRIPTION else description,
-                                                "iso_refs": refs, "implementation_status": status}, counts,
+                                                "iso_refs": refs, "implementation_status": status,
+                                                **({"control_type": c["kind"]} if c.get("kind") else {})}, counts,
                         unit_id)
                 for t in d.get("tests") or []:
                     types = TEST_TYPES.get(t.get("method"), ("REVIEW",))
