@@ -2593,7 +2593,7 @@ Every change made through RiskMesh appends one entry per affected entity:
   was changed, added or deleted directly in the database.
 
 With the SQL backend the database refuses `UPDATE` and `DELETE` on the audit
-table (triggers on SQLite; PostgreSQL trigger included but not yet tested).
+table (triggers on SQLite; one on PostgreSQL, both tested in CI).
 The JSON and Neo4j backends cannot block edits, but `verify` detects them.
 
 `verify` also says what it cannot show: without anchors (below), or for the

@@ -1,6 +1,6 @@
 # An organisation's own assessment sheet in and out
 
-Status: built (December 2026). The first half of item 5 in the [roadmap](../ROADMAP.md): getting
+Status: built (December 2026). Getting
 existing assessments in, and a simple sheet to send out. The readable register out is still to do.
 
 Most organisations start with a workbook of their own: a row per risk, a department, an owner and
@@ -41,6 +41,6 @@ risks by their ID.
 
 ## Still to do
 
-- The readable register out (roadmap item 5).
+- The readable register out (*Reports to read* in the [roadmap](../ROADMAP.md)).
 - Rows with several events under one risk.
 - Text levels ("Low", "Høj") on a scale the user states; today only the digits 1-5 are read.

@@ -1,5 +1,5 @@
 """
-Accountability and consequences that are not money (ROADMAP item 7).
+Accountability and consequences that are not money.
 
 Owners in structures. A risk has its owner in the line (Risk.owner_id, else the risk owner of its
 unit or the nearest unit above). A dimension of the matrix can place accountability as well
