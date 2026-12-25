@@ -17,8 +17,9 @@ mkdir -p config
 [ -e config/riskmesh.toml ] || printf '[api]\ndocs = true\n' > config/riskmesh.toml
 
 docker compose up -d --wait --wait-timeout 300 db api
-docker compose up -d
 
+# Before the rest starts: db-protect then takes the audit log out of the API's hands, and example data can only
+# be loaded while the API may still start an empty one.
 # inside the container: it has Python, RiskMesh and the first administrator's password
 docker compose exec -T api python - <<'PY'
 import json
@@ -48,6 +49,9 @@ else:
         subprocess.run(["riskmesh", "demo"], check=True, env={**os.environ, "RISKMESH_TOKEN": token})
     call("/auth/logout", {}, token)
 PY
+
+# the audit log's protection and the nightly backup
+docker compose up -d
 
 cat <<'TEXT'
 

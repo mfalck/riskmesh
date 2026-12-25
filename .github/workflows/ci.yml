@@ -174,6 +174,10 @@ jobs:
           curl -fsS http://localhost:8000/docs | grep -q swagger
           bash .devcontainer/start.sh
           test "$(risks)" = "$first"
+          # and the audit log ends up protected, as in any other installation
+          docker compose wait db-protect || true
+          test "$(docker compose exec -T db psql -U riskmesh -d riskmesh -Atc \
+            "select tableowner from pg_tables where tablename = 'audit_entrys'")" = "riskmesh"
       - name: Logs on failure
         if: failure()
         run: docker compose logs
