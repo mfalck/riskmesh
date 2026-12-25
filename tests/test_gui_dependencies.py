@@ -80,3 +80,60 @@ def test_an_empty_workspace(window):
     page.refresh()
     page.go_back()
     assert page.failed.rowCount() == 0 and page.affects.rowCount() == 0
+
+
+def test_the_drawing_has_the_item_in_the_middle_and_the_links_both_ways(window):
+    svc = window.svc
+    page = open_page(window, "Dependencies")
+    control = next(c for c in svc.list_controls() if c.name == "Offline backups")
+    page.follow(control.id)
+    found = svc.dependencies(control.id)
+    drawing = page.drawing
+    assert page.views.tabText(1) == "Drawing"
+    middle = drawing.nodes[("", control.id)]
+    assert middle.pos().x() == 0 and middle.name == "Offline backups"
+    ahead = {i for side, i in drawing.nodes if side == "affects"}
+    assert ahead == {r["id"] for r in found["affects"]}
+    assert {i for side, i in drawing.nodes if side == "behind"} == {r["id"] for r in found["behind"]}
+    for r in found["affects"]:          # one column per step, to the right
+        assert drawing.nodes[("affects", r["id"])].pos().x() > 0
+    for r in found["behind"]:
+        assert drawing.nodes[("behind", r["id"])].pos().x() < 0
+    assert len(drawing.edges) == len(found["affects"]) + len(found["behind"])
+    first = found["affects"][0]
+    assert (control.id, first["id"], "reduces") in drawing.edges   # in the links' direction
+
+    drawing.followed.emit(first["id"])                              # a double-click follows it
+    assert page.choice.currentText() == first["name"] and ("", first["id"]) in drawing.nodes
+    page.go_back()
+    assert ("", control.id) in drawing.nodes
+
+    page.direct.setChecked(True)
+    assert all(drawing.nodes[k].pos().x() in (-300.0, 0.0, 300.0) for k in drawing.nodes)
+
+
+def test_double_clicking_an_item_in_the_drawing_follows_it(window):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    page = open_page(window, "Dependencies")
+    control = next(c for c in window.svc.list_controls() if c.name == "Offline backups")
+    page.follow(control.id)
+    page.views.setCurrentIndex(1)
+    window.resize(1400, 900)
+    QtWidgets.QApplication.processEvents()
+    drawing = page.drawing
+    key, node = next((k, n) for k, n in drawing.nodes.items() if k[0] == "affects")
+    at: QPoint = drawing.mapFromScene(node.scenePos())
+    QTest.mouseDClick(drawing.viewport(), Qt.MouseButton.LeftButton, pos=at)
+    assert page.item_id == key[1]
+
+
+def test_the_drawing_of_an_empty_workspace_is_empty():
+    QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from riskmesh.gui.pages import DependenciesPage
+    from riskmesh.services import RiskService
+    from riskmesh.storage import MemoryRepository
+    page = DependenciesPage(RiskService(MemoryRepository()), lambda: None)
+    page.refresh()
+    assert page.drawing.nodes == {} and page.drawing.edges == []
+    page.drawing.fit()

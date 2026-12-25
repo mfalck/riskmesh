@@ -85,6 +85,7 @@ from .dialogs import (
 )
 from .i18n import tr
 from .profile import RiskProfile
+from .relation_graph import RelationView
 from .theme import role
 from .widgets import (
     LEVEL_COLORS,
@@ -2745,16 +2746,41 @@ class DependenciesPage(Page):
         self.state.setWordWrap(True)
         role(self.state, "muted")
         box.addWidget(self.state)
+        self.views = QTabWidget()
+        box.addWidget(self.views, 1)
+        lists = QWidget()
+        inner = QVBoxLayout(lists)
         columns = ["Item", "Kind", "Steps", "State", "Loss /yr", "Linked through"]
-        box.addWidget(QLabel("What it touches (double-click to follow an item)"))
+        inner.addWidget(QLabel("What it touches (double-click to follow an item)"))
         self.affects = Table(columns, numeric=[2, 4])
         self.affects.doubleClicked.connect(self._follow_affects)
-        box.addWidget(self.affects, 1)
-        box.addWidget(QLabel("What stands behind it"))
+        inner.addWidget(self.affects, 1)
+        inner.addWidget(QLabel("What stands behind it"))
         self.behind = Table(columns, numeric=[2, 4])
         self.behind.doubleClicked.connect(self._follow_behind)
-        box.addWidget(self.behind, 1)
+        inner.addWidget(self.behind, 1)
+        self.views.addTab(lists, "Lists")
+        self.views.addTab(self._build_drawing(), "Drawing")
         self.tabs.addTab(tab, "Follow the links")
+
+    def _build_drawing(self) -> QWidget:
+        tab = QWidget()
+        box = QVBoxLayout(tab)
+        bar = QHBoxLayout()
+        hint = QLabel("The chosen item is in the middle: what stands behind it to the left, what it touches to the "
+                      "right, one column per step. Red: failed; orange: needs attention; dashed: covered by a "
+                      "backup supplier. Double-click an item to follow it; Ctrl and the wheel zoom.")
+        hint.setWordWrap(True)
+        role(hint, "muted")
+        bar.addWidget(hint, 1)
+        whole = QPushButton("Whole drawing")
+        bar.addWidget(whole)
+        box.addLayout(bar)
+        self.drawing = RelationView(DEPENDENCY_KIND, DEPENDENCY_ATTENTION)
+        self.drawing.followed.connect(self.follow)
+        whole.clicked.connect(self.drawing.fit)
+        box.addWidget(self.drawing, 1)
+        return tab
 
     @staticmethod
     def _why(codes: List[str]) -> str:
@@ -2832,12 +2858,14 @@ class DependenciesPage(Page):
         if not self.item_id:
             self.affects.fill([])
             self.behind.fill([])
+            self.drawing.draw(None)
             self.state.setText("")
             return
         found = self.svc.dependencies(self.item_id, 1 if self.direct.isChecked() else None)
         self.state.setText(self._why(found["item"]["attention"]))
         for table, rows in ((self.affects, found["affects"]), (self.behind, found["behind"])):
             table.fill([self._row(r) for r in rows], keys=[r["id"] for r in rows])
+        self.drawing.draw(found)
 
     def _row(self, r: Dict[str, Any]) -> List[Any]:
         state = [self._why(r["attention"])] if r["attention"] else []
