@@ -70,7 +70,7 @@ ISO = {"framework": "ISO/IEC 27001", "version": "2022", "ref": "A.8.13"}
 def assurancemesh(result="PASSED", implementation="IMPLEMENTED", state="ACTIVE", refs=(ISO,)):
     return FakeApp({
         "/api/v1/controls": [{"id": CTL, "key": "CTL-BACKUP-01", "title": "Backup of customer data",
-                              "state": state,
+                              "state": state, "kind": "CORRECTIVE",
                               "framework_refs": list(refs)}],
         f"/api/v1/controls/{CTL}": {"versions": [{"description": "Backed up daily."}],
                                     "implementations": [{"state": implementation}],
@@ -136,7 +136,7 @@ def test_sync_brings_in_what_the_others_own_with_their_ids(svc):
     assert svc.repo.get(Customer, CUS).penalty_per_hour == 5000.0
     control = svc.repo.get(Control, CTL)
     assert control.iso_refs == ["A.8.13"] and control.implementation_status == "IMPLEMENTED"
-    assert control.name == "CTL-BACKUP-01 Backup of customer data"
+    assert control.name == "CTL-BACKUP-01 Backup of customer data" and control.control_type == "CORRECTIVE"
     assert svc.repo.get(ControlEvent, TST).status == "PASSED"
     assert svc.repo.get(Finding, FND).status == "IN_PROGRESS"
     sources = {e.source for e in svc.list_audit() if e.entity_type in ("supplier", "control")}
@@ -147,6 +147,9 @@ def test_sync_brings_in_what_the_others_own_with_their_ids(svc):
 def test_a_control_has_its_number_first_and_once():
     assert numbered("DRI-02", "Restore test") == "DRI-02 Restore test"
     assert numbered("DRI-02", "dri-02 Restore test") == "dri-02 Restore test"
+    assert numbered("CTL-BACKUP-01", "Backup") == "CTL-BACKUP-01 Backup" and numbered("RM-01", "Backup") == "RM-01 Backup"
+    for key in ("RM-OFFLINE-BACKUPS-IT", "RM-OFFLINE-BACKUPS-IT-2"):       # made when it was moved from RiskMesh
+        assert numbered(key, "Offline backups (IT)") == "Offline backups (IT)"
     assert numbered(None, "Restore test") == numbered(" ", "Restore test") == "Restore test"
 
 
@@ -186,6 +189,8 @@ def test_what_the_others_own_is_refused_here(svc):
         svc.update_finding(FND, status="CLOSED")
     with pytest.raises(ConflictError, match=r"name of Control .* kept in AssuranceMesh"):
         svc.update_control(CTL, name="Renamed here")
+    with pytest.raises(ConflictError, match=r"control_type of Control .* kept in AssuranceMesh"):
+        svc.update_control(CTL, control_type="DETECTIVE")
     assert svc.repo.get(Supplier, SUP).name == "Example Hosting A/S"
 
 
