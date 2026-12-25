@@ -224,7 +224,7 @@ Risikomanager, lister de risici, der ingen har.
 Ledelsen har ikke brug for kontrolnumre eller teknik-id'er. Den har brug for:
 
 - **Hvad cyber koster os**: det forventede tab om året og det dårlige år (ét ud
-  af hundrede), på *Overblik* (vis som Ledelse).
+  af ti), på *Overblik* (vis som Ledelse).
 - **Om vi er inden for appetitten**: fx "IT-tab over 2 mio. kr. højst én gang
   på 50 år" på *Appetit*.
 - **Hvad vi skal gøre nu**: *Beslutninger* rangordner de planlagte kontroller

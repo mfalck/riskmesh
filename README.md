@@ -1690,8 +1690,22 @@ on one risk multiply.
 
 Per control: expected annual loss removed, cost per year (annual cost plus the
 implementation cost spread over the lifetime), net, return (ROSI), payback,
-and the P99 effect on the total. The P99 effect is where e.g. backups show
-their worth: little on the average, a lot on the 1-in-100 year.
+how often its risks must happen for it to pay for itself, and the P99 effect on
+the total.
+
+**For a rare and large event, start with the decision.** Few data say how likely
+such an event is, and P99 then follows from the shape chosen for the losses. So
+turn the question around: not how likely is it, but how likely must it be before
+the investment pays? A control that costs 500,000 a year and removes a loss of 50
+million pays for itself if the event happens at least once in 100 years. Whether
+that is realistic is easier to judge. *Decisions* shows it for every control
+beside how often its risks are estimated to happen (`needed_frequency`,
+`frequency_without`), and *How often must it happen?* answers it for amounts you
+type, without a risk in the register:
+
+```bash
+riskmesh decisions --must-happen 500000 50000000 0.8   # cost a year, loss, share removed
+```
 
 `GET /api/decisions/plan?budget=400000` picks planned (and in-progress)
 controls within a first-year budget, by loss removed per unit of cost, each on

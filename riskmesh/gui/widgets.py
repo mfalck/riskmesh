@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..domain.decisions import how_often
 from ..domain.errors import DomainError
 from .theme import NAV_GROUP, NAV_ROW, SIDEBAR_MUTED, tint
 
@@ -48,6 +49,11 @@ def money(value: Optional[float]) -> str:
     if value is None:
         return "–"
     return _coded(f"{value:,.0f}".replace(",", "."))
+
+
+def often(events: Optional[float]) -> str:
+    """0.12 -> 'every 8,3 years' (the numbers in the Danish form, as amounts)."""
+    return how_often(events).translate(str.maketrans(".,", ",."))
 
 
 def compact(value: Optional[float]) -> str:

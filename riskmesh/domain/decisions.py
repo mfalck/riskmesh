@@ -182,3 +182,32 @@ def adjust_specs(specs: Dict[str, Any], adjustments: Dict[str, Any]) -> Dict[str
 def annualised_cost(implementation_cost: Optional[float], annual_cost: Optional[float],
                     lifetime_years: float) -> float:
     return (annual_cost or 0.0) + (implementation_cost or 0.0) / max(lifetime_years or 1.0, 1e-9)
+
+
+def events_a_year(risk: Dict[str, Any]) -> float:
+    """How often the risk happens a year on average, after controls."""
+    f = risk.get("residual_frequency") or risk["frequency"]
+    return float(f[FREQ_KEYS[f["type"]]])
+
+
+def needed_frequency(annual_cost: float, saved_per_event: float) -> Optional[float]:
+    """
+    The events a year at which an investment just pays for itself: what it costs a year over what it saves each
+    time. For a rare and large event this turns the question around: not how likely it is, which few data can
+    say, but how likely it must be before the money is well spent. None when it saves nothing.
+    """
+    return annual_cost / saved_per_event if saved_per_event > 0 else None
+
+
+def how_often(events: Optional[float]) -> str:
+    """0.025 -> "every 40 years"; two significant digits, as precise as such a figure can be."""
+    if events is None:
+        return ""
+    if events <= 0:
+        return "never"
+    if 0.95 < events < 1.05:
+        return "once a year"
+    if events > 0.95:
+        return f"{float(f'{events:.2g}'):g} times a year"
+    return f"every {float(f'{1 / events:.2g}'):,.0f} years" if events < 0.095 else \
+        f"every {float(f'{1 / events:.2g}'):g} years"

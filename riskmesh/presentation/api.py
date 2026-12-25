@@ -1460,6 +1460,14 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         """What each control is worth: expected loss it removes vs its annualised cost, and its P99 effect."""
         return svc.control_values(tail)
 
+    @api.get("/decisions/needed-frequency", tags=["decisions"])
+    async def needed_frequency(annual_cost: float, loss: float, effect: float = 1.0):
+        """
+        How often an event must happen before a yearly cost pays for itself: for a rare and large event, where few
+        data say how likely it is. loss: of one event; effect: the share of it the investment removes (0-1).
+        """
+        return svc.needed_frequency(annual_cost, loss, effect)
+
     @api.get("/decisions/plan", tags=["decisions"])
     @analysis
     def investment_plan(budget: float, include_in_progress: bool = True, for_appetite: bool = False,

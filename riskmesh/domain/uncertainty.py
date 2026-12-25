@@ -44,7 +44,7 @@ LEVELS = 20
 DRAWS = 100
 COMMON = 0.25   # the share of an estimate's error that all estimates share
 SHARED = 0.5    # the share that estimates of the same basis (expert, workshop, benchmark) share
-FIGURES = ("mean", "p50", "p80", "p99", "tvar99")
+FIGURES = ("mean", "p50", "p80", "p90", "p99", "tvar99")
 
 
 def factors(risk: Dict[str, Any], calibrated: Optional[Tuple[float, float]] = None) -> Dict[str, Any]:
@@ -79,7 +79,7 @@ def _stretched(dist: LossDistribution, k: float) -> LossDistribution:
 
 
 def _figures(dist: LossDistribution) -> Dict[str, float]:
-    return {"mean": dist.mean, "p50": dist.quantile(0.5), "p80": dist.quantile(0.8),
+    return {"mean": dist.mean, "p50": dist.quantile(0.5), "p80": dist.quantile(0.8), "p90": dist.quantile(0.9),
             "p99": dist.quantile(0.99), "tvar99": dist.tvar(0.99)}
 
 

@@ -125,7 +125,8 @@ ikke 2 %, og for mere end 0,5 mio. kr. ca. 17 %, ikke 10 %.
 ## 9. De dårlige år
 
 *Analyse > Kør* beregner hele registeret: det forventede tab, det dårlige år
-(P90, P99) og tabskurven. *Aggregering* og *Heatmap* viser det per enhed og
+(P90) og tabskurven. P99 står for sig: få data når så langt ud, så læs den som en
+retning, ikke et beløb. *Aggregering* og *Heatmap* viser det per enhed og
 niveau. *Følsomhed* viser, hvilke estimater totalen afhænger mest af: brug
 din tid på dem.
 
@@ -143,7 +144,7 @@ deres korrelation siger.
 *Rapporter > Ledelsesrapport…* skriver et Word-dokument eller en
 PowerPoint-præsentation til direktionen, på dansk eller engelsk. Den
 indeholder et resumé i sætninger, nøgletallene, appetitten, de største
-risici, hvem der giver de dårlige år, de kontroller, der er værd at gøre
+risici, hvem der giver de værste år, de kontroller, der er værd at gøre
 næste gang, og hvor meget man kan stole på tallene.
 
 ## 11. Hold det i live

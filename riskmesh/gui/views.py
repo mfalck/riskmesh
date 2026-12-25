@@ -409,7 +409,7 @@ class SensitivityPage(Page):
         except (DomainError, ValueError, OSError) as e:
             show_error(self, e)
             return
-        names = {"mean": "Expected annual loss", "p50": "Median (P50)", "p80": "P80", "p99": "P99",
+        names = {"mean": "Expected annual loss", "p50": "Median (P50)", "p80": "P80", "p90": "P90", "p99": "P99",
                  "tvar99": "TVaR 99"}
         rows = [[names[k], money(v["today"]), money(v["p5"]), money(v["p50"]), money(v["p95"])]
                 for k, v in r["figures"].items()]

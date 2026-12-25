@@ -93,7 +93,7 @@ from ..domain.models import (
 )
 from ..services import RiskService
 from .theme import role
-from .widgets import LEVEL_COLORS, FrequencyEditor, ImpactEditor, money, title
+from .widgets import LEVEL_COLORS, FrequencyEditor, ImpactEditor, money, often, title
 
 RISK_CATEGORIES = ["strategic", "operational", "financial", "compliance", "reputation", "cyber", "hazard"]
 
@@ -3493,6 +3493,49 @@ class AssuranceReportsDialog(QDialog):
                                         "archived PDF stay.") == QMessageBox.Yes:
             if guarded(self, lambda: self.svc.delete_assurance_report(key)) is not None:
                 self.refresh()
+
+
+class NeededFrequencyDialog(BaseDialog):
+    """How often an event must happen before an investment pays: for the rare and large ones, where the
+    likelihood is what nobody knows. Nothing is stored."""
+
+    def __init__(self, svc: RiskService, parent: Optional[QWidget] = None):
+        super().__init__("How often must it happen?", False, parent)
+        self.svc = svc
+        intro = QLabel("For a rare and large event, few data say how likely it is. Turn the question around: how often "
+                       "must it happen before the investment pays for itself? Then judge whether that is realistic.")
+        intro.setWordWrap(True)
+        self.form.addRow(intro)
+
+        def amount(value: float) -> QDoubleSpinBox:
+            box = QDoubleSpinBox()
+            box.setRange(1, 1e12)
+            box.setDecimals(0)
+            box.setGroupSeparatorShown(True)
+            box.setSingleStep(100_000)
+            box.setValue(value)
+            box.valueChanged.connect(self.show_answer)
+            return box
+        self.answer = QLabel()
+        self.answer.setWordWrap(True)
+        self.cost = amount(500_000)
+        self.loss = amount(50_000_000)
+        self.effect = QSpinBox()
+        self.effect.setRange(1, 100)
+        self.effect.setSuffix(" %")
+        self.effect.setValue(100)
+        self.effect.setToolTip("How much of the loss the investment removes, on average")
+        self.effect.valueChanged.connect(self.show_answer)
+        self.form.addRow("What it costs a year", self.cost)
+        self.form.addRow("What one event costs", self.loss)
+        self.form.addRow("Share of the loss it removes", self.effect)
+        self.form.addRow(self.answer)
+        self.show_answer()
+        self.finish()
+
+    def show_answer(self, *_: Any) -> None:
+        n = self.svc.needed_frequency(self.cost.value(), self.loss.value(), self.effect.value() / 100)
+        self.answer.setText(f"It pays for itself if the event happens at least {often(n['events_a_year'])}.")
 
 
 class CopulaDialog(BaseDialog):
