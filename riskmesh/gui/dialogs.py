@@ -2723,6 +2723,177 @@ class ManagementReportDialog(QDialog):
         return path
 
 
+class RegisterDialog(QDialog):
+    """The risk register for reading, as Excel or CSV (services/register.py)."""
+
+    def __init__(self, svc: RiskService, unit_id: Optional[str] = None, shown: Optional[List[str]] = None,
+                 parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.svc, self.shown = svc, shown
+        self.setWindowTitle("Risk register")
+        layout = QVBoxLayout(self)
+        about = QLabel("A register to read: each risk with its owner, controls, expected loss, P50, P80, P90 and "
+                       "scores, all from one calculation, which can take a minute the first time. It cannot be "
+                       "imported again.")
+        about.setWordWrap(True)
+        layout.addWidget(about)
+        form = QFormLayout()
+        self.unit = QComboBox()
+        self.unit.addItem("The whole organisation", None)
+        for u in sorted(svc.list_business_units(), key=lambda u: u.name.lower()):
+            self.unit.addItem(u.name, u.id)
+        self.unit.setCurrentIndex(max(0, self.unit.findData(unit_id)))
+        self.language = QComboBox()
+        self.language.addItem("English", "en")
+        self.language.addItem("Dansk", "da")
+        from . import i18n
+        self.language.setCurrentIndex(max(0, self.language.findData(i18n.language())))   # as the application
+        form.addRow("Scope", self.unit)
+        form.addRow("Language", self.language)
+        layout.addLayout(form)
+        self.only_shown = QCheckBox("Only the risks shown in the list")
+        self.only_shown.setVisible(shown is not None)
+        self.only_shown.toggled.connect(self.describe)
+        layout.addWidget(self.only_shown)
+        self.included = QLabel()
+        self.included.setWordWrap(True)
+        layout.addWidget(self.included)
+        bar = QHBoxLayout()
+        self.excel = QPushButton("Excel…")
+        self.excel.setProperty("primary", True)
+        self.excel.clicked.connect(self.save_excel)
+        self.csv = QPushButton("CSV…")
+        self.csv.setToolTip("The same figures with fixed column names, for a reporting tool")
+        self.csv.clicked.connect(self.save_csv)
+        close = QPushButton("Close")
+        close.clicked.connect(self.accept)
+        for b in (self.excel, self.csv):
+            bar.addWidget(b)
+        bar.addStretch()
+        bar.addWidget(close)
+        layout.addLayout(bar)
+        self.unit.currentIndexChanged.connect(self.describe)
+        self.describe()
+
+    def scope(self) -> tuple:
+        """(unit, chosen risks). The risks in the list are chosen as they are, whatever unit they are in."""
+        chosen = self.shown if self.only_shown.isChecked() else None
+        return (None if chosen is not None else self.unit.currentData()), chosen
+
+    def describe(self) -> None:
+        """What the file will include, before it is saved."""
+        self.unit.setEnabled(not self.only_shown.isChecked())
+        try:
+            scope = self.svc.register_scope(*self.scope())
+        except DomainError as exc:
+            scope = None
+            self.included.setText(str(exc))
+        if scope:
+            self.included.setText(f"{scope['count']} risks will be included. The export is recorded in the audit log."
+                                  + (" There is no total of P50, P80 and P90 for chosen risks." if scope["partial"]
+                                     else ""))
+        for b in (self.excel, self.csv):
+            b.setEnabled(scope is not None)
+
+    def save_excel(self) -> None:
+        self.save("xlsx")
+
+    def save_csv(self) -> None:
+        self.save("csv")
+
+    def save(self, kind: str) -> Optional[str]:
+        from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
+        names = {"xlsx": "Excel workbook (*.xlsx)", "csv": "CSV file (*.csv)"}
+        path, _ = QFileDialog.getSaveFileName(self, "Save the risk register", f"riskmesh-register.{kind}", names[kind])
+        if not path:
+            return None
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            content = self.svc.export_register(kind, *self.scope(), self.language.currentData())
+            with open(path, "wb") as f:
+                f.write(content)
+        except (DomainError, OSError) as exc:
+            QMessageBox.warning(self, "Risk register", str(exc))
+            return None
+        finally:
+            QApplication.restoreOverrideCursor()
+        QMessageBox.information(self, "Risk register", f"Saved to {path}")
+        return path
+
+
+class CustomerReportDialog(QDialog):
+    """A customer's assurance report as Word or a page to print (services/customer_report.py)."""
+
+    def __init__(self, svc: RiskService, customer_id: str = "", parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.svc = svc
+        self.setWindowTitle("Customer report")
+        layout = QVBoxLayout(self)
+        about = QLabel("What this customer should know about the services we deliver to it: the suppliers behind them, "
+                       "the risks and controls, incidents and open points. It has only the customer's own figures. "
+                       "Read it before you send it.")
+        about.setWordWrap(True)
+        layout.addWidget(about)
+        form = QFormLayout()
+        self.customer = QComboBox()
+        for c in sorted(svc.list_customers(), key=lambda c: c.name.lower()):
+            self.customer.addItem(c.name, c.id)
+        self.customer.setCurrentIndex(max(0, self.customer.findData(customer_id)))
+        self.language = QComboBox()
+        self.language.addItem("English", "en")
+        self.language.addItem("Dansk", "da")
+        from . import i18n
+        self.language.setCurrentIndex(max(0, self.language.findData(i18n.language())))   # as the application
+        form.addRow("Customer", self.customer)
+        form.addRow("Language", self.language)
+        layout.addLayout(form)
+        bar = QHBoxLayout()
+        word = QPushButton("Word…")
+        word.setProperty("primary", True)
+        word.clicked.connect(self.save_word)
+        page = QPushButton("Web page…")
+        page.setToolTip("A page to open in a browser, print or save as PDF")
+        page.clicked.connect(self.save_page)
+        close = QPushButton("Close")
+        close.clicked.connect(self.accept)
+        for b in (word, page):
+            bar.addWidget(b)
+        bar.addStretch()
+        bar.addWidget(close)
+        layout.addLayout(bar)
+
+    def save_word(self) -> None:
+        self.save("docx")
+
+    def save_page(self) -> None:
+        self.save("html")
+
+    def save(self, kind: str) -> Optional[str]:
+        import re
+
+        from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
+        names = {"docx": "Word document (*.docx)", "html": "Web page (*.html)"}
+        customer_id = self.customer.currentData()
+        safe = re.sub(r"[^\w-]+", "-", self.svc.get_customer(customer_id).name).strip("-") or "customer"
+        path, _ = QFileDialog.getSaveFileName(self, "Save the customer report", f"riskmesh-{safe}.{kind}", names[kind])
+        if not path:
+            return None
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            language = self.language.currentData()
+            content = (self.svc.customer_report_docx(customer_id, language) if kind == "docx" else
+                       self.svc.customer_report_html(customer_id, language).encode("utf-8"))
+            with open(path, "wb") as f:
+                f.write(content)
+        except (DomainError, OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Customer report", str(exc))
+            return None
+        finally:
+            QApplication.restoreOverrideCursor()
+        QMessageBox.information(self, "Customer report", f"Saved to {path}")
+        return path
+
+
 class ModelCardDialog(QDialog):
     """
     The model card of an analysis run, or of the figures as the reports calculate them: what they rest

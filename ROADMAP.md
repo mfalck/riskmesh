@@ -27,6 +27,8 @@ Version 1.0.0 was released on 13 December 2026. On `main`:
   because few data reach that far.
 - **Third parties:** outages through suppliers and fourth parties, stress tests, the DORA register, major incidents and the
   customer report.
+- **Reports to read:** the management report in Word and PowerPoint, the customer report in Word, and a risk register in
+  Excel and CSV ([docs/RISK_REGISTER.md](docs/RISK_REGISTER.md)), in Danish and English.
 - **Governance:** the audit log with signed anchors, closed periods, roles, single sign-on, segregation of duties,
   incidents with NIS2 deadlines, and sandboxes for temporary analyses.
 - **Together with the others:** suppliers, services and customers from ContractMesh, and controls, tests, findings and
@@ -36,12 +38,7 @@ Version 1.0.0 was released on 13 December 2026. On `main`:
 
 ## Next
 
-1. **Reports to read.**
-   - A risk register in Excel, for the whole organisation, a department or chosen risks: description, owner, controls, expected
-     loss before and after controls, P50, P80 and P90, the 1-5 score, the date, the currency and the run. It is for reading:
-     figures changed in it are not imported. It says that percentiles cannot be added up, and each export is recorded.
-   - The customer report in Word. (The management report is in Word and PowerPoint already.)
-   - A token that only reads one customer's report.
+1. **A token that only reads one customer's report.**
 2. **The multi-year horizon** ([docs/HORIZON.md](docs/HORIZON.md)), for risks whose chance rises over time, such as
    post-quantum cryptography. The inputs and the exact projection are built, but no client shows them yet. Left: the results
    and the cost of waiting in the command line and the API, a page with the curves, and an example in the demo data.

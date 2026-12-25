@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Reports to read
+
+- **A risk register in Excel and CSV** for the whole organisation, a unit or
+  chosen risks: owner, controls, expected loss before and after controls, P50,
+  P80, P90 and scores, in English or Danish. Every figure and the total come
+  from one stored run. It is for reading: every import refuses it, and each
+  file is recorded in the audit log. `riskmesh register`, `GET /api/register`,
+  and *Risk register…* under *Risks* and *Reports*. See docs/RISK_REGISTER.md.
+- **The customer report in Word, and in Danish**: `riskmesh third-party report
+  NAME report.docx --language da`, `GET /api/customers/{id}/report.docx`, and
+  *Customer report…* under *Third parties*. The page to print has the same
+  content. It now leads with P50, P80 and P90, with P99 apart, and the supply
+  chain shows which service each provider is behind. Amounts in English are
+  written 1,234 instead of 1.234.
+
 ### Security
 
 - **A misspelt setting is refused.** RiskMesh used to ignore a key it did not

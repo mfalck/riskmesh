@@ -55,7 +55,7 @@ NOT_IN_SANDBOX = USER_WRITE_METHODS + (
     "_start_closing_job", "_store_closing_run", "reset_all", "mark_dataset")
 # what may still be written in a sandbox that has expired or is archived: stored analysis runs (reading
 # a report stores its run) and the mark itself (extending, archiving)
-WHILE_READ_ONLY = ("_store_run", "_sync_sandbox_info")
+WHILE_READ_ONLY = ("_store_run", "_sync_sandbox_info", "_record_register")
 
 SANDBOX_WRITE_METHODS = ("_register_sandbox", "_update_sandbox_record", "_mark_sandbox", "_sync_sandbox_info")
 

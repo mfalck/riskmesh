@@ -19,6 +19,8 @@ MAX_PARTS = 2_000
 MAX_ROWS = 100_000              # per sheet
 MAX_COLUMNS = 300
 MAX_ELEMENTS = 5_000_000        # XML elements in all parts together
+REGISTER_MARK = "riskmesh-register"   # a workbook that has it is for reading and never imported
+REGISTER_MARK_ROWS = 80
 MAX_ROW_ELEMENTS = 20_000       # in one row: openpyxl has one row at a time in memory
 MAX_OUTSIDE_ROWS = 200_000      # in a sheet, but not in its rows (merged cells, formatting ...)
 MAX_TEXT_ELEMENTS = 1_000_000   # in the part with the texts (two for an ordinary text)
@@ -103,6 +105,19 @@ class _Scan:
             pass  # not XML (a picture), or damaged: openpyxl's parser is the same one and stops at the same place
 
 
+def _is_register(wb: Any) -> bool:
+    """Whether it is a risk register made by services/register.py: the mark is on its first sheet."""
+    try:
+        for number, row in enumerate(rows(wb[wb.sheetnames[0]]) if wb.sheetnames else (), start=1):
+            if any(isinstance(v, str) and v.startswith(REGISTER_MARK) for v in row):
+                return True
+            if number >= REGISTER_MARK_ROWS:
+                break
+    except ValueError:  # beyond the limits, or damaged: said by whoever reads that sheet
+        pass
+    return False
+
+
 def open_workbook(content: bytes) -> Any:
     """An openpyxl workbook (read-only, values only). Raises ValueError if it is not one, or is too large."""
     from openpyxl import load_workbook
@@ -123,7 +138,11 @@ def open_workbook(content: bytes) -> Any:
             for p in parts:
                 with z.open(p) as source:
                     scan.part(p.filename, source)
-        return load_workbook(io.BytesIO(content), data_only=True, read_only=True)
+        wb = load_workbook(io.BytesIO(content), data_only=True, read_only=True)
+        if _is_register(wb):
+            raise ValueError("it is a risk register made for reading, and is not imported. Change the risks in "
+                             "RiskMesh, or use the full Excel export, which can be edited and imported")
+        return wb
     except ValueError:
         raise
     except Exception as e:  # BadZipFile, KeyError, InvalidFileException, XML errors ...

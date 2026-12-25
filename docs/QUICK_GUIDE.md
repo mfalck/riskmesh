@@ -176,4 +176,5 @@ and what a control is worth stay in RiskMesh.
 - [SHEET_IMPORT.md](SHEET_IMPORT.md): your own sheet into the register
 - [ROLE_DASHBOARD.md](ROLE_DASHBOARD.md): the overview per role
 - [MANAGEMENT_REPORT.md](MANAGEMENT_REPORT.md): the report for the board
+- [RISK_REGISTER.md](RISK_REGISTER.md): the risk register in Excel, for reading
 - [THREATS.md](THREATS.md): threats, weaknesses and MITRE ATT&CK

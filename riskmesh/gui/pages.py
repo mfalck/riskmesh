@@ -50,6 +50,7 @@ from .dialogs import (
     ControlTestDialog,
     CorrelationDialog,
     CustomerDialog,
+    CustomerReportDialog,
     DimensionDialog,
     DoraMajorIncidentsDialog,
     DriverDialog,
@@ -70,6 +71,7 @@ from .dialogs import (
     PolicyDialog,
     PromoteDialog,
     ReferencePreviewDialog,
+    RegisterDialog,
     ResponseTimesDialog,
     RiskDialog,
     RiskEventDialog,
@@ -523,6 +525,10 @@ class RisksPage(Page):
             b.clicked.connect(slot)
             self.edit_buttons.append(b)
             bar.addWidget(b)
+        register = QPushButton("Risk register…")
+        register.setToolTip("The risks with owners, controls and figures, as Excel to read or send on")
+        register.clicked.connect(self.save_register)
+        bar.addWidget(register)
         self.layout_.addLayout(bar)
         self.table = Table(["Risk", "Organisation", "Type", "Frequency", "Loss per event", "Inherent",
                             "Residual", "Expected loss / year"], numeric=[7])
@@ -535,6 +541,10 @@ class RisksPage(Page):
         split.addWidget(self.profile)
         split.setSizes([300, 460])
         self.layout_.addWidget(split, 1)
+
+    def save_register(self) -> None:
+        shown = [self.table.item(i, 0).data(Qt.UserRole) for i in range(self.table.rowCount())]
+        RegisterDialog(self.svc, self.unit.currentData() or None, shown, self).exec()
 
     def import_sheet(self) -> None:
         """An organisation's own assessment sheet: columns, preview, scale, import."""
@@ -1194,7 +1204,10 @@ class ReportsPage(Page):
         report = QPushButton("Management report…")
         report.setToolTip("What the figures say, for management and the board, as Word or PowerPoint")
         report.clicked.connect(lambda: ManagementReportDialog(self.svc, self).exec())
-        for w in (QLabel("Period"), self.key, self.note, close, reopen, card, report):
+        register = QPushButton("Risk register…")
+        register.setToolTip("The risks with owners, controls and figures, as Excel to read or send on")
+        register.clicked.connect(lambda: RegisterDialog(self.svc, parent=self).exec())
+        for w in (QLabel("Period"), self.key, self.note, close, reopen, card, report, register):
             bar.addWidget(w)
         bar.addStretch()
         self.layout_.addLayout(bar)
@@ -1618,6 +1631,11 @@ class ThirdPartyPage(Page):
                            "would ask about")
         reports.clicked.connect(lambda: AssuranceReportsDialog(self.svc, self, self.can_edit).exec())
         bar.addWidget(reports)
+        customer = QPushButton("Customer report…")
+        customer.setToolTip("For the selected customer: what it should know about our services, as Word or a page to "
+                            "print")
+        customer.clicked.connect(self.save_customer_report)
+        bar.addWidget(customer)
         dora = QPushButton("DORA register extract…")
         dora.setToolTip("For the selected customer: what its DORA register of information needs from us")
         dora.clicked.connect(self.export_dora)
@@ -1794,6 +1812,13 @@ class ThirdPartyPage(Page):
                 lines.append(f"{label}: {x[field]}: {', '.join(x['suppliers'])}; {len(x['services_hit'])} services{share}")
         lines += [f"Note: {n}" for n in r["notes"]]
         self.exposure.setPlainText("\n".join(lines))
+
+    def save_customer_report(self) -> None:
+        key = self.table.selected_key()
+        if not key or self._tab() != "Customers":
+            QMessageBox.information(self, "Customer report", "Select a customer first.")
+            return
+        CustomerReportDialog(self.svc, key, self).exec()
 
     def export_dora(self) -> None:
         key = self.table.selected_key()

@@ -10,13 +10,15 @@ cover every part, and that every relationship points at a part in the file.
 import io
 import zipfile
 from datetime import datetime, timezone
-from typing import List, Optional, Sequence, Tuple
+from typing import List, Optional, Sequence, Tuple, Union
 from xml.sax.saxutils import escape
 
 NS_W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 NS_R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 NS_A = "http://schemas.openxmlformats.org/drawingml/2006/main"
 NS_P = "http://schemas.openxmlformats.org/presentationml/2006/main"
+NS_WP = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+NS_PIC = "http://schemas.openxmlformats.org/drawingml/2006/picture"
 NS_PKG_REL = "http://schemas.openxmlformats.org/package/2006/relationships"
 REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
 XML_HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
@@ -50,13 +52,13 @@ def _app() -> str:
             '<Application>RiskMesh</Application></Properties>')
 
 
-def _zip(parts: Sequence[Tuple[str, str]]) -> bytes:
+def _zip(parts: Sequence[Tuple[str, Union[str, bytes]]]) -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         for name, text in parts:
             info = zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0))
             info.compress_type = zipfile.ZIP_DEFLATED
-            z.writestr(info, text.encode("utf-8"))
+            z.writestr(info, text if isinstance(text, bytes) else text.encode("utf-8"))
     return buf.getvalue()
 
 
@@ -68,6 +70,7 @@ class Document:
     def __init__(self, title: str):
         self.title = title
         self.body: List[str] = []
+        self.pictures: List[Tuple[str, bytes]] = []    # (png or jpeg, the file)
 
     @staticmethod
     def _run(text: str, bold: bool = False, italic: bool = False, size: Optional[int] = None,
@@ -85,6 +88,21 @@ class Document:
     def paragraph(self, text: str = "", bold: bool = False, italic: bool = False, size: Optional[int] = None,
                   color: Optional[str] = None) -> None:
         self.body.append(f"<w:p>{self._run(text, bold, italic, size, color) if text else ''}</w:p>")
+
+    def picture(self, data: bytes, kind: str, width: int, height: int, name: str = "Logo") -> None:
+        """A picture (kind "png" or "jpeg") on a line of its own; the size is in pixels."""
+        self.pictures.append((kind, data))
+        n = len(self.pictures)
+        size = f'cx="{width * 9525}" cy="{height * 9525}"'
+        self.body.append(
+            f'<w:p><w:r><w:drawing><wp:inline xmlns:wp="{NS_WP}" distT="0" distB="0" distL="0" distR="0">'
+            f'<wp:extent {size}/><wp:docPr id="{n}" name="{_x(name)}" descr="{_x(name)}"/>'
+            f'<a:graphic xmlns:a="{NS_A}"><a:graphicData uri="{NS_PIC}"><pic:pic xmlns:pic="{NS_PIC}">'
+            f'<pic:nvPicPr><pic:cNvPr id="{n}" name="{_x(name)}"/><pic:cNvPicPr/></pic:nvPicPr>'
+            f'<pic:blipFill><a:blip r:embed="rIdP{n}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>'
+            f'<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext {size}/></a:xfrm>'
+            '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic>'
+            '</wp:inline></w:drawing></w:r></w:p>')
 
     def label_value(self, pairs: Sequence[Tuple[str, str]]) -> None:
         """Key figures: a two-column table without borders."""
@@ -148,7 +166,8 @@ class Document:
             f'{XML_HEAD}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
             '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
             '<Default Extension="xml" ContentType="application/xml"/>'
-            '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.'
+            + "".join(f'<Default Extension="{k}" ContentType="image/{k}"/>' for k in sorted({k for k, _ in self.pictures}))
+            + '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.'
             'wordprocessingml.document.main+xml"/>'
             '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.'
             'wordprocessingml.styles+xml"/>'
@@ -164,7 +183,9 @@ class Document:
                 f'Type="{REL}metadata/core-properties"',
                 'Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties"')),
             ("word/document.xml", document),
-            ("word/_rels/document.xml.rels", _rels([("rId1", "styles", "styles.xml")])),
+            ("word/_rels/document.xml.rels", _rels([("rId1", "styles", "styles.xml")] + [
+                (f"rIdP{n}", "image", f"media/image{n}.{k}") for n, (k, _) in enumerate(self.pictures, start=1)])),
+            *((f"word/media/image{n}.{k}", data) for n, (k, data) in enumerate(self.pictures, start=1)),
             ("word/styles.xml", styles),
             ("docProps/core.xml", _core(self.title)),
             ("docProps/app.xml", _app()),

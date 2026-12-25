@@ -1,6 +1,7 @@
 """
 Customer assurance report: everything one customer should know about the
-services we deliver to it, on one page they can print or save as PDF.
+services we deliver to it, as a Word document or a page they can print or save
+as PDF, in English or Danish.
 
 - the services it uses and the suppliers behind them, by rank (DORA);
 - the risks that can disrupt those services, with and without controls, and
@@ -18,13 +19,15 @@ check later that the copy they hold is the one we issued.
 
 import html
 from datetime import date, datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple
 
-from ..domain import audit
+from ..domain import audit, ooxml
 from ..domain.compound import AccuracyError
-from ..domain.errors import DomainError
+from ..domain.errors import DomainError, ValidationError
 from ..domain.models import Incident, Objective
+from ..gui.i18n import translated  # texts only: it needs no Qt
 from .core import ServiceCore
+from .management_report import Formatter
 from .third_party import CRITICAL_FUNCTION_NOT_RATED
 
 if TYPE_CHECKING:  # the assembled service: the areas this module calls
@@ -38,6 +41,105 @@ REPORT_VERSION = "5"  # 2: without the root causes of incidents; 3: says how the
 REPORT_TRIALS = 50_000  # simulated years when the report simulates (see engine_for)
 
 
+LANGUAGES = ("en", "da")
+MUTED = "595959"
+Block = Tuple[Any, ...]     # (kind, content): heading, text, muted, bullets, or table with head, rows, right-aligned
+
+TEXT: Dict[str, Dict[str, str]] = {
+    "title": {"en": "Assurance report", "da": "Kunderapport"},
+    "from": {"en": "From {}", "da": "Fra {}"},
+    "the_provider": {"en": "the provider", "da": "leverandøren"},
+    "regulation": {"en": "Regulation: {}", "da": "Regulering: {}"},
+    "critical_function": {"en": "supports a critical or important function",
+                          "da": "understøtter en kritisk eller vigtig funktion"},
+    "contract": {"en": "contract {} – {}", "da": "kontrakt {} – {}"},
+    "notify": {"en": "we notify incidents within {} h", "da": "vi underretter om hændelser inden for {} t."},
+    "hours": {"en": "h", "da": "t."},
+    "none": {"en": "None.", "da": "Ingen."},
+    "services": {"en": "Services we deliver to you", "da": "Services, vi leverer til jer"},
+    "services_head": {"en": "Service|Criticality|Recovery time (RTO)|Recovery point (RPO)",
+                      "da": "Service|Kritikalitet|Genopretningstid (RTO)|Datatab højst (RPO)"},
+    "suppliers": {"en": "Suppliers behind them", "da": "Leverandører bag dem"},
+    "chain_head": {"en": "Service|Rank|Provider|LEI|Serves", "da": "Service|Led|Leverandør|LEI|Leverer til"},
+    "suppliers_head": {"en": "Supplier|Level|Country", "da": "Leverandør|Niveau|Land"},
+    "direct": {"en": "direct", "da": "direkte"},
+    "fourth": {"en": "fourth party", "da": "underleverandør"},
+    "risks": {"en": "Risks to these services", "da": "Risici for disse services"},
+    "risks_head": {"en": "Risk|Likelihood (1-5, with controls)|Chance of at least one event a year",
+                   "da": "Risiko|Sandsynlighed (1-5, med kontroller)|Chance for mindst én hændelse om året"},
+    "controls": {"en": "Controls and their latest test", "da": "Kontroller og deres seneste test"},
+    "controls_head": {"en": "Control|Type|Status|Last test|Result", "da": "Kontrol|Type|Status|Seneste test|Resultat"},
+    "loss": {"en": "Annual loss (with controls)", "da": "Tab om året (med kontroller)"},
+    "loss_head": {"en": " |Expected|Typical year (P50)|Bad year (P80)|Very bad year (P90)",
+                  "da": " |Forventet|Typisk år (P50)|Dårligt år (P80)|Meget dårligt år (P90)"},
+    "loss_row": {"en": "Your loss from outages of our services", "da": "Jeres tab ved nedbrud af vores services"},
+    "far": {"en": "One year in 100 costs {} or more (P99). Few data reach that far, so it says less than the others.",
+            "da": "Ét år ud af 100 koster {} eller mere (P99). Få data rækker så langt, så det siger mindre end de "
+                  "andre."},
+    "penalties": {"en": "Outage penalties to you (our exposure)", "da": "Bod til jer ved nedbrud (vores eksponering)"},
+    "penalties_text": {"en": "Expected {} a year; in a bad year (1 in 10) {} or more; 1 in 100 {} or more.",
+                       "da": "Forventet {} om året; i et dårligt år (1 ud af 10) {} eller mere; 1 ud af 100 {} eller "
+                             "mere."},
+    "simulated": {"en": "From {} simulated years, so that risks that go together count.",
+                  "da": "Fra {} simulerede år, så det tæller med, at nogle risici rammer sammen."},
+    "exact": {"en": "Calculated exactly.", "da": "Beregnet præcist."},
+    "exact_with": {"en": "Calculated exactly, including that some risks go together.",
+                   "da": "Beregnet præcist, også at nogle risici rammer sammen."},
+    "exact_without": {"en": "Calculated exactly, but as if the risks were independent, which they are not: bad years "
+                            "are worse than shown.",
+                      "da": "Beregnet præcist, men som om risiciene var uafhængige, hvilket de ikke er: dårlige år er "
+                            "værre end vist."},
+    "conditions": {"en": "How far these figures can be relied on", "da": "Hvor langt tallene holder"},
+    "fit": {"en": "Fit for:", "da": "Kan bruges til:"},
+    "cautions": {"en": "Conditions and cautions:", "da": "Betingelser og forbehold:"},
+    "objectives": {"en": "Our objectives for these services", "da": "Vores mål for disse services"},
+    "objectives_head": {"en": "Objective|Criticality|KPI", "da": "Mål|Kritikalitet|KPI"},
+    "incidents": {"en": "Incidents in the last 12 months", "da": "Hændelser i de seneste 12 måneder"},
+    "incidents_head": {"en": "Incident|Detected|Status|Notify by|Notified|On time",
+                       "da": "Hændelse|Opdaget|Status|Underret senest|Underrettet|Til tiden"},
+    "no_incidents": {"en": "No incidents affected your services.", "da": "Ingen hændelser har ramt jeres services."},
+    "n_sent": {"en": "yes", "da": "ja"},
+    "n_late": {"en": "late", "da": "for sent"},
+    "n_not_sent": {"en": "not notified", "da": "ikke underrettet"},
+    "n_overdue": {"en": "overdue", "da": "over fristen"},
+    "open_points": {"en": "Open points", "da": "Åbne punkter"},
+    "print": {"en": "Use your browser's Print (Ctrl+P) and \"Save as PDF\" to keep a copy.",
+              "da": "Brug browserens Udskriv (Ctrl+P) og \"Gem som PDF\" for at beholde en kopi."},
+    "period": {"en": "latest closed period {} (facts {}…)", "da": "seneste lukkede periode {} (tal {}…)"},
+    "no_period": {"en": "no closed reporting period yet", "da": "ingen lukket rapporteringsperiode endnu"},
+    "prepared": {"en": "Prepared from RiskMesh by {} at {}; audit chain entry {} ({}…), {}.",
+                 "da": "Lavet fra RiskMesh af {} den {}; post {} i revisionsloggen ({}…), {}."},
+    "fingerprint": {"en": "Report fingerprint (SHA-256 of its content): {}",
+                    "da": "Rapportens fingeraftryk (SHA-256 af indholdet): {}"},
+    "demo": {"en": "DEMO DATA: invented figures.", "da": "DEMODATA: en opdigtet organisation, ikke rigtige tal."},
+    "sandbox": {"en": "SANDBOX: a temporary analysis, not the overall risk picture.",
+                "da": "SANDKASSE: en midlertidig analyse, ikke det samlede risikobillede."},
+}
+
+
+class CustomerFormatter(Formatter):
+    texts = TEXT
+
+    def decimal(self, value: float) -> str:
+        text = f"{value:g}"
+        return text.replace(".", ",") if self.language == "da" else text
+
+    def word(self, value: Optional[str]) -> str:
+        """A status or type of ours (IN_PROGRESS) as a word."""
+        return translated(value.replace("_", " ").capitalize(), self.language) if value else "–"
+
+    def point(self, text: str) -> str:
+        """An open point: 'name: what is missing'. The name is the user's own and stays as it is."""
+        whole = translated(text, self.language)
+        at = text.find(": ")
+        while whole == text and at >= 0:   # a name can hold ': ' itself
+            what = text[at + 2:]
+            if translated(what, self.language) != what:
+                return text[:at + 2] + translated(what, self.language)
+            at = text.find(": ", at + 1)
+        return whole
+
+
 class CustomerReport(ServiceCore):
     """Mixin for RiskService."""
 
@@ -48,6 +150,9 @@ class CustomerReport(ServiceCore):
         @property
         def currency_code(self) -> str: ...
         def _graph(self) -> Dict[str, Any]: ...
+        @staticmethod
+        def _conditions_in(conditions: Dict[str, List[str]], language: str,
+                           slips: Sequence[str] = ()) -> Dict[str, List[str]]: ...
         def customer_profile(self, customer_id: str) -> Dict[str, Any]: ...
         def dora_extract(self, customer_id: str) -> Dict[str, Any]: ...
         def incident_deadlines(self, incident_id: str, now: Optional[datetime] = None,
@@ -178,115 +283,167 @@ class CustomerReport(ServiceCore):
             body["sandbox_notice"] = temporary
         return {**body, "report_hash": audit.sha256(body)}
 
-    # -- printable page ---------------------------------------------------------------------------
+    # -- the report as a document -------------------------------------------------------------------
 
-    def customer_report_html(self, customer_id: str) -> str:
+    @staticmethod
+    def _customer_blocks(r: Dict[str, Any], f: "CustomerFormatter") -> List[Block]:
+        """What the page and the Word document say, in order: written once, so the two never differ."""
+        out: List[Block] = []
+
+        def table(heading: str, head: str, rows: List[List[Any]], right: Tuple[int, ...] = (), empty: str = "none") -> None:
+            out.append(("heading", f.t(heading)))
+            if rows:
+                out.append(("table", f.t(head).split("|"), [["–" if v in (None, "") else str(v) for v in row]
+                                                             for row in rows], right))
+            else:
+                out.append(("muted", f.t(empty)))
+
+        def hours(v: Optional[float]) -> str:
+            return "–" if v is None else f"{f.decimal(v)} {f.t('hours')}"
+
+        def when(v: Optional[str]) -> str:
+            return v.replace("T", " ") if v else "–"
+
+        table("services", "services_head", [[s["name"], f.word(s["criticality"]), hours(s.get("rto_hours")),
+                                             hours(s.get("rpo_hours"))] for s in r["services"]])
+        if r["supply_chain"]:
+            table("suppliers", "chain_head", [[x["service"], x["rank"], x["provider"], x["lei"], x["recipient"]]
+                                              for x in r["supply_chain"]])
+        else:
+            table("suppliers", "suppliers_head", [[s["name"], f.t("direct" if s["depth"] == 1 else "fourth"),
+                                                   s.get("country")] for s in r["suppliers"]])
+        table("risks", "risks_head", [[x["name"], x["likelihood"], f"{x['annual_probability']:.0%}"]
+                                      for x in r["risks"]], right=(1, 2))
+        table("controls", "controls_head", [[x["name"], f.word(x["type"]), f.word(x["status"]), x["last_test"],
+                                             f.word(x["last_result"])] for x in r["controls"]])
+        m = r.get("method") or {}
+        note = m.get("note")
+        how = f.t("simulated", f.number(m["n_trials"])) if m.get("engine") == "monte_carlo" else \
+            f.t("exact") if not note else f.t("exact_without" if note.startswith("Exact, as if") else "exact_with")
+        own, owed = (r.get("analysis") or {}).get("customer"), r["penalty_exposure"]
+        if own:
+            table("loss", "loss_head", [[f.t("loss_row"), *(f.money(own[k]) for k in ("mean", "p50", "p80", "p90"))]],
+                  right=(1, 2, 3, 4))
+            out.append(("muted", f.t("far", f.money(own["p99"]))))
+        if owed:
+            out += [("heading", f.t("penalties")),
+                    ("text", f.t("penalties_text", *(f.money(owed[k]) for k in ("mean", "p90", "p99"))))]
+        if own or owed:
+            out.append(("muted", how))
+        if r.get("conditions"):
+            out += [("heading", f.t("conditions")), ("text", f.t("fit")), ("bullets", r["conditions"]["fit_for"])]
+            if r["conditions"]["cautions"]:
+                out += [("text", f.t("cautions")), ("bullets", r["conditions"]["cautions"])]
+        if r["objectives"]:
+            table("objectives", "objectives_head", [[o["name"], f.word(o["criticality"]), o.get("kpi")]
+                                                    for o in r["objectives"]])
+        table("incidents", "incidents_head", [
+            [i["title"], when(i["detected_at"]), f.word(i["status"]), when(i["notify_by"]), when(i["notified_at"]),
+             f.t("n_" + i["notification"]) if "n_" + str(i["notification"]) in TEXT else "–"]
+            for i in r["incidents"]], empty="no_incidents")
+        if r["open_points"]:
+            out += [("heading", f.t("open_points")), ("bullets", [f.point(x) for x in r["open_points"]])]
+        return out
+
+    def _customer_document(self, customer_id: str, language: str) -> Dict[str, Any]:
+        """The report's content in a language: title, facts under it, warnings, blocks and the last lines."""
+        if language not in LANGUAGES:
+            raise ValidationError(f"language must be one of {', '.join(LANGUAGES)}.")
         r = self.customer_report(customer_id)
-        e = html.escape
+        if r.get("conditions"):
+            r["conditions"] = self._conditions_in(r["conditions"], language)
+        f = CustomerFormatter(language, r["currency"])
+        c, p, integ = r["customer"], r["provider"], r["integrity"]
+        facts = [f.t("from", p["name"] or f.t("the_provider"))]
+        if p["lei"]:
+            facts.append(f"LEI {p['lei']}")
+        facts.append(r["generated_at"][:10])
+        regs = ", ".join(x.replace("_", " ") for x in c["regulations"]) or "–"
+        terms = [f.t("regulation", regs)]
+        if c["critical_function"]:
+            terms.append(f.t("critical_function"))
+        if c["contract_start"] or c["contract_end"]:
+            terms.append(f.t("contract", c["contract_start"] or "?", c["contract_end"] or "?"))
+        if c["notification_hours"] is not None:
+            terms.append(f.t("notify", f.decimal(c["notification_hours"])))
+        period = integ["period"]
+        closed = f.t("period", period["key"], (period["facts_hash"] or "")[:16]) if period else f.t("no_period")
+        return {"title": f"{f.t('title')}: {c['name']}", "facts": [" · ".join(facts), " · ".join(terms)],
+                "demo": f.t("demo") if r.get("demo_notice") and language != "en" else r.get("demo_notice"),
+                "sandbox": f.t("sandbox") if r.get("sandbox_notice") and language != "en" else r.get("sandbox_notice"),
+                "blocks": self._customer_blocks(r, f), "f": f,
+                "last": [f.t("prepared", r["generated_by"], r["generated_at"], integ["audit_seq"],
+                             integ["audit_head"][:16], closed), f.t("fingerprint", r["report_hash"])]}
+
+    def customer_report_docx(self, customer_id: str, language: str = "en") -> bytes:
+        """The report as a Word document, in English or Danish."""
+        d = self._customer_document(customer_id, language)
+        doc = ooxml.Document(d["title"])
+        logo = self.logo()  # not part of the report's content, so not of its fingerprint either
+        if logo:
+            doc.picture(logo.data, logo.format, *logo.scaled(56))
+        doc.heading(d["title"], 0)
+        for text, color in ((d["demo"], "B45309"), (d["sandbox"], "0369A1")):
+            if text:
+                doc.paragraph(text, bold=True, color=color)
+        for line in d["facts"]:
+            doc.paragraph(line, color=MUTED)
+        for kind, *what in d["blocks"]:
+            if kind == "heading":
+                doc.heading(what[0], 1)
+            elif kind == "table":
+                head, rows, right = what
+                doc.table([head, *rows], right=right)
+            elif kind == "bullets":
+                doc.bullets(what[0])
+            else:
+                doc.paragraph(what[0], italic=kind == "muted", color=MUTED if kind == "muted" else None)
+        doc.paragraph()
+        for line in d["last"]:
+            doc.paragraph(line, size=8, color=MUTED)
+        return doc.save()
+
+    def customer_report_html(self, customer_id: str, language: str = "en") -> str:
+        """The report as a page to print or save as PDF, in English or Danish."""
+        d = self._customer_document(customer_id, language)
+        f, e = d["f"], html.escape
         logo = self.logo()  # not part of the report's content, so not of its fingerprint either
         logo_tag = ""
         if logo:
             w, h = logo.scaled(56)
             logo_tag = f'<img class="logo" src="{logo.data_uri()}" width="{w}" height="{h}" alt="Logo">'
 
-        code = r.get("currency") or self.currency_code
+        def block(kind: str, *what: Any) -> str:
+            if kind == "heading":
+                return f"<h2>{e(what[0])}</h2>"
+            if kind == "bullets":
+                return "<ul>" + "".join(f"<li>{e(x)}</li>" for x in what[0]) + "</ul>"
+            if kind == "table":
+                head, rows, right = what
+                cell = lambda tag, i, v: f"<{tag}{' class=num' if i in right else ''}>{e(v)}</{tag}>"
+                return ("<table><thead><tr>" + "".join(cell("th", i, h) for i, h in enumerate(head))
+                        + "</tr></thead><tbody>" + "".join("<tr>" + "".join(cell("td", i, v) for i, v in enumerate(row))
+                                                           + "</tr>" for row in rows) + "</tbody></table>")
+            return f"<p{' class=muted' if kind == 'muted' else ''}>{e(what[0])}</p>"
 
-        def money(v) -> str:
-            return "–" if v is None else f"{v:,.0f} {code}".replace(",", ".")
-
-        def table(headers: List[str], rows: List[List[Any]], empty: str = "None.") -> str:
-            if not rows:
-                return f"<p class='muted'>{e(empty)}</p>"
-            head = "".join(f"<th>{e(h)}</th>" for h in headers)
-            body = "".join("<tr>" + "".join(f"<td>{e('' if v is None else str(v))}</td>" for v in row) + "</tr>"
-                           for row in rows)
-            return f"<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>"
-
-        c, p = r["customer"], r["provider"]
-        regs = ", ".join(x.replace("_", " ") for x in c["regulations"]) or "–"
-        sections = [
-            "<h2>Services we deliver to you</h2>" + table(
-                ["Service", "Criticality", "Recovery time (RTO)", "Recovery point (RPO)"],
-                [[s["name"], s["criticality"].title(), f"{s['rto_hours']:g} h" if s.get("rto_hours") is not None else "–",
-                  f"{s['rpo_hours']:g} h" if s.get("rpo_hours") is not None else "–"] for s in r["services"]]),
-            "<h2>Suppliers behind them</h2>" + (
-                table(["Rank", "Provider", "LEI", "Serves"],
-                      [[x["rank"], x["provider"], x["lei"] or "–", x["recipient"]] for x in r["supply_chain"]])
-                if r["supply_chain"] else
-                table(["Supplier", "Level", "Country"],
-                      [[s["name"], "direct" if s["depth"] == 1 else "fourth party", s.get("country") or "–"]
-                       for s in r["suppliers"]])),
-            "<h2>Risks to these services</h2>" + table(
-                ["Risk", "Likelihood (1-5, with controls)", "Chance of at least one event a year"],
-                [[x["name"], x["likelihood"], f"{x['annual_probability']:.0%}"] for x in r["risks"]]),
-            "<h2>Controls and their latest test</h2>" + table(
-                ["Control", "Type", "Status", "Last test", "Result"],
-                [[x["name"], x["type"].title(), x["status"].replace("_", " ").title(), x["last_test"] or "–",
-                  (x["last_result"] or "–").title()] for x in r["controls"]]),
-        ]
-        a = r.get("analysis") or {}
-        m = r.get("method") or {}
-        how = (f"From {m['n_trials']:,} simulated years, so that risks that go together count."
-               if m.get("engine") == "monte_carlo" else
-               "Calculated exactly." + (" " + m["note"] if m.get("note") else ""))
-        how_shown = False
-        if a.get("customer"):
-            x = a["customer"]
-            rows = [["Your loss from outages of our services", money(x["mean"]), money(x["p50"]),
-                     money(x["p80"]), money(x["p99"])]]
-            sections.append("<h2>Annual loss (with controls)</h2>" + table(
-                ["", "Expected", "Typical year (P50)", "Bad year (P80)", "1 in 100 (P99)"], rows)
-                + f"<p class='muted'>{html.escape(how)}</p>")
-            how_shown = True
-        if r["penalty_exposure"]:
-            x = r["penalty_exposure"]
-            sections.append("<h2>Outage penalties to you (our exposure)</h2>"
-                            f"<p>Expected {money(x['mean'])} a year; in a bad year (1 in 10) {money(x['p90'])}; "
-                            f"1 in 100 {money(x['p99'])}.</p>"
-                            + ("" if how_shown else f"<p class='muted'>{html.escape(how)}</p>"))
-        if r.get("conditions"):
-            cond = r["conditions"]
-            sections.append("<h2>How far these figures can be relied on</h2><p>Fit for:</p><ul>"
-                            + "".join(f"<li>{e(x)}</li>" for x in cond["fit_for"]) + "</ul>"
-                            + ("<p>Conditions and cautions:</p><ul>" + "".join(f"<li>{e(x)}</li>" for x in cond["cautions"])
-                               + "</ul>" if cond["cautions"] else ""))
-        if r["objectives"]:
-            sections.append("<h2>Our objectives for these services</h2>" + table(
-                ["Objective", "Criticality", "KPI"],
-                [[o["name"], o["criticality"].replace("_", " ").title(), o.get("kpi") or "–"] for o in r["objectives"]]))
-        sections.append("<h2>Incidents in the last 12 months</h2>" + table(
-            ["Incident", "Detected", "Status", "Notify by", "Notified", "On time"],
-            [[i["title"], i["detected_at"].replace("T", " "), i["status"].title(), (i["notify_by"] or "–").replace("T", " "),
-              (i["notified_at"] or "–").replace("T", " "),
-              {"sent": "yes", "late": "late", "not_sent": "not notified", "overdue": "overdue"}.get(i["notification"], "–")]
-             for i in r["incidents"]], "No incidents affected your services."))
-        if r["open_points"]:
-            sections.append("<h2>Open points</h2><ul>" + "".join(f"<li>{e(x)}</li>" for x in r["open_points"]) + "</ul>")
-        integ = r["integrity"]
-        period = (f"latest closed period {e(integ['period']['key'])} (facts {e((integ['period']['facts_hash'] or '')[:16])}…)"
-                  if integ["period"] else "no closed reporting period yet")
         return f"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>Assurance report – {e(c['name'])}</title>
+<html lang="{language}"><head><meta charset="utf-8"><title>{e(d['title'])}</title>
 <style>
  body {{ font: 14px/1.5 system-ui, -apple-system, Segoe UI, sans-serif; color: #111827; max-width: 860px; margin: 2rem auto; padding: 0 1.5rem; }}
  h1 {{ font-size: 1.6rem; margin-bottom: .2rem; }} h2 {{ font-size: 1.1rem; margin-top: 1.8rem; border-bottom: 1px solid #e5e7eb; padding-bottom: .2rem; }}
  table {{ border-collapse: collapse; width: 100%; font-size: 13px; }} th, td {{ text-align: left; padding: .35rem .5rem; border-bottom: 1px solid #f1f5f9; }}
- th {{ color: #475569; font-weight: 600; }} .muted {{ color: #64748b; }} .meta {{ color: #475569; }}
+ th {{ color: #475569; font-weight: 600; }} .num {{ text-align: right; }} .muted {{ color: #64748b; }} .meta {{ color: #475569; }}
  footer {{ margin-top: 2.5rem; font-size: 11px; color: #64748b; border-top: 1px solid #e5e7eb; padding-top: .6rem; word-break: break-all; }}
  .demo {{ background: #fef3c7; border: 2px solid #b45309; color: #78350f; font-weight: 700; padding: .6rem .8rem; border-radius: 6px; }}
  .logo {{ float: right; margin: 0 0 .5rem 1rem; max-width: 40%; height: auto; }}
  .sandbox {{ background: #e0f2fe; border: 2px solid #0369a1; color: #0c4a6e; font-weight: 700; padding: .6rem .8rem; border-radius: 6px; }}
  @media print {{ body {{ margin: 0; }} .noprint {{ display: none; }} h2 {{ break-after: avoid; }} tr {{ break-inside: avoid; }} }}
 </style></head><body>
-<p class="noprint muted">Use your browser's Print (Ctrl+P) and "Save as PDF" to keep a copy.</p>
-{('<p class="demo">' + e(r['demo_notice']) + '</p>') if r.get('demo_notice') else ''}
-{('<p class="sandbox">' + e(r['sandbox_notice']) + '</p>') if r.get('sandbox_notice') else ''}
-{logo_tag}<h1>Assurance report: {e(c['name'])}</h1>
-<p class="meta">From {e(p['name'] or 'the provider')}{(' · LEI ' + e(p['lei'])) if p['lei'] else ''} · {e(r['generated_at'][:10])}<br>
-Regulation: {e(regs)}{' · supports a critical or important function' if c['critical_function'] else ''}
-{(' · contract ' + e(c['contract_start'] or '?') + ' – ' + e(c['contract_end'] or '?')) if (c['contract_start'] or c['contract_end']) else ''}
-{(' · we notify incidents within ' + format(c['notification_hours'], 'g') + ' h') if c['notification_hours'] is not None else ''}</p>
-{''.join(sections)}
-<footer>Prepared from RiskMesh by {e(r['generated_by'])} at {e(r['generated_at'])}; audit chain entry {integ['audit_seq']} ({e(integ['audit_head'][:16])}…), {period}.<br>
-Report fingerprint (SHA-256 of its content): {e(r['report_hash'])}</footer>
+<p class="noprint muted">{e(f.t('print'))}</p>
+{('<p class="demo">' + e(d['demo']) + '</p>') if d['demo'] else ''}
+{('<p class="sandbox">' + e(d['sandbox']) + '</p>') if d['sandbox'] else ''}
+{logo_tag}<h1>{e(d['title'])}</h1>
+<p class="meta">{'<br>'.join(e(x) for x in d['facts'])}</p>
+{''.join(block(*b) for b in d['blocks'])}
+<footer>{'<br>'.join(e(x) for x in d['last'])}</footer>
 </body></html>"""

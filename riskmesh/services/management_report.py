@@ -13,7 +13,7 @@ fingerprint and the audit position on the last page say exactly which data the r
 import math
 import re
 from datetime import date, timedelta
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from ..domain import ooxml
 from ..domain.decisions import how_often
@@ -238,20 +238,23 @@ TEXT: Dict[str, Dict[str, str]] = {
 
 
 class Formatter:
+    texts = TEXT      # another report has its own
+
     def __init__(self, language: str, currency: str):
         self.language, self.currency = language, currency
 
     def t(self, key: str, *args: Any) -> str:
-        text = TEXT[key][self.language]
+        text = self.texts[key][self.language]
         return text.format(*args) if args else text
 
     def money(self, value: Optional[float]) -> str:
         if value is None:
             return "–"
+        return f"{self.number(value)} {self.currency}"
+
+    def number(self, value: float) -> str:
         text = f"{value:,.0f}"
-        if self.language == "da":
-            text = text.replace(",", ".")
-        return f"{text} {self.currency}"
+        return text.replace(",", ".") if self.language == "da" else text
 
     def short(self, value: Optional[float]) -> str:
         """Large amounts for slides: 1.2m / 1,2 mio."""
@@ -554,17 +557,20 @@ class ManagementReport:
     @staticmethod
     def _conditions(card: Dict[str, Any], language: str) -> Dict[str, List[str]]:
         """The model card's conditions in the report's language (the texts are those of the desktop application)."""
+        return ManagementReport._conditions_in(card["conditions"], language, card["inputs"].get("implausible") or [])
+
+    @staticmethod
+    def _conditions_in(conditions: Dict[str, List[str]], language: str, slips: Sequence[str] = ()) -> Dict[str, List[str]]:
         if language == "en":
-            return card["conditions"]
+            return conditions
         from ..gui.i18n import translated  # texts only: it needs no Qt
-        slips = card["inputs"].get("implausible") or []
 
         def say(text: str) -> str:
             for x in slips:                  # each a sentence of its own inside the caution
                 text = text.replace(x, translated(x, language))
             # 1,234,567 -> 1.234.567
             return re.sub(r"(?<=\d),(?=\d{3}(?!\d))", ".", translated(text, language))
-        return {k: [say(x) for x in texts] for k, texts in card["conditions"].items()}
+        return {k: [say(x) for x in texts] for k, texts in conditions.items()}
 
     @staticmethod
     def _above(unit_id: str, parent: Dict[str, Optional[str]]) -> List[str]:
