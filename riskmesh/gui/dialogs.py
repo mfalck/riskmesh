@@ -8,7 +8,7 @@ without a parent then lives until Python shuts down, where deleting it can crash
 
 import html
 import re
-from datetime import date
+from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from PySide6.QtCore import Qt
@@ -2854,13 +2854,20 @@ class CustomerReportDialog(QDialog):
         page = QPushButton("Web page…")
         page.setToolTip("A page to open in a browser, print or save as PDF")
         page.clicked.connect(self.save_page)
+        access = QPushButton("Customer's own access…")
+        access.setToolTip("Release a report you have read, and give the customer a token to fetch it with")
+        access.clicked.connect(self.open_access)
         close = QPushButton("Close")
         close.clicked.connect(self.accept)
-        for b in (word, page):
+        for b in (word, page, access):
             bar.addWidget(b)
         bar.addStretch()
         bar.addWidget(close)
         layout.addLayout(bar)
+
+    def open_access(self) -> None:
+        if self.customer.currentData():
+            CustomerAccessDialog(self.svc, self.customer.currentData(), self.language.currentData(), self).exec()
 
     def save_word(self) -> None:
         self.save("docx")
@@ -2892,6 +2899,181 @@ class CustomerReportDialog(QDialog):
             QApplication.restoreOverrideCursor()
         QMessageBox.information(self, "Customer report", f"Saved to {path}")
         return path
+
+
+class CustomerAccessDialog(QDialog):
+    """What a customer can fetch itself: releases of its report, and its tokens (services/customer_access.py)."""
+
+    STATES = {"draft": "Draft", "released": "Released", "withdrawn": "Withdrawn"}
+
+    def __init__(self, svc: RiskService, customer_id: str = "", language: str = "en", parent: Optional[QWidget] = None):
+        from .widgets import Table
+        super().__init__(parent)
+        self.svc, self.language = svc, language
+        self.customer_id = customer_id or min(svc.list_customers(), key=lambda c: c.name.lower()).id
+        self.admin = svc.role in (None, "admin")
+        self.setWindowTitle("Customer's own access")
+        self.resize(820, 600)
+        layout = QVBoxLayout(self)
+        name = QLabel(svc.get_customer(self.customer_id).name)
+        name.setProperty("heading", True)
+        layout.addWidget(name)
+        about = QLabel("The customer fetches the newest released report with its token, and can see nothing else. "
+                       "A draft is the report as it was when you prepared it: read it, then release it. It works "
+                       "when RiskMesh runs as a server with a login.")
+        about.setWordWrap(True)
+        layout.addWidget(about)
+        self.now = QLabel()
+        self.now.setWordWrap(True)
+        layout.addWidget(self.now)
+        self.releases = Table(["Report no.", "State", "Prepared", "Prepared by", "Released", "Released by"], numeric=[0])
+        layout.addWidget(self.releases, 1)
+        self.read_button, self.release_button, self.withdraw_button = self._bar(layout, (
+            ("Prepare a draft", self.prepare, True), ("Read…", self.read, True),
+            ("Release", self.release, self.admin), ("Withdraw…", self.withdraw, self.admin)))[1:]
+        layout.addWidget(QLabel("The customer's tokens"))
+        self.tokens = Table(["Name", "Created", "Expires", "Last used", "State"])
+        layout.addWidget(self.tokens, 1)
+        self.revoke_button = self._bar(layout, (("New token…", self.new_token, self.admin),
+                                                ("Revoke", self.revoke, self.admin)))[1]
+        self.releases.itemSelectionChanged.connect(self.show_chosen)
+        self.tokens.itemSelectionChanged.connect(self.show_chosen)
+        close = QPushButton("Close")
+        close.clicked.connect(self.accept)
+        end = QHBoxLayout()
+        end.addStretch()
+        end.addWidget(close)
+        layout.addLayout(end)
+        self.refresh()
+
+    @staticmethod
+    def _bar(layout: QVBoxLayout, buttons: Any) -> List[QPushButton]:
+        bar, made = QHBoxLayout(), []
+        for text, slot, allowed in buttons:
+            b = QPushButton(text)
+            b.setEnabled(allowed)
+            b.clicked.connect(slot)
+            bar.addWidget(b)
+            made.append(b)
+        bar.addStretch()
+        layout.addLayout(bar)
+        return made
+
+    def refresh(self) -> None:
+        when = lambda v: (v or "")[:16].replace("T", " ")
+        rows = self.svc.customer_releases(self.customer_id)
+        self.releases.fill([[r.number, self.STATES[r.status], when(r.created_at), r.prepared_by or "",
+                             when(r.released_at), r.released_by or ""] for r in rows], keys=[r.id for r in rows])
+        current = self.svc.current_customer_release(self.customer_id)
+        self.now.setText(f"The customer can fetch report {current.number} now." if current else
+                         "The customer can fetch nothing now.")
+        tokens = self.svc.customer_tokens(self.customer_id) if self.admin else []
+        now = datetime.now(timezone.utc).isoformat()
+        self.tokens.fill([[t.name or "", when(t.created_at), (t.expires_at or "")[:10], when(t.last_used_at),
+                           "revoked" if t.revoked else "expired" if (t.expires_at or "") < now else "working"]
+                          for t in tokens], keys=[t.id for t in tokens])
+        self.show_chosen()
+
+    def show_chosen(self) -> None:
+        key, token = self.releases.selected_key(), self.tokens.selected_key()
+        state = self.svc.get_customer_release(key).status if key else None
+        self.read_button.setEnabled(state is not None)
+        self.release_button.setEnabled(self.admin and state == "draft")
+        self.withdraw_button.setEnabled(self.admin and state == "released")
+        self.revoke_button.setEnabled(self.admin and token is not None)
+
+    def _do(self, work: Any) -> Any:
+        """Runs it, says why when it is refused, and shows what is there now. True or its result when it went well."""
+        from PySide6.QtWidgets import QApplication, QMessageBox
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        problem, done = None, None
+        try:
+            done = work()
+        except (DomainError, OSError, ValueError) as exc:
+            problem = str(exc)
+        finally:
+            QApplication.restoreOverrideCursor()
+        if problem:
+            QMessageBox.warning(self, "Customer's own access", problem)
+            return None
+        self.refresh()
+        return True if done is None else done
+
+    def prepare(self) -> None:
+        self._do(lambda: self.svc.prepare_customer_release(self.customer_id))
+
+    def read(self) -> None:
+        from PySide6.QtWidgets import QTextBrowser
+        key = self.releases.selected_key()
+        if not key:
+            return
+        page = self._do(lambda: self.svc.customer_release_html(key, self.language))
+        if not page:
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("What the customer gets")
+        dialog.resize(900, 700)
+        layout = QVBoxLayout(dialog)
+        text = QTextBrowser()
+        text.setOpenLinks(False)
+        text.setHtml(page)
+        layout.addWidget(text)
+        dialog.exec()
+
+    def release(self) -> None:
+        from PySide6.QtWidgets import QMessageBox
+        key = self.releases.selected_key()
+        if key and QMessageBox.question(self, "Release", "Have you read the draft? The customer can fetch it as soon "
+                                        "as it is released.") == QMessageBox.Yes:
+            self._do(lambda: self.svc.release_customer_report(key))
+
+    def withdraw(self) -> None:
+        from PySide6.QtWidgets import QInputDialog
+        key = self.releases.selected_key()
+        if not key:
+            return
+        reason, ok = QInputDialog.getText(self, "Withdraw", "Why is it withdrawn? The customer can then fetch nothing "
+                                          "until you release another. A copy it already has stays with it.")
+        if ok:
+            self._do(lambda: self.svc.withdraw_customer_release(key, reason))
+
+    def new_token(self) -> None:
+        from PySide6.QtWidgets import QInputDialog
+        days, ok = QInputDialog.getInt(self, "New token", "How many days does it last?", 365, 1, 366)
+        made = self._do(lambda: self.svc.issue_customer_token(self.customer_id, days=days)) if ok else None
+        if made:
+            self.show_token(made[0])
+
+    def show_token(self, token: str) -> None:
+        from PySide6.QtWidgets import QApplication
+        dialog = QDialog(self)
+        dialog.setWindowTitle("New token")
+        layout = QVBoxLayout(dialog)
+        about = QLabel("Give this token to the customer in a safe way. It is shown only now. It opens "
+                       "/api/customer-report, .html and .docx, and nothing else.")
+        about.setWordWrap(True)
+        layout.addWidget(about)
+        field = QLineEdit(token)
+        field.setReadOnly(True)
+        field.setMinimumWidth(460)
+        layout.addWidget(field)
+        copy_it = QPushButton("Copy the token")
+        copy_it.clicked.connect(lambda: QApplication.clipboard().setText(token))
+        close = QPushButton("Close")
+        close.clicked.connect(dialog.accept)
+        bar = QHBoxLayout()
+        bar.addWidget(copy_it)
+        bar.addStretch()
+        bar.addWidget(close)
+        layout.addLayout(bar)
+        dialog.exec()
+
+    def revoke(self) -> None:
+        from PySide6.QtWidgets import QMessageBox
+        key = self.tokens.selected_key()
+        if key and QMessageBox.question(self, "Revoke", "Revoke this token? It stops working at once.") \
+                == QMessageBox.Yes:
+            self._do(lambda: self.svc.revoke_customer_token(key))
 
 
 class ModelCardDialog(QDialog):

@@ -904,6 +904,75 @@ def _excel(args, svc: RiskService) -> int:
     return 0
 
 
+def _customer_release(args, svc: RiskService, cust) -> int:
+    releases = svc.customer_releases(cust.id)
+    newest = releases[0] if releases else None
+    if args.action == "list":
+        for r in releases:
+            print(f"{r.number:>3}  {r.status:<10} prepared {(r.created_at or '')[:16]} by {r.prepared_by}"
+                  + (f", released {r.released_at[:16]} by {r.released_by}" if r.released_at else "")
+                  + (f", withdrawn: {r.reason}" if r.reason else ""))
+        if not releases:
+            print(f"Nothing has been prepared for {cust.name}.")
+        return 0
+    if args.action == "prepare":
+        r = svc.prepare_customer_release(cust.id)
+        print(f"Draft {r.number} for {cust.name} is stored. Read it before you publish it:  riskmesh third-party "
+              f"release read \"{cust.name}\" --file report.docx")
+        return 0
+    if newest is None:
+        print(f"Error: nothing has been prepared for {cust.name}", file=sys.stderr)
+        return 1
+    if args.action == "read":
+        suffix = os.path.splitext(args.file or "")[1].lower()
+        if suffix not in (".docx", ".html", ".htm"):
+            print("Error: --file must end in .docx (Word) or .html (a page to print)", file=sys.stderr)
+            return 1
+        content = (svc.customer_release_docx(newest.id, args.language) if suffix == ".docx" else
+                   svc.customer_release_html(newest.id, args.language).encode("utf-8"))
+        with open(args.file, "wb") as f:
+            f.write(content)
+        print(f"Report {newest.number} ({newest.status}) for {cust.name} written to {args.file}")
+    elif args.action == "publish":
+        r = svc.release_customer_report(newest.id)
+        print(f"{cust.name} can fetch report {r.number} with its token.")
+    else:
+        current = svc.current_customer_release(cust.id)
+        if current is None:
+            print(f"Error: {cust.name} can fetch nothing now", file=sys.stderr)
+            return 1
+        svc.withdraw_customer_release(current.id, args.reason or "")
+        print(f"Report {current.number} is withdrawn: {cust.name} can fetch nothing until another is published.")
+    return 0
+
+
+def _customer_token(args, svc: RiskService, cust) -> int:
+    svc.need_role("admin")
+    tokens = svc.customer_tokens(cust.id)
+    if args.action == "create":
+        token, record = svc.issue_customer_token(cust.id, args.name, args.days)
+        print(f"Token for {cust.name} ('{record.name}', expires {(record.expires_at or '')[:10]}):")
+        print(token)
+        print("Store it now - it cannot be shown again. It only opens /api/customer-report, .html and .docx, and "
+              "only when RiskMesh runs with a login. Send it as:  Authorization: Bearer <token>")
+    elif args.action == "list":
+        for t in tokens:
+            print(f"{t.name:<30} {'revoked' if t.revoked else 'expires ' + (t.expires_at or '')[:10]:<20} "
+                  f"last used {(t.last_used_at or 'never')[:16]}")
+        if not tokens:
+            print(f"{cust.name} has no tokens.")
+    else:
+        hits = [t for t in tokens if not t.revoked and (not args.name or t.name == args.name)]
+        if not hits or (len(hits) > 1 and not args.name):
+            print("Error: " + ("no working token to revoke" if not hits else
+                               "the customer has several tokens: say which with --name"), file=sys.stderr)
+            return 1
+        for t in hits:
+            svc.revoke_customer_token(t.id)
+        print(f"{len(hits)} token(s) revoked.")
+    return 0
+
+
 def _find(items, name: str):
     hits = [x for x in items if x.id == name or x.name.lower() == name.lower()]
     return hits[0] if hits else None
@@ -1187,6 +1256,12 @@ def _third_party(args, svc: RiskService) -> int:
         with open(args.file, "wb") as f:
             f.write(content)
         print(f"Assurance report for {cust.name} written to {args.file} (read it before you send it)")
+    elif cmd in ("release", "token"):
+        cust = _find(svc.list_customers(), args.customer)
+        if not cust:
+            print(f"Error: no customer called {args.customer!r}", file=sys.stderr)
+            return 1
+        return _customer_release(args, svc, cust) if cmd == "release" else _customer_token(args, svc, cust)
     elif cmd == "dora":
         cust = _find(svc.list_customers(), args.customer)
         if not cust:
@@ -1724,6 +1799,20 @@ def build_parser() -> argparse.ArgumentParser:
     tpr.add_argument("customer", help="customer name")
     tpr.add_argument("file", help="the file to write: .docx (Word) or .html (open it and print / save as PDF)")
     tpr.add_argument("--language", choices=["en", "da"], default="en", help="the report's language (default en)")
+    tpl = tp_sub.add_parser("release", help="the report a customer can fetch itself: prepare, read, release, withdraw")
+    tpl.add_argument("action", choices=["list", "prepare", "read", "publish", "withdraw"],
+                     help="prepare: store the report as it is now as a draft; read: write the draft (or the latest) "
+                          "to --file; publish: the customer can fetch the draft; withdraw: it no longer can")
+    tpl.add_argument("customer", help="customer name")
+    tpl.add_argument("--file", help="read: the file to write, .docx (Word) or .html")
+    tpl.add_argument("--language", choices=["en", "da"], default="en", help="read: the report's language (default en)")
+    tpl.add_argument("--reason", help="withdraw: why (recorded)")
+    tpo = tp_sub.add_parser("token", help="a token with which a customer fetches the report released to it, and "
+                                          "nothing else")
+    tpo.add_argument("action", choices=["list", "create", "revoke"])
+    tpo.add_argument("customer", help="customer name")
+    tpo.add_argument("--name", help="what to call it (create), or which to revoke")
+    tpo.add_argument("--days", type=int, default=365, help="expires after this many days, at most 366 (default 365)")
     tpd = tp_sub.add_parser("dora", help="what a DORA customer's register of information needs from us")
     tpd.add_argument("customer", help="customer name")
     tpd.add_argument("--xlsx", metavar="FILE", help="also write it as an Excel workbook")

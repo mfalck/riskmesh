@@ -47,7 +47,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.exc import OperationalError
 
 from ..domain.audit import sha256 as audit_sha
-from ..domain.models import ENTITY_TYPES, ApiToken, AuditEntry, Entity, User
+from ..domain.models import ENTITY_TYPES, ApiToken, AuditEntry, CustomerToken, Entity, User
 from ..private_files import make_private_if_exists
 from .base import E, Repository, StorageError
 
@@ -120,6 +120,7 @@ AUDIT = TABLES[AuditEntry]
 Index("ux_audit_seq", AUDIT.c.seq, unique=True)
 Index("ux_user_username", TABLES[User].c.username, unique=True)
 Index("ux_token_hash", TABLES[ApiToken].c.token_hash, unique=True)
+Index("ux_customer_token_hash", TABLES[CustomerToken].c.token_hash, unique=True)
 META = Table("riskmesh_meta", metadata, Column("key", String(64), primary_key=True), Column("value", String(255)))
 LOCK = Table("riskmesh_lock", metadata, Column("id", Integer, primary_key=True), Column("n", Integer))
 

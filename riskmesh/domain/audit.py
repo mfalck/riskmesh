@@ -75,6 +75,9 @@ IGNORED_IN_DIFF = {"updated_at"}
 SECRET_FIELDS = {"password_hash", "token_hash"}  # changes on every save; covered by state_hash
 
 
+LARGE_FIELDS = {"report_data"}
+
+
 def diff(before: Optional[Entity], after: Optional[Entity]) -> Dict[str, list]:
     """Field-level changes as {field: [before, after]}; one side is None for create/delete."""
     b = before.to_dict() if before is not None else {}
@@ -87,5 +90,7 @@ def diff(before: Optional[Entity], after: Optional[Entity]) -> Dict[str, list]:
         if canonical(old) != canonical(new):
             if key in SECRET_FIELDS:  # never copy password/token hashes into the audit log
                 old, new = ("***" if old else None), ("***" if new else None)
+            elif key in LARGE_FIELDS:  # a whole report: its fingerprint, not a second copy that can never be removed
+                old, new = (f"sha256 {sha256(old)}" if old else None), (f"sha256 {sha256(new)}" if new else None)
             out[key] = [old, new]
     return out

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Customers
+
+- **A customer can fetch its own report**, with a token that opens that report
+  and nothing else. Somebody prepares a copy, reads it, and an administrator
+  releases it; the customer never sees figures nobody has read. A release can be
+  withdrawn, a token revoked, and the audit log has both and the first fetch.
+  *Customer report… > Customer's own access…* under *Third parties*,
+  `riskmesh third-party release` and `token`, and `/api/customer-report`. It
+  needs `[auth]` with a login. A backup made now cannot be restored by an
+  earlier RiskMesh.
+
 ### Reports to read
 
 - **A risk register in Excel and CSV** for the whole organisation, a unit or

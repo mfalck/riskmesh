@@ -43,14 +43,18 @@ from ..domain.models import (
     nested_ids,
 )
 from .core import _is_optional, _now
+from .customer_access import CUSTOMER_ACCESS_WRITE_METHODS
 from .users import USER_WRITE_METHODS
+
+# (deleting a customer in a sandbox revokes its tokens: there are none, so that one is let through)
+CUSTOMER_ACCESS_NOT_IN_SANDBOX = tuple(m for m in CUSTOMER_ACCESS_WRITE_METHODS if m != "_revoke_customer_tokens")
 
 # never copied into a sandbox: the raw archive of imported files, the organisation's history, and the
 # sandboxes' own register and mark
 NOT_COPIED = (ImportFile, OrgEvent, SandboxRecord, SandboxInfo)
 # a sandbox is not part of the overall risk picture: no closed periods, and users, tokens and anchors
 # belong to the main analysis
-NOT_IN_SANDBOX = USER_WRITE_METHODS + (
+NOT_IN_SANDBOX = USER_WRITE_METHODS + CUSTOMER_ACCESS_NOT_IN_SANDBOX + (
     "_store_anchor", "_close_prepared", "_store_period", "_set_period_anchor", "reopen_period",
     "_start_closing_job", "_store_closing_run", "reset_all", "mark_dataset")
 # what may still be written in a sandbox that has expired or is archived: stored analysis runs (reading
@@ -129,7 +133,7 @@ class Sandboxes:
         if method in NOT_IN_SANDBOX:
             raise ConflictError(
                 f"'{info.title}' is a sandbox, not part of the overall risk picture: periods are not closed in it, "
-                f"and users, tokens and anchors are managed in the main analysis ({info.parent}).")
+                f"nothing is released to customers from it, and users, tokens and anchors are managed in the main analysis ({info.parent}).")
         state = self._lifecycle(info.status, info.expires_on)
         if state != "active" and method not in WHILE_READ_ONLY:
             why = (f"expired on {info.expires_on}" if state == "expired" else "is archived")

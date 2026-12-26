@@ -16,11 +16,11 @@ import hmac
 import re
 import secrets
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from ..domain import audit
 from ..domain.errors import AuthenticationError, ConflictError, PermissionDenied, ValidationError
-from ..domain.models import ROLES, ApiToken, AuditEntry, User
+from ..domain.models import ROLES, ApiToken, AuditEntry, CustomerToken, User
 from .core import ServiceCore
 
 SCRYPT_N, SCRYPT_R, SCRYPT_P = 2 ** 14, 8, 1
@@ -70,6 +70,9 @@ def token_state(record: ApiToken) -> str:
 
 class UserAdmin(ServiceCore):
     """Mixin for RiskService. Uses its repo, _save/_remove/_audit and the write transaction."""
+
+    if TYPE_CHECKING:  # from customer_access.py, in the assembled service
+        def check_customer_tokens(self, issued: Dict[str, Any]) -> List[Dict[str, Any]]: ...
 
     # -- validation ------------------------------------------------------------
 
@@ -259,7 +262,9 @@ class UserAdmin(ServiceCore):
                 error = "a login session that lasts longer than any login does: it was not issued by RiskMesh"
             if error:
                 errors.append({"entity_type": t.kind, "entity_id": t.id, "error": error})
-        return errors
+        customers = {e.entity_id: e for e in reversed(entries)
+                     if e.action == "TOKEN" and e.entity_type == CustomerToken.kind and e.entity_id}
+        return errors + self.check_customer_tokens(customers)
 
     def list_tokens(self, user_id: Optional[str] = None) -> List[ApiToken]:
         tokens = self.repo.list(ApiToken, **({"user_id": user_id} if user_id else {}))
