@@ -123,6 +123,21 @@ RiskMesh is safe only when it is set up as the README describes:
   backup could not be told from a real one. After a restore, users log in again
   and create new API keys. Database dumps still contain token hashes.
 
+## A customer's own access
+
+An administrator can give a customer a token that fetches the report released to it (see *A customer that fetches
+its own report* in the README).
+
+- **Kept apart.** The token is a record of its own, not a user's API token. Nothing that signs users in looks at it, so
+  it opens no other address, also not one added later. A test tries it on every route.
+- **Only what was released.** The customer gets a stored copy that an administrator released, never figures calculated
+  when it asks. So its requests also start no calculation.
+- **It ends.** After at most 366 days, when it is revoked, or when the customer is deleted. Only its SHA-256 is stored, and
+  `audit verify` finds one that was put in or changed outside RiskMesh.
+- **What it does not protect against:** whoever has the token has the report. Send it in a safe way, and use a token for
+  each recipient, so that one can be revoked alone. A copy that was fetched cannot be taken back. Requests are not
+  limited in number here: do that in the proxy.
+
 ## Sandboxes
 
 A sandbox (see *Sandboxes: temporary analyses* in the README and

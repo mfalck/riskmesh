@@ -1372,6 +1372,15 @@ class TokenCreate(_In):
     days: Optional[int] = Field(365, ge=1, le=3650, description="null = does not expire")
 
 
+class CustomerTokenCreate(_In):
+    name: Optional[str] = Field(None, max_length=100, description="empty = the customer's name")
+    days: int = Field(365, ge=1, le=366)
+
+
+class ReleaseWithdraw(_In):
+    reason: str = Field(..., min_length=1, max_length=2000)
+
+
 # -- sandboxes ------------------------------------------------------------------------------
 
 class SandboxCreate(_In):

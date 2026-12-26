@@ -65,6 +65,7 @@ from .branding import Branding
 from .closing import CLOSING_WRITE_METHODS, Closing
 from .core import ScoringScale, _is_optional, _now, _package_version, build_hash  # noqa: F401
 from .currency import Currencies
+from .customer_access import CUSTOMER_ACCESS_ADMIN, CUSTOMER_ACCESS_WRITE_METHODS, CustomerAccess
 from .customer_report import CustomerReport
 from .decisions import DECISION_WRITE_METHODS, Decisions
 from .dependencies import Dependencies
@@ -149,7 +150,7 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
                   Scenarios, CustomerReport, RoleDashboard, ManagementReport, Significance, ExcelExchange, KrisFindings,
                   ReferenceData, Organisation, Accountability, Tour, Sandboxes, Promotion, Branding, SheetImport,
                   ControlFrameworks, AssuranceReports, Horizon, RiskTreatment, Dependencies,
-                  RiskRegister):
+                  RiskRegister, CustomerAccess):
 
     # How much to calculate (analysis.interactive / analysis.reports in the config): "exact" adds the
     # risks up exactly with the analytic engine and leaves their dependence out (said in a note);
@@ -2643,13 +2644,13 @@ WRITE_METHODS = (
      + SCENARIO_WRITE_METHODS + KRI_WRITE_METHODS + REFERENCE_WRITE_METHODS
      + ORGANISATION_WRITE_METHODS + ACCOUNTABILITY_WRITE_METHODS + SANDBOX_WRITE_METHODS
      + SHEET_IMPORT_WRITE_METHODS + FRAMEWORK_WRITE_METHODS + ASSURANCE_WRITE_METHODS
-     + ACCEPTANCE_WRITE_METHODS + REGISTER_WRITE_METHODS)
+     + ACCEPTANCE_WRITE_METHODS + REGISTER_WRITE_METHODS + CUSTOMER_ACCESS_WRITE_METHODS)
 
 
 # What needs more than the editor's role, as in the API: users, tokens and anchors, closing and reopening
-# periods, and replacing or removing everything. Storing an analysis only needs to see the data.
+# periods, releasing to customers, and replacing or removing everything. Storing an analysis only needs to see the data.
 ADMIN_WRITES = frozenset(USER_WRITE_METHODS + ANCHOR_WRITE_METHODS + REPORTING_WRITE_METHODS + CLOSING_WRITE_METHODS
-                         + ("reset_all", "mark_dataset", "rebuild_vulnerabilities"))
+                         + CUSTOMER_ACCESS_ADMIN + ("reset_all", "mark_dataset", "rebuild_vulnerabilities"))
 VIEWER_WRITES = frozenset(("_store_run", "record_analysis_request", "_record_register"))
 
 

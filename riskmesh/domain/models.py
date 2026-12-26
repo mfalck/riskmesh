@@ -819,6 +819,42 @@ class ApiToken(Entity):
 
 
 @dataclass
+class CustomerRelease(Entity):
+    """
+    A customer's report as it was when somebody prepared it (services/customer_access.py). A draft is to be
+    read; the customer can fetch the newest one that was released, unless it was withdrawn.
+    """
+    kind: ClassVar[str] = "customer_release"
+    customer_id: str
+    number: int
+    report_hash: str
+    report_data: Dict[str, Any]
+    status: str = "draft"                # draft | released | withdrawn
+    prepared_by: Optional[str] = None
+    released_by: Optional[str] = None
+    released_at: Optional[str] = None
+    withdrawn_by: Optional[str] = None
+    withdrawn_at: Optional[str] = None
+    reason: Optional[str] = None         # why it was withdrawn
+
+
+@dataclass
+class CustomerToken(Entity):
+    """
+    A token with which a customer fetches the report released to it, and nothing else. Never an ApiToken: what
+    signs users in does not look here. Only the SHA-256 of the token is stored.
+    """
+    kind: ClassVar[str] = "customer_token"
+    customer_id: str
+    token_hash: str
+    name: Optional[str] = None
+    expires_at: Optional[str] = None
+    last_used_at: Optional[str] = None
+    last_release_id: Optional[str] = None   # the release it fetched last
+    revoked: bool = False
+
+
+@dataclass
 class AuditAnchor(Entity):
     """
     A signed and/or third-party time-stamped statement "the audit chain had
@@ -1192,12 +1228,12 @@ DATA_TYPES = (Person, ConsequenceScale, OrgDimension, OrgNode, BusinessUnit, Ass
               AssuranceReport)
 # Vulnerability is derived from the archived scans (ImportFile), so it is not a data type of its own
 ENTITY_TYPES = DATA_TYPES + (AuditEntry, AnalysisRun, User, ApiToken, AuditAnchor, ReportingPeriod, PeriodFact,
-                             Vulnerability, NumberSeries, ClosingJob)
+                             Vulnerability, NumberSeries, ClosingJob, CustomerRelease, CustomerToken)
 # entities whose stored state verify_audit() compares with the audit trail
-VERIFIED_TYPES = DATA_TYPES + (User, ReportingPeriod)
-# what a backup holds and a restore writes. Never login sessions or API keys: they are not
+VERIFIED_TYPES = DATA_TYPES + (User, ReportingPeriod, CustomerRelease)
+# what a backup holds and a restore writes. Never login sessions, API keys or customers' tokens: they are not
 # verified, so a restored token could only be trusted if nobody could have edited the file.
-BACKUP_TYPES = tuple(cls for cls in ENTITY_TYPES if cls is not ApiToken)
+BACKUP_TYPES = tuple(cls for cls in ENTITY_TYPES if cls not in (ApiToken, CustomerToken))
 
 # (from type, field, to type, field is a list, graph relationship name)
 REFERENCES = [
