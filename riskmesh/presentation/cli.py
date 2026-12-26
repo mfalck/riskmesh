@@ -1178,10 +1178,15 @@ def _third_party(args, svc: RiskService) -> int:
         if not cust:
             print(f"Error: no customer called {args.customer!r}", file=sys.stderr)
             return 1
-        with open(args.file, "w", encoding="utf-8") as f:
-            f.write(svc.customer_report_html(cust.id))
-        print(f"Assurance report for {cust.name} written to {args.file}; fingerprint "
-              f"{svc.customer_report(cust.id)['report_hash'][:16]}... (open it and print / save as PDF)")
+        suffix = os.path.splitext(args.file)[1].lower()
+        if suffix not in (".docx", ".html", ".htm"):
+            print("Error: the file must end in .docx (Word) or .html (a page to print)", file=sys.stderr)
+            return 1
+        content = (svc.customer_report_docx(cust.id, args.language) if suffix == ".docx" else
+                   svc.customer_report_html(cust.id, args.language).encode("utf-8"))
+        with open(args.file, "wb") as f:
+            f.write(content)
+        print(f"Assurance report for {cust.name} written to {args.file} (read it before you send it)")
     elif cmd == "dora":
         cust = _find(svc.list_customers(), args.customer)
         if not cust:
@@ -1715,9 +1720,10 @@ def build_parser() -> argparse.ArgumentParser:
     tp_sub.add_parser("findings", help="what a NIS2/DORA review would ask about")
     tpe = tp_sub.add_parser("exposure", help="who is hit if a supplier or service fails")
     tpe.add_argument("name", help="supplier or service name (or id)")
-    tpr = tp_sub.add_parser("report", help="a customer's assurance report as a printable HTML page")
+    tpr = tp_sub.add_parser("report", help="a customer's assurance report, as Word or a page to print")
     tpr.add_argument("customer", help="customer name")
-    tpr.add_argument("file", help="where to write the .html (open it and print / save as PDF)")
+    tpr.add_argument("file", help="the file to write: .docx (Word) or .html (open it and print / save as PDF)")
+    tpr.add_argument("--language", choices=["en", "da"], default="en", help="the report's language (default en)")
     tpd = tp_sub.add_parser("dora", help="what a DORA customer's register of information needs from us")
     tpd.add_argument("customer", help="customer name")
     tpd.add_argument("--xlsx", metavar="FILE", help="also write it as an Excel workbook")
@@ -2054,6 +2060,12 @@ def build_parser() -> argparse.ArgumentParser:
     mrep.add_argument("out", help="the file to write: .docx (Word) or .pptx (PowerPoint)")
     mrep.add_argument("--unit", metavar="ID", help="only this business unit (with the units below it)")
     mrep.add_argument("--language", choices=["en", "da"], default="en", help="the report's language (default en)")
+
+    reg = sub.add_parser("register", help="the risk register for reading, as Excel or CSV (docs/RISK_REGISTER.md)")
+    reg.add_argument("out", help="the file to write: .xlsx (Excel) or .csv (the same figures, for a reporting tool)")
+    reg.add_argument("--unit", help="only this unit and those below it: its name, number or id")
+    reg.add_argument("--risk", action="append", metavar="NAME", help="only this risk (name or id; can be repeated)")
+    reg.add_argument("--language", choices=["en", "da"], default="en", help="the workbook's language (default en)")
 
     unc = sub.add_parser("uncertainty", help="the figures as ranges from the uncertainty of the estimates (by "
                                              "their source, calibration or the risk's own factors)")
@@ -2736,6 +2748,24 @@ def run(args, svc: RiskService) -> int:
         with open(args.out, "wb") as report_file:
             report_file.write(content)
         print(f"Report written to {args.out}")
+
+    elif args.command == "register":
+        suffix = os.path.splitext(args.out)[1].lower()
+        if suffix not in (".xlsx", ".csv"):
+            raise ValidationError("The file must end in .xlsx (Excel) or .csv.")
+        chosen = None
+        if args.risk:
+            chosen = []
+            for name in args.risk:
+                risk = _find(svc.list_risks(), name)
+                if risk is None:
+                    raise ValidationError(f"There is no risk called {name!r}.")
+                chosen.append(risk.id)
+        content = svc.export_register(suffix[1:], svc.find_unit(args.unit) if args.unit else None, chosen,
+                                      args.language)
+        with open(args.out, "wb") as register_file:
+            register_file.write(content)
+        print(f"Risk register written to {args.out}")
 
     elif args.command == "uncertainty":
         result = svc.input_uncertainty(args.draws, args.seed, common=args.common, shared=args.shared)

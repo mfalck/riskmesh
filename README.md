@@ -2353,10 +2353,18 @@ last closed period and how far the figures can be relied on. Also *Reports >
 Management report…* in the desktop application and `GET
 /api/reports/management`. See [docs/MANAGEMENT_REPORT.md](docs/MANAGEMENT_REPORT.md).
 
+## Risk register for reading
+
+`riskmesh register register.xlsx` (or `.csv`, `--unit`, `--risk`, `--language da`) writes one row per risk with
+its owner, controls, expected loss before and after controls, P50, P80, P90 and scores, all from one stored
+run. The total is the run's own, because percentiles cannot be added up. It is for reading: the imports refuse
+it. Also *Risks > Risk register…* in the desktop application and `GET /api/register`. See
+[docs/RISK_REGISTER.md](docs/RISK_REGISTER.md).
+
 ## Customer assurance report
 
-One page per customer, to print or save as PDF from the browser
-(`GET /api/customers/{id}/report.html`; data at `/report`):
+One report per customer, in English or Danish, as a Word document or a page to print or save as PDF
+(`GET /api/customers/{id}/report.docx` or `report.html`, `?language=da`; data at `/report`):
 
 - the services we deliver to it (criticality, RTO, RPO) and the suppliers
   behind them, by rank for DORA customers;
@@ -2383,10 +2391,12 @@ in it is visible to the customer: decide whether internal figures such as
 objectives and planned controls belong in what you send.
 
 ```bash
+riskmesh third-party report "East Savings Bank" report.docx --language da
 riskmesh third-party report "East Savings Bank" report.html
 ```
 
-In the web app: Third parties → a customer → *Assurance report*.
+In the desktop application: *Third parties*, choose a customer, *Customer report…*. In the web app: Third
+parties → a customer → *Assurance report*.
 
 ### Your logo on reports, workbooks and charts
 

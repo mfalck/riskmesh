@@ -194,7 +194,8 @@ def test_consequences_and_events_are_insured_per_event():
          "impact": {"dist": "fixed", "value": 1_000_000}}]).id
     svc.create_policy("Cyber", [a, b, events], deductible=200_000, limit=2_000_000)
     exact = svc.simulation_report(engine="analytic")["insurance"]
-    simulated = svc.simulation_report(300_000, 11, engine="monte_carlo")["insurance"]
+    # the ids are new each time, so the seed does not fix the draws: P99 varies by 1.3% with 300,000 years
+    simulated = svc.simulation_report(1_000_000, 11, engine="monte_carlo")["insurance"]
     for key in ("mean", "p90", "p99"):
         assert exact["total"]["net"][key] == pytest.approx(simulated["total"]["net"][key], rel=0.03), key
 

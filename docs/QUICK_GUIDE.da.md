@@ -181,3 +181,4 @@ værdi bliver i RiskMesh.
 - [SHEET_IMPORT.md](SHEET_IMPORT.md): jeres eget ark ind i registeret (engelsk)
 - [ROLE_DASHBOARD.md](ROLE_DASHBOARD.md): overblikket per rolle (engelsk)
 - [MANAGEMENT_REPORT.md](MANAGEMENT_REPORT.md): rapporten til ledelsen (engelsk)
+- [RISK_REGISTER.md](RISK_REGISTER.md): risikoregistret i Excel, til læsning (engelsk)

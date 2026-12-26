@@ -1178,9 +1178,20 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
 
     @api.get("/customers/{customer_id}/report.html", tags=["third parties"])
     @figures
-    def customer_report_html(customer_id: str):
-        """The assurance report as a printable page (print / save as PDF in the browser)."""
-        return Response(svc.customer_report_html(customer_id), media_type="text/html; charset=utf-8")
+    def customer_report_html(customer_id: str, language: str = "en"):
+        """The assurance report as a printable page (print / save as PDF in the browser); `language` en or da."""
+        return Response(svc.customer_report_html(customer_id, language), media_type="text/html; charset=utf-8")
+
+    @api.get("/customers/{customer_id}/report.docx", tags=["third parties"])
+    @figures
+    def customer_report_docx(customer_id: str, language: str = "en"):
+        """The assurance report as a Word document; `language` en or da."""
+        name = svc.get_customer(customer_id).name
+        safe = re.sub(r"[^A-Za-z0-9]+", "-", name).strip("-") or "customer"
+        return Response(svc.customer_report_docx(customer_id, language),
+                        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                        headers={"Content-Disposition":
+                                 f'attachment; filename="{_demo_prefix()}riskmesh-{safe}-report.docx"'})
 
     @api.get("/branding/logo", tags=["third parties"])
     def branding_logo():
@@ -1971,6 +1982,22 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         media, make = kinds[format]
         return Response(make(unit_id, language), media_type=media, headers={
             "Content-Disposition": f'attachment; filename="{_demo_prefix()}riskmesh-report.{format}"'})
+
+    @api.get("/register", tags=["reports"])
+    @figures
+    def risk_register(unit_id: Optional[str] = None, risk_id: Optional[List[str]] = Query(None),
+                      language: str = "en", format: str = "json"):
+        """The risk register for reading (docs/RISK_REGISTER.md), every figure from one stored run: `format` json,
+        csv (the same figures, for a reporting tool) or xlsx (`language` en or da); `unit_id` for one unit and those
+        below it; `risk_id`, repeated, for chosen risks. Each file is recorded in the audit log."""
+        if format == "json":
+            return svc.risk_register(unit_id, risk_id)
+        media = {"xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                 "csv": "text/csv; charset=utf-8"}
+        if format not in media:
+            raise ValidationError("format must be json, csv or xlsx.")
+        return Response(svc.export_register(format, unit_id, risk_id, language), media_type=media[format], headers={
+            "Content-Disposition": f'attachment; filename="{_demo_prefix()}riskmesh-register.{format}"'})
 
     @api.get("/periods/{key}/facts", tags=["reports"])
     async def period_facts(key: str, level: Optional[str] = None):

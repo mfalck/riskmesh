@@ -78,6 +78,7 @@ GET    /api/customers/{customer_id}/dora.xlsx                                 vi
 GET    /api/customers/{customer_id}/export.xlsx                               viewer
 GET    /api/customers/{customer_id}/profile                                   viewer
 GET    /api/customers/{customer_id}/report                                    viewer
+GET    /api/customers/{customer_id}/report.docx                               viewer
 GET    /api/customers/{customer_id}/report.html                               viewer
 GET    /api/dashboard                                                         viewer
 GET    /api/dashboard/role                                                    viewer
@@ -137,6 +138,7 @@ GET    /api/policies                                                          vi
 GET    /api/policies/{policy_id}                                              viewer
 GET    /api/reference-data                                                    viewer
 GET    /api/reference-data/{file_id}                                          viewer
+GET    /api/register                                                          viewer
 GET    /api/reports/backtest                                                  viewer
 GET    /api/reports/compare                                                   viewer
 GET    /api/reports/facts.csv                                                 viewer

@@ -18,11 +18,11 @@ OPEN = "open"   # the /api/auth routes: they are how one signs in
 
 
 def _all(routes):
-    """The routes, also inside included routers (FastAPI 0.165 keeps those apart)."""
+    """The routes, also inside included routers (FastAPI keeps those apart since 0.165)."""
     for route in routes:
-        inner = getattr(route, "effective_candidates", None)
+        inner = getattr(route, "effective_route_contexts", None)
         if callable(inner):
-            yield from _all(inner())
+            yield from inner()
         else:
             yield route
 
@@ -53,7 +53,9 @@ def test_every_route_has_a_role_someone_chose():
 
 
 def test_the_administration_routes_need_an_administrator():
-    for line in roles():
+    lines = roles()
+    assert len(lines) > 200   # an empty list would pass without checking anything
+    for line in lines:
         method, path, role = line.split()
         if path.startswith(("/api/users", "/api/tokens", "/api/audit/anchor", "/api/backup", "/api/restore")) \
                 and method != "GET":

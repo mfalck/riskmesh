@@ -83,6 +83,7 @@ from .organisation import ORGANISATION_WRITE_METHODS, Organisation
 from .portfolio import PORTFOLIO_WRITE_METHODS, Portfolio
 from .projection import Horizon
 from .reference import REFERENCE_WRITE_METHODS, ReferenceData
+from .register import REGISTER_WRITE_METHODS, RiskRegister
 from .reporting import REPORTING_WRITE_METHODS, Reporting
 from .role_dashboard import RoleDashboard
 from .sandboxes import SANDBOX_WRITE_METHODS, Promotion, Sandboxes
@@ -147,7 +148,8 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
                   Objectives, Threats, Decisions, Insurance, Drivers,
                   Scenarios, CustomerReport, RoleDashboard, ManagementReport, Significance, ExcelExchange, KrisFindings,
                   ReferenceData, Organisation, Accountability, Tour, Sandboxes, Promotion, Branding, SheetImport,
-                  ControlFrameworks, AssuranceReports, Horizon, RiskTreatment, Dependencies):
+                  ControlFrameworks, AssuranceReports, Horizon, RiskTreatment, Dependencies,
+                  RiskRegister):
 
     # How much to calculate (analysis.interactive / analysis.reports in the config): "exact" adds the
     # risks up exactly with the analytic engine and leaves their dependence out (said in a note);
@@ -2641,14 +2643,14 @@ WRITE_METHODS = (
      + SCENARIO_WRITE_METHODS + KRI_WRITE_METHODS + REFERENCE_WRITE_METHODS
      + ORGANISATION_WRITE_METHODS + ACCOUNTABILITY_WRITE_METHODS + SANDBOX_WRITE_METHODS
      + SHEET_IMPORT_WRITE_METHODS + FRAMEWORK_WRITE_METHODS + ASSURANCE_WRITE_METHODS
-     + ACCEPTANCE_WRITE_METHODS)
+     + ACCEPTANCE_WRITE_METHODS + REGISTER_WRITE_METHODS)
 
 
 # What needs more than the editor's role, as in the API: users, tokens and anchors, closing and reopening
 # periods, and replacing or removing everything. Storing an analysis only needs to see the data.
 ADMIN_WRITES = frozenset(USER_WRITE_METHODS + ANCHOR_WRITE_METHODS + REPORTING_WRITE_METHODS + CLOSING_WRITE_METHODS
                          + ("reset_all", "mark_dataset", "rebuild_vulnerabilities"))
-VIEWER_WRITES = frozenset(("_store_run", "record_analysis_request"))
+VIEWER_WRITES = frozenset(("_store_run", "record_analysis_request", "_record_register"))
 
 
 def _role_for(method: str, args: tuple, kwargs: Dict[str, Any]) -> str:

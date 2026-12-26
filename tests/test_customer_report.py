@@ -1,13 +1,26 @@
 """Customer assurance report (data and printable page)."""
 
+import html
+import io
+import os
+import re
+import struct
+import zipfile
+from xml.etree import ElementTree
+
+import pytest
 from fastapi.testclient import TestClient
 
 from riskmesh.config import Settings
 from riskmesh.domain import audit
+from riskmesh.domain.errors import ValidationError
 from riskmesh.presentation.api import create_app
 from riskmesh.services import RiskService
+from riskmesh.services.customer_report import CustomerFormatter
 from riskmesh.services.demo import seed_demo
 from riskmesh.storage import MemoryRepository
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 
 def bank(svc):
@@ -113,3 +126,81 @@ def test_a_shared_service_finding_is_told_from_the_customers_side():
     assert finding == ["Shared hosting: Supports your critical function but is not rated critical or high"]
     r, _ = _seen_by_a(a_critical=False)
     assert not [p for p in r["open_points"] if "critical function" in p]
+def document(content):
+    with zipfile.ZipFile(io.BytesIO(content)) as z:
+        for name in z.namelist():
+            if name.endswith((".xml", ".rels")):
+                ElementTree.fromstring(z.read(name))
+        return z.namelist(), z.read("word/document.xml").decode("utf-8")
+
+
+@pytest.mark.parametrize("language", ["en", "da"])
+def test_the_word_document_and_the_page_say_the_same(svc, language):
+    seed_demo(svc)
+    cid = bank(svc).id
+    _, body = document(svc.customer_report_docx(cid, language))
+    page = svc.customer_report_html(cid, language)
+    in_word = [html.unescape(t) for t in re.findall(r'<w:t [^>]*>([^<]*)</w:t>', body)]
+    shown = html.unescape(re.sub(r"<[^>]+>", " ", page))
+    for text in in_word:
+        if not re.search(r"SHA-256|RiskMesh", text):          # the time and the fingerprint are the report's own
+            assert text.replace("•\t", "") in shown, text
+    assert ("Kunderapport: East Savings Bank" if language == "da" else "Assurance report: East Savings Bank") in in_word
+
+
+def test_the_danish_report_has_no_english_sentences(svc):
+    seed_demo(svc)
+    cid = bank(svc).id
+    english = {html.unescape(x) for x in re.findall(r"<(?:li|h2|th|p)[^>]*>([^<]+)<", svc.customer_report_html(cid))}
+    danish = {html.unescape(x) for x in re.findall(r"<(?:li|h2|th|p)[^>]*>([^<]+)<", svc.customer_report_html(cid, "da"))}
+    assert english & danish <= {"Service", "Type", "Status", "LEI", "KPI"}
+
+
+def test_names_stay_as_they_are_in_danish():
+    f = CustomerFormatter("da", "DKK")
+    assert f.point("Supplier 'Open': country not set.") == "Leverandør 'Open': landet er ikke angivet."
+    assert f.point("High: Critical supplier without an exit plan") == "High: Kritisk leverandør uden exitplan"
+    assert f.point("A: B: Critical supplier without an exit plan") == "A: B: Kritisk leverandør uden exitplan"
+    assert f.point("Something new") == "Something new"
+
+
+def test_word_with_a_logo_language_and_api(svc, tmp_path):
+    seed_demo(svc)
+    logo = tmp_path / "logo.png"
+    logo.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\0\0\0\rIHDR" + struct.pack(">II", 40, 20) + b"\x08\x06\0\0\0")
+    svc.logo_path = str(logo)
+    cid = bank(svc).id
+    names, body = document(svc.customer_report_docx(cid))
+    assert "word/media/image1.png" in names and 'r:embed="rIdP1"' in body
+    with pytest.raises(ValidationError):
+        svc.customer_report_docx(cid, "xx")
+    client = TestClient(create_app(svc, Settings(backend="memory", api_key=None)))
+    r = client.get(f"/api/customers/{cid}/report.docx", params={"language": "da"})
+    assert r.status_code == 200 and "East-Savings-Bank" in r.headers["content-disposition"]
+    assert "Kunderapport" in document(r.content)[1]
+
+
+def test_the_desktop_dialog(svc, tmp_path, monkeypatch):
+    widgets = pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
+    app = widgets.QApplication.instance() or widgets.QApplication([])
+    from riskmesh.gui.dialogs import CustomerReportDialog
+    seed_demo(svc)
+    dialog = CustomerReportDialog(svc, bank(svc).id)
+    monkeypatch.setattr(widgets.QMessageBox, "information", lambda *a, **k: None)
+    for kind, start in (("docx", b"PK"), ("html", b"<!doctype")):
+        target = tmp_path / f"x.{kind}"
+        monkeypatch.setattr(widgets.QFileDialog, "getSaveFileName", lambda *a, t=target, **k: (str(t), ""))
+        assert dialog.save(kind) == str(target) and target.read_bytes().startswith(start)
+    assert dialog.customer.currentText() == "East Savings Bank" and app
+
+
+def test_command_line(tmp_path):
+    from riskmesh.presentation import cli
+    config = tmp_path / "riskmesh.toml"
+    config.write_text('[storage]\nbackend = "json"\njson_path = "d.json"\n', encoding="utf-8")
+    data = ["--config", str(config)]
+    assert not cli.main([*data, "demo"])
+    for name, start in (("r.docx", b"PK"), ("r.html", b"<!doctype")):
+        assert not cli.main([*data, "third-party", "report", "East Savings Bank", str(tmp_path / name), "--language", "da"])
+        assert (tmp_path / name).read_bytes().startswith(start)
+    assert cli.main([*data, "third-party", "report", "East Savings Bank", str(tmp_path / "r.pdf")])
