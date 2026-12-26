@@ -137,7 +137,11 @@ READS_WITH_POST = {"/api/simulations", "/api/simulations/compare", "/api/simulat
                    "/api/simulations/uncertainty", "/api/model-card", "/api/scenarios/try", "/api/analysis/prepare",
                    "/api/runs/{run_id}/reproduce"}
 ADMIN = {("POST", "/api/periods/{key}/close"), ("POST", "/api/periods/{key}/reopen"),
-         ("POST", "/api/audit-log/anchor"), ("POST", "/api/vulnerabilities/rebuild")}
+         ("POST", "/api/audit-log/anchor"), ("POST", "/api/vulnerabilities/rebuild"),
+         ("POST", "/api/customer-releases/{release_id}/release"), ("POST", "/api/customer-releases/{release_id}/withdraw"),
+         ("GET", "/api/customers/{customer_id}/tokens"), ("POST", "/api/customers/{customer_id}/tokens"),
+         ("DELETE", "/api/customer-tokens/{token_id}")}
+CUSTOMERS_OWN = ("/api/customer-report", "/api/customer-report.html", "/api/customer-report.docx")
 
 
 def expected_role(method, path):
@@ -158,6 +162,9 @@ def test_every_operation_refuses_lower_roles(root_path):
             url = path.replace("{", "").replace("}", "")  # the role is checked before anything is looked up
             need = expected_role(method, path)
             assert api.client.request(method, url).status_code == 401, (method, path)
+            if path in CUSTOMERS_OWN:   # only for a customer's token (test_customer_access.py): no user's role opens it
+                assert {api.call(r, method, url).status_code for r in m.ROLES} == {401}, path
+                continue
             for role in ("viewer", "editor"):
                 if m.ROLES.index(role) < m.ROLES.index(need):
                     assert api.call(role, method, url).status_code == 403, (role, method, path)

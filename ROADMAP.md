@@ -28,7 +28,8 @@ Version 1.0.0 was released on 13 December 2026. On `main`:
 - **Third parties:** outages through suppliers and fourth parties, stress tests, the DORA register, major incidents and the
   customer report.
 - **Reports to read:** the management report in Word and PowerPoint, the customer report in Word, and a risk register in
-  Excel and CSV ([docs/RISK_REGISTER.md](docs/RISK_REGISTER.md)), in Danish and English.
+  Excel and CSV ([docs/RISK_REGISTER.md](docs/RISK_REGISTER.md)), in Danish and English. A customer can fetch the report
+  released to it with a token of its own.
 - **Governance:** the audit log with signed anchors, closed periods, roles, single sign-on, segregation of duties,
   incidents with NIS2 deadlines, and sandboxes for temporary analyses.
 - **Together with the others:** suppliers, services and customers from ContractMesh, and controls, tests, findings and
@@ -38,20 +39,19 @@ Version 1.0.0 was released on 13 December 2026. On `main`:
 
 ## Next
 
-1. **A token that only reads one customer's report.**
-2. **The multi-year horizon** ([docs/HORIZON.md](docs/HORIZON.md)), for risks whose chance rises over time, such as
+1. **The multi-year horizon** ([docs/HORIZON.md](docs/HORIZON.md)), for risks whose chance rises over time, such as
    post-quantum cryptography. The inputs and the exact projection are built, but no client shows them yet. Left: the results
    and the cost of waiting in the command line and the API, a page with the curves, and an example in the demo data.
-3. **Currency** ([docs/CURRENCY.md](docs/CURRENCY.md)). The currency is kept per workspace, taken from the configuration, and
+2. **Currency** ([docs/CURRENCY.md](docs/CURRENCY.md)). The currency is kept per workspace, taken from the configuration, and
    shown with every amount. Left: choosing and confirming it for a new workspace, and converting everything at a stated rate
    with a preview.
-4. **Use of reference data.** Risks have scenario ids, possible overlaps between them are shown, and known exploited
+3. **Use of reference data.** Risks have scenario ids, possible overlaps between them are shown, and known exploited
    vulnerabilities are marked and counted. Left:
    - A risk shows the external figures for its scenarios.
    - Priors: a person approves each figure for each risk, with its version, spread, weight and reason, and says whether the
      expert already used it. A mean is never used as a median, and a spread is never made up.
    - Overlaps are never merged automatically, and the exploited list is never used as a frequency.
-5. **What the figures still leave out**
+4. **What the figures still leave out**
    - Reverse stress tests: the likeliest combinations of events that take the loss beyond appetite, as scenarios to discuss.
    - The sensitivity of the correlations.
    - Uncertainty ranges stored with the analysis runs.
@@ -60,13 +60,13 @@ Version 1.0.0 was released on 13 December 2026. On `main`:
    - A test that breaches in several years are independent (Christoffersen), when there are several years to test.
    - A plot to choose where a heavy tail starts, and a tail for risks with few losses of their own.
    - The t-copula's degrees of freedom estimated from incidents that came together.
-6. **The risk model**
+5. **The risk model**
    - Kinds of events for risks assessed with a method, e.g. a FAIR assessment per event.
    - The rows of `riskmesh assess` grouped into risks with events.
    - The period a consequence's losses are counted over, and consequences that are not money in closed periods.
    - Uncertainties that act through prices (inflation, interest rates) can be in the register for ownership, marked as outside
      the calculation. They are never added to the totals.
-7. **The desktop application**
+6. **The desktop application**
    - The overview as panels to show, hide and arrange, with a default per role. Today each role has a fixed view.
    - A control's effect through a driver in the control's own dialog.
    - Messages from the service in Danish, and numbers and dates in the reader's form.

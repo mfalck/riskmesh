@@ -345,11 +345,15 @@ class CustomerReport(ServiceCore):
             out += [("heading", f.t("open_points")), ("bullets", [f.point(x) for x in r["open_points"]])]
         return out
 
-    def _customer_document(self, customer_id: str, language: str) -> Dict[str, Any]:
-        """The report's content in a language: title, facts under it, warnings, blocks and the last lines."""
+    def _customer_document(self, customer_id: str, language: str,
+                           report: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """
+        The report's content in a language: title, facts under it, warnings, blocks and the last lines.
+        `report` is one made earlier (a release); without it, the report as the data is now.
+        """
         if language not in LANGUAGES:
             raise ValidationError(f"language must be one of {', '.join(LANGUAGES)}.")
-        r = self.customer_report(customer_id)
+        r = report or self.customer_report(customer_id)
         if r.get("conditions"):
             r["conditions"] = self._conditions_in(r["conditions"], language)
         f = CustomerFormatter(language, r["currency"])
@@ -375,9 +379,10 @@ class CustomerReport(ServiceCore):
                 "last": [f.t("prepared", r["generated_by"], r["generated_at"], integ["audit_seq"],
                              integ["audit_head"][:16], closed), f.t("fingerprint", r["report_hash"])]}
 
-    def customer_report_docx(self, customer_id: str, language: str = "en") -> bytes:
-        """The report as a Word document, in English or Danish."""
-        d = self._customer_document(customer_id, language)
+    def customer_report_docx(self, customer_id: str, language: str = "en",
+                             report: Optional[Dict[str, Any]] = None) -> bytes:
+        """The report as a Word document, in English or Danish. `report`: see _customer_document."""
+        d = self._customer_document(customer_id, language, report)
         doc = ooxml.Document(d["title"])
         logo = self.logo()  # not part of the report's content, so not of its fingerprint either
         if logo:
@@ -403,9 +408,10 @@ class CustomerReport(ServiceCore):
             doc.paragraph(line, size=8, color=MUTED)
         return doc.save()
 
-    def customer_report_html(self, customer_id: str, language: str = "en") -> str:
-        """The report as a page to print or save as PDF, in English or Danish."""
-        d = self._customer_document(customer_id, language)
+    def customer_report_html(self, customer_id: str, language: str = "en",
+                             report: Optional[Dict[str, Any]] = None) -> str:
+        """The report as a page to print or save as PDF, in English or Danish. `report`: see _customer_document."""
+        d = self._customer_document(customer_id, language, report)
         f, e = d["f"], html.escape
         logo = self.logo()  # not part of the report's content, so not of its fingerprint either
         logo_tag = ""

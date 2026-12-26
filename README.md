@@ -2398,6 +2398,45 @@ riskmesh third-party report "East Savings Bank" report.html
 In the desktop application: *Third parties*, choose a customer, *Customer report…*. In the web app: Third
 parties → a customer → *Assurance report*.
 
+### A customer that fetches its own report
+
+A customer can fetch its report itself, with a token that opens that report and nothing else. The customer
+never gets figures nobody has read: the report above is calculated from the data as it is now, so what the
+customer fetches is a copy that somebody read and released.
+
+1. **Prepare a draft.** The report as it is now is stored. It does not change when the data does.
+2. **Read it**, exactly as the customer gets it.
+3. **Release it** (administrators). With segregation of duties it must be someone other than the one who prepared
+   it. The customer can fetch it from then on, until a newer one is released.
+4. **Give the customer a token** (administrators). It is shown once and lasts at most 366 days.
+
+In the desktop application: *Customer report…*, then *Customer's own access…*. On the command line:
+
+```powershell
+riskmesh third-party release prepare "East Savings Bank"
+riskmesh third-party release read "East Savings Bank" --file draft.docx --language da
+riskmesh third-party release publish "East Savings Bank"
+riskmesh third-party token create "East Savings Bank" --name "Their security team" --days 180
+```
+
+The customer sends the token as `Authorization: Bearer <token>` to `/api/customer-report` (data),
+`/api/customer-report.html?language=da` or `/api/customer-report.docx?language=da`. A workspace other than the
+default is named with `?workspace=<id>`. A browser cannot send the token by itself, so the customer needs a program
+or a script:
+
+```powershell
+Invoke-WebRequest https://risk.example.com/api/customer-report.docx?language=da -Headers @{ Authorization = "Bearer $token" } -OutFile report.docx
+```
+
+- **A mistake:** `release withdraw … --reason "…"`. The customer then gets nothing until another report is released,
+  not the one before it. A copy it already has stays with it.
+- **The audit log** has each draft, release and withdrawal, each token made and revoked, and the first time a token
+  fetches a release. `riskmesh audit verify` finds a report or a token that was changed outside RiskMesh.
+- **Only with a login:** with `[auth] mode = "none"` these addresses answer 404, and in a sandbox nothing is released.
+- **Deleting a customer** revokes its tokens. Tokens are not in a backup: make new ones after a restore.
+- **From the internet:** let the proxy in front pass only `/api/customer-report`, `/api/customer-report.html` and
+  `/api/customer-report.docx` from outside. Then the customers' way in is not also a way to the login page.
+
 ### Your logo on reports, workbooks and charts
 
 Name a PNG or JPEG file (at most 1 MB and 4000 pixels a side) in

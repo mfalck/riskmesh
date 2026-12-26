@@ -79,6 +79,7 @@ MAX_UPLOAD_BYTES = files.MAX_UPLOAD_BYTES   # the same as the command line and t
 MAX_IMPORT_BYTES = files.MAX_IMPORT_BYTES   # JSON import: includes the raw archive
 
 
+WORD = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 F = TypeVar("F", bound=Callable[..., Any])
 
 
@@ -1169,6 +1170,59 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         return Response(svc.export_customer_workbook(customer_id),
                         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                         headers={"Content-Disposition": f'attachment; filename="{_demo_prefix()}riskmesh-{safe}.xlsx"'})
+
+    def _release_view(r: m.CustomerRelease) -> Dict[str, Any]:
+        return {k: v for k, v in r.to_dict().items() if k != "report_data"}
+
+    @api.get("/customers/{customer_id}/releases", tags=["third parties"])
+    async def customer_releases(customer_id: str):
+        """What was prepared for and released to the customer, the newest first."""
+        svc.get_customer(customer_id)
+        return [_release_view(r) for r in svc.customer_releases(customer_id)]
+
+    @api.post("/customers/{customer_id}/releases", status_code=201, tags=["third parties"])
+    def prepare_customer_release(customer_id: str):
+        """Stores the report as it is now as a draft, to be read and released. The customer cannot see it."""
+        return _release_view(svc.prepare_customer_release(customer_id))
+
+    @api.get("/customer-releases/{release_id}/report.html", tags=["third parties"])
+    async def customer_release_html(release_id: str, language: str = "en"):
+        """The draft or release exactly as the customer gets it."""
+        return Response(svc.customer_release_html(release_id, language), media_type="text/html; charset=utf-8")
+
+    @api.get("/customer-releases/{release_id}/report.docx", tags=["third parties"])
+    async def customer_release_docx(release_id: str, language: str = "en"):
+        return Response(svc.customer_release_docx(release_id, language), media_type=WORD,
+                        headers={"Content-Disposition": 'attachment; filename="customer-report.docx"'})
+
+    @api.post("/customer-releases/{release_id}/release", tags=["third parties"])
+    @needs("admin")
+    async def release_customer_report(release_id: str):
+        """The customer can fetch it from now on, with its token."""
+        return _release_view(svc.release_customer_report(release_id))
+
+    @api.post("/customer-releases/{release_id}/withdraw", tags=["third parties"])
+    @needs("admin")
+    async def withdraw_customer_release(release_id: str, body: s.ReleaseWithdraw):
+        return _release_view(svc.withdraw_customer_release(release_id, body.reason))
+
+    @api.get("/customers/{customer_id}/tokens", tags=["third parties"])
+    @needs("admin")
+    async def customer_tokens(customer_id: str):
+        svc.get_customer(customer_id)
+        return [{k: v for k, v in t.to_dict().items() if k != "token_hash"} for t in svc.customer_tokens(customer_id)]
+
+    @api.post("/customers/{customer_id}/tokens", status_code=201, tags=["third parties"])
+    @needs("admin")
+    async def create_customer_token(customer_id: str, body: s.CustomerTokenCreate):
+        """A token that only fetches what is released to this customer. It is shown only in this response."""
+        token, record = svc.issue_customer_token(customer_id, body.name, body.days)
+        return {"token": token, **{k: v for k, v in record.to_dict().items() if k != "token_hash"}}
+
+    @api.delete("/customer-tokens/{token_id}", status_code=204, tags=["third parties"])
+    @needs("admin")
+    async def revoke_customer_token(token_id: str):
+        svc.revoke_customer_token(token_id)
 
     @api.get("/customers/{customer_id}/report", tags=["third parties"])
     @figures
@@ -2470,6 +2524,50 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     async def apply_failure_rate(control_id: str, years: float = 3.0):
         return svc.apply_failure_rate(control_id, years).to_dict()
 
+    # -- what a customer fetches itself (services/customer_access.py) ---------------------------------
+    # A router of its own, without authorize(): these three addresses are all a customer's token opens, and an
+    # API token or a login does not open them.
+
+    async def customer_token(request: Request, authorization: Optional[str] = Header(None),
+                             x_api_key: Optional[str] = Header(None)) -> m.CustomerToken:
+        if not auth_on:
+            raise NotFoundError("Customers can fetch their report here only when RiskMesh runs with a login.")
+        if workspaces.split(current_ws.get())[1] is not None:   # a sandbox has its workspace's users, not this
+            raise AuthenticationError("The token is not valid (any more).")
+        record = svc.resolve_customer_token(_token_from(authorization, x_api_key))
+        svc.source, svc.reason = "api:customer", None
+        svc.actor = f"customer token {record.name}"[:200]
+        return record
+
+    def _released(request: Request, record: m.CustomerToken) -> m.CustomerRelease:
+        release = svc.fetch_customer_release(record)
+        security_log.info("Customer fetched report %s: token=%r %s", release.number, record.name, _who(request))
+        return release
+    customer = APIRouter(prefix="/api/customer-report", tags=["a customer's own report"])
+
+    @customer.get("")
+    @needs("customer")
+    def released_report(request: Request, record: m.CustomerToken = Depends(customer_token)):
+        """The report released to the token's customer, as data."""
+        r = _released(request, record)
+        return {"number": r.number, "released_at": r.released_at, "report": r.report_data}
+
+    @customer.get(".html")
+    @needs("customer")
+    def released_report_html(request: Request, record: m.CustomerToken = Depends(customer_token), language: str = "en"):
+        """The same as a page to print; `language` en or da."""
+        r = _released(request, record)
+        return Response(svc.customer_release_html(r.id, language), media_type="text/html; charset=utf-8")
+
+    @customer.get(".docx")
+    @needs("customer")
+    def released_report_docx(request: Request, record: m.CustomerToken = Depends(customer_token), language: str = "en"):
+        """The same as a Word document; `language` en or da."""
+        r = _released(request, record)
+        return Response(svc.customer_release_docx(r.id, language), media_type=WORD,
+                        headers={"Content-Disposition": f'attachment; filename="report-{r.number}.docx"'})
+
     app.include_router(auth)
+    app.include_router(customer)
     app.include_router(api)
     return app
