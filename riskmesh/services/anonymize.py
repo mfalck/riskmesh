@@ -37,7 +37,7 @@ ALWAYS = {"lei", "code", "number", "email", "external_id", "cvr", "vat", "iban",
           "address", "host", "hostname", "ip", "filename", "username", "display_name", "content_b64",
           "source", "actor", "contact", "registration_number", "insurer", "policy_number", "auditor",
           "auditor_contact", "accepted_by", "tester", "acceptance_reason", "evidence",
-          "subservice_organisations", "report_name"}
+          "subservice_organisations", "report_name", "decided_by", "by"}
 # keys whose values are a fixed list of the data model with spaces or digits in them: kept as they are
 FIXED = {"standard": ("ISAE 3402", "ISAE 3000", "SOC 1", "SOC 2", "SOC 3", "OTHER")}
 # keys whose numbers are amounts of money (anywhere above in the path), unless a key says otherwise
@@ -55,11 +55,11 @@ PREFIX = {"persons": "Person", "business_units": "Unit", "risks": "Risk", "contr
           "risk_events": "Event", "findings": "Finding", "kris": "KRI", "org_dimensions": "Dimension",
           "org_nodes": "Value", "consequence_scales": "Scale", "observations": "Observation",
           "benchmarks": "Benchmark", "control_events": "Test", "import_files": "File",
-          "insurance_policies": "Policy"}
+          "insurance_policies": "Policy", "decisions": "Decision"}
 NAME_KEYS = {"name", "title"}
 # keys of free text: always replaced, even a single word
 FREE_TEXT = ("description", "note", "statement", "rationale", "comment", "summary", "text", "reason", "label",
-             "message", "body", "kpi", "remark", "justification", "scope")
+             "message", "body", "kpi", "remark", "justification", "scope", "chosen", "assumption", "premortem")
 # keys of free text that only an exact match finds (the words are parts of other keys: control_type ...)
 FREE_KEYS = {"objective", "result", "test", "management_response", "control"}
 

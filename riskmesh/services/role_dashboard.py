@@ -70,6 +70,7 @@ class RoleDashboard:
         def simulation_report(self, n_trials: int = 50_000, seed: Optional[int] = 42,
                               residual: bool = True, unit_id: Optional[str] = None,
                               engine: str = "analytic", vary_drivers: bool = False) -> Dict[str, Any]: ...
+        def decision_reviews(self, today: Optional[date] = None) -> List[Dict[str, Any]]: ...
         def acceptance_reviews(self, today: Optional[date] = None) -> List[Dict[str, Any]]: ...
         def list_periods(self) -> List[Any]: ...
         def period_facts(self, key: Optional[str] = None, level: Optional[str] = None) -> List[Any]: ...
@@ -262,6 +263,9 @@ class RoleDashboard:
         decide = self.acceptance_reviews(today=ctx["today"])
         for row in decide:
             todo.append([self._role_acceptance(row), row["risk"], self._role_unit(ctx, unit_of.get(row["risk_id"]))])
+        look = self.decision_reviews(today=ctx["today"])
+        for row in look:
+            todo.append([self._role_decision(row), row["name"], row["owner"] or ""])
         cards = [
             card("no_owner", "Risks without an owner", len(no_owner), level="warn" if no_owner else "good"),
             card("no_control", "Risks without a control", len(no_control), hint="no implemented control",
@@ -279,6 +283,8 @@ class RoleDashboard:
                  level="warn" if disputed else "good"),
             card("acceptances", "Acceptances to decide on", len(decide), hint="expired, outgrown or missing",
                  level="warn" if decide else "good"),
+            card("decisions", "Decisions to look at", len(look), hint="overdue, or something has changed since",
+                 level="warn" if look else "good"),
         ]
         return {"cards": cards, "tables": [table("todo", "To do", ["What", "Item", "Unit or owner"], todo,
                                                  empty="Nothing to do: the register is up to date.")]}
@@ -292,6 +298,13 @@ class RoleDashboard:
         if row["problem"] == "TAIL_HIGHER":
             return "The worst years have become worse since it was accepted"
         return "Expected loss has risen since it was accepted"
+
+    @staticmethod
+    def _role_decision(row: Dict[str, Any]) -> str:
+        return {"OVERDUE": "To be decided, and the date has passed",
+                "REVIEW_DUE": "Decision to be looked at again",
+                "SIGNAL_RED": "A signal has turned red since it was decided",
+                "DECIDE_AGAIN": "To be decided again"}.get(row["status"], "A loss has risen since it was decided")
 
     # -- owner ----------------------------------------------------------------------------------
 
@@ -325,6 +338,10 @@ class RoleDashboard:
         if decide:
             cards.append(card("acceptances", "Acceptances of my risks to decide on", len(decide),
                               hint=", ".join(row["risk"] for row in decide[:3]), level="warn"))
+        look = [row for row in self.decision_reviews(today=ctx["today"]) if row["owner_id"] == person.id]
+        if look:
+            cards.append(card("decisions", "My decisions to look at", len(look),
+                              hint=", ".join(row["name"] for row in look[:3]), level="warn"))
 
         def test_text(c: Control) -> str:
             last = ctx["tests"].get(c.id)

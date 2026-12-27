@@ -25,6 +25,7 @@ from ..domain.models import (
     ControlEvent,
     Correlation,
     Customer,
+    Decision,
     Driver,
     DriverEffect,
     Entity,
@@ -81,6 +82,11 @@ LINKS: Dict[Tuple[Type[Entity], str], Tuple[bool, str]] = {
     (AssuranceReport, "cuecs"): (False, "is expected by"),     # our control, which the supplier's report counts on
     (InsurancePolicy, "risk_ids"): (True, "covers"),
     (RiskAcceptance, "risk_id"): (True, "accepts"),
+    (Decision, "risk_ids"): (True, "is a decision about"),
+    (Decision, "control_ids"): (True, "is carried out by"),
+    (Decision, "supplier_ids"): (True, "is a decision about"),
+    (Decision, "objective_ids"): (True, "is taken for"),
+    (Decision, "kri_ids"): (True, "is watched by"),
 }
 DRIVES = "drives"      # a DriverEffect joins a driver and a risk: it is a link, not an item
 
@@ -107,12 +113,14 @@ NOT_LINKS: Set[Tuple[Type[Entity], str]] = {
     (AssuranceReport, "subservice_supplier_ids"), (AssuranceReport, "import_file_id"),
     (Kri, "business_unit_id"), (Kri, "owner_id"), (KriReading, "kri_id"),
     (Weakness, "business_unit_id"), (Weakness, "owner_id"),
+    (Decision, "business_unit_id"), (Decision, "owner_id"), (Decision, "decided_by_id"), (Decision, "replaces_id"),
+    (Decision, "figures"),
 }
 
 # the types that are items, in the order they are listed
 ITEM_TYPES: Tuple[Type[Entity], ...] = (
     Control, Supplier, Service, Customer, Risk, Objective, Asset, Finding, Incident, AssuranceReport, Threat,
-    Weakness, ThreatActor, Driver, Kri, RiskEvent, RiskAcceptance, InsurancePolicy)
+    Weakness, ThreatActor, Driver, Kri, RiskEvent, RiskAcceptance, InsurancePolicy, Decision)
 ITEM_KINDS = tuple(t.kind for t in ITEM_TYPES)
 
 OPEN_FINDING = ("OPEN", "IN_PROGRESS")

@@ -67,6 +67,7 @@ from .core import ScoringScale, _is_optional, _now, _package_version, build_hash
 from .currency import Currencies
 from .customer_access import CUSTOMER_ACCESS_ADMIN, CUSTOMER_ACCESS_WRITE_METHODS, CustomerAccess
 from .customer_report import CustomerReport
+from .decision_log import DECISION_LOG_WRITE_METHODS, DecisionLog
 from .decisions import DECISION_WRITE_METHODS, Decisions
 from .dependencies import Dependencies
 from .dora import DoraExtract
@@ -149,7 +150,7 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
                   Objectives, Threats, Decisions, Insurance, Drivers,
                   Scenarios, CustomerReport, RoleDashboard, ManagementReport, Significance, ExcelExchange, KrisFindings,
                   ReferenceData, Organisation, Accountability, Tour, Sandboxes, Promotion, Branding, SheetImport,
-                  ControlFrameworks, AssuranceReports, Horizon, RiskTreatment, Dependencies,
+                  ControlFrameworks, AssuranceReports, Horizon, RiskTreatment, DecisionLog, Dependencies,
                   RiskRegister, CustomerAccess):
 
     # How much to calculate (analysis.interactive / analysis.reports in the config): "exact" adds the
@@ -680,7 +681,7 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
                 self._enum(e.dimension, TEST_DIMENSIONS, "dimension")
         elif not (self._validate_portfolio(e) or self._validate_incident(e) or self._validate_evidence(e)
                      or self._validate_objective(e) or self._validate_insurance(e) or self._validate_acceptance(e)
-                     or self._validate_threat(e) or self._validate_driver(e)
+                     or self._validate_decision(e) or self._validate_threat(e) or self._validate_driver(e)
                      or self._validate_scenario(e) or self._validate_kri(e)
                      or self._validate_organisation(e) or self._validate_accountability(e)
                      or self._validate_frameworks(e) or self._validate_assurance(e)):
@@ -2644,7 +2645,7 @@ WRITE_METHODS = (
      + SCENARIO_WRITE_METHODS + KRI_WRITE_METHODS + REFERENCE_WRITE_METHODS
      + ORGANISATION_WRITE_METHODS + ACCOUNTABILITY_WRITE_METHODS + SANDBOX_WRITE_METHODS
      + SHEET_IMPORT_WRITE_METHODS + FRAMEWORK_WRITE_METHODS + ASSURANCE_WRITE_METHODS
-     + ACCEPTANCE_WRITE_METHODS + REGISTER_WRITE_METHODS + CUSTOMER_ACCESS_WRITE_METHODS)
+     + ACCEPTANCE_WRITE_METHODS + DECISION_LOG_WRITE_METHODS + REGISTER_WRITE_METHODS + CUSTOMER_ACCESS_WRITE_METHODS)
 
 
 # What needs more than the editor's role, as in the API: users, tokens and anchors, closing and reopening

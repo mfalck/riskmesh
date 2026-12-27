@@ -39,6 +39,7 @@ from ..domain.errors import DomainError
 from ..domain.models import FINDING_SOURCES, FINDING_STATUSES, RISK_EVENT_TYPES, SEVERITIES
 from ..services import RiskService
 from ..services.closing import PreparationStopped, UncertainFigures, describe_uncertain
+from ..services.decision_log import LOOK
 from . import theme
 from .dialogs import (
     AcceptanceDialog,
@@ -51,6 +52,9 @@ from .dialogs import (
     CorrelationDialog,
     CustomerDialog,
     CustomerReportDialog,
+    DecideDialog,
+    DecisionDialog,
+    DecisionReviewDialog,
     DimensionDialog,
     DoraMajorIncidentsDialog,
     DriverDialog,
@@ -2718,12 +2722,167 @@ class AcceptancesPage(Page):
                     self.changed()
 
 
+DECISION_STATUS = {
+    "DECIDE_AGAIN": "To be decided again", "SIGNAL_RED": "A signal has turned red",
+    "LOSS_HIGHER": "Loss has risen", "TAIL_HIGHER": "The worst years are worse",
+    "REVIEW_DUE": "To be looked at again", "OVERDUE": "Overdue: decide", "OPEN": "To be decided", "STANDS": "Stands",
+    "REPLACED": "Replaced by a later one", "WITHDRAWN": "Withdrawn"}
+SIGNAL = {"green": "green", "amber": "amber", "red": "red", "none": "no limits", "no data": "no data"}
+
+
+class DecisionLogPage(Page):
+    """What is to be decided and what was, on which assumptions, and what has changed since."""
+
+    def __init__(self, svc, on_change):
+        super().__init__(svc, on_change)
+        self.layout_.addWidget(heading("Decision log"))
+        intro = QLabel("What was decided, between which options, by whom, why and on which assumptions. A decision is "
+                       "marked when the figures it was based on have become worse, when an early signal turns red, or "
+                       "when its date has come. To live with a risk is also an acceptance: record that on its own page.")
+        intro.setWordWrap(True)
+        self.layout_.addWidget(intro)
+        bar = QHBoxLayout()
+        self.info = QLabel("")
+        role(self.info, "muted")
+        bar.addWidget(self.info, 1)
+        self.buttons: Dict[str, QPushButton] = {}
+        for text, slot in (("New", self.add), ("Edit", self.edit), ("Decide", self.decide), ("Look back", self.review),
+                           ("Decide again", self.again), ("Withdraw", self.withdraw), ("Delete", self.delete)):
+            b = QPushButton(text)
+            b.setProperty("primary", slot == self.add)
+            b.clicked.connect(slot)
+            self.buttons[text] = b
+            self.edit_buttons.append(b)
+            bar.addWidget(b)
+        self.layout_.addLayout(bar)
+        split = QSplitter(Qt.Vertical)
+        self.table = Table(["To decide", "Status", "Chosen", "Decided by", "Decided on", "Look again on",
+                            "Followed up by"])
+        self.table.itemSelectionChanged.connect(self.show_chosen)
+        self.table.doubleClicked.connect(lambda *_: self.edit())
+        split.addWidget(self.table)
+        self.detail = Table(["", "Then", "Now"])
+        split.addWidget(self.detail)
+        split.setSizes([320, 260])
+        self.layout_.addWidget(split, 1)
+        self.rows: Dict[str, Dict[str, Any]] = {}
+
+    def refresh(self) -> None:
+        rows = self.svc.list_decisions()
+        self.rows = {d["id"]: d for d in rows}
+        self.table.fill([[d["name"], tr(DECISION_STATUS[d["status"]]), d["chosen"] or "", d["decided_by"] or "",
+                          d["decided_on"] or "", d["review_on"] or d["due_on"] or "", d["owner"] or ""] for d in rows],
+                        keys=[d["id"] for d in rows])
+        look = sum(d["status"] in LOOK for d in rows)
+        self.info.setText(f"{look} to look at" if look else "Nothing to look at")
+        if rows and not self.table.selected_key():
+            self.table.selectRow(0)
+        self.show_chosen()
+
+    def show_chosen(self) -> None:
+        d = self.rows.get(self.table.selected_key() or "")
+        self.detail.fill(self._details(d) if d else [])
+
+    @staticmethod
+    def _details(d: Dict[str, Any]) -> List[List[str]]:
+        """The decision's own words, and what has changed since it was taken."""
+        out: List[List[str]] = []
+        for c in d["compared"]:
+            if "kri_id" in c:
+                out.append([f"{tr('KRI')}: {c['item']}", *(tr(SIGNAL.get(c[k], c[k])) for k in ("signal_then",
+                                                                                              "signal_now"))])
+                continue
+            for what, key in (("Expected loss a year", "loss"), ("Worst 1% of years", "tail")):
+                then, now = c[f"{key}_then"], c[f"{key}_now"]
+                out.append([f"{tr(what)}: {c['item']}", *("" if v is None else money(v) for v in (then, now))])
+        for o in d["options"]:
+            cost = "" if o["cost"] is None else f" ({money(o['cost'])} {tr('a year')})"
+            out.append([f"{tr('Option')}: {o['name']}{cost}" + (f". {o['note']}" if o["note"] else ""), "", ""])
+        for text, value in (("Why", d["reason"]), *(("Assumption", a) for a in d["assumptions"]),
+                            ("What could go wrong", d["premortem"]), ("Reference", d["reference"]),
+                            ("Replaces", d["replaces"]), ("Replaced by", d["replaced_by"]),
+                            ("Description", d["description"])):
+            if value:
+                out.append([f"{tr(text)}: {value}", "", ""])
+        for c in d["controls"]:
+            out.append([f"{tr('Control')}: {c['name']}", "", tr(title(c["status"]))])
+        for r in d["reviews"]:
+            out.append([f"{tr('Looked back')} {r['on']}, {r['by']}: {r['note']}", "",
+                        tr("It stands" if r["outcome"] == "STANDS" else "It must be decided again")])
+        return out
+
+    def _chosen(self, decided: Optional[bool] = None):
+        """The chosen decision; with `decided`, only one that is (or is not) taken and holds, else a word about it."""
+        key = self.table.selected_key()
+        if not key:
+            return None
+        d = self.svc.get_decision(key)
+        if decided is not None and (bool(d.decided_on) != decided or d.withdrawn_on
+                                    or self.rows[key]["status"] == "REPLACED"):
+            QMessageBox.information(self, "Decision log", "Choose a decision that has been taken and still holds."
+                                    if decided else "Choose a decision that is still open.")
+            return None
+        return d
+
+    def _run(self, dialog, action) -> None:
+        if dialog.exec():
+            with self.svc.context(reason=dialog.change_reason()):
+                if guarded(self, lambda: action(**dialog.values())):
+                    self.changed()
+
+    def add(self):
+        self._run(DecisionDialog(self.svc, parent=self), self.svc.create_decision)
+
+    def edit(self):
+        d = self._chosen()
+        if d:
+            self._run(DecisionDialog(self.svc, d, parent=self), lambda **v: self.svc.update_decision(d.id, **v))
+
+    def decide(self):
+        d = self._chosen(decided=False)
+        if d:
+            self._run(DecideDialog(self.svc, d, parent=self), lambda **v: self.svc.decide_decision(d.id, **v))
+
+    def review(self):
+        d = self._chosen(decided=True)
+        if d:
+            self._run(DecisionReviewDialog(self.svc, self.rows[d.id], parent=self),
+                      lambda **v: self.svc.review_decision(d.id, **v))
+
+    def again(self):
+        d = self._chosen(decided=True)
+        if d:
+            self._run(DecisionDialog(self.svc, parent=self, replaces=d), self.svc.create_decision)
+
+    def withdraw(self):
+        d = self._chosen()
+        if not d or d.withdrawn_on:
+            return
+        reason, ok = QInputDialog.getText(self, "Withdraw the decision", "It is kept, but no longer holds from "
+                                          "today.\n\nReason (recorded in the audit log):")
+        if ok:
+            with self.svc.context(reason=reason or None):
+                if guarded(self, lambda: self.svc.update_decision(d.id, withdrawn_on=date.today().isoformat())):
+                    self.changed()
+
+    def delete(self):
+        d = self._chosen()
+        if not d:
+            return
+        reason, ok = QInputDialog.getText(self, "Delete", "Delete this decision? Only for one recorded by mistake; "
+                                          "withdraw one that no longer holds.\n\nReason (recorded in the audit log):")
+        if ok:
+            with self.svc.context(reason=reason or None):
+                if guarded(self, lambda: self.svc.delete_decision(d.id)) is not None:
+                    self.changed()
+
+
 DEPENDENCY_KIND = {
     "control": "Control", "supplier": "Supplier", "service": "Service", "customer": "Customer", "risk": "Risk",
     "objective": "Objective", "asset": "Asset", "finding": "Finding", "incident": "Incident",
     "assurance_report": "Assurance report", "threat": "Threat", "weakness": "Weakness",
     "threat_actor": "Threat actor", "driver": "Driver", "kri": "KRI", "risk_event": "Risk event",
-    "risk_acceptance": "Acceptance", "insurance_policy": "Insurance policy"}
+    "risk_acceptance": "Acceptance", "insurance_policy": "Insurance policy", "decision": "Decision"}
 DEPENDENCY_ATTENTION = {
     "TEST_FAILED": "Latest test failed", "TEST_PARTIAL": "Latest test passed in part",
     "NOT_IMPLEMENTED": "Not implemented", "SERIOUS_FINDING": "Open high or critical finding",

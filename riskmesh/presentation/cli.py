@@ -97,6 +97,96 @@ def _acceptances(args, svc: RiskService) -> int:
     return 0
 
 
+DECISION_LOOK = {
+    "DECIDE_AGAIN": "to be decided again", "SIGNAL_RED": "a signal has turned red",
+    "LOSS_HIGHER": "the expected loss has risen", "TAIL_HIGHER": "the worst 1% of years have become worse",
+    "REVIEW_DUE": "to be looked at since", "OVERDUE": "to be decided by"}
+
+
+def _print_decision(d: Dict[str, Any], full: bool) -> None:
+    print(f"{d['name']}  [{d['status'].replace('_', ' ').lower()}]" + (f"  {d['owner']}" if d["owner"] else ""))
+    if d["chosen"]:
+        print(f"  chosen: {d['chosen']}, by {d['decided_by']} on {d['decided_on']}; look again on {d['review_on']}")
+    for x in d["look"]:
+        where = f": {x['item']}" if x["item"] else ""
+        figures = (f", {money(x['then']).strip()} then, {money(x['now']).strip()} now" if x["code"].endswith("HIGHER")
+                   else f" {x['then']}" if not x["item"] else "")
+        print(f"  ! {DECISION_LOOK[x['code']]}{where}{figures}")
+    if full:
+        for o in d["options"]:
+            print(f"  option: {o['name']}" + (f", {money(o['cost']).strip()} a year" if o["cost"] is not None else "")
+                  + (f" - {o['note']}" if o["note"] else ""))
+        for label, text in (("why", d["reason"]), ("could go wrong", d["premortem"]), ("written down", d["reference"]),
+                            ("replaces", d["replaces"]), ("replaced by", d["replaced_by"])):
+            if text:
+                print(f"  {label}: {text}")
+        for a in d["assumptions"]:
+            print(f"  assumes: {a}")
+        for kind, names in d["about"].items():
+            if names:
+                print(f"  {kind[:-4].replace('kri', 'KRI')}s: {', '.join(names)}")
+        for r in d["reviews"]:
+            print(f"  {r['on']} {r['by']}: {r['outcome'].replace('_', ' ').lower()}. {r['note']}")
+    print(f"  id: {d['id']}")
+
+
+def _decision_log(args, svc: RiskService) -> int:
+    """riskmesh decision-log list | show | add | decide | review | withdraw."""
+    command = args.log_command
+    if command == "list":
+        rows = svc.decision_reviews() if args.look else svc.list_decisions()
+        for d in rows:
+            _print_decision(d, False)
+        if not rows:
+            print("Nothing to look at." if args.look else "No decisions.")
+        return 0
+
+    def person(name: Optional[str], key: str) -> Dict[str, Any]:
+        found = _find(svc.list_persons(), name) if name else None
+        return {f"{key}_id": found.id} if found else {key: name} if name else {}
+    if command == "add":
+        fields: Dict[str, Any] = {k: v for k in ("description", "due_on", "premortem", "reference")
+                                  if (v := getattr(args, k)) is not None}
+        for key, items, names in (("risk_ids", svc.list_risks, args.risk), ("control_ids", svc.list_controls, args.control),
+                                  ("supplier_ids", svc.list_suppliers, args.supplier),
+                                  ("objective_ids", svc.list_objectives, args.objective),
+                                  ("kri_ids", svc.list_kris, args.kri),
+                                  ("owner_id", svc.list_persons, [args.owner] if args.owner else [])):
+            for name in names:
+                hit = _find(items(), name)
+                if hit is None:
+                    print(f"Error: nothing called {name!r} for --{key.split('_')[0]}", file=sys.stderr)
+                    return 1
+                if key == "owner_id":
+                    fields[key] = hit.id
+                else:
+                    fields.setdefault(key, []).append(hit.id)
+        options = []
+        for text in args.option:
+            name, _, cost = text.rpartition("=")
+            try:
+                options.append({"name": name, "cost": float(cost)} if name else {"name": text})
+            except ValueError:
+                options.append({"name": text})
+        made = svc.create_decision(args.name, options=options, assumptions=args.assume, **fields)
+        print(f"Open: {made.name}\n  id: {made.id}")
+        return 0
+    known = _find(svc.list_decision_entities(), args.decision)
+    if known is None:
+        print(f"Error: no decision called {args.decision!r}", file=sys.stderr)
+        return 1
+    with svc.context(reason=getattr(args, "reason_now", None)):
+        if command == "decide":
+            svc.decide_decision(known.id, args.option, args.reason, args.review_on, decided_on=args.decided_on,
+                                reference=args.reference, **person(args.by, "decided_by"))
+        elif command == "review":
+            svc.review_decision(known.id, "DECIDE_AGAIN" if args.again else "STANDS", args.note, args.review_on, args.by)
+        elif command == "withdraw":
+            svc.update_decision(known.id, withdrawn_on=date.today().isoformat())
+    _print_decision(next(d for d in svc.list_decisions() if d["id"] == known.id), True)
+    return 0
+
+
 DEPENDENCY_ATTENTION = {
     "TEST_FAILED": "the latest test failed", "TEST_PARTIAL": "the latest test passed in part",
     "NOT_IMPLEMENTED": "not implemented", "SERIOUS_FINDING": "an open high or critical finding",
@@ -2065,6 +2155,45 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("id")
     x.add_argument("--reason", required=True, help="kept in the audit log")
     x.add_argument("--on", metavar="DATE", help="default: today")
+    logp = sub.add_parser("decision-log", help="what was decided, why, and whether it still stands")
+    log_sub = logp.add_subparsers(dest="log_command", required=True)
+    x = log_sub.add_parser("list", help="the decisions, those to look at first")
+    x.add_argument("--look", action="store_true", help="only those someone must look at")
+    x = log_sub.add_parser("show", help="one decision with its options, assumptions and reviews")
+    x.add_argument("decision", help="its name (or id)")
+    x = log_sub.add_parser("add", help="something to decide")
+    x.add_argument("name", help="the question, e.g. \"How do we protect the backups?\"")
+    x.add_argument("--option", action="append", default=[], metavar="NAME[=COST]",
+                   help="an option and its cost a year; repeat it, at least two before deciding")
+    x.add_argument("--assume", action="append", default=[], metavar="TEXT", help="an assumption; repeat it")
+    x.add_argument("--could-go-wrong", dest="premortem", metavar="TEXT", help="the likeliest cause if it goes wrong")
+    for kind, text in (("risk", "a risk it is about"), ("control", "a control that carries it out"),
+                       ("supplier", "a supplier it is about"), ("objective", "an objective it is taken for"),
+                       ("kri", "a KRI to watch as an early signal")):
+        x.add_argument(f"--{kind}", action="append", default=[], metavar="NAME", help=f"{text}; repeat it")
+    x.add_argument("--owner", help="the person who follows it up")
+    x.add_argument("--by-date", dest="due_on", metavar="DATE", help="when it must be decided")
+    x.add_argument("--description")
+    x.add_argument("--reference", help="where it is written down")
+    x = log_sub.add_parser("decide", help="record what somebody decided; it is locked afterwards")
+    x.add_argument("decision", help="its name (or id)")
+    x.add_argument("--option", required=True, help="the option that was chosen")
+    x.add_argument("--by", required=True, help="who decided")
+    x.add_argument("--reason", required=True, help="why")
+    x.add_argument("--review-on", required=True, metavar="DATE", help="when to look at it again")
+    x.add_argument("--on", dest="decided_on", metavar="DATE", help="default: today")
+    x.add_argument("--reference", help="where it is written down, e.g. the minutes")
+    x.add_argument("--why-now", dest="reason_now", help="for one more than a month old: why it is recorded now")
+    x = log_sub.add_parser("review", help="look back at a decision: it stands, or it is to be decided again")
+    x.add_argument("decision", help="its name (or id)")
+    x.add_argument("--note", required=True, help="how the assumptions held")
+    x.add_argument("--by", help="who looked; default: you")
+    way = x.add_mutually_exclusive_group(required=True)
+    way.add_argument("--review-on", metavar="DATE", help="it stands: when to look at it next")
+    way.add_argument("--again", action="store_true", help="it is to be decided again")
+    x = log_sub.add_parser("withdraw", help="a decision that no longer holds")
+    x.add_argument("decision", help="its name (or id)")
+    x.add_argument("--reason", dest="reason_now", required=True, help="kept in the audit log")
     calp = sub.add_parser("calibrate", help="what observed events and benchmarks say about the estimates")
     calp.add_argument("risk", nargs="?", help="risk name: show the details (and --apply)")
     calp.add_argument("--expert-years", type=float, default=2.0, help="weight of the estimate in years of data")
@@ -3326,6 +3455,8 @@ def run(args, svc: RiskService) -> int:
         print_contradicted(v["contradicted_residuals"])
     elif args.command == "dependencies":
         return _dependencies(args, svc)
+    elif args.command == "decision-log":
+        return _decision_log(args, svc)
     elif args.command == "acceptances":
         return _acceptances(args, svc)
     elif args.command == "insurance":

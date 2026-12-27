@@ -691,6 +691,40 @@ class RiskAcceptance(Entity):
 
 
 @dataclass
+class Decision(Entity):
+    """
+    A decision: the question, the options, what was chosen, by whom, why and on which assumptions. Open until it is
+    decided, then locked. Taken by people, never by RiskMesh, and no figure depends on it (services/decision_log.py).
+    """
+    kind: ClassVar[str] = "decision"
+    name: str                                    # the question, e.g. "How do we protect the backups?"
+    description: Optional[str] = None
+    business_unit_id: Optional[str] = None
+    owner_id: Optional[str] = None               # who follows it up
+    due_on: Optional[str] = None                 # when it must be decided
+    options: List[Dict[str, Any]] = field(default_factory=list)   # [{"name", "cost" (a year), "note"}]
+    assumptions: List[str] = field(default_factory=list)
+    premortem: Optional[str] = None              # it went wrong: what was the likeliest cause?
+    risk_ids: List[str] = field(default_factory=list)
+    control_ids: List[str] = field(default_factory=list)
+    supplier_ids: List[str] = field(default_factory=list)
+    objective_ids: List[str] = field(default_factory=list)
+    kri_ids: List[str] = field(default_factory=list)      # the early signals that it does not go as expected
+    replaces_id: Optional[str] = None            # the decision it takes the place of
+    chosen: Optional[str] = None                 # the name of an option
+    reason: Optional[str] = None
+    decided_on: Optional[str] = None             # YYYY-MM-DD; not set: open
+    decided_by: Optional[str] = None             # the name, also of someone who is not a person here
+    decided_by_id: Optional[str] = None
+    reference: Optional[str] = None              # where it is written down, e.g. the minutes
+    review_on: Optional[str] = None              # to be looked at again on this date
+    withdrawn_on: Optional[str] = None
+    # what it was based on: [{"risk_id", "loss", "tail_loss"}] (a year, and TVaR 99) and [{"kri_id", "reading", "signal"}]
+    figures: List[Dict[str, Any]] = field(default_factory=list)
+    reviews: List[Dict[str, Any]] = field(default_factory=list)   # [{"on", "by", "outcome", "note"}], only added to
+
+
+@dataclass
 class RiskEvent(Entity):
     """Something that happened: an incident, near miss or audit finding."""
     kind: ClassVar[str] = "risk_event"
@@ -1225,7 +1259,7 @@ DATA_TYPES = (Person, ConsequenceScale, OrgDimension, OrgNode, BusinessUnit, Ass
               Scenario, Correlation, Appetite, Control, InsurancePolicy, RiskAcceptance,
               RiskEvent, ControlEvent, Incident, Observation, Benchmark, ImportFile, Finding, Kri, KriReading,
               OrgEvent, DatasetInfo, SandboxRecord, SandboxInfo, CurrencySetting, ApplicabilityDecision,
-              AssuranceReport)
+              AssuranceReport, Decision)
 # Vulnerability is derived from the archived scans (ImportFile), so it is not a data type of its own
 ENTITY_TYPES = DATA_TYPES + (AuditEntry, AnalysisRun, User, ApiToken, AuditAnchor, ReportingPeriod, PeriodFact,
                              Vulnerability, NumberSeries, ClosingJob, CustomerRelease, CustomerToken)
@@ -1258,6 +1292,15 @@ REFERENCES = [
     (RiskAcceptance, "risk_id", Risk, False, "ACCEPTS"),
     (RiskAcceptance, "accepted_by_id", Person, False, "ACCEPTED_BY"),
     (RiskAcceptance, "customer_id", Customer, False, "ACCEPTED_FOR"),
+    (Decision, "business_unit_id", BusinessUnit, False, "BELONGS_TO"),
+    (Decision, "owner_id", Person, False, "OWNED_BY"),
+    (Decision, "decided_by_id", Person, False, "DECIDED_BY"),
+    (Decision, "replaces_id", Decision, False, "REPLACES"),
+    (Decision, "risk_ids", Risk, True, "ABOUT"),
+    (Decision, "control_ids", Control, True, "CARRIED_OUT_BY"),
+    (Decision, "supplier_ids", Supplier, True, "CONCERNS"),
+    (Decision, "objective_ids", Objective, True, "SERVES"),
+    (Decision, "kri_ids", Kri, True, "WATCHED_BY"),
     (RiskEvent, "risk_id", Risk, False, "RELATED_TO"),
     (ControlEvent, "control_id", Control, False, "TESTS"),
     (Risk, "service_ids", Service, True, "DISRUPTS"),
@@ -1327,6 +1370,8 @@ NESTED_REFERENCES = [
     (Risk, "non_monetary", "scale_id", ConsequenceScale),
     (Service, "redundancy_groups", "groups", Supplier),
     (AssuranceReport, "cuecs", "control_ids", Control),
+    (Decision, "figures", "risk_id", Risk),
+    (Decision, "figures", "kri_id", Kri),
 ]
 
 

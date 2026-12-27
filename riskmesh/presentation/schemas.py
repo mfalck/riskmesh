@@ -899,6 +899,88 @@ class AcceptanceOut(_Out):
     status: str = Field(..., description="VALID, LOSS_HIGHER, TAIL_HIGHER, EXPIRED, REPLACED or WITHDRAWN")
 
 
+class DecisionOption(_In):
+    name: str = Field(..., min_length=1)
+    cost: Optional[float] = Field(None, ge=0, description="a year")
+    note: Optional[str] = None
+
+
+class DecisionCreate(_In):
+    name: str = Field(..., min_length=1, description="what is to be decided")
+    description: Optional[str] = None
+    business_unit_id: Optional[str] = None
+    owner_id: Optional[str] = Field(None, description="the person who follows it up")
+    due_on: Optional[str] = Field(None, description="YYYY-MM-DD: when it must be decided")
+    options: List[DecisionOption] = Field(default_factory=list, description="at least two before it is decided")
+    assumptions: List[str] = Field(default_factory=list)
+    premortem: Optional[str] = Field(None, description="what could make it go wrong")
+    risk_ids: List[str] = Field(default_factory=list)
+    control_ids: List[str] = Field(default_factory=list)
+    supplier_ids: List[str] = Field(default_factory=list)
+    objective_ids: List[str] = Field(default_factory=list)
+    kri_ids: List[str] = Field(default_factory=list, description="the early signals to watch")
+    replaces_id: Optional[str] = Field(None, description="the decision it takes the place of")
+    reference: Optional[str] = None
+
+
+class DecisionUpdate(DecisionCreate):
+    """Everything while it is open; once decided only owner_id, reference, withdrawn_on and more control_ids."""
+    name: Optional[str] = Field(None, min_length=1)  # type: ignore[assignment]
+    withdrawn_on: Optional[str] = Field(None, description="YYYY-MM-DD: it no longer holds")
+
+
+class DecisionDecide(_In):
+    chosen: str = Field(..., description="the name of one of its options")
+    reason: str = Field(..., min_length=1)
+    review_on: str = Field(..., description="YYYY-MM-DD: when to look at it again")
+    decided_by: Optional[str] = Field(None, description="the name; or give decided_by_id")
+    decided_by_id: Optional[str] = None
+    decided_on: Optional[str] = Field(None, description="YYYY-MM-DD; default today")
+    reference: Optional[str] = Field(None, description="where it is written down")
+
+
+class DecisionReview(_In):
+    outcome: Literal["STANDS", "DECIDE_AGAIN"]
+    note: str = Field(..., min_length=1, description="how the assumptions held")
+    review_on: Optional[str] = Field(None, description="YYYY-MM-DD: the next look, when it stands")
+    by: Optional[str] = Field(None, description="default: who is signed in")
+
+
+class DecisionOut(_Out):
+    name: str
+    description: Optional[str] = None
+    business_unit_id: Optional[str] = None
+    owner_id: Optional[str] = None
+    owner: Optional[str] = None
+    due_on: Optional[str] = None
+    options: List[Dict[str, Any]]
+    assumptions: List[str]
+    premortem: Optional[str] = None
+    risk_ids: List[str]
+    control_ids: List[str]
+    supplier_ids: List[str]
+    objective_ids: List[str]
+    kri_ids: List[str]
+    about: Dict[str, List[str]] = Field(..., description="the names of what it is about")
+    controls: List[Dict[str, str]]
+    replaces_id: Optional[str] = None
+    replaces: Optional[str] = None
+    replaced_by: Optional[str] = None
+    chosen: Optional[str] = None
+    reason: Optional[str] = None
+    decided_on: Optional[str] = None
+    decided_by: Optional[str] = None
+    decided_by_id: Optional[str] = None
+    reference: Optional[str] = None
+    review_on: Optional[str] = None
+    withdrawn_on: Optional[str] = None
+    reviews: List[Dict[str, Any]]
+    status: str = Field(..., description="OPEN, OVERDUE, STANDS, REVIEW_DUE, SIGNAL_RED, LOSS_HIGHER, TAIL_HIGHER, "
+                                         "DECIDE_AGAIN, REPLACED or WITHDRAWN")
+    look: List[Dict[str, Any]] = Field(..., description="every reason to look at it: code, item, then, now")
+    compared: List[Dict[str, Any]] = Field(..., description="per risk and KRI, the figures when decided and now")
+
+
 class ObservationCreate(_In):
     date: str
     category: str

@@ -1624,6 +1624,48 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     def delete_acceptance(acceptance_id: str):
         svc.delete_acceptance(acceptance_id)
 
+    def _decision(decision_id: str) -> Dict[str, Any]:
+        svc.get_decision(decision_id)
+        return next(d for d in svc.list_decisions() if d["id"] == decision_id)
+
+    @api.get("/decision-log", response_model=List[s.DecisionOut], tags=["decisions"])
+    def list_decisions(status: Optional[str] = None, risk_id: Optional[str] = None):
+        """What is to be decided and what was, with whether it still stands on the figures it was based on."""
+        return svc.list_decisions(status, risk_id)
+
+    @api.get("/decision-log/reviews", response_model=List[s.DecisionOut], tags=["decisions"])
+    def decision_reviews():
+        """The decisions someone must look at: overdue, or taken on something that has changed since."""
+        return svc.decision_reviews()
+
+    @api.get("/decision-log/{decision_id}", response_model=s.DecisionOut, tags=["decisions"])
+    def get_decision(decision_id: str):
+        return _decision(decision_id)
+
+    @api.post("/decision-log", response_model=s.DecisionOut, status_code=201, tags=["decisions"])
+    def create_decision(body: s.DecisionCreate):
+        """Something to decide, with its options, assumptions and early signals. No figure changes."""
+        d = body.model_dump(exclude_unset=True)
+        return _decision(svc.create_decision(d.pop("name"), **d).id)
+
+    @api.patch("/decision-log/{decision_id}", response_model=s.DecisionOut, tags=["decisions"])
+    def update_decision(decision_id: str, body: s.DecisionUpdate):
+        return _decision(svc.update_decision(decision_id, **_changes(body)).id)
+
+    @api.post("/decision-log/{decision_id}/decide", response_model=s.DecisionOut, tags=["decisions"])
+    def decide_decision(decision_id: str, body: s.DecisionDecide):
+        """Records what somebody decided; the figures it is based on are kept with it, and it is locked."""
+        return _decision(svc.decide_decision(decision_id, **body.model_dump(exclude_unset=True)).id)
+
+    @api.post("/decision-log/{decision_id}/review", response_model=s.DecisionOut, tags=["decisions"])
+    def review_decision(decision_id: str, body: s.DecisionReview):
+        """A look back: it stands until the next date, or it is to be decided again."""
+        return _decision(svc.review_decision(decision_id, **body.model_dump(exclude_unset=True)).id)
+
+    @api.delete("/decision-log/{decision_id}", status_code=204, tags=["decisions"])
+    def delete_decision(decision_id: str):
+        svc.delete_decision(decision_id)
+
     @api.post("/controls/{control_id}/implement", response_model=s.ControlOut, tags=["decisions"])
     async def implement_control(control_id: str):
         """Marks the control implemented and builds its effect into its risks' residual estimates."""
