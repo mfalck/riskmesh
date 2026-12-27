@@ -11,6 +11,12 @@
   `riskmesh decision-log`, `/api/decision-log` and a sheet in the workbook. No
   figure depends on it. An earlier RiskMesh leaves the decisions out when it
   reads an export made now.
+- **Worth knowing**: which estimate is worth improving, because it could change
+  whether a planned control pays for itself (the value of information). Per
+  estimate what a study is worth a year at most and where the choice turns, and
+  per planned control the chance that today's choice is wrong. *Worth knowing*
+  under *Calculations*, `riskmesh worth-knowing` and
+  `POST /api/simulations/value-of-information`. Nothing else changes.
 
 ### Customers
 

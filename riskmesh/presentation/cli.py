@@ -471,6 +471,42 @@ def print_sensitivity(r: dict, measure: str = "p99", top: int = 15) -> None:
     print(r["note"])
 
 
+def estimate_text(what: str, value: Optional[float]) -> str:
+    """The value of an estimate as it is said: how often, an amount per event, or a share."""
+    from ..domain.decisions import how_often
+    if value is None:
+        return "-"
+    return how_often(value) if what == "frequency" else f"{value:.0%}" if what == "effect" else money(value).strip()
+
+
+def print_value_of_information(r: dict, top: int = 10) -> None:
+    """The estimates worth improving first, and how sure the choice of each planned control is."""
+    if not r["decisions"]:
+        print("There is no planned control with a cost and an effect to decide on.")
+    else:
+        print("What it is worth to know an estimate better, by the planned controls it could change the choice of")
+        print(f"{'Estimate':46}{'Today':>18}{'Turns at':>18}{'Half as uncertain':>19}{'Known exactly':>15}  Control")
+        names = {"frequency": "how often", "loss": "loss per event", "effect": "its effect"}
+        rows = [e for e in r["estimates"] if e["worth_knowing"] >= 1]
+        for e in rows[:top]:
+            first = e["controls"][0]
+            print(f"{e['name'][:29] + ': ' + names[e['what']]:46}{estimate_text(e['what'], e['estimate']):>18}"
+                  f"{estimate_text(e['what'], first['turns_at_value']):>18}{money(e['worth_improving']):>19}"
+                  f"{money(e['worth_knowing']):>15}  {first['name']}")
+        if not rows:
+            print("No estimate is worth improving for these choices: they stand whatever it turns out to be.")
+        if len(rows) > top:
+            print(f"... and {len(rows) - top} more (--top)")
+        print()
+        print(f"{'Planned control':46}{'Net a year':>18}{'On average':>18}{'Chance it is wrong':>20}  Choice on average")
+        for d in r["decisions"]:
+            print(f"{d['name'][:45]:46}{money(d['net_at_estimates']):>18}{money(d['net_on_average']):>18}"
+                  f"{d['chance_wrong']:>20.0%}  {'pays' if d['choice'] == 'FUND' else 'does not pay'}")
+    for note in r["notes"]:
+        print(f"Note: {note}")
+    print(r["note"])
+
+
 def _assurance(svc: Any, args: Any) -> int:
     from ..services.assurance import draft_text
     if args.assurance_command == "extract":
@@ -2265,6 +2301,15 @@ def build_parser() -> argparse.ArgumentParser:
     sens.add_argument("--top", type=int, default=15, help="how many inputs to list (default 15)")
     sens.add_argument("--json", metavar="FILE", help="also write the full result to FILE")
 
+    voi = sub.add_parser("worth-knowing", help="which estimate is worth improving, because it could change whether a "
+                                               "planned control pays for itself (value of information)")
+    voi.add_argument("--effect-factor", type=float, default=2.0,
+                     help="how uncertain the controls' effects are: their odds divided by and times this (default 2)")
+    voi.add_argument("--remaining", type=float, default=0.5,
+                     help="the part of an estimate's uncertainty that a study leaves (default 0.5: half)")
+    voi.add_argument("--top", type=int, default=10, help="how many estimates to list (default 10)")
+    voi.add_argument("--json", metavar="FILE", help="also write the full result to FILE")
+
     card = sub.add_parser("model-card", help="what the figures rest on, how far they are checked, and the "
                                              "conditions for using them (Markdown)")
     card.add_argument("--run", metavar="ID", help="the card of an analysis run (its id)")
@@ -2938,6 +2983,14 @@ def run(args, svc: RiskService) -> int:
     elif args.command == "sensitivity":
         result = svc.input_sensitivity(args.swing)
         print_sensitivity(result, args.measure, args.top)
+        if args.json:
+            with open(args.json, "w", encoding="utf-8") as f:
+                json.dump(result, f, indent=2)
+            print(f"Result written to {args.json}")
+
+    elif args.command == "worth-knowing":
+        result = svc.value_of_information(args.effect_factor, args.remaining)
+        print_value_of_information(result, args.top)
         if args.json:
             with open(args.json, "w", encoding="utf-8") as f:
                 json.dump(result, f, indent=2)

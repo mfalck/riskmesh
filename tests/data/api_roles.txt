@@ -319,6 +319,7 @@ POST   /api/simulations/compare                                               vi
 POST   /api/simulations/sensitivity                                           viewer
 POST   /api/simulations/tail                                                  viewer
 POST   /api/simulations/uncertainty                                           viewer
+POST   /api/simulations/value-of-information                                  viewer
 POST   /api/suppliers                                                         editor
 POST   /api/threat-actors                                                     editor
 POST   /api/threats                                                           editor

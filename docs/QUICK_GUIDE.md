@@ -124,7 +124,8 @@ years". RiskMesh compares them with the calculated loss curve. In the demo,
 year (P90), and the loss curve. P99 is shown apart: few data reach that far, so read
 it as a direction, not an amount. *Aggregation* and *Heat map* show it by
 unit and level. *Sensitivity* shows which estimates the total depends on most:
-spend your time on those.
+spend your time on those. *Worth knowing* shows which estimate could change whether
+a planned control pays for itself, and so is worth looking into before you decide.
 
 Do bad things tend to happen together? *Calculation > Tail dependence…* tries
 that out: what the bad year costs if the risks fail at the same time more often

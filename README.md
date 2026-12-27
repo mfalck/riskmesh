@@ -1117,6 +1117,40 @@ py -m riskmesh sensitivity --swing 0.5 --measure mean --top 30
 API: `POST /api/simulations/sensitivity` (`swing`, `unit_id`). In the desktop
 application: the *Sensitivity* page, with a tornado of the largest swings.
 
+**What is worth knowing better.** The sensitivity says which estimates move the
+figures; this says which could change a decision (the value of information).
+Each planned control is judged on its own: does it save more a year than it
+costs? Its answer is worked out over all the values the estimates can have, by
+the uncertainty described below, and each control's effect is uncertain too.
+For each estimate it then says
+
+- what it is worth a year to **know it exactly**: how much better the choices
+  would be on average. No study is worth more than that.
+- what a study is worth that **halves its uncertainty** (a factor of 2 becomes
+  1.4).
+- **where the choice turns**, e.g. "pays for itself if it happens more often than
+  every 12 years".
+
+An estimate can be very uncertain and worth nothing to improve, because the
+choice is the same whatever it turns out to be. Per control it shows the net
+saving at the estimates and on average, and the chance that the choice is wrong.
+The two can differ: a loss can be far larger than estimated but not less than
+nothing, so the average is above the estimate.
+
+A control's effect is taken as uncertain by a factor of 2 on its odds (a stated
+50% lies between 33% and 67% with 90% probability). That is a convention, not a
+measurement: `--effect-factor` changes it. Budgets, controls that overlap, the
+tail, the appetite and insurance are not part of it; the investment plan below
+has those.
+
+```powershell
+py -m riskmesh worth-knowing
+py -m riskmesh worth-knowing --effect-factor 3 --remaining 0.3 --top 20
+```
+
+API: `POST /api/simulations/value-of-information` (`effect_factor`,
+`remaining`). In the desktop application: the *Worth knowing* page.
+
 **The figures as ranges from the uncertainty of the estimates.** An estimate
 is not known exactly. Each risk says where its estimates come from
 (`estimate_source`: `data`, `elicitation` for structured expert judgement with
