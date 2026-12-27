@@ -685,6 +685,15 @@ in a known direction.
   total is worked out again exactly. A Poisson frequency or a loss moved 20%
   moves the total's expected loss by 40% of the risk's own, which the tests
   check.
+- **Which estimates could change a decision** (`riskmesh worth-knowing`,
+  `riskmesh/domain/information.py`). The value of information of each estimate
+  for each planned control, taken alone: the average of the better of its net
+  benefit and 0 given the estimate, less the better of its average net benefit
+  and 0. The errors are those of the ranges above; a control's effect has an
+  error on its odds (a factor of 2, a convention). Closed formulas and a sum over
+  one estimate's values, no simulation; the value of knowing everything and the
+  chance of a wrong choice are over 20,000 draws. The tests check it against the
+  closed formula for one lognormal factor and against plain simulation.
 - **Seeds and the exact figure, on request** (`riskmesh bounds`). The same seed
   always gives the same figures, which checks the program; different seeds
   show whether the number of simulated years is enough for the P99 and the

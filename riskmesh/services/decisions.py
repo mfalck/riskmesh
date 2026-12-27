@@ -376,6 +376,79 @@ class Decisions(ServiceCore):
             out["insurance"] = self.insurance_values(state=risks)
         return out
 
+    def value_of_information(self, effect_factor: float = 2.0, remaining: float = 0.5) -> Dict[str, Any]:
+        """
+        Which estimate is worth improving, because knowing it better could change whether a planned control pays
+        for itself (see domain/information.py). Each planned or started control is judged on its own, on top of
+        what is in place today and before insurance. `effect_factor`: how uncertain a control's stated effect is
+        (its odds divided by and times this, with 90% probability); `remaining`: the part of an estimate's
+        uncertainty that a study is thought to leave (0.5: half). Nothing is stored.
+        """
+        from ..domain import information, uncertainty
+        for name, v, least, most in (("effect_factor", effect_factor, 1.01, 100), ("remaining", remaining, 0, 0.99)):
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not least <= v <= most:
+                raise ValidationError(f"{name} must be from {least:g} to {most:g}.")
+        ctx = self._new_ctx()
+        state = ctx["state"]
+        controls, unpriced, no_effect = [], [], []
+        for c in self.repo.list(Control):
+            if c.implementation_status not in CANDIDATES:
+                continue
+            if c.implementation_cost is None and c.annual_cost is None:
+                unpriced.append(c.name)
+                continue
+            worth = self._value(c, ctx, tail=False) if self._has_effect(c, ctx["drivers"]) else None
+            if worth is None or worth["benefit"] <= 0:
+                no_effect.append(c.name)
+                continue
+            # what an annual penalty cap takes off is spread over the risks in proportion
+            k = worth["benefit"] / sum(r["eal_without"] - r["eal_with"] for r in worth["risks"])
+            controls.append({"id": c.id, "name": c.name, "cost": worth["annualised_cost"],
+                             "lifetime_years": c.lifetime_years,
+                             "savings": {r["id"]: ((r["eal_without"] - r["eal_with"]) * k, r["eal_without"])
+                                         for r in worth["risks"]}})
+        used = sorted({rid for c in controls for rid in c["savings"]})
+        risks: Dict[str, Dict[str, Any]] = {}
+        for rid in used:
+            r = state[rid]
+            freq = r.get("residual_frequency") or r["frequency"]
+            one_a_year = freq["type"] == "bernoulli" and not r.get("events") and float(freq["p"]) > 0
+            risks[rid] = {"name": r["name"], "estimate_basis": r.get("estimate_basis"),
+                          "cap": 1.0 / float(freq["p"]) if one_a_year else None}
+        factors = {rid: uncertainty.factors(state[rid], self._calibrated_interval(rid)) for rid in used}
+        out = information.value(controls, risks, factors, float(effect_factor), float(remaining))
+        effects = {c["id"]: sum(s for s, _ in c["savings"].values()) / sum(w for _, w in c["savings"].values())
+                   for c in controls}
+        for e in out["estimates"]:
+            if e["what"] == "effect":
+                e["estimate"] = effects[e["id"]]
+            else:
+                often = dec.events_a_year(state[e["id"]])
+                e["estimate"] = often if e["what"] == "frequency" else _eal(state[e["id"]]) / often if often else 0.0
+            for d in e["controls"]:
+                turn = d["turns_at"]
+                d["turns_at_value"] = (None if turn is None else information.moved_effect(e["estimate"], turn)
+                                       if e["what"] == "effect" else e["estimate"] * turn)
+        notes = []
+        differ = [d["name"] for d in out["decisions"] if d["choice"] != d["choice_at_estimates"]]
+        if differ:
+            notes.append(f"Paying for themselves on average, but not at the estimates: {', '.join(differ)}. A loss can be "
+                         "far larger than estimated but not less than nothing, so the average is above the estimate."
+                         if all(d["choice"] == "FUND" for d in out["decisions"] if d["name"] in differ) else
+                         f"The choice on average is another than at the estimates: {', '.join(differ)}.")
+        if unpriced:
+            notes.append(f"Left out, as they have no cost: {', '.join(sorted(unpriced))}.")
+        if no_effect:
+            notes.append(f"Left out, as they have no effect on a risk now: {', '.join(sorted(no_effect))}.")
+        if self.policy_specs(used):
+            notes.append("Insurance is not counted: what the insurer would have paid is part of the savings here.")
+        if self.contradicted_residuals():
+            notes.append("Some implemented controls contradict the estimate after controls: see Decisions.")
+        return {**out, "notes": notes, "note":
+                "Each control is judged on its own, by what it saves a year against its cost. One that is wanted for "
+                "the bad years, the appetite or a legal duty can be right at a net cost. An estimate worth 0 can still "
+                "be wrong; it only does not change a choice here."}
+
     def needed_frequency(self, annual_cost: float, loss: float, effect: float = 1.0) -> Dict[str, Any]:
         """
         How often an event must happen before a yearly cost pays for itself, without an estimate of how often it

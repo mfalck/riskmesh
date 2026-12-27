@@ -1846,6 +1846,19 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         """
         return svc.input_sensitivity(swing, unit_id)
 
+    @api.post("/simulations/value-of-information", tags=["analysis"])
+    @needs("viewer")
+    @analysis
+    def value_of_information(effect_factor: float = 2.0, remaining: float = 0.5):
+        """
+        Which estimate is worth improving because it could change a choice: per planned control whether it pays for
+        itself on average over what the estimates allow and the chance that this is wrong, and per estimate what it
+        is worth a year to know it (`worth_knowing`), or to leave only `remaining` of its uncertainty
+        (`worth_improving`), and where the choice turns. `effect_factor`: how uncertain the controls' effects are.
+        Not stored.
+        """
+        return svc.value_of_information(effect_factor, remaining)
+
     @api.post("/model-card", tags=["analysis"])
     @needs("viewer")
     @analysis

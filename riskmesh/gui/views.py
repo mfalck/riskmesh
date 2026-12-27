@@ -25,7 +25,7 @@ from .charts import BarChart, HeatMapChart, LossCurveChart, TornadoChart, Treema
 from .dialogs import ScaleDialog
 from .pages import Page, _editor_only, unit_filter_combo, unit_names
 from .profile import RiskProfile
-from .widgets import DependenceBox, Table, busy, guarded, heading, money, money_spin, show_error
+from .widgets import DependenceBox, Table, busy, guarded, heading, money, money_spin, often, show_error
 
 # ---------------------------------------------------------------------------
 
@@ -455,6 +455,65 @@ class SensitivityPage(Page):
         self.table.fill(table, colors=colors)
         said = any("left out here" in n for n in r["notes"])  # the dependence is named in a note already
         self.notes.setText("\n".join(r["notes"] + ([] if said else [r["note"]])))
+
+
+# ---------------------------------------------------------------------------
+
+ESTIMATE_NAMES = {"frequency": "How often", "loss": "Loss per event", "effect": "The control's effect"}
+
+
+def estimate_value(what: str, value: Optional[float]) -> str:
+    """An estimate as it is said: how often, an amount per event, or the share a control removes."""
+    if value is None:
+        return "–"
+    return often(value) if what == "frequency" else f"{value:.0%}" if what == "effect" else money(value)
+
+
+class InformationPage(Page):
+    """Which estimate is worth improving, because it could change whether a planned control pays for itself."""
+
+    def __init__(self, svc, on_change):
+        super().__init__(svc, on_change)
+        self.layout_.addWidget(heading("Worth knowing"))
+        intro = QLabel("Which estimate is worth improving before you decide on a planned control? One that could change "
+                       "the choice. An estimate can be very uncertain and still worth nothing to improve, when the "
+                       "choice is the same whatever it turns out to be.")
+        intro.setWordWrap(True)
+        self.layout_.addWidget(intro)
+        split = QSplitter(Qt.Vertical)
+        self.table = Table(["Estimate", "What", "Today", "The choice turns at", "Half as uncertain, worth a year",
+                            "Known exactly, worth a year", "Control it decides"], numeric=[4, 5])
+        self.table.setToolTip("Half as uncertain: the most a study is worth a year when it halves the uncertainty of the "
+                              "estimate. Known exactly: the most any study can be worth.")
+        split.addWidget(self.table)
+        self.decisions = Table(["Planned control", "Net a year at the estimates", "Net a year on average",
+                                "Choice on average", "Chance it is wrong"], numeric=[1, 2, 4])
+        self.decisions.setToolTip("On average: over all the values the estimates can have, by how uncertain they are.")
+        split.addWidget(self.decisions)
+        split.setSizes([360, 260])
+        self.layout_.addWidget(split, 1)
+        self.notes = QLabel()
+        self.notes.setWordWrap(True)
+        self.layout_.addWidget(self.notes)
+
+    def refresh(self) -> None:
+        r = guarded(self, self.svc.value_of_information)
+        if not r:
+            return
+        rows = []
+        for e in r["estimates"]:
+            first = e["controls"][0]   # the choice it matters most to
+            rows.append([e["name"], ESTIMATE_NAMES[e["what"]], estimate_value(e["what"], e["estimate"]),
+                         estimate_value(e["what"], first["turns_at_value"]), money(e["worth_improving"]),
+                         money(e["worth_knowing"]), first["name"] if e["worth_knowing"] >= 1 else ""])
+        self.table.fill(rows)
+        self.decisions.fill([[d["name"], money(d["net_at_estimates"]), money(d["net_on_average"]),
+                              "Pays for itself" if d["choice"] == "FUND" else "Does not pay for itself",
+                              f"{d['chance_wrong']:.0%}"] for d in r["decisions"]],
+                            colors={(i, 4): "#fecaca" if d["chance_wrong"] >= 0.25 else "#bbf7d0"
+                                    for i, d in enumerate(r["decisions"])})
+        none = [] if r["decisions"] else ["There is no planned control with a cost and an effect to decide on."]
+        self.notes.setText("\n".join(none + r["notes"] + [r["note"]]))
 
 
 # ---------------------------------------------------------------------------

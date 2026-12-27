@@ -166,7 +166,9 @@ def missing(text: str) -> bool:
             return False
         if PART.search(value) and _regex(value).match(text):
             return False
-    return True
+    # several lines, each translated on its own
+    lines = [line for line in text.split("\n") if line.strip()]
+    return len(lines) < 2 or any(missing(line) for line in lines)
 
 
 # -- walking the widgets ----------------------------------------------------------------------------

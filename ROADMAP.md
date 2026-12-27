@@ -20,8 +20,8 @@ Version 1.0.0 was released on 13 December 2026. On `main`:
 - **Assessment:** quantitative, ISO/IEC 27005 and FAIR, several kinds of events per risk, consequences that are not money,
   threats and weaknesses with MITRE ATT&CK, and an assessment sheet of your own read from Excel.
 - **How sure the figures are:** input uncertainty as ranges, also for estimates with a shared basis and in the management
-  report, sensitivity of each input, dependence bounds, a model card, calibration against incidents, and backtests of
-  closed periods.
+  report, sensitivity of each input, which estimate is worth improving before a decision, dependence
+  bounds, a model card, calibration against incidents, and backtests of closed periods.
 - **Decisions:** what each control is worth, how often its risks must happen before it pays, investment
   plans, insurance, appetite, risk acceptances and treatment. Reports lead with P50, P80 and P90; P99 and TVaR stand apart,
   because few data reach that far.
@@ -96,7 +96,6 @@ the core.
 
 Candidates, roughly in order of value:
 
-- **Value of information**: which estimate is worth improving because it could change a decision (EVPI/EVSI per estimate). The first one to build.
 - **Control portfolio optimisation: the Pareto front.** The investment plan today picks greedily on one measure (the expected annual loss saved per unit of cost). That misses sets that work better together through drivers and shared risks, and it hides the choice between cutting frequent small losses and cutting the tail.
   - The front of control sets that no other set beats on all of cost, remaining expected annual loss and the tail (TVaR99 or P99.5), with the knee where the next unit of money buys little.
   - Appetite as a constraint, not a fourth objective: e.g. the cheapest set that keeps P80 within appetite is a point on the front. Sets above appetite are shown greyed out.

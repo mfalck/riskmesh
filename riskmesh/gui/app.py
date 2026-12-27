@@ -68,7 +68,7 @@ from .pages import (
     UsersPage,
 )
 from .theme import brand_pixmap
-from .views import AggregationPage, ConsequencesPage, HeatMapPage, OwnersPage, SensitivityPage
+from .views import AggregationPage, ConsequencesPage, HeatMapPage, InformationPage, OwnersPage, SensitivityPage
 from .widgets import DependenceBox, NavTree, guarded
 
 
@@ -78,8 +78,8 @@ class MainWindow(QMainWindow):
               ("Risk register", ["Risks", "Objectives", "Controls", "Insurance", "Acceptances", "Threats",
                                  "Third parties", "Dependencies", "Drivers", "KRIs"]),
               ("Events and data", ["Incidents", "Risk events", "Findings", "Data", "Reference data"]),
-              ("Calculations", ["Analysis", "Aggregation", "Sensitivity", "Non-monetary", "Scenarios", "Appetite",
-                                "Forecast checks", "Sandboxes"]),
+              ("Calculations", ["Analysis", "Aggregation", "Sensitivity", "Worth knowing", "Non-monetary", "Scenarios",
+                                "Appetite", "Forecast checks", "Sandboxes"]),
               ("Reporting", ["Reports", "Decisions", "Decision log"]),
               ("Setup", ["Organisation", "Users", "Audit log"])]
     OPEN_GROUPS = ("Status", "Risk register")  # open until the user chooses otherwise
@@ -115,6 +115,7 @@ class MainWindow(QMainWindow):
                 "Risks": RisksPage(self.svc, self.refresh_all), "Heat map": HeatMapPage(self.svc, self.refresh_all),
                 "Aggregation": AggregationPage(self.svc, self.refresh_all),
                 "Sensitivity": SensitivityPage(self.svc, self.refresh_all),
+                "Worth knowing": InformationPage(self.svc, self.refresh_all),
                 "Non-monetary": ConsequencesPage(self.svc, self.refresh_all),
                 "Owners": OwnersPage(self.svc, self.refresh_all),
                 "Controls": ControlsPage(self.svc, self.refresh_all),
