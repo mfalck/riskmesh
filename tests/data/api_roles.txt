@@ -95,6 +95,7 @@ GET    /api/decision-log                                                      vi
 GET    /api/decision-log/reviews                                              viewer
 GET    /api/decision-log/{decision_id}                                        viewer
 GET    /api/decisions/controls                                                viewer
+GET    /api/decisions/best-sets                                               viewer
 GET    /api/decisions/insurance                                               viewer
 GET    /api/decisions/needed-frequency                                        viewer
 GET    /api/decisions/plan                                                    viewer
@@ -107,6 +108,7 @@ GET    /api/driver-effects                                                    vi
 GET    /api/drivers                                                           viewer
 GET    /api/drivers/overview                                                  viewer
 GET    /api/evidence/categories                                               viewer
+GET    /api/evidence/compare                                                  viewer
 GET    /api/export                                                            viewer
 GET    /api/export.xlsx                                                       viewer
 GET    /api/findings                                                          viewer
@@ -124,6 +126,8 @@ GET    /api/incidents/{incident_id}/deadlines                                 vi
 GET    /api/integration/syncs                                                 viewer
 GET    /api/kris                                                              viewer
 GET    /api/kris/overview                                                     viewer
+GET    /api/kris/unusual-months                                               viewer
+GET    /api/kris/{kri_id}/outlook                                             viewer
 GET    /api/kris/{kri_id}/readings                                            viewer
 GET    /api/lost-control-effects                                              viewer
 GET    /api/meta                                                              viewer
@@ -188,6 +192,7 @@ GET    /api/suppliers                                                         vi
 GET    /api/suppliers/{supplier_id}                                           viewer
 GET    /api/suppliers/{supplier_id}/exposure                                  viewer
 GET    /api/third-parties/concentration                                       viewer
+GET    /api/time-to-close                                                     viewer
 GET    /api/third-parties/overview                                            viewer
 GET    /api/third-parties/stress-test                                         viewer
 GET    /api/third-parties/tolerance                                           viewer

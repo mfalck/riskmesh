@@ -2369,6 +2369,10 @@ class DecisionsPage(Page):
                           "nobody can say how likely is")
         needed.clicked.connect(lambda: NeededFrequencyDialog(self.svc, self).exec())
         bar.addWidget(needed)
+        best = QPushButton("Best sets…")
+        best.setToolTip("For each first-year cost, the set of planned controls that saves the most a year")
+        best.clicked.connect(self.show_best_sets)
+        bar.addWidget(best)
         bar.addWidget(explain)
         bar.addWidget(implement)
         self.layout_.addLayout(bar)
@@ -2389,6 +2393,12 @@ class DecisionsPage(Page):
         self.plan.setPlaceholderText("Choose a budget and press 'Plan within budget'")
         split.addWidget(self.plan)
         self.layout_.addWidget(split, 1)
+
+    def show_best_sets(self) -> None:
+        from .dialogs import BestSetsDialog
+        dialog = guarded(self, lambda: BestSetsDialog(self.svc, False, parent=self))
+        if dialog:
+            dialog.exec()
 
     def refresh(self) -> None:
         v = self.svc.control_values()
@@ -3208,6 +3218,10 @@ class EvidencePage(Page):
         self.apply_btn.clicked.connect(self.apply)
         self.edit_buttons.append(self.apply_btn)
         bar.addWidget(self.apply_btn)
+        compare = QPushButton("Compare…")
+        compare.setToolTip("How often something happens at each supplier or unit, sharing what is known of them all")
+        compare.clicked.connect(self.show_comparison)
+        bar.addWidget(compare)
         self.tail_btn = QPushButton("Apply with fitted tail")
         self.tail_btn.setToolTip("The loss becomes the calibrated lognormal below the threshold and the fitted "
                                  "generalised Pareto tail above it (needs at least 50 observed losses)")
@@ -3236,6 +3250,12 @@ class EvidencePage(Page):
         self.detail.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
         split.addWidget(self.detail)
         self.layout_.addWidget(split, 1)
+
+    def show_comparison(self) -> None:
+        from .dialogs import CompareRatesDialog
+        dialog = guarded(self, lambda: CompareRatesDialog(self.svc, "supplier", parent=self))
+        if dialog:
+            dialog.exec()
 
     def _tab(self) -> str:
         # by position: the shown text is translated
@@ -3732,6 +3752,14 @@ class KrisPage(Page):
                              "exploited by FIRST's EPSS scores (uploaded as reference data)")
         exploited.clicked.connect(self.show_exploitable)
         bar.insertWidget(0, exploited)
+        outlook = QPushButton("Trend and forecast…")
+        outlook.setToolTip("Where a KRI may be in some months, how sure that is, and whether incidents follow it")
+        outlook.clicked.connect(self.show_outlook)
+        bar.insertWidget(0, outlook)
+        closing = QPushButton("Time to close…")
+        closing.setToolTip("How large a share is closed within 14, 30 and 90 days, with those still open counted")
+        closing.clicked.connect(self.show_time_to_close)
+        bar.insertWidget(0, closing)
         self.layout_.addLayout(bar)
         split = QSplitter(Qt.Vertical)
         self.table = Table(["KRI", "Measures", "Value", "Change", "Green", "Red", "Status", "Driver"],
@@ -3773,6 +3801,18 @@ class KrisPage(Page):
 
     def _row(self, key: Optional[str]) -> Optional[Dict[str, Any]]:
         return next((x for x in self._overview["kris"] if x["id"] == key), None)
+
+    def show_time_to_close(self) -> None:
+        from .dialogs import TimeToCloseDialog
+        dialog = guarded(self, lambda: TimeToCloseDialog(self.svc, "vulnerabilities", parent=self))
+        if dialog:
+            dialog.exec()
+
+    def show_outlook(self) -> None:
+        from .dialogs import KriOutlookDialog
+        dialog = guarded(self, lambda: KriOutlookDialog(self.svc, self.table.selected_key(), parent=self))
+        if dialog:
+            dialog.exec()
 
     def show_exploitable(self) -> None:
         from .dialogs import ExploitableDialog
@@ -3982,6 +4022,10 @@ class FindingsPage(Page):
             combo.currentIndexChanged.connect(self.fill)
             bar.addWidget(combo)
         bar.addStretch()
+        closing = QPushButton("Time to close…")
+        closing.setToolTip("How large a share is closed within 14, 30 and 90 days, with those still open counted")
+        closing.clicked.connect(self.show_time_to_close)
+        bar.addWidget(closing)
         for text, slot in (("New", self.add), ("Edit", self.edit), ("Delete", self.delete),
                            ("Import list...", self.import_list)):
             b = QPushButton(text)
@@ -4004,6 +4048,12 @@ class FindingsPage(Page):
         self._findings: List[Any] = []
         self._controls: Dict[str, str] = {}
         self._people: Dict[str, str] = {}
+
+    def show_time_to_close(self) -> None:
+        from .dialogs import TimeToCloseDialog
+        dialog = guarded(self, lambda: TimeToCloseDialog(self.svc, "findings", parent=self))
+        if dialog:
+            dialog.exec()
 
     def refresh(self) -> None:
         self._findings = self.svc.list_findings()

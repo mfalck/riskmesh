@@ -2220,6 +2220,40 @@ lets them move the analysis.
   suggests a level in between. Applying it (`riskmesh kris --apply "<driver>"`)
   changes every risk the driver drives and is recorded with the KRIs as the
   reason.
+- **Trend and forecast.** What a KRI's own history says of what comes: a signal
+  to look into. No figure depends on it. *Trend and forecast…* on the *KRIs*
+  page, or `riskmesh kris --outlook ["<KRI>"]`.
+  - *The trend* is a linear regression: the change a month with its 90%
+    interval, widened because months resemble the ones before them. From 12
+    measurements.
+  - *The forecast* (six months, or four quarters) comes with an 80% interval and
+    the chance that the KRI is red then. Every method with enough measurements is
+    tried on this KRI's past, seeing only what was known at the time: keeping its
+    pace, a weighted average and linear regression from 12, a random forest from
+    36 and gradient boosting from 48. One is used only when it was at least 5%
+    closer than the guess that the KRI stays where it is, by more than chance.
+    Otherwise that guess is the forecast. The interval is made of the errors the
+    method really made.
+  - *Whether incidents follow it*: a Poisson regression of the incidents in a month
+    on the KRI the month before, for the risks its driver drives (all incidents
+    without a driver). From 24 months and 10 incidents. A relation is not a cause.
+  - *Unusual months*: an isolation forest over all KRIs, from two KRIs with 24
+    months in common.
+
+  - *A change of level*: when the KRI began to behave differently (CUSUM), also
+    when it went back again, and the months it can have been. From 24 months, with 6 on each side.
+
+  A KRI measured by hand counts in the months it was measured; a missing one in
+  between is filled in, and it says so. The API is `GET /api/kris/{id}/outlook` and
+  `/api/kris/unusual-months`.
+- **Time to close.** The average age of what was closed looks too good, because
+  the slow ones are still open. *Time to close…* on the *KRIs* and *Findings*
+  pages (`riskmesh time-to-close [--findings]`) counts an open one for as long as
+  it has been open (Kaplan-Meier) and shows the share closed within 14, 30 and 90
+  days with a 95% interval, in all and by severity, and whether those of the last
+  half year are closed faster than the earlier ones (log-rank test). From 20; a
+  share is shown only while 5 have been followed that long. A vulnerability is
+  followed to the last scan that saw it, and is as old as the scan says.
 - **Exploited vulnerabilities.** A scan says how bad a weakness is; CISA's
   catalogue of known exploited vulnerabilities (KEV) and FIRST's daily EPSS
   scores say whether it is being exploited. Upload both as reference data: the
@@ -2286,6 +2320,10 @@ riskmesh findings import isae3402-2025.xlsx --type isae3402 --source "ISAE 3402 
 riskmesh assurance extract soc2-2025.pdf soc2-2025.json   # a supplier's report: PDF -> draft to review
 riskmesh assurance import soc2-2025.json --pdf soc2-2025.pdf
 riskmesh kris                      # values, status, trend, suggested driver levels
+riskmesh kris --outlook            # trend, forecast and whether incidents follow
+riskmesh time-to-close             # share closed within 14, 30 and 90 days
+riskmesh compare                   # how often at each supplier, sharing what is known
+riskmesh best-sets                 # which planned controls, at each first-year cost
 riskmesh failure-rates             # tests and findings per control
 ```
 

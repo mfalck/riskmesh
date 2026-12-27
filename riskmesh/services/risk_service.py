@@ -78,10 +78,12 @@ from .frameworks import FRAMEWORK_WRITE_METHODS, ControlFrameworks
 from .incidents import INCIDENT_WRITE_METHODS, Incidents
 from .insurance import INSURANCE_WRITE_METHODS, Insurance
 from .integration import last_syncs
+from .kri_outlook import KriOutlook
 from .kris import KRI_WRITE_METHODS, KrisFindings
 from .management_report import ManagementReport
 from .objectives import OBJECTIVE_WRITE_METHODS, Objectives
 from .organisation import ORGANISATION_WRITE_METHODS, Organisation
+from .patterns import Patterns
 from .portfolio import PORTFOLIO_WRITE_METHODS, Portfolio
 from .projection import Horizon
 from .reference import REFERENCE_WRITE_METHODS, ReferenceData
@@ -149,8 +151,8 @@ def _no_numbers_as_text(value: Any, name: str) -> None:
 class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfolio, Incidents, DoraExtract, Evidence,
                   Objectives, Threats, Decisions, Insurance, Drivers,
                   Scenarios, CustomerReport, RoleDashboard, ManagementReport, Significance, ExcelExchange, KrisFindings,
-                  ReferenceData, Organisation, Accountability, Tour, Sandboxes, Promotion, Branding, SheetImport,
-                  ControlFrameworks, AssuranceReports, Horizon, RiskTreatment, DecisionLog, Dependencies,
+                  ReferenceData, Organisation, Accountability, Tour, Sandboxes, Promotion, Branding, SheetImport, KriOutlook,
+                  Patterns, ControlFrameworks, AssuranceReports, Horizon, RiskTreatment, DecisionLog, Dependencies,
                   RiskRegister, CustomerAccess):
 
     # How much to calculate (analysis.interactive / analysis.reports in the config): "exact" adds the

@@ -39,6 +39,7 @@ from .core import ServiceCore
 
 ACTIVE = ("PLANNED", "IN_PROGRESS", "IMPLEMENTED")
 CANDIDATES = ("PLANNED", "IN_PROGRESS")
+FRONT_SETS = 60    # sets carried on when there are too many controls to try every combination
 SEARCH_ITEMS = 8   # controls and policies of which every combination is tried for the appetite (256 sets)
 EXPLAINED_WITHIN = 0.05  # an explanation of an estimate after controls holds while its figures are within 5%
 
@@ -46,6 +47,15 @@ EXPLAINED_WITHIN = 0.05  # an explanation of an estimate after controls holds wh
 def _eal(risk: Dict[str, Any]) -> float:
     freq = risk.get("residual_frequency") or risk["frequency"]
     return risk_model.expected_annual_loss(freq, Severity.from_risk(risk, True))
+
+
+def _front(sets: List[Any]) -> List[Any]:
+    """The sets that no other beats: by rising cost (first), each with a higher net benefit (second) than those before."""
+    out: List[Any] = []
+    for s in sorted(sets, key=lambda s: (s[0], -s[1], len(s[4]))):
+        if not out or s[1] > out[-1][1] + 1e-6:
+            out.append(s)
+    return out
 
 
 CAP_TRIALS, CAP_SEED = 100_000, 42   # when an annual penalty cap matters, which takes a simulation
@@ -831,6 +841,67 @@ class Decisions(ServiceCore):
                 "cheapest": {"budget": least[1], "net_benefit": least[2],
                              "names": [x.name if isinstance(x, Control) else x["name"] for x in members(least)]}
                 if least else None}
+
+    def best_sets(self, include_insurance: bool = False) -> Dict[str, Any]:
+        """
+        The sets of planned controls that no other set beats: for each first-year cost, the one that saves the most a
+        year net of its cost (a Pareto front). With at most SEARCH_ITEMS controls every set is tried. With more, sets
+        are built one control at a time and only those not beaten so far are kept (at most FRONT_SETS), so a better
+        one can be missed: `complete` is False. Each set says what its controls must deliver of their saving to pay
+        (`break_even`) and whether the appetites are kept; each control in how many of the sets it is.
+        """
+        net = include_insurance
+        ctx = self._new_ctx()
+        ctx.update(policies=self.policy_specs(list(ctx["state"])), recovered={})
+        items: List[Any] = [c for c in self.repo.list(Control)
+                            if c.implementation_status in CANDIDATES and self._has_effect(c, ctx["drivers"])]
+        if net:
+            items += self.policy_specs(list(ctx["state"]), "PROPOSED")
+        units = {u.id: u.to_dict() for u in self.repo.list(BusinessUnit) if not u.closed_on}
+        alone = {id(x): self._candidate(x, ctx, net) for x in items}
+        items = [x for x in items if alone[id(x)]["benefit"] > 0]
+        items.sort(key=lambda x: -alone[id(x)]["net_benefit"] / max(alone[id(x)]["first_year_cost"], 1.0))
+        complete = len(items) <= SEARCH_ITEMS
+        # (first-year cost, net benefit, benefit, annualised cost, the items, the plan's state)
+        sets: List[Tuple[float, float, float, float, Tuple[int, ...], Dict[str, Any]]] = [(0.0, 0.0, 0.0, 0.0, (), ctx)]
+        for i, item in enumerate(items):
+            for cost, gain, saved, yearly, members, state in list(sets):
+                if not isinstance(item, Control) and any(
+                        not isinstance(items[j], Control) and set(items[j]["risk_ids"]) & set(item["risk_ids"])
+                        for j in members):
+                    continue   # two policies for the same risk are not both chosen
+                v = self._candidate(item, state, net)
+                sets.append((cost + v["first_year_cost"], gain + v["net_benefit"], saved + v["benefit"],
+                             yearly + v["annualised_cost"], (*members, i), v["_next"]))
+            if not complete:
+                sets = _front(sets)
+                if len(sets) > FRONT_SETS:   # thinned evenly; the first and the last stay
+                    sets = [sets[round(j * (len(sets) - 1) / (FRONT_SETS - 1))] for j in range(FRONT_SETS)]
+        front, rows = _front(sets), []
+        before: Set[int] = set()
+
+        def name(j: int) -> str:
+            x = items[j]
+            return str(x.name if isinstance(x, Control) else x["name"])
+
+        def ident(j: int) -> str:
+            return str(items[j].id if isinstance(items[j], Control) else items[j]["id"])
+        for cost, gain, saved, yearly, members, state in front:
+            now = set(members)
+            rows.append({"first_year_cost": cost, "net_benefit": gain, "benefit": saved, "annualised_cost": yearly,
+                         "ids": [ident(j) for j in members], "names": sorted(name(j) for j in members),
+                         "added": sorted(name(j) for j in now - before), "removed": sorted(name(j) for j in before - now),
+                         "break_even": max(yearly, 0.0) / saved if saved > 0 else None,
+                         "keeps_appetites": self._appetite_excess(
+                             state["state"], units, state["policies"] if net else None) <= 1e-9})
+            before = now
+        funded = [f for f in front if f[4]]
+        return {"sets": rows, "complete": complete, "considered": len(items), "include_insurance": net,
+                "controls": sorted(({"id": ident(j), "name": name(j), "in_sets": sum(1 for f in funded if j in f[4]),
+                                     "of": len(funded), "first_year_cost": alone[id(items[j])]["first_year_cost"],
+                                     "net_benefit_alone": alone[id(items[j])]["net_benefit"]}
+                                    for j in range(len(items))), key=lambda c: (-int(c["in_sets"]), str(c["name"]))),
+                "note": "Chosen with the risks as independent and at the estimates of what each control does."}
 
     def _half_effect(self, chosen: List[Any], steps: List[Dict[str, Any]], before: Dict[str, Dict[str, Any]],
                      ctx: Dict[str, Any], units: Dict[str, Dict[str, Any]], net: bool,

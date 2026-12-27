@@ -471,12 +471,70 @@ def print_sensitivity(r: dict, measure: str = "p99", top: int = 15) -> None:
     print(r["note"])
 
 
+def print_kri_outlook(o: dict, methods: bool = False) -> None:
+    """What a KRI's history says of what comes, and with `methods` how each method did on it."""
+    from ..services.kri_outlook import METHOD_NAMES
+    print(o["name"])
+    for line in o["said"]:
+        print(f"  {line}")
+    if methods and o["forecast"]["methods"]:
+        print(f"  {'Method':22}{'Missed by':>11}{'Closer than the simple guess':>30}")
+        for m in o["forecast"]["methods"]:
+            if m["tried"]:
+                print(f"  {METHOD_NAMES[m['method']]:22}{m['missed_by']:>11.3g}"
+                      f"{'' if m['method'] == 'simple' else format(m['gain'], '+.0%'):>30}")
+            else:
+                print(f"  {METHOD_NAMES[m['method']]:22}{'needs ' + str(m['needs']) + ' measurements':>41}")
+
+
 def estimate_text(what: str, value: Optional[float]) -> str:
     """The value of an estimate as it is said: how often, an amount per event, or a share."""
     from ..domain.decisions import how_often
     if value is None:
         return "-"
     return how_often(value) if what == "frequency" else f"{value:.0%}" if what == "effect" else money(value).strip()
+
+
+def print_time_to_close(o: dict) -> None:
+    print(f"How long the {o['kind']} stay open, {o['as_of']}")
+    print(f"{'':12}{'Number':>8}{'Open':>7}{'Half within':>13}" + "".join(f"{f'{d:g} days':>24}" for d in o["days"]))
+    for g in o["groups"]:
+        cells = []
+        for w in g["within"]:
+            cells.append("too few that long" if w["closed"] is None else f"{w['closed']:.0%}" + (
+                f" ({w['low']:.0%}-{w['high']:.0%})" if w["low"] is not None else ""))
+        half = f"{g['median']:.0f} days" if g["median"] is not None else "-"
+        print(f"{g['name']:12}{g['items']:>8}{g['open']:>7}" + (f"{half:>13}" + "".join(f"{c:>24}" for c in cells)
+                                                                 if g["enough"] else f"  needs {g['needs']}"))
+    for line in o["said"]:
+        print(line)
+
+
+def print_compare_rates(o: dict) -> None:
+    if o["rows"]:
+        print(f"{'':40}{'Events':>8}{'Years':>8}{'Its own':>10}{'Shared':>10}{'90% interval':>18}{'Own weight':>12}")
+    for r in o["rows"]:
+        interval = f"{r['low']:.2f} to {r['high']:.2f}"
+        print(f"{r['name'][:39]:40}{r['events']:>8}{r['years']:>8.1f}{r['own']:>10.2f}{r['shared']:>10.2f}{interval:>18}"
+              f"{r['own_weight']:>12.0%}")
+    for line in o["said"]:
+        print(line)
+
+
+def print_best_sets(o: dict) -> None:
+    if len(o["sets"]) < 2:
+        print("No planned control saves more a year than it costs.")
+        return
+    print(f"{'First year':>14}{'Net a year':>14}{'Must deliver':>14}{'Appetites':>11}  Controls")
+    for s in o["sets"][1:]:
+        print(f"{money(s['first_year_cost']).strip():>14}{money(s['net_benefit']).strip():>14}{s['break_even']:>14.0%}"
+              f"{'kept' if s['keeps_appetites'] else 'breached':>11}  {', '.join(s['names'])}")
+    print("In how many of these sets:")
+    for c in o["controls"]:
+        print(f"  {c['in_sets']} of {c['of']}  {c['name']}")
+    if not o["complete"]:
+        print(f"{o['considered']} controls are too many to try every set, so a better one may be missing.")
+    print(o["note"])
 
 
 def print_value_of_information(r: dict, top: int = 10) -> None:
@@ -2033,6 +2091,8 @@ def build_parser() -> argparse.ArgumentParser:
     krip = sub.add_parser("kris", help="key risk indicators: values, status, trend and the driver levels they suggest")
     krip.add_argument("--months", type=int, default=6, help="months of trend to show (default 6)")
     krip.add_argument("--apply", metavar="DRIVER", help="set this driver's level to what its KRIs suggest")
+    krip.add_argument("--outlook", nargs="?", const="", metavar="KRI",
+                      help="the trend, the forecast and whether incidents follow: of this KRI, or of all of them")
     vp = sub.add_parser("vulns", help="vulnerability scans: import (archived as received), list, rebuild")
     vp_sub = vp.add_subparsers(dest="vulns_command", required=True)
     vpi = vp_sub.add_parser("import", help="import a scan export (Qualys, Nessus, OpenVAS or any CSV)")
@@ -2300,6 +2360,17 @@ def build_parser() -> argparse.ArgumentParser:
     sens.add_argument("--measure", choices=("p99", "p80", "mean"), default="p99", help="the figure (default p99)")
     sens.add_argument("--top", type=int, default=15, help="how many inputs to list (default 15)")
     sens.add_argument("--json", metavar="FILE", help="also write the full result to FILE")
+
+    ttc = sub.add_parser("time-to-close", help="how long vulnerabilities or findings stay open, with those still open "
+                                               "counted")
+    ttc.add_argument("--findings", action="store_true", help="the findings (default: the vulnerabilities)")
+    ttc.add_argument("--days", type=float, nargs="+", default=[14, 30, 90], help="default 14 30 90")
+    cmp_ = sub.add_parser("compare", help="how often something happens at each supplier, sharing what is known of them all")
+    cmp_.add_argument("--units", action="store_true", help="the units instead of the suppliers")
+    cmp_.add_argument("--category", help="only the observations of this category")
+    cmp_.add_argument("--since", metavar="DATE", help="when recording began (default: the first observation)")
+    bst = sub.add_parser("best-sets", help="the sets of planned controls that no other set beats, by first-year cost")
+    bst.add_argument("--insurance", action="store_true", help="the proposed policies can be chosen too")
 
     voi = sub.add_parser("worth-knowing", help="which estimate is worth improving, because it could change whether a "
                                                "planned control pays for itself (value of information)")
@@ -2988,6 +3059,13 @@ def run(args, svc: RiskService) -> int:
                 json.dump(result, f, indent=2)
             print(f"Result written to {args.json}")
 
+    elif args.command == "time-to-close":
+        print_time_to_close(svc.time_to_close("findings" if args.findings else "vulnerabilities", args.days))
+    elif args.command == "compare":
+        print_compare_rates(svc.compare_rates("unit" if args.units else "supplier", args.category, args.since))
+    elif args.command == "best-sets":
+        print_best_sets(svc.best_sets(args.insurance))
+
     elif args.command == "worth-knowing":
         result = svc.value_of_information(args.effect_factor, args.remaining)
         print_value_of_information(result, args.top)
@@ -3195,6 +3273,21 @@ def run(args, svc: RiskService) -> int:
                 print(f"Error: no driver called {args.apply!r}", file=sys.stderr)
                 return 1
             print(f"{drv.name}: level {drv.level:g} -> {svc.apply_kri_suggestion(drv.id).level:g}")
+            return 0
+        if args.outlook is not None:
+            wanted = svc.list_kris()
+            if args.outlook:
+                one = _find(wanted, args.outlook)
+                if one is None:
+                    print(f"Error: no KRI called {args.outlook!r}", file=sys.stderr)
+                    return 1
+                wanted = [one]
+            for x in wanted:
+                print_kri_outlook(svc.kri_outlook(x.id), methods=bool(args.outlook))
+            if not args.outlook:
+                print("All KRIs together")
+                for line in svc.unusual_kri_months()["said"]:
+                    print(f"  {line}")
             return 0
         o = svc.kri_overview(months=args.months)
         if not o["kris"]:

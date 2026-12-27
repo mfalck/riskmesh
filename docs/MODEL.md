@@ -694,6 +694,35 @@ in a known direction.
   one estimate's values, no simulation; the value of knowing everything and the
   chance of a wrong choice are over 20,000 draws. The tests check it against the
   closed formula for one lognormal factor and against plain simulation.
+- **Where a KRI is heading** (`riskmesh kris --outlook`,
+  `riskmesh/domain/forecast.py`, `trees.py`). Not part of the risk model: nothing
+  reads it. A method other than "it stays where it is" has to be closer on the
+  KRI's own past, forecasting from each earlier month. On made-up series: random
+  walks keep the simple guess almost always from 24 months, a line with noise gets
+  linear regression, and the 80% intervals held 73-93% of the time. A trend is
+  called clear in 7-9% of series that are pure noise, but in about a third of
+  random walks of 12 measurements and 12-17% from 24, so a short one says that it
+  can be chance.
+- **When a KRI changed level** (`riskmesh/domain/changes.py`). On made-up series a
+  change of 3 standard deviations is found in 84-100%, one of 2 in 52-84%, and a
+  passing one of 4 in 60-100% (24 to 60 months). It is claimed in 0-2% of pure noise,
+  0-3% of straight lines and 5-8% when months resemble each other somewhat, but in
+  14-26% when they do strongly, as in a random walk: that does change level, but
+  without a cause. So it asks what happened, and does not say that something did.
+- **How long things stay open** (`riskmesh time-to-close`,
+  `riskmesh/domain/survival.py`): Kaplan-Meier with Greenwood's log-log interval,
+  checked against a textbook example. A vulnerability that was fixed is dated by the
+  scan that no longer saw it, so the days are too many by up to the time between
+  scans; one from the first scan may be older than that.
+- **Sharing between suppliers or units** (`riskmesh compare`,
+  `riskmesh/domain/sharing.py`): a Poisson-Gamma model whose mean and shape are
+  learnt from them all. On made-up groups the 90% interval held the true rate in
+  87-99%, and the error was up to half of that of each one's own rate; where the
+  rates differ greatly it is no better. It rests on observations that are recorded
+  equally well at each: one that reports less looks better than it is.
+- **Best sets of controls** (`riskmesh best-sets`): every combination of up to 8
+  controls; with more, those not beaten so far are built on, so a better set can be
+  missed, and it says so.
 - **Seeds and the exact figure, on request** (`riskmesh bounds`). The same seed
   always gives the same figures, which checks the program; different seeds
   show whether the number of simulated years is enough for the P99 and the

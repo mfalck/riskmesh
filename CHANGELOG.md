@@ -18,6 +18,32 @@
   under *Calculations*, `riskmesh worth-knowing` and
   `POST /api/simulations/value-of-information`. Nothing else changes.
 
+### Early signals
+
+- **Trend and forecast for a KRI**: a linear regression with an interval, and a
+  forecast six months ahead with the chance that it is red then. Several methods
+  are tried on the KRI's own past, among them linear regression, a random forest
+  and gradient boosting, and one is used only when it has been closer than the
+  guess that the KRI stays where it is. Otherwise that guess is the forecast.
+- **Whether incidents follow a KRI** (Poisson regression), and **months where the
+  KRIs together are unusual** (an isolation forest). Both say when there is too
+  little data. *Trend and forecast…* under *KRIs*, `riskmesh kris --outlook`,
+  `GET /api/kris/{id}/outlook` and `/api/kris/unusual-months`. No figure depends
+  on any of it, and there is no new package to install.
+- **When a KRI changed level**, e.g. after a change of supplier (CUSUM), with the
+  months it can have been. A steady rise and a KRI that wanders are not changes.
+- **Time to close** for vulnerabilities and findings: the share closed within 14,
+  30 and 90 days with its interval, by severity, with those still open counted
+  (Kaplan-Meier), and whether the last half year is faster than before. *Time to
+  close…*, `riskmesh time-to-close`, `GET /api/time-to-close`.
+- **Compare suppliers and units**: how often something happens at each, drawn
+  towards the others the less it has been followed (hierarchical Bayes), and what
+  the others say of it as a benchmark. *Compare…* under *Data and calibration*,
+  `riskmesh compare`, `GET /api/evidence/compare`.
+- **Best sets of controls**: for each first-year cost, the set of planned controls
+  that saves the most (a Pareto front), and which controls are in them all. *Best
+  sets…* under *Decisions*, `riskmesh best-sets`, `GET /api/decisions/best-sets`.
+
 ### Customers
 
 - **A customer can fetch its own report**, with a token that opens that report

@@ -3665,6 +3665,246 @@ class ExploitableDialog(QDialog):
         layout.addWidget(buttons)
 
 
+class _Insight(QDialog):
+    """A choice, sentences, a table and a note: what the registers say, worked out when it is opened. Nothing is stored."""
+    TITLE = NOTE = ""
+    COLUMNS: Tuple[str, ...] = ()
+    CHOICES: Tuple[Tuple[str, Any], ...] = ()
+
+    def __init__(self, svc: RiskService, chosen: Any = None, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        from .widgets import Table
+        self.svc = svc
+        self.setWindowTitle(self.TITLE)
+        self.resize(1000, 640)
+        layout = QVBoxLayout(self)
+        self.choice = QComboBox()
+        for text, value in self.CHOICES:
+            self.choice.addItem(text, value)
+        self.choice.setCurrentIndex(max(self.choice.findData(chosen), 0))
+        self.choice.setVisible(bool(self.CHOICES))
+        layout.addWidget(self.choice)
+        self.said = QLabel()
+        self.said.setWordWrap(True)
+        layout.addWidget(self.said)
+        self.table = Table(list(self.COLUMNS), numeric=list(range(1, len(self.COLUMNS))))
+        layout.addWidget(self.table, 1)
+        note = QLabel(self.NOTE)
+        note.setWordWrap(True)
+        role(note, "muted")
+        layout.addWidget(note)
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self.choice.currentIndexChanged.connect(self.show_choice)
+        self.show_choice()
+
+    def show_choice(self, *_: Any) -> None:
+        from .widgets import busy
+        with busy():
+            said, rows = self.answer(self.choice.currentData())
+        self.said.setText("\n".join(said))
+        self.table.fill(rows)
+
+    def answer(self, choice: Any) -> Tuple[List[str], List[List[Any]]]:
+        """The sentences and the rows of the table."""
+        return [], []
+
+
+class TimeToCloseDialog(_Insight):
+    TITLE = "Time to close"
+    CHOICES = (("Vulnerabilities", "vulnerabilities"), ("Findings", "findings"))
+    COLUMNS = ("Severity", "How many", "Still open", "Half within", "Within 14 days", "Within 30 days", "Within 90 days")
+    NOTE = ("The share closed within some days, with its 95% interval. Those still open count for as long as they have been "
+            "open (Kaplan-Meier): the average of the closed ones alone looks too good. Empty: too few have been followed "
+            "that long.")
+
+    def answer(self, choice: Any) -> Tuple[List[str], List[List[Any]]]:
+        o = self.svc.time_to_close(choice, (14, 30, 90))
+
+        def share(w: Dict[str, Any]) -> str:
+            if w["closed"] is None:
+                return ""
+            return f"{w['closed']:.0%}" + (f" ({w['low']:.0%}-{w['high']:.0%})" if w["low"] is not None else "")
+        return o["said"], [[g["name"] if g["name"] == "All" else title(g["name"]), g["items"], g["open"], *(
+            [f"{g['median']:.0f} days" if g["median"] is not None else "", *map(share, g["within"])] if g["enough"] else
+            [f"needs {g['needs']}", "", "", ""])] for g in o["groups"]]
+
+
+class CompareRatesDialog(_Insight):
+    TITLE = "Compare suppliers and units"
+    CHOICES = (("Suppliers", "supplier"), ("Units", "unit"))
+    COLUMNS = ("Name", "Events", "Years", "Its own a year", "Shared a year", "90% interval", "Its own counts",
+               "The others say", "Worth years")
+    NOTE = ("Each one's own observations, drawn towards what is seen at the others the less it has been followed "
+            "(hierarchical Bayes). Those without any observation count too. The others say: what could be entered as a "
+            "benchmark for it, with the weight in years. Its own events are not in that, so nothing counts twice.")
+
+    def answer(self, choice: Any) -> Tuple[List[str], List[List[Any]]]:
+        from .widgets import kri_number
+        o = self.svc.compare_rates(choice)
+        rows = [[r["name"], r["events"], kri_number(r["years"]), kri_number(r["own"]), kri_number(r["shared"]),
+                 f"{kri_number(r['low'])} – {kri_number(r['high'])}", f"{r['own_weight']:.0%}",
+                 kri_number(r["others"]["rate"]) if r["others"] else "",
+                 kri_number(r["others"]["years"]) if r["others"] else ""] for r in o["rows"]]
+        return o["said"], rows
+
+
+class BestSetsDialog(_Insight):
+    TITLE = "Best sets of controls"
+    CHOICES = (("Controls only", False), ("Also insurance", True))
+    COLUMNS = ("Controls", "First-year cost", "Net /yr", "Must deliver", "Appetites")
+    NOTE = ("For each first-year cost, the set of planned controls that saves the most a year net of what it costs; every "
+            "other set costs more or saves less. Look for the large steps. Must deliver: the share of the saving that is "
+            "needed for the set to pay for itself. Chosen with the risks as independent and at the estimates of what each "
+            "control does.")
+
+    def __init__(self, svc: RiskService, chosen: Any = None, parent: Optional[QWidget] = None):
+        super().__init__(svc, chosen, parent)
+        self.table.setWordWrap(True)
+
+    def answer(self, choice: Any) -> Tuple[List[str], List[List[Any]]]:
+        o = self.svc.best_sets(bool(choice))
+        sets = o["sets"][1:]
+        if not sets:
+            return ["No planned control saves more a year than it costs."], []
+        always = [c["name"] for c in o["controls"] if c["in_sets"] == c["of"]]
+        said = [f"In every set: {', '.join(always)}."] if always else []
+        steps = [(b["net_benefit"] - a["net_benefit"], b) for a, b in zip(o["sets"], sets, strict=False)]
+        gain, at = max(steps, key=lambda s: s[0])
+        said.append(f"The largest step is at {money(at['first_year_cost'])}: it saves {money(gain)} more a year than the set "
+                    "before it.")
+        if not o["complete"]:
+            said.append(f"{o['considered']} controls are too many to try every set, so a better one may be missing.")
+        return said, [[", ".join(s["names"]), money(s["first_year_cost"]), money(s["net_benefit"]),
+                       f"{s['break_even']:.0%}", "Kept" if s["keeps_appetites"] else "Breached"] for s in sets]
+
+
+class KriOutlookDialog(QDialog):
+    """Where a KRI may be in some months, how sure that is, and whether incidents follow it (domain/forecast.py)."""
+
+    def __init__(self, svc: RiskService, kri_id: Optional[str] = None, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        from PySide6.QtCharts import QChartView
+        from PySide6.QtGui import QPainter
+
+        from .widgets import Table
+        self.svc = svc
+        self.setWindowTitle("Trend and forecast")
+        self.resize(1000, 820)
+        layout = QVBoxLayout(self)
+        self.choice = QComboBox()
+        for x in svc.list_kris():
+            self.choice.addItem(x.name, x.id)
+        if kri_id:
+            self.choice.setCurrentIndex(max(self.choice.findData(kri_id), 0))
+        layout.addWidget(self.choice)
+        self.chart = QChartView()
+        self.chart.setRenderHint(QPainter.Antialiasing)
+        self.chart.setMinimumHeight(260)
+        layout.addWidget(self.chart, 2)
+        self.said = QLabel()
+        self.said.setWordWrap(True)
+        layout.addWidget(self.said)
+        self.methods = Table(["Method", "Missed by", "Closer than the simple guess", "Trials", "Used"], numeric=[1, 2, 3])
+        self.methods.setToolTip("Each method was tried on this KRI's own past: what would it have said, month by month, "
+                                "and how far off was it?")
+        self.methods.setMinimumHeight(215)
+        layout.addWidget(self.methods, 1)
+        note = QLabel("A signal to look into, not a decision. No figure depends on it. Another method than the simple "
+                      "guess is used only when it has been closer on this KRI's own past by more than chance.")
+        note.setWordWrap(True)
+        role(note, "muted")
+        layout.addWidget(note)
+        self.together = QLabel()
+        self.together.setWordWrap(True)
+        layout.addWidget(self.together)
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self.choice.currentIndexChanged.connect(self.show_kri)
+        self.show_kri()
+        lines = svc.unusual_kri_months()["said"] if self.choice.count() else []
+        self.together.setText("\n".join(["All KRIs together:", *lines]) if lines else "")
+
+    def show_kri(self, *_: Any) -> None:
+        from ..services.kri_outlook import METHOD_NAMES, sentences
+        from .widgets import busy, kri_number
+        if self.choice.currentData() is None:
+            self.said.setText("There are no KRIs yet.")
+            return
+        with busy():
+            o = self.svc.kri_outlook(self.choice.currentData())
+        self.said.setText("\n".join(sentences(o, kri_number)))
+        rows = []
+        for m in o["forecast"]["methods"]:
+            name = METHOD_NAMES[m["method"]]
+            rows.append([name, kri_number(m["missed_by"]), "" if m["method"] == "simple" else f"{m['gain']:+.0%}",
+                         m["trials"], "Yes" if m["method"] == o["forecast"]["chosen"] else ""] if m["tried"] else
+                        [name, "", "", "", f"needs {m['needs']} measurements"])
+        self.methods.fill(rows)
+        self._draw(o)
+
+    def _draw(self, o: Dict[str, Any]) -> None:
+        """The measurements, the forecast as a dashed line in its band, and the thresholds."""
+        from PySide6.QtCharts import QAreaSeries, QChart, QDateTimeAxis, QLineSeries, QValueAxis
+        from PySide6.QtCore import QDate, QDateTime, QTime
+        from PySide6.QtGui import QColor, QPen
+
+        from . import theme
+        chart = QChart()
+        chart.legend().setVisible(False)
+        self.chart.setChart(chart)
+        if not o["history"]:
+            return
+
+        def ms(month: str) -> float:
+            day = QDate(int(month[:4]), int(month[5:7]), 1)
+            return float(QDateTime(day.addMonths(1).addDays(-1), QTime(0, 0)).toMSecsSinceEpoch())
+
+        def line(points: List[Tuple[float, float]], color: str, dashed: bool = False, width: float = 2.0) -> QLineSeries:
+            s = QLineSeries()
+            pen = QPen(QColor(color), width)
+            if dashed:
+                pen.setStyle(Qt.DashLine)
+            s.setPen(pen)
+            for t, v in points:
+                s.append(t, v)
+            return s
+        past = [(ms(h["month"]), h["value"]) for h in o["history"]]
+        ahead = o["forecast"]["points"]
+        start, end = past[0][0], ms(ahead[-1]["month"]) if ahead else past[-1][0]
+        series: List[Any] = []
+        if ahead:
+            self._edges = [line([past[-1], *((ms(p["month"]), p[side]) for p in ahead)], theme.ACCENT)
+                           for side in ("high", "low")]   # kept: the area only points to them
+            band = QAreaSeries(*self._edges)
+            soft = QColor(theme.ACCENT)
+            soft.setAlpha(40)
+            band.setBrush(soft)
+            band.setPen(QPen(Qt.NoPen))
+            series.append(band)
+        series.append(line(past, theme.ACCENT))
+        if ahead:
+            series.append(line([past[-1], *((ms(p["month"]), p["value"]) for p in ahead)], theme.ACCENT, True))
+        for threshold, color in ((o["green"], theme.SUCCESS), (o["red"], theme.DANGER)):
+            if threshold is not None:
+                series.append(line([(start, threshold), (end, threshold)], color, True, 1.5))
+        values = [v for _, v in past] + [p[side] for p in ahead for side in ("low", "high")] + \
+                 [v for v in (o["green"], o["red"]) if v is not None]
+        x_axis, y_axis = QDateTimeAxis(), QValueAxis()
+        x_axis.setFormat("MMM yy")
+        x_axis.setRange(QDateTime.fromMSecsSinceEpoch(int(start)), QDateTime.fromMSecsSinceEpoch(int(end)))
+        low, high = min([*values, 0.0]), max(values)
+        y_axis.setRange(low, high + (high - low) * 0.1 or 1.0)
+        chart.addAxis(x_axis, Qt.AlignBottom)
+        chart.addAxis(y_axis, Qt.AlignLeft)
+        for s in series:
+            chart.addSeries(s)
+            s.attachAxis(x_axis)
+            s.attachAxis(y_axis)
+
+
 class ImpactToleranceDialog(QDialog):
     """Per service with a tolerance in hours: how likely an outage beyond it is in a year, and from which risks."""
 
