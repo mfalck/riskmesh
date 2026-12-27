@@ -1,6 +1,6 @@
 """
-What evidence can be changed, by whom and why: a control test's recorded result, a finding's closing, and an
-acceptance of a risk.
+What evidence can be changed, by whom and why: a control test's recorded result, a finding's closing, an
+acceptance of a risk, and a decision that has been taken.
 
 The rules sit in the shared write layer (ServiceCore._save and _remove), so they hold for every way in: the
 program's own functions, a workbook, a merged import, a sandbox's results and the deletion of something the
@@ -14,12 +14,14 @@ from datetime import date, timedelta
 from typing import TYPE_CHECKING, Any, Iterator, List, Optional
 
 from ..domain.errors import PermissionDenied, ValidationError
-from ..domain.models import AuditEntry, ControlEvent, Finding, Person, Risk, RiskAcceptance, User
+from ..domain.models import AuditEntry, ControlEvent, Decision, Finding, Person, Risk, RiskAcceptance, User
 
 RECORDED = ("PASSED", "PARTIAL", "FAILED")     # a control test's result: evidence once recorded
 SETTLED = ("CLOSED", "ACCEPTED")               # a finding nobody works on any more
 BACKDATED_DAYS = 31                            # an acceptance older than this when it is recorded needs a reason
 CORRECTABLE = {"reference", "withdrawn_on"}    # of an acceptance; everything else is what was decided
+# of a decision that was taken; also more controls that carry it out, and a look back (a review)
+DECISION_CORRECTABLE = {"reference", "withdrawn_on", "owner_id"}
 _STAMPS = {"created_at", "updated_at"}
 
 # findings read from an archived list can arrive closed: the list, which is kept, is the evidence
@@ -60,6 +62,8 @@ class EvidenceRules:
             self._check_finding(entity, action, before)
         elif isinstance(entity, RiskAcceptance):
             self._check_acceptance(entity, action, before)
+        elif isinstance(entity, Decision):
+            self._check_decision(entity, action, before)
 
     def _need_reason(self, what: str) -> None:
         if not (self.reason or "").strip():
@@ -123,6 +127,31 @@ class EvidenceRules:
                 a.accepted_by_id == owner.id or a.accepted_by.strip().casefold() == owner.name.strip().casefold()):
             raise PermissionDenied(f"Segregation of duties: the risk must be accepted by someone other than "
                                    f"{owner.name}, who owns it.")
+
+    def _check_decision(self, d: Decision, action: str, before: Optional[Decision]) -> None:
+        if action == "DELETE":
+            if d.decided_on:
+                self._need_reason("Deleting a decision that was taken needs a reason (withdraw one that no longer holds)")
+                self._check_duties("deleting a decision", self.created_by(d.kind, d.id))
+            return
+        if before is None or not before.decided_on:
+            if d.decided_on and d.decided_on < (date.today() - timedelta(days=BACKDATED_DAYS)).isoformat():
+                self._need_reason(f"The decision is from {d.decided_on}, more than {BACKDATED_DAYS} days ago, but the "
+                                  "figures kept with it are today's")
+            return
+        changed = set(_changed(before, d))
+        allowed = set(DECISION_CORRECTABLE)
+        if set(before.control_ids) <= set(d.control_ids):
+            allowed.add("control_ids")
+        if len(d.reviews) == len(before.reviews) + 1 and d.reviews[:-1] == before.reviews:
+            allowed |= {"reviews", "review_on", "figures"}
+        if before.withdrawn_on:
+            allowed.discard("withdrawn_on")
+        if changed - allowed:
+            raise ValidationError("What was decided cannot be changed: look back at it, or record a new decision that "
+                                  f"replaces it ({', '.join(sorted(changed - allowed))}).")
+        if "reference" in changed and before.reference:
+            self._need_reason("Changing where the decision is written down needs a reason")
 
     def _is_actor(self, name: str, person_id: Optional[str]) -> bool:
         """Whether a person is the one making the change: by name, user name or e-mail address."""

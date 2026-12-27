@@ -1848,6 +1848,49 @@ application has an *Acceptances* page (under *Risk register*) and the treatment
 and dates in the risk's dialog; the Excel workbook has an *Acceptances* sheet.
 The overviews for the risk manager and the risk owner show what is due.
 
+## Decision log: what was decided, and why
+
+A risk with an owner and an action plan moves nothing until somebody decides. The
+*Decision log* page (under *Reporting*) keeps the decision itself:
+
+- **To decide**: the question, the options with what each costs a year, the
+  assumptions, what could make it go wrong, who follows it up, and what it is
+  about: risks, controls, suppliers, objectives, and KRIs as early signals.
+- **Decided**: the option that was chosen, by whom, why, and when to look at it
+  again. At least two options are needed; doing nothing can be one of them.
+  From then on it is locked. Only who follows it up, the reference, a
+  withdrawal and more controls that carry it out can be recorded.
+- **What it was based on** is kept with it: each risk's expected loss after
+  controls and its loss in the worst 1% of years (TVaR 99), and where each KRI
+  stood.
+
+It is **marked to be looked at** when a risk's loss has risen by more than 5%,
+when a KRI has turned red, when its date has passed, or when it should have been
+decided by now. A loss that falls is no reason. The overviews of the risk manager
+and the owner count them.
+
+To **look back** is to write how the assumptions held, judged on what was known
+then and not on how it turned out. The decision stands, with a new date and
+today's figures to compare with, or it is to be decided again. The new decision
+replaces the earlier one, and both can still be read.
+
+RiskMesh decides nothing, and no figure depends on a decision. A decision to live
+with a risk is not an acceptance: record that too. Segregation of duties covers
+the deletion of a decision, not who records it: the audit log shows that.
+
+```bash
+riskmesh decision-log add "How do we protect the backups?" --option "Offline copy=200000" \
+    --option "Do nothing=0" --risk "Ransomware" --assume "Restoring takes a day" --by-date 2027-02-01
+riskmesh decision-log decide "How do we protect the backups?" --option "Offline copy" --by "Ann" \
+    --reason "Pays if it happens every 20 years" --review-on 2027-08-01
+riskmesh decision-log list --look      # only those someone must look at
+riskmesh decision-log review "How do we protect the backups?" --note "It took a week" --again
+```
+
+API: `GET/POST /api/decision-log`, `GET/PATCH/DELETE /api/decision-log/{id}`,
+`POST /api/decision-log/{id}/decide` and `/review`, `GET /api/decision-log/reviews`.
+The workbook has a *Decision log* sheet.
+
 ## Dependencies: what an item is linked to
 
 "This control failed its test: which risks stand behind it, and which customers

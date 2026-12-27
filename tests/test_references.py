@@ -18,6 +18,7 @@ from riskmesh.domain.models import (
     ImportFile,
     Incident,
     Kri,
+    Objective,
     Observation,
     Service,
     nested_ids,
@@ -74,6 +75,12 @@ def everything():
     svc.create_acceptance(risk.id, "Known to them", party="CUSTOMER", accepted_by="Their CISO",
                           valid_until="2099-12-31", reference="Letter 2",
                           customer_id=svc.repo.list(Customer)[0].id)
+    objective, kri = svc.repo.list(Objective)[0], svc.repo.list(Kri)[0]
+    first = svc.create_decision("Which supplier?", options=[{"name": "A"}, {"name": "B"}], business_unit_id=unit.id,
+                                owner_id=person.id, risk_ids=[risk.id], control_ids=[control.id], supplier_ids=[a.id],
+                                objective_ids=[objective.id], kri_ids=[kri.id])
+    svc.decide_decision(first.id, "A", "Cheaper", "2099-12-31", decided_by_id=person.id)
+    svc.create_decision("Which supplier now?", replaces_id=first.id)
     svc.create_scenario("Service down", outage_service_id=service.id, outage_hours=8)
     function = svc.create_org_dimension("Function", accountable=True)
     group = svc.create_org_node(function.id, "Security")

@@ -107,7 +107,16 @@ Candidates, roughly in order of value:
 - **Driver networks**: drivers that affect each other, with interventions propagated through the network.
 - **Global sensitivity analysis** (e.g. Sobol): which assumptions drive the result, including their interactions.
 - **Trends and change points in KRIs**: an early signal of emerging risk to look into, not a score.
+  - Linear regression for the trend, e.g. "patching gets 1.5 days slower a month", with an interval that allows for months that resemble each other.
+  - A forecast some months ahead: a random walk, with and without drift, and exponential smoothing.
+  - Whether events follow a KRI: Poisson or negative binomial regression, since events are counts. A relation is not a cause.
 - **Machine learning only where data is plentiful** (e.g. vulnerability scans), for triage and suggestions, never as the estimate itself.
+  - Which vulnerabilities will not be fixed in time: logistic regression first, then a random forest or gradient boosting if it does better.
+  - Which hosts or suppliers stand out from the others: an isolation forest.
+
+These are an optional extra for organisations with more data than most, so the core gets no new dependencies. Each
+method says how much data it needs, and shows a result only when it does better on the organisation's own history than a
+simple guess (e.g. "the same as last month"). With less data it says what is missing.
 
 ## Moved to the shared roadmap
 

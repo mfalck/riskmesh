@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
     QSpinBox,
     QTableWidget,
     QTableWidgetItem,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -69,6 +70,7 @@ from ..domain.models import (
     ControlEvent,
     Correlation,
     Customer,
+    Decision,
     Driver,
     DriverEffect,
     Finding,
@@ -2299,6 +2301,169 @@ class AcceptanceDialog(BaseDialog):
         if self.person.currentData() is None:
             out["accepted_by"] = self.by.text().strip()
         return out
+
+
+def _lines(text: str) -> List[str]:
+    return [line.strip() for line in text.splitlines() if line.strip()]
+
+
+class DecisionDialog(BaseDialog):
+    """Something to decide: the options, the assumptions, what could go wrong, and what it is about."""
+
+    def __init__(self, svc: RiskService, decision: Optional[Decision] = None, parent: Optional[QWidget] = None,
+                 replaces: Optional[Decision] = None):
+        super().__init__("Edit decision" if decision else "New decision", decision is not None, parent)
+        d = decision or replaces
+        self.replaces_id = replaces.id if replaces else None
+        self.decided = bool(decision and decision.decided_on)
+        self.setMinimumWidth(640)
+        self.name = QLineEdit(d.name if d else "")
+        self.name.setPlaceholderText("the question, e.g. How do we protect the backups?")
+        self.owner = _person_combo(svc, d.owner_id if d else None)
+        self.due = _date_edit(decision.due_on if decision else None, "YYYY-MM-DD, when it must be decided")
+        self.description = QPlainTextEdit((d.description or "") if d else "")
+        self.description.setFixedHeight(50)
+        self.options = QTableWidget(6, 3)
+        self.options.setHorizontalHeaderLabels(["Option", "Cost a year", "Note"])
+        self.options.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
+        self.options.setColumnWidth(0, 230)
+        self.options.verticalHeader().setVisible(False)
+        self.options.setFixedHeight(150)
+        from .i18n import tr
+        given = d.options if d else [{"name": tr("Do nothing"), "cost": 0.0, "note": None}]
+        self.options.setRowCount(max(6, len(given) + 2))
+        for i, o in enumerate(given):
+            cost = o.get("cost")
+            for j, text in enumerate((o["name"], "" if cost is None else f"{cost:.0f}", o.get("note") or "")):
+                self.options.setItem(i, j, QTableWidgetItem(text))
+        self.assumptions = QPlainTextEdit("\n".join(d.assumptions) if d else "")
+        self.assumptions.setPlaceholderText("one per line: what must hold for the choice to be right")
+        self.assumptions.setFixedHeight(60)
+        self.premortem = QPlainTextEdit((d.premortem or "") if d else "")
+        self.premortem.setPlaceholderText("Imagine that it went wrong a year from now: what was the likeliest cause?")
+        self.premortem.setFixedHeight(50)
+        self.about: Dict[str, QListWidget] = {}
+        tabs = QTabWidget()
+        for text, field, items in (("Risks", "risk_ids", svc.list_risks()), ("Controls", "control_ids", svc.list_controls()),
+                                   ("Suppliers", "supplier_ids", svc.list_suppliers()),
+                                   ("Objectives", "objective_ids", svc.list_objectives()),
+                                   ("Early signals (KRIs)", "kri_ids", svc.list_kris())):
+            self.about[field] = _check_list(items, getattr(d, field) if d else [])
+            tabs.addTab(self.about[field], text)
+        self.reference = QLineEdit((decision.reference or "") if decision else "")
+        self.reference.setPlaceholderText("where the decision is written down, e.g. minutes")
+        hint = QLabel("It was decided, so only who follows it up, the reference and more controls can be changed. "
+                      "Look back at it, or decide again, when it no longer holds.")
+        hint.setWordWrap(True)
+        role(hint, "muted")
+        for label, w in (("To decide", self.name), ("Followed up by", self.owner), ("Decide by", self.due),
+                         ("Description", self.description), ("Options", self.options),
+                         ("Assumptions", self.assumptions), ("What could go wrong", self.premortem),
+                         ("What it is about", tabs), ("Reference", self.reference), ("", hint)):
+            self.form.addRow(label, w)
+        self.form.setRowVisible(hint, self.decided)
+        self.form.setRowVisible(self.reference, self.decided)
+        if self.decided:
+            for w in (self.name, self.due, self.description, self.options, self.assumptions, self.premortem,
+                      *(x for field, x in self.about.items() if field != "control_ids")):
+                w.setEnabled(False)
+        self.finish()
+
+    def values(self) -> Dict[str, Any]:
+        owner = self.owner.currentData()
+        if self.decided:
+            return {"owner_id": owner, "reference": self.reference.text().strip() or None,
+                    "control_ids": _checked(self.about["control_ids"])}
+        options = []
+        for i in range(self.options.rowCount()):
+            name, cost, note = ((item.text().strip() if (item := self.options.item(i, j)) else "") for j in range(3))
+            if name or cost or note:
+                options.append({"name": name, "cost": _amount(QLineEdit(cost)), "note": note or None})
+        out = {"name": self.name.text().strip(), "owner_id": owner, "due_on": self.due.text().strip() or None,
+               "description": self.description.toPlainText().strip() or None, "options": options,
+               "assumptions": _lines(self.assumptions.toPlainText()),
+               "premortem": self.premortem.toPlainText().strip() or None,
+               **{field: _checked(w) for field, w in self.about.items()}}
+        if self.replaces_id:
+            out["replaces_id"] = self.replaces_id
+        return out
+
+
+class DecideDialog(BaseDialog):
+    """What somebody decided: the option, who, when, why, and when to look at it again."""
+
+    def __init__(self, svc: RiskService, decision: Optional[Decision] = None, parent: Optional[QWidget] = None):
+        super().__init__("Record the decision", False, parent)
+        question = QLabel(decision.name if decision else "")
+        question.setWordWrap(True)
+        self.chosen = QComboBox()
+        self.chosen.addItem("(choose)", None)
+        for o in decision.options if decision else []:
+            self.chosen.addItem(o["name"], o["name"])
+        self.why = QPlainTextEdit()
+        self.why.setFixedHeight(70)
+        self.person = _person_combo(svc, None)
+        self.person.setItemText(0, "(someone else: write the name)")
+        self.by = QLineEdit()
+        self.on = _date_edit(date.today().isoformat(), "YYYY-MM-DD")
+        self.review = _date_edit(None, "YYYY-MM-DD, when to look at it again")
+        self.reference = QLineEdit((decision.reference or "") if decision else "")
+        self.reference.setPlaceholderText("where the decision is written down, e.g. minutes")
+        hint = QLabel("It cannot be changed afterwards. The risks' losses and the early signals as they are now are "
+                      "kept with it, so that you are told when they change.")
+        hint.setWordWrap(True)
+        role(hint, "muted")
+        self.reason.setPlaceholderText("Recorded in the audit log")
+        for label, w in (("To decide", question), ("Chosen", self.chosen), ("Why", self.why),
+                         ("Decided by", self.person), ("Name", self.by), ("Decided on", self.on),
+                         ("Look at it again on", self.review), ("Reference", self.reference),
+                         ("If more than a month old: why now", self.reason), ("", hint)):
+            self.form.addRow(label, w)
+        self.person.currentIndexChanged.connect(self._shown)
+        self.finish()
+
+    def _shown(self) -> None:
+        self.form.setRowVisible(self.by, self.person.currentData() is None)
+
+    def values(self) -> Dict[str, Any]:
+        person = self.person.currentData()
+        return {"chosen": self.chosen.currentData() or "", "reason": self.why.toPlainText().strip(),
+                "review_on": self.review.text().strip() or None, "decided_on": self.on.text().strip() or None,
+                "reference": self.reference.text().strip() or None,
+                **({"decided_by_id": person} if person else {"decided_by": self.by.text().strip()})}
+
+
+class DecisionReviewDialog(BaseDialog):
+    """A look back at a decision: how its assumptions held, and whether it stands."""
+
+    def __init__(self, svc: RiskService, decision: Optional[Dict[str, Any]] = None, parent: Optional[QWidget] = None):
+        super().__init__("Look back at the decision", False, parent)
+        d = decision or {"name": "", "chosen": "", "assumptions": []}
+        chosen = QLabel(f"{d['name']}\n{d['chosen']}")
+        chosen.setWordWrap(True)
+        assumed = QLabel("\n".join(d["assumptions"]) or "–")
+        assumed.setWordWrap(True)
+        self.note = QPlainTextEdit()
+        self.note.setPlaceholderText("How did the assumptions hold? Judge the choice on what was known then, not on "
+                                     "how it turned out.")
+        self.note.setFixedHeight(80)
+        self.outcome = QComboBox()
+        self.outcome.addItem("It stands", "STANDS")
+        self.outcome.addItem("It must be decided again", "DECIDE_AGAIN")
+        self.review = _date_edit(None, "YYYY-MM-DD, when to look at it again")
+        for label, w in (("Decision", chosen), ("Assumptions", assumed), ("What was found", self.note),
+                         ("Outcome", self.outcome), ("Look at it again on", self.review)):
+            self.form.addRow(label, w)
+        self.outcome.currentIndexChanged.connect(self._shown)
+        self.finish()
+
+    def _shown(self) -> None:
+        self.form.setRowVisible(self.review, self.outcome.currentData() == "STANDS")
+
+    def values(self) -> Dict[str, Any]:
+        stands = self.outcome.currentData() == "STANDS"
+        return {"outcome": self.outcome.currentData(), "note": self.note.toPlainText().strip(),
+                "review_on": (self.review.text().strip() or None) if stands else None}
 
 
 def _uncertainty_spin(value: Optional[float]) -> QDoubleSpinBox:

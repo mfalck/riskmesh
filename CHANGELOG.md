@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Decisions
+
+- **A decision log**: the question, the options, what was chosen, by whom, why
+  and on which assumptions. The figures it was based on are kept with it, it is
+  locked once taken, and it is marked when a loss has risen, an early signal
+  (KRI) has turned red or its date has passed. *Decision log* under *Reporting*,
+  `riskmesh decision-log`, `/api/decision-log` and a sheet in the workbook. No
+  figure depends on it. An earlier RiskMesh leaves the decisions out when it
+  reads an export made now.
+
 ### Customers
 
 - **A customer can fetch its own report**, with a token that opens that report

@@ -43,6 +43,7 @@ from .pages import (
     AuditPage,
     ControlsPage,
     DashboardPage,
+    DecisionLogPage,
     DecisionsPage,
     DependenciesPage,
     DriversPage,
@@ -79,7 +80,7 @@ class MainWindow(QMainWindow):
               ("Events and data", ["Incidents", "Risk events", "Findings", "Data", "Reference data"]),
               ("Calculations", ["Analysis", "Aggregation", "Sensitivity", "Non-monetary", "Scenarios", "Appetite",
                                 "Forecast checks", "Sandboxes"]),
-              ("Reporting", ["Reports", "Decisions"]),
+              ("Reporting", ["Reports", "Decisions", "Decision log"]),
               ("Setup", ["Organisation", "Users", "Audit log"])]
     OPEN_GROUPS = ("Status", "Risk register")  # open until the user chooses otherwise
     PAGES = [page for _, pages in GROUPS for page in pages]
@@ -133,6 +134,7 @@ class MainWindow(QMainWindow):
                 "Appetite": PortfolioPage(self.svc, self.refresh_all),
                 "Analysis": AnalysisPage(self.svc, self.refresh_all, defaults),
                 "Decisions": DecisionsPage(self.svc, self.refresh_all),
+                "Decision log": DecisionLogPage(self.svc, self.refresh_all),
                 "Reports": ReportsPage(self.svc, self.refresh_all),
                 "Forecast checks": ForecastChecksPage(self.svc, self.refresh_all),
                 "Sandboxes": SandboxesPage(self.svc, self.refresh_all, settings, self.open_sandbox),
