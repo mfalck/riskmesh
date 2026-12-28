@@ -66,7 +66,8 @@ def _best(curves: Sequence[Curve], answers: np.ndarray, low: np.ndarray, high: n
     """(weights, calibration, information) with the cut-off that gives the best combined expert on these questions."""
     c = np.array([calibration(p) for p in places])
     i = info.mean(axis=1)
-    best, weights = -1.0, np.ones(len(c))
+    best = -1.0
+    weights: np.ndarray = np.ones(len(c))
     for cut in sorted(set(c.tolist()), reverse=True):
         w = np.where(c >= cut, c * i, 0.0)
         if not w.sum() > 0:

@@ -193,7 +193,7 @@ class Questions(ServiceCore):
                 for a, b in combinations(behind, 2):
                     found.update((min(x, y), max(x, y)) for x in a for y in b if x != y)
         alone = {s: set(self._service_ids_hit_by([s], g)) for s in {one for pair in found for one in pair}}
-        out = []
+        out: List[Dict[str, Any]] = []
         for one, other in sorted(found)[:MAX_PAIRS]:
             both = set(self._service_ids_hit_by([one, other], g)) - alone[one] - alone[other]
             if both:
