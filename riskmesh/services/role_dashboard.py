@@ -244,7 +244,7 @@ class RoleDashboard:
             todo.append([f"Not tested since {last.date}" if last else "Never tested", c.name,
                          self._role_unit(ctx, c.business_unit_id)])
         for f in overdue:
-            todo.append([f"Finding overdue since {f.due_at}", f.title, self._role_person(ctx, f.owner_id)])
+            todo.append([f"Finding overdue since {f.due_at}", f.title, self._role_person(ctx, f.owner_id) or f.owner_name or ""])
         for u in no_unit_owner:
             todo.append(["Unit without a risk owner", u.name, ""])
         what = {"above_before": "Higher after controls than before them",
@@ -292,7 +292,8 @@ class RoleDashboard:
                  level="warn" if look else "good"),
         ]
         return {"cards": cards, "tables": [table("todo", "To do", ["What", "Item", "Unit or owner"], todo,
-                                                 empty="Nothing to do: the register is up to date.")]}
+                                                 empty="Nothing to do: the register is up to date." if risks else
+                                                 "The register is empty: start by adding a risk.")]}
 
     @staticmethod
     def _role_acceptance(row: Dict[str, Any]) -> str:

@@ -46,6 +46,7 @@ REPORT_TRIALS = 50_000  # simulated years when the report simulates (see engine_
 
 
 LANGUAGES = ("en", "da")
+OPTIONAL_SECTIONS = ("penalties", "open_points", "exit")   # what can be left out before the customer gets it
 MUTED = "595959"
 Block = Tuple[Any, ...]     # (kind, content): heading, text, muted, bullets, or table with head, rows, right-aligned
 
@@ -86,12 +87,14 @@ TEXT: Dict[str, Dict[str, str]] = {
                              "mere."},
     "simulated": {"en": "From {} simulated years, so that risks that go together count.",
                   "da": "Fra {} simulerede år, så det tæller med, at nogle risici rammer sammen."},
-    "exact": {"en": "Calculated exactly.", "da": "Beregnet præcist."},
-    "exact_with": {"en": "Calculated exactly, including that some risks go together.",
-                   "da": "Beregnet præcist, også at nogle risici rammer sammen."},
-    "exact_without": {"en": "Calculated exactly, but as if the risks were independent, which they are not: bad years "
+    "exact": {"en": "Calculated without simulation, from estimates, which are judgements.",
+              "da": "Beregnet uden simulering, ud fra estimater, som er skøn."},
+    "exact_with": {"en": "Calculated without simulation, from estimates, which are judgements, including that some risks go "
+                         "together.",
+                   "da": "Beregnet uden simulering, ud fra estimater, som er skøn, også at nogle risici rammer sammen."},
+    "exact_without": {"en": "Calculated without simulation, from estimates, which are judgements, but as if the risks were independent, which they are not: bad years "
                             "are worse than shown.",
-                      "da": "Beregnet præcist, men som om risiciene var uafhængige, hvilket de ikke er: dårlige år er "
+                      "da": "Beregnet uden simulering, ud fra estimater, som er skøn, men som om risiciene var uafhængige, hvilket de ikke er: dårlige år er "
                             "værre end vist."},
     "conditions": {"en": "How far these figures can be relied on", "da": "Hvor langt tallene holder"},
     "fit": {"en": "Fit for:", "da": "Kan bruges til:"},
@@ -118,6 +121,13 @@ TEXT: Dict[str, Dict[str, str]] = {
     "op_disclaimer": {"en": "NO CONCLUSION", "da": "INGEN KONKLUSION"},
     "no_opinion": {"en": "not stated", "da": "ikke oplyst"},
     "type_1": {"en": "type 1: design only, not that it worked", "da": "type 1: kun design, ikke at det virkede"},
+    "lo_penalties": {"en": "What an outage can cost us in penalties to you. We chose to leave it out.",
+                     "da": "Hvad et nedbrud kan koste os i bod til jer. Vi har valgt at udelade det."},
+    "lo_open_points": {"en": "What is still missing in our records about these services. We chose to leave it out: ask for it.",
+                       "da": "Hvad der endnu mangler i vores oplysninger om disse services. Vi har valgt at udelade det: "
+                             "spørg efter det."},
+    "lo_exit": {"en": "Our support if you leave us. We chose to leave it out: ask for it.",
+                "da": "Vores hjælp, hvis I forlader os. Vi har valgt at udelade det: spørg efter det."},
     "left_out": {"en": "What this report does not show", "da": "Det viser rapporten ikke"},
     "lo_controls": {"en": "{} other controls. The table has only those linked to a risk to your services.",
                     "da": "{} andre kontroller. Tabellen har kun dem, der er knyttet til en risiko for jeres services."},
@@ -202,7 +212,11 @@ class CustomerReport(ServiceCore):
                        full: Optional[bool] = None) -> Tuple[str, Optional[str], bool]: ...
 
 
-    def customer_report(self, customer_id: str) -> Dict[str, Any]:
+    def customer_report(self, customer_id: str, leave_out: Sequence[str] = ()) -> Dict[str, Any]:
+        """leave_out: of OPTIONAL_SECTIONS; the report says which are left out."""
+        wrong = set(leave_out) - set(OPTIONAL_SECTIONS)
+        if wrong:
+            raise ValidationError(f"Only these can be left out: {', '.join(OPTIONAL_SECTIONS)}.")
         profile = self.customer_profile(customer_id)
         c = profile["customer"]
         service_ids = {s["id"] for s in profile["services"]}
@@ -318,6 +332,15 @@ class CustomerReport(ServiceCore):
             "generated_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
             "generated_by": self.actor,
         }
+        if leave_out:
+            body["sections_left_out"] = [x for x in OPTIONAL_SECTIONS if x in leave_out]
+            if "penalties" in leave_out:
+                body["penalty_exposure"] = None
+            if "open_points" in leave_out:
+                body["open_points"] = []
+            if "exit" in leave_out:
+                body["customer"]["exit_support"] = None
+                body["open_points"] = [x for x in body["open_points"] if "exit" not in x.rpartition(": ")[2].lower()]
         body["currency"] = self.currency_code  # every amount in it
         notice = self.demo_notice()
         if notice:  # part of what the fingerprint covers
@@ -433,6 +456,7 @@ class CustomerReport(ServiceCore):
                 said.append(f.t("lo_findings", left["findings"], left["serious_findings"]))
             if left["untested"]:
                 said.append(f.t("lo_untested", left["untested"]))
+            said += [f.t(f"lo_{x}") for x in r.get("sections_left_out") or []]
             out += [("heading", f.t("left_out")), ("bullets", [*said, f.t("lo_evidence")])]
         if r["open_points"]:
             out += [("heading", f.t("open_points")), ("bullets", [f.point(x) for x in r["open_points"]])]

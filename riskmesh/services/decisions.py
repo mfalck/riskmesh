@@ -344,6 +344,7 @@ class Decisions(ServiceCore):
         for c in controls:
             if self._has_effect(c, drivers):
                 v = self._value(c, ctx, tail, base)
+                v["priced"] = c.implementation_cost is not None or c.annual_cost is not None
                 other = v.pop("_other")
                 # what the insurance in force would have paid is not saved by the control
                 moved = {r["id"] for r in v["risks"]}
@@ -447,6 +448,9 @@ class Decisions(ServiceCore):
                          "far larger than estimated but not less than nothing, so the average is above the estimate."
                          if all(d["choice"] == "FUND" for d in out["decisions"] if d["name"] in differ) else
                          f"The choice on average is another than at the estimates: {', '.join(differ)}.")
+        if differ:
+            notes.append("Decisions, the investment plan and Best sets use the estimates as they are, so they can say the "
+                         "opposite of this page about these. Neither is wrong: what a better estimate shows decides it.")
         if unpriced:
             notes.append(f"Left out, as they have no cost: {', '.join(sorted(unpriced))}.")
         if no_effect:
@@ -643,6 +647,23 @@ class Decisions(ServiceCore):
             if best is None:
                 break
             take(best[1], best[2], "net benefit")
+        # the choice above takes one at a time; with few enough to try every set, the best one within the budget is taken
+        tried_all = len(pool) + len(chosen) + len(dropped) <= SEARCH_ITEMS
+        if tried_all and not allow_net_loss and pool:
+            everything = [*chosen, *pool, *dropped]
+            sets = self._all_sets(everything, start, net)
+            most = max((s for s in sets if s[0] <= budget + 1e-9), key=lambda s: (s[1], -s[0]))
+            if most[1] > sum(s["net_benefit"] for s in steps) + 1e-6:
+                pool, chosen, steps, spent, ctx = everything, [], [], 0.0, start
+                left_out.clear()
+                dropped.clear()
+                rest = [everything[j] for j in most[2]]
+                while rest:
+                    ranked = [(self._candidate(x, ctx, net), x) for x in rest]
+                    v, item = max(ranked, key=lambda f: (f[0]["net_benefit"] / f[0]["first_year_cost"]
+                                                         if f[0]["first_year_cost"] > 0 else math.inf))
+                    take(item, v, "net benefit")
+                    rest.remove(item)
         search: Optional[Dict[str, Any]] = None
         if for_appetite and before and excess_of(ctx) > 1e-9:
             search = self._search_for_appetite([*chosen, *pool, *dropped], start, budget, net, excess_of)
@@ -698,8 +719,11 @@ class Decisions(ServiceCore):
                # these does (or `complete` is False: too many to try)
                "appetite_budget": search["cheapest"] if search else None,
                "appetite_search_complete": search["complete"] if search else None,
-               "note": "Chosen by net benefit a year per krone of the budget; a control that costs more than it "
-                       "saves is left out" + ("; while an appetite is breached, the set within the budget that keeps "
+               "every_set_tried": tried_all,
+               "note": ("The set within the budget that saves the most a year net of its cost; every set was tried"
+                        if tried_all and not allow_net_loss else
+                        "Chosen one at a time by net benefit a year per krone of the budget, so a better set can exist "
+                        "(see Best sets)") + "; a control that costs more than it saves is left out" + ("; while an appetite is breached, the set within the budget that keeps "
                                               "them all at the best net benefit is taken instead, and if there is none, "
                                               "the rest of the budget goes to what brings the risks closest to it "
                                               "per krone" if for_appetite else "") +
@@ -795,6 +819,19 @@ class Decisions(ServiceCore):
         return {"name": a["name"], "breached": breached, "share_breached": share,
                 "status": "outside" if breached else
                 "uncertain" if share is not None and share >= UNCERTAIN_SHARE else "within"}
+
+    def _all_sets(self, items: List[Any], start: Dict[str, Any], net: bool) -> List[Tuple[float, float, Tuple[int, ...]]]:
+        """Every set of these, each from the one without its last item: (first-year cost, net benefit, the items)."""
+        sets: List[Tuple[float, float, Tuple[int, ...], Dict[str, Any]]] = [(0.0, 0.0, (), start)]
+        for i, item in enumerate(items):
+            for cost, gain, members, ctx in list(sets):
+                if not isinstance(item, Control) and any(
+                        not isinstance(items[j], Control) and set(items[j]["risk_ids"]) & set(item["risk_ids"])
+                        for j in members):
+                    continue   # two policies for the same risk are not both chosen
+                v = self._candidate(item, ctx, net)
+                sets.append((cost + v["first_year_cost"], gain + v["net_benefit"], (*members, i), v["_next"]))
+        return [s[:3] for s in sets]
 
     def _search_for_appetite(self, items: List[Any], start: Dict[str, Any], budget: float, net: bool,
                              excess_of: Any) -> Dict[str, Any]:

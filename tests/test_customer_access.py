@@ -39,7 +39,7 @@ def svc(filled, monkeypatch):
     for cls in ENTITY_TYPES:
         for e in made.repo.list(cls):
             s.repo.save(copy.deepcopy(e))
-    monkeypatch.setattr(RiskService, "customer_report", lambda self, cid: copy.deepcopy(reports[cid]))
+    monkeypatch.setattr(RiskService, "customer_report", lambda self, cid, leave_out=(): copy.deepcopy(reports[cid]))
     return s
 
 
@@ -279,7 +279,8 @@ def test_a_backup_has_the_releases_but_no_tokens(svc, customers):
     assert CustomerToken.kind not in backup["content"] and len(backup["content"][CustomerRelease.kind]) == 1
     new = RiskService(MemoryRepository())
     assert new.restore_data(backup)["verification"]["ok"]
-    assert new.current_customer_release(customers[0].id).number == 1
+    assert new.current_customer_release(customers[0].id) is None       # it may be old: someone releases it again
+    assert [r.status for r in new.customer_releases(customers[0].id)] == ["withdrawn"]
     with pytest.raises(AuthenticationError):
         new.resolve_customer_token(token)
 

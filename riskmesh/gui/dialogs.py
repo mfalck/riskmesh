@@ -3100,6 +3100,16 @@ class CustomerAccessDialog(QDialog):
         self.now = QLabel()
         self.now.setWordWrap(True)
         layout.addWidget(self.now)
+        self.sections = {}
+        chosen = QHBoxLayout()
+        chosen.addWidget(QLabel("In the next draft:"))
+        for key, text in (("penalties", "Penalties to the customer"), ("open_points", "What is still missing"),
+                          ("exit", "Help when leaving us")):
+            self.sections[key] = QCheckBox(text)
+            self.sections[key].setChecked(True)
+            chosen.addWidget(self.sections[key])
+        chosen.addStretch()
+        layout.addLayout(chosen)
         self.releases = Table(["Report no.", "State", "Prepared", "Prepared by", "Released", "Released by"], numeric=[0])
         layout.addWidget(self.releases, 1)
         self.read_button, self.release_button, self.withdraw_button = self._bar(layout, (
@@ -3174,7 +3184,8 @@ class CustomerAccessDialog(QDialog):
         return True if done is None else done
 
     def prepare(self) -> None:
-        self._do(lambda: self.svc.prepare_customer_release(self.customer_id))
+        left_out = [key for key, box in self.sections.items() if not box.isChecked()]
+        self._do(lambda: self.svc.prepare_customer_release(self.customer_id, left_out))
 
     def read(self) -> None:
         from PySide6.QtWidgets import QTextBrowser

@@ -4,6 +4,7 @@ What the registers say when they are looked at as a whole: how long vulnerabilit
 (domain/sharing.py). Nothing is stored, and no figure of the risk model depends on it.
 """
 
+import math
 from datetime import date
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple
 
@@ -68,7 +69,7 @@ class Patterns(ServiceCore):
         if kind not in KINDS:
             raise ValidationError(f"kind must be one of {', '.join(KINDS)}.")
         days = sorted({float(d) for d in days})
-        if not days or days[0] <= 0 or days[-1] > 3650 or len(days) > 10:
+        if not days or not all(math.isfinite(d) for d in days) or days[0] <= 0 or days[-1] > 3650 or len(days) > 10:
             raise ValidationError("days: 1 to 10 numbers of days, each above 0 and at most 3650.")
         today = (today or date.today().isoformat())[:10]
         self._date(today, "today")
@@ -148,7 +149,7 @@ class Patterns(ServiceCore):
             [(s.id, s.name, s.contract_start, s.contract_end) for s in self.repo.list(Supplier)] if by == "supplier" else
             # a unit above others is only one of them when something was observed at itself
             [(u.id, u.name, None, u.closed_on) for u in units if u.id not in parents or u.id in at])
-        groups, names, marked = [], {}, 0
+        groups, names, marked, sizes = [], {}, 0, []
         for ident, name, begins, ends in members:
             if start is None:
                 break
@@ -158,12 +159,14 @@ class Patterns(ServiceCore):
             own = [o for o in seen if getattr(o, field) == ident and a <= o.date <= b]
             first = 0 if since else sum(o.count for o in own if o.date == start)
             marked += first
+            sizes += [o.count for o in own if since or o.date != start]
             names[ident] = name
             groups.append((ident, sum(o.count for o in own) - first, cal.years_between(a, b)))
-        out = sharing.shared_rates(groups)
+        at_once = sharing.lump(sizes)
+        out = sharing.shared_rates(groups, at_once)
         for r in out["rows"]:
             r["id"], r["name"] = r["name"], names[r["name"]]
-            r["others"] = sharing.as_benchmark([g for g in groups if g[0] != r["id"]], r["years"])
+            r["others"] = sharing.as_benchmark([g for g in groups if g[0] != r["id"]], r["years"], at_once)
         out.update(by=by, category=category, since=start, since_inferred=not since and start is not None,
                    not_counted_at_start=marked, as_of=today)
         out["said"] = self._said_of_rates(out)
@@ -179,6 +182,9 @@ class Patterns(ServiceCore):
                f"(90% interval {low:.2g} to {high:.2g})."]
         out.append("They really differ: more than chance can explain." if o["chance"] < 0.05 else
                    "What they differ by can be chance.")
+        out.append("One that reports less than the others looks better than it is.")
+        if o["at_once"] > 1.05:
+            out.append("Several cases in one record count as fewer than as many on their own, as they came together.")
         if o["since_inferred"]:
             out.append(f"Recording is taken to start with the first event, on {o['since']}, whose day is not counted. State "
                        "when it began for sound figures.")

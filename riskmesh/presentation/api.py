@@ -1191,9 +1191,12 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         return [_release_view(r) for r in svc.customer_releases(customer_id)]
 
     @api.post("/customers/{customer_id}/releases", status_code=201, tags=["third parties"])
-    def prepare_customer_release(customer_id: str):
-        """Stores the report as it is now as a draft, to be read and released. The customer cannot see it."""
-        return _release_view(svc.prepare_customer_release(customer_id))
+    def prepare_customer_release(customer_id: str, leave_out: List[str] = Query(default=[])):
+        """
+        Stores the report as it is now as a draft, to be read and released. The customer cannot see it. leave_out:
+        penalties, open_points or exit; the report says that they are left out.
+        """
+        return _release_view(svc.prepare_customer_release(customer_id, leave_out))
 
     @api.get("/customer-releases/{release_id}/report.html", tags=["third parties"])
     async def customer_release_html(release_id: str, language: str = "en"):

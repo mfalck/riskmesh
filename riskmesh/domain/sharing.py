@@ -59,12 +59,38 @@ def _chance(events: np.ndarray, years: np.ndarray) -> float:
     return float((1 + np.sum(uneven >= ((events - expected) ** 2 / expected).sum() - 1e-9)) / 5000)
 
 
-def shared_rates(groups: Sequence[Tuple[str, int, float]]) -> Dict[str, Any]:
-    """groups: (name, events, years followed). Each one's rate with its interval, and what the group as such says."""
+def lump(counts: Sequence[int]) -> float:
+    """
+    How many cases usually come at once, from the number in each record: 1 when each is recorded on its own. Cases that
+    come together are not as many separate signs of a high rate; the total varies this much more than single events do
+    (a compound Poisson process).
+    """
+    c = [float(x) for x in counts if x > 0]
+    return max(sum(x * x for x in c) / sum(c), 1.0) if c else 1.0
+
+
+def shared_rates(groups: Sequence[Tuple[str, int, float]], at_once: float = 1.0) -> Dict[str, Any]:
+    """
+    groups: (name, events, years followed). Each one's rate with its interval, and what the group as such says.
+    `at_once`: how many events usually come together (lump); so many count as one when it is said how sure this is.
+    """
+    if at_once > 1.0:
+        lumped = shared_rates([(name, events / at_once, years) for name, events, years in groups])  # type: ignore[misc]
+        lumped["events"] = sum(g[1] for g in groups if g[2] > 0)
+        given = {g[0]: g[1] for g in groups}
+        for r in lumped["rows"]:
+            r["events"] = given[r["name"]]
+            r.update({k: r[k] * at_once for k in ("own", "shared", "low", "high")})
+        if lumped["enough"]:
+            new = lumped["new"]
+            lumped["typical"] *= at_once
+            lumped["new"] = {"rate": new["rate"] * at_once, "interval": [x * at_once for x in new["interval"]]}
+        return {**lumped, "at_once": at_once}
     groups = [g for g in groups if g[2] > 0]
     n, t = np.array([g[1] for g in groups], dtype=float), np.array([g[2] for g in groups], dtype=float)
     out: Dict[str, Any] = {"groups": len(groups), "events": int(n.sum()) if len(n) else 0, "needs_groups": LEAST_GROUPS,
-                           "needs_events": LEAST_EVENTS, "rows": [], "typical": None, "new": None, "chance": None}
+                           "needs_events": LEAST_EVENTS, "rows": [], "typical": None, "new": None, "chance": None,
+                           "at_once": 1.0}
     out["enough"] = out["groups"] >= LEAST_GROUPS and out["events"] >= LEAST_EVENTS
     if not out["enough"]:
         return out
@@ -83,15 +109,16 @@ def shared_rates(groups: Sequence[Tuple[str, int, float]]) -> Dict[str, Any]:
     return out
 
 
-def as_benchmark(groups: Sequence[Tuple[str, int, float]], followed: float) -> Dict[str, float] | None:
+def as_benchmark(groups: Sequence[Tuple[str, int, float]], followed: float, at_once: float = 1.0
+                 ) -> Dict[str, float] | None:
     """
     What these say of another like them, as a benchmark: events a year, and how many years of data that is worth to
     one that has been followed for `followed` years itself.
     """
     groups = [g for g in groups if g[2] > 0]
-    n, t = np.array([g[1] for g in groups], dtype=float), np.array([g[2] for g in groups], dtype=float)
+    n, t = np.array([g[1] / at_once for g in groups], dtype=float), np.array([g[2] for g in groups], dtype=float)
     if len(groups) < LEAST_GROUPS - 1 or n.sum() < LEAST_EVENTS:
         return None
     m, a, p = _grid(n, t)
     own = float(p @ (followed / (a / m + followed)))      # how much its own years would count
-    return {"rate": float(p @ m), "years": followed * (1 - own) / own}
+    return {"rate": float(p @ m) * at_once, "years": followed * (1 - own) / own}

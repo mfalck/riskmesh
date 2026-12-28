@@ -92,7 +92,7 @@ def test_the_workbook(demo, language):
     head = TEXT["head"][language].split("|")
     at = rows.index(head)
     assert [r[1] for r in rows[at + 1:at + 8]] == [r["name"] for r in d["risks"]]
-    assert rows[-1][1] == TEXT["total"][language] and rows[-1][11] == pytest.approx(d["total"]["p90"])
+    assert rows[-1][1] == TEXT["total"][language] and rows[-1][13] == pytest.approx(d["total"]["p90"])
     assert rows[-2] == [None] * len(head)       # apart from the rows: sorting them leaves the total alone
     assert ws.auto_filter.ref.endswith(str(at + 8))
     assert any(TEXT["no_owner"][language] in r for r in rows)
@@ -108,7 +108,7 @@ def test_it_says_when_a_figure_is_converted_from_a_score():
     risk.sheet_source = {"from_score": True}
     svc.repo.save(risk)
     _, rows = sheet(svc.export_register())
-    assert "converted from a score" in next(r for r in rows if r[1] == risk.name)[18]
+    assert "converted from a score" in next(r for r in rows if r[1] == risk.name)[20]
 
 
 def test_the_imports_refuse_it(demo):

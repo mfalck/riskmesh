@@ -90,16 +90,18 @@ class KriOutlook(ServiceCore):
         points = self._kri_points(x, day)
         events, recorded_from, about = self._kri_events(x)
         last = fc.last_full_month(day)
-        months, values, step, filled = fc.even_series(points)
+        used, before_gap = fc.since_gap(points)
+        months, values, step, filled = fc.even_series(used)
+        real = fc.measured(used, months, step)
         least = 0.0 if values and min(values) >= 0 else None
         most = 100.0 if x.unit == "%" and values and max(values) <= 100 else None
 
         def calculate() -> Dict[str, Any]:
-            out = fc.forecast(values, step, x.green, x.red, x.higher_is_better, least, most)
+            out = fc.forecast(values, step, x.green, x.red, x.higher_is_better, least, most, real)
             follows = (fc.follows(points, {m: n for m, n in events.items() if m <= last}, recorded_from, last)
                        if recorded_from is not None and step == 1 else None)
-            return {"trend": fc.trend(values, step), "forecast": out, "events": follows, "changes": changes(values),
-                    "unusual": [months[i] for i in fc.unusual_values(values)]}
+            return {"trend": fc.trend(values, step, real), "forecast": out, "events": follows, "changes": changes(values),
+                    "unusual": found_unusual(values, months, real)}
         # the store is in the key, as for the other figures: no workspace can tell what another has calculated
         found = MEMO.get(audit.sha256({
             "store": id(self.repo), "kind": "kri_outlook", "version": fc.VERSION, "points": sorted(points.items()),
@@ -112,6 +114,7 @@ class KriOutlook(ServiceCore):
             found["events"]["about"] = about
         out = {"id": x.id, "name": x.name, "unit": x.unit, "green": x.green, "red": x.red,
                "higher_is_better": x.higher_is_better, "as_of": day, "step_months": step, "filled": filled,
+               "before_gap": before_gap,
                "history": history, "trend": found["trend"], "forecast": found["forecast"], "events": found["events"],
                "unusual": [fc.month_name(m) for m in found["unusual"]],
                "changes": [{"month": fc.month_name(months[c["at"]]), "earliest": fc.month_name(months[c["earliest"]]),
@@ -147,11 +150,22 @@ class KriOutlook(ServiceCore):
         return out
 
 
+def found_unusual(values: List[float], months: List[int], real: List[bool]) -> List[int]:
+    """The months whose own measurement is out of line; a filled-in one cannot be."""
+    return [m for i, m in enumerate(months) if real[i] and i in set(fc.unusual_values(values))]
+
+
 def sentences(o: Dict[str, Any], number: Callable[[float], str] = short_number) -> List[str]:
     """The outlook in sentences, the uncertain ones saying so. `number`: how a number is written."""
     f, t, e = o["forecast"], o["trend"], o["events"]
+    gap = ([f"{o['before_gap']} measurements before a long gap are not used."] if o.get("before_gap") else [])
     if not f["enough"]:
-        return [f"There are {f['has']} measurements. A trend and a forecast need at least {f['needs']}."]
+        if not f["varies"]:
+            return [f"It has been the same in all {f['has']} measurements. How much it can move is not known, so there is no "
+                    "forecast.", *gap]
+        if f.get("apart"):
+            return ["Too few measurements follow each other for a forecast.", *gap]
+        return [f"There are {f['has']} measurements. A trend and a forecast need at least {f['needs']}.", *gap]
     out = []
     if t["clear"]:
         size = sorted((abs(t["low"]), abs(t["high"])))
@@ -188,10 +202,15 @@ def sentences(o: Dict[str, Any], number: Callable[[float], str] = short_number) 
         elif e["follows"]:
             out.append(f"Incidents follow it: a rise of {number(e['a_step'])} goes with {number(e['ratio'])} times as many the "
                        f"month after (95% interval {number(e['low'])} to {number(e['high'])}). It need not be the cause.")
+        elif e["season"]:
+            out.append("Incidents and the KRI go up and down together, but both follow the time of year, and that can be all "
+                       "there is to it.")
         else:
             out.append(f"No clear sign that incidents follow it ({e['events']} incidents over {e['months']} months).")
     if o["filled"]:
-        out.append(f"{o['filled']} missing measurements were filled in between their neighbours.")
+        out.append(f"{o['filled']} missing measurements were filled in between their neighbours. They do not count as "
+                   "measurements.")
+    out += gap
     if o["months_old"] is not None and o["months_old"] > o["step_months"]:
         out.append(f"The latest measurement is {o['months_old']} months old, and the forecast counts from it.")
     return out

@@ -87,8 +87,28 @@ def at_least(sev: str, threshold: str) -> bool:
     return SEVERITY_RANK.get(sev, 99) <= SEVERITY_RANK.get(threshold, 0)
 
 
-def parse_date(raw: Any) -> Optional[str]:
-    """ISO date from a date, an ISO string, M/D/Y (Qualys, US), D.M.Y or D-M-Y; None if empty."""
+def day_comes_first(values: Iterable[Any]) -> Optional[bool]:
+    """
+    Whether the dates with a slash in a file are day/month: one that can only be read one way decides for them all.
+    None when none does. A file where some can only be day/month and others only month/day is refused.
+    """
+    first = second = None
+    for v in values:
+        m = re.match(r"^(\d{1,2})/(\d{1,2})/\d{2,4}", str(v or "").strip())
+        if m and int(m[1]) > 12:
+            first = m[0]
+        elif m and int(m[2]) > 12:
+            second = m[0]
+    if first and second:
+        raise ValueError(f"the dates are written in two ways: {first} and {second}. Use YYYY-MM-DD")
+    return True if first else False if second else None
+
+
+def parse_date(raw: Any, day_first: Optional[bool] = None) -> Optional[str]:
+    """
+    ISO date from a date, an ISO string, M/D/Y (Qualys, US), D.M.Y or D-M-Y; None if empty. day_first: what the other
+    dates of the file say of those with a slash (day_comes_first).
+    """
     if raw is None or raw == "":
         return None
     if isinstance(raw, datetime):
@@ -105,7 +125,7 @@ def parse_date(raw: Any) -> Optional[str]:
     if m:
         a, sep, b, y = int(m[1]), m[2], int(m[3]), int(m[4])
         y = y + 2000 if y < 100 else y
-        if sep == "/" and a <= 12:  # month first (US exports), unless that cannot be
+        if sep == "/" and a <= 12 and not day_first:  # month first (US exports), unless that cannot be
             month, day = a, b
         else:
             day, month = a, b
@@ -224,6 +244,7 @@ def parse_scan(content: bytes, filename: str = "", scan_date: Optional[str] = No
         return row[i] if i is not None and i < len(row) else None
 
     cvss = is_cvss((cell(r, "severity") for r in rows[header + 1:]), cell(rows[header], "severity"))
+    day_first = day_comes_first(cell(r, c) for r in rows[header + 1:] for c in ("fixed_at", "first_found", "last_found"))
     for n, row in enumerate(rows[header + 1:], start=header + 2):
         if not any(str(c or "").strip() for c in row):
             continue
@@ -235,9 +256,9 @@ def parse_scan(content: bytes, filename: str = "", scan_date: Optional[str] = No
             sev = severity(cell(row, "severity"), cvss)
             raw_status = str(cell(row, "status") or "").strip().lower()
             status = ("FIXED" if raw_status in _FIXED_WORDS else "OPEN") if raw_status else None
-            fixed = parse_date(cell(row, "fixed_at"))
-            first = parse_date(cell(row, "first_found")) or day
-            last = parse_date(cell(row, "last_found")) or day
+            fixed = parse_date(cell(row, "fixed_at"), day_first)
+            first = parse_date(cell(row, "first_found"), day_first) or day
+            last = parse_date(cell(row, "last_found"), day_first) or day
         except ValueError as e:
             errors.append(f"row {n}: {e}")
             continue
@@ -391,12 +412,13 @@ def parse_findings(content: bytes, filename: str = "", default_source: str = "AU
         return str(v).strip() if v is not None and str(v).strip() else None
 
     cvss = is_cvss((cell(r, "severity") for r in rows[header + 1:]), cell(rows[header], "severity"))
+    day_first = day_comes_first(cell(r, c) for r in rows[header + 1:] for c in ("found_at", "closed_at", "due_at"))
     for n, row in enumerate(rows[header + 1:], start=header + 2):
         title = text(row, "title")
         if not title:
             continue
         try:
-            found = parse_date(cell(row, "found_at")) or report_date
+            found = parse_date(cell(row, "found_at"), day_first) or report_date
             if not found:
                 raise ValueError("no date found (add a 'Found' column or give the report date)")
             sev = severity(cell(row, "severity"), cvss) if text(row, "severity") else None
@@ -406,7 +428,7 @@ def parse_findings(content: bytes, filename: str = "", default_source: str = "AU
                 warnings.append(f"row {n} ('{title[:40]}'): the status '{text(row, 'status')}' is not known; "
                                 "it was read as open")
                 status = "OPEN"
-            closed = parse_date(cell(row, "closed_at"))
+            closed = parse_date(cell(row, "closed_at"), day_first)
             marked = n - 1 < len(grey) and grey[n - 1]
             if marked and status != "CLOSED":
                 if status is not None:
@@ -423,7 +445,7 @@ def parse_findings(content: bytes, filename: str = "", default_source: str = "AU
             desc = text(row, "description")
             described = "\n\n".join(([desc] if desc else []) + extra) or None
             out.append({"title": title, "reference": text(row, "reference"), "severity": sev,
-                        "found_at": found, "status": status, "due_at": parse_date(cell(row, "due_at")),
+                        "found_at": found, "status": status, "due_at": parse_date(cell(row, "due_at"), day_first),
                         "closed_at": closed, "iso_control": iso_control(cell(row, "iso_control")),
                         "control": text(row, "control"),
                         "source_type": finding_source(cell(row, "source_type"), default_source),

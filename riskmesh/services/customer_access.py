@@ -17,7 +17,7 @@ looks at it. It always expires, and only its SHA-256 is stored.
 import copy
 import secrets
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple
 
 from ..domain import audit
 from ..domain.errors import AuthenticationError, ConflictError, NotFoundError, ValidationError
@@ -43,7 +43,7 @@ def report_is_intact(release: CustomerRelease) -> bool:
 class CustomerAccess(ServiceCore):
 
     if TYPE_CHECKING:  # from the other areas of the assembled service
-        def customer_report(self, customer_id: str) -> Dict[str, Any]: ...
+        def customer_report(self, customer_id: str, leave_out: Sequence[str] = ()) -> Dict[str, Any]: ...
         def customer_report_docx(self, customer_id: str, language: str = "en",
                                  report: Optional[Dict[str, Any]] = None) -> bytes: ...
         def customer_report_html(self, customer_id: str, language: str = "en",
@@ -58,9 +58,19 @@ class CustomerAccess(ServiceCore):
     def get_customer_release(self, release_id: str) -> CustomerRelease:
         return self._require(CustomerRelease, release_id, "Release")
 
-    def prepare_customer_release(self, customer_id: str) -> CustomerRelease:
-        """The report as it is now, stored as a draft to read. An earlier draft is replaced."""
-        return self._store_customer_draft(customer_id, self.customer_report(customer_id))
+    def prepare_customer_release(self, customer_id: str, leave_out: Sequence[str] = ()) -> CustomerRelease:
+        """The report as it is now, stored as a draft to read. An earlier draft is replaced. leave_out: see there."""
+        return self._store_customer_draft(customer_id, self.customer_report(customer_id, leave_out))
+
+    def _hold_back_releases(self) -> int:
+        """After a restore: what customers could fetch is withdrawn, as it may be old. Somebody releases it again."""
+        held = 0
+        for c in self.repo.list(Customer):
+            current = self.current_customer_release(c.id)
+            if current is not None:
+                self.withdraw_customer_release(current.id, "restored from a backup: read it and release a new one")
+                held += 1
+        return held
 
     def _store_customer_draft(self, customer_id: str, report: Dict[str, Any]) -> CustomerRelease:
         name = self._require(Customer, customer_id).name

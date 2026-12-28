@@ -82,6 +82,7 @@ TEXT: Dict[str, Dict[str, str]] = {
                    "da": "Risikoindikator uden værdi: dens scanning eller katalog mangler eller er for gammelt"},
     "d_finding": {"en": "Finding overdue", "da": "Fund er over fristen"},
     "d_owner": {"en": "Large risk without an owner", "da": "Stor risiko uden ejer"},
+    "d_third": {"en": "Third party needs attention", "da": "Tredjepart kræver opmærksomhed"},
     "d_sync": {"en": "Data not fetched for over a month", "da": "Data er ikke hentet i over en måned"},
     "d_left": {"en": "Control no longer in place, but still in the figures",
                "da": "Kontrol er ikke længere på plads, men er stadig med i tallene"},
@@ -329,6 +330,8 @@ class ManagementReport:
     if TYPE_CHECKING:  # members of other service areas this one uses
         from ..storage.base import Repository
         repo: Repository
+        def third_party_findings(self, g: Optional[Dict[str, Any]] = None,
+                                 today: Optional[date] = None) -> List[Dict[str, Any]]: ...
 
         @property
         def currency_code(self) -> str: ...
@@ -654,7 +657,11 @@ class ManagementReport:
                 add("d_kri_none", k["name"], who(k["owner_id"]))
         for x in sorted(self.repo.list(Finding), key=lambda x: x.due_at or ""):
             if x.status in ("OPEN", "IN_PROGRESS") and x.due_at and x.due_at[:10] < today:
-                add("d_finding", x.title, who(x.owner_id), x.due_at[:10])
+                add("d_finding", x.title, who(x.owner_id) or x.owner_name or "", x.due_at[:10])
+        from ..gui.i18n import translated  # texts only: it needs no Qt
+        for issue in self.third_party_findings():
+            if issue["severity"] == "high":
+                add("d_third", f"{issue['name']}: {translated(issue['finding'], f.language)}")
         for r in top[:5]:
             if not r["owner"]:
                 add("d_owner", r["name"])

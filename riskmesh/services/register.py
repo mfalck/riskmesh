@@ -35,7 +35,8 @@ SCORES = ("likelihood", "consequence", "score")
 # the columns of the CSV file and of the data: stable, for reporting tools
 CSV_COLUMNS = ("row", "number", "id", "name", "description", "unit_number", "unit", "owner", "category", "controls",
                *MONEY, *(f"{when}_{what}" for when in ("inherent", "residual") for what in SCORES),
-               "method", "converted_from_score", "currency", "run", "fingerprint", "made")
+               "method", "converted_from_score", "currency", "run", "fingerprint", "made",
+               "chance_a_year", "cost_when_it_happens")
 LEVEL_FILL = {"LOW": "D5F5E3", "MEDIUM": "FCF3CF", "HIGH": "FAD7A0", "CRITICAL": "F5B7B1"}
 
 TEXT: Dict[str, Dict[str, str]] = {
@@ -50,11 +51,13 @@ TEXT: Dict[str, Dict[str, str]] = {
                "da": "P50, P80 og P90 kan ikke lægges sammen: totalen har sine egne, fra samme kørsel."},
     "add_up_chosen": {"en": "P50, P80 and P90 cannot be added up, so the chosen risks have no total of them.",
                       "da": "P50, P80 og P90 kan ikke lægges sammen, så de udvalgte risici har ingen total for dem."},
-    "head": {"en": "No.|Risk|Description|Department|Owner|Category|Controls|Expected loss before controls|"
+    "head": {"en": "No.|Risk|Description|Department|Owner|Category|Controls|Chance a year after controls|"
+                   "Cost when it happens|Expected loss before controls|"
                    "Expected loss after controls|P50 after controls|P80 after controls|P90 after controls|"
                    "Likelihood before|Consequence before|Score before|Likelihood after|Consequence after|Score after|"
                    "Assessed with|Reference",
-             "da": "Nr.|Risiko|Beskrivelse|Afdeling|Ejer|Kategori|Kontroller|Forventet tab før kontroller|"
+             "da": "Nr.|Risiko|Beskrivelse|Afdeling|Ejer|Kategori|Kontroller|Chance om året efter kontroller|"
+                   "Pris, når det sker|Forventet tab før kontroller|"
                    "Forventet tab efter kontroller|P50 efter kontroller|P80 efter kontroller|P90 efter kontroller|"
                    "Sandsynlighed før|Konsekvens før|Score før|Sandsynlighed efter|Konsekvens efter|Score efter|"
                    "Vurderet med|Reference"},
@@ -76,7 +79,8 @@ TEXT: Dict[str, Dict[str, str]] = {
     "r_run": {"en": "Run", "da": "Kørsel"},
     "r_fingerprint": {"en": "Fingerprint", "da": "Fingeraftryk"},
     "r_method": {"en": "Calculation", "da": "Beregning"},
-    "analytic": {"en": "Calculated exactly", "da": "Beregnet præcist"},
+    "analytic": {"en": "Calculated without simulation, from estimates, which are judgements",
+                 "da": "Beregnet uden simulering, ud fra estimater, som er skøn"},
     "monte_carlo": {"en": "Simulated, {} years", "da": "Simuleret, {} år"},
     "dep_none": {"en": "the risks do not depend on each other", "da": "risiciene afhænger ikke af hinanden"},
     "dep_on": {"en": "the dependence between the risks is included", "da": "afhængigheden mellem risiciene er med"},
@@ -84,7 +88,9 @@ TEXT: Dict[str, Dict[str, str]] = {
                 "da": "som om risiciene var uafhængige, hvilket de ikke er: dårlige år er værre end vist"},
     "how": {"en": "How to read it", "da": "Sådan læses det"},
     "notes": {
-        "en": "Expected loss is the average over many years. It can be added up.|"
+        "en": "Chance a year is the chance of at least one event in a year, and cost when it happens is that of a typical "
+              "event, both after controls.|"
+              "Expected loss is the average over many years. It can be added up.|"
               "P50 is a typical year: half of the years cost this or less. "
               "A percentile is 0 when the risk happens more rarely than that.|"
               "P80: 1 year in 5 costs more. P90 is a bad year: 1 year in 10 costs more.|"
@@ -93,7 +99,9 @@ TEXT: Dict[str, Dict[str, str]] = {
               "controls.|"
               "A control without a status in brackets is implemented.|"
               "This workbook is for reading. RiskMesh refuses to import it: change the risks in RiskMesh.",
-        "da": "Forventet tab er gennemsnittet over mange år. Det kan lægges sammen.|"
+        "da": "Chance om året er chancen for mindst én hændelse på et år, og prisen, når det sker, er for en typisk hændelse. Begge "
+              "er efter kontroller.|"
+              "Forventet tab er gennemsnittet over mange år. Det kan lægges sammen.|"
               "P50 er et typisk år: halvdelen af årene koster dette eller mindre. "
               "En percentil er 0, når risikoen sker sjældnere end det.|"
               "P80: 1 ud af 5 år koster mere. P90 er et dårligt år: 1 ud af 10 år koster mere.|"
@@ -196,11 +204,13 @@ class RiskRegister(ServiceCore):
             risk = stored[rid]
             unit, owner = units.get(risk.business_unit_id), people.get(risk.owner_id or "")
             scores = self.risk_scores(risk, graph)
+            left = scores["residual"]
             row: Dict[str, Any] = {
                 "id": rid, "name": risk.name, "description": risk.description, "unit": unit.name if unit else None,
                 "unit_number": (unit.code or unit.number) if unit else None, "owner": owner.name if owner else None,
                 "category": risk.category, "controls": [{"name": c["name"], "status": c["status"], "counted": (rid, c["id"]) not in uncounted}
                                                      for c in controls.get(rid, [])],
+                "chance_a_year": left["annual_probability"], "cost_when_it_happens": left["typical_event_loss"],
                 "inherent_expected_loss": before[rid]["mean"], "residual_expected_loss": after[rid]["mean"],
                 **{p: after[rid][p] for p in ("p50", "p80", "p90")}}
             for when in ("inherent", "residual"):
@@ -271,7 +281,7 @@ class RiskRegister(ServiceCore):
             ws.cell(row=ws.max_row, column=1).font = Font(bold=True, color="B45309")
         head = ws.max_row + 2
         columns = f.t("head").split("|")
-        widths = (6, 34, 46, 24, 20, 16, 40, 16, 16, 14, 14, 14, *([13] * 6), 24, 12)
+        widths = (6, 34, 46, 24, 20, 16, 40, 14, 16, 16, 16, 14, 14, 14, *([13] * 6), 24, 12)
         for i, (text, width) in enumerate(zip(columns, widths), start=1):
             cell = ws.cell(row=head, column=i)
             set_value(cell, text)
@@ -284,26 +294,27 @@ class RiskRegister(ServiceCore):
                                               else "") + ("" if c["counted"] else f" ({f.t('uncounted')})")
                                  for c in row["controls"])
             append_row(ws, [row["number"], row["name"], row["description"], unit, row["owner"] or f.t("no_owner"),
-                            row["category"], controls or None, *(row[k] for k in MONEY),
+                            row["category"], controls or None, row["chance_a_year"], row["cost_when_it_happens"], *(row[k] for k in MONEY),
                             *(row[f"{when}_{what}"] for when in ("inherent", "residual") for what in SCORES),
                             self._method_name(f, row), row["id"][:8]])
             here = ws.max_row
             for cell in ws[here]:
                 cell.alignment = top
-            for column, when in ((15, "inherent"), (18, "residual")):
+            for column, when in ((17, "inherent"), (20, "residual")):
                 fill = LEVEL_FILL.get(str(row[f"{when}_level"]).upper())
                 if fill:
                     ws.cell(row=here, column=column).fill = PatternFill("solid", fgColor=fill)
         last = ws.max_row
         total = last + 2   # apart from the rows, so that sorting and filtering them leaves it alone
         set_value(ws.cell(row=total, column=2), f.t("total_chosen" if d["scope"]["partial"] else "total"))
-        for i, k in enumerate(MONEY, start=8):
+        for i, k in enumerate(MONEY, start=10):
             set_value(ws.cell(row=total, column=i), d["total"][k])
         for i in range(1, len(columns) + 1):
             cell = ws.cell(row=total, column=i)
             cell.font, cell.border = Font(bold=True), Border(top=Side(style="medium"))
-        for cells in ws.iter_rows(min_row=head + 1, max_row=total, min_col=8, max_col=12):
-            for cell in cells:
+        for cells in ws.iter_rows(min_row=head + 1, max_row=total, min_col=8, max_col=14):
+            cells[0].number_format = "0%" if (cells[0].value or 0) >= 0.095 else "0.0%"
+            for cell in cells[1:]:
                 cell.number_format = "#,##0"
         end = get_column_letter(len(columns))
         ws.auto_filter.ref = f"A{head}:{end}{last}"

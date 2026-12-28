@@ -1084,6 +1084,7 @@ class Finding(Entity):
     business_unit_id: Optional[str] = None
     supplier_id: Optional[str] = None
     owner_id: Optional[str] = None
+    owner_name: Optional[str] = None     # who is responsible, when the program it came from names one who is not a person here
     description: Optional[str] = None
     import_file_id: Optional[str] = None
     # the report it was found in: e.g. our own ISAE 3402 report for a solution (a service) and a customer
