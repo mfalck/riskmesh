@@ -64,6 +64,13 @@
 
 ### Corrected
 
+- **A KRI about vulnerabilities has no value when nobody has looked.** Without a
+  scan, or when the newest is more than 45 days old, it is *no data* and says
+  why, where it was green before. Set the limit on the KRI (`max_scan_age`) if
+  you scan less often. The two about exploited vulnerabilities also need their
+  catalogue (CISA KEV, EPSS). The months without a scan are left out of the trend
+  and the forecast, and the management report names a KRI without a value.
+- *New KRI* and *Edit KRI* open without an error in the Danish view.
 - **"A bad year" is the P90 everywhere**: one year in ten is worse. The risk register
   and the customer report used the words for the P80, which is now "one year in five".
   No figure changes.

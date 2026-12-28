@@ -3333,6 +3333,8 @@ def run(args, svc: RiskService) -> int:
             value = "-" if x["value"] is None else f"{x['value']:.1f}{'%' if unit == '%' else ''}"
             trend = " ".join("." if t["value"] is None else f"{t['value']:.0f}" for t in x["trend"])
             print(f"{x['name'][:40]:<41}{value:>9}  {x['status']:<8} trend {trend}")
+            if x["why"]:
+                print(f"    {x['why']}")
             if x["driver"] and x["driver"]["suggested"] is not None:
                 print(f"    -> {x['driver']['name']}: level {x['driver']['level']:g}, "
                       f"suggested {x['driver']['suggested']:g}")

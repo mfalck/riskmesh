@@ -1526,20 +1526,25 @@ class KriDialog(BaseDialog):
         x = kri
         params = {**METRIC_INFO[x.metric]["params"], **x.params} if x else {}
         self.name = QLineEdit(x.name if x else "")
-        self.metric = QComboBox()
+        self.measures = QComboBox()
         for m in KRI_METRICS:
-            self.metric.addItem(METRIC_INFO[m]["label"], m)
-        self.metric.setCurrentIndex(max(0, self.metric.findData(x.metric if x else "manual")))
+            self.measures.addItem(METRIC_INFO[m]["label"], m)
+        self.measures.setCurrentIndex(max(0, self.measures.findData(x.metric if x else "manual")))
         self.severity = _enum_combo(SEVERITIES, str(params.get("severity", "CRITICAL")).upper())
         self.severity.setToolTip("This severity and the more severe ones are counted")
         self.days = QSpinBox()
         self.days.setRange(1, 3650)
         self.days.setValue(int(params.get("days", 14)))
         self.days.setToolTip("The deadline a vulnerability must be fixed within")
-        self.window = QSpinBox()
-        self.window.setRange(1, 3650)
-        self.window.setValue(int(params.get("window", 90)))
-        self.window.setToolTip("How many days back are measured")
+        self.window_days = QSpinBox()
+        self.window_days.setRange(1, 3650)
+        self.window_days.setValue(int(params.get("window", 90)))
+        self.window_days.setToolTip("How many days back are measured")
+        self.scan_age = QSpinBox()
+        self.scan_age.setRange(1, 3650)
+        self.scan_age.setValue(int(params.get("max_scan_age", 45)))
+        self.scan_age.setToolTip("When the newest scan is older, the KRI has no value: nothing found is then not the "
+                                 "same as nothing there")
         self.unit_text = QLineEdit((x.unit or "") if x else "")
         self.unit_text.setPlaceholderText("e.g. % or count - the metric's own unit if left empty")
         self.green = _number_edit(x.green if x else None, "the value that is good enough")
@@ -1560,25 +1565,29 @@ class KriDialog(BaseDialog):
                       "line.")
         hint.setWordWrap(True)
         role(hint, "muted")
-        for label, w in (("Name", self.name), ("Measures", self.metric), ("Severity", self.severity),
-                         ("Days", self.days), ("Window (days)", self.window), ("Unit", self.unit_text),
+        for label, w in (("Name", self.name), ("Measures", self.measures), ("Severity", self.severity),
+                         ("Days", self.days), ("Window (days)", self.window_days),
+                         ("Newest scan at most (days)", self.scan_age),
+                         ("Unit", self.unit_text),
                          ("Green", self.green), ("Red", self.red), ("", self.higher), ("Driver", self.driver),
                          ("Level at green", self.at_green), ("Level at red", self.at_red),
                          ("Organisation", self.unit), ("Owner", self.owner), ("Description", self.description),
                          ("", hint)):
             self.form.addRow(label, w)
-        self.metric.currentIndexChanged.connect(self._metric_changed)
+        self.measures.currentIndexChanged.connect(self._metric_changed)
         self._metric_changed()
         self.finish()
 
     def _metric_changed(self, *_: Any) -> None:
-        wanted = METRIC_INFO[self.metric.currentData()]["params"]
-        for key, w in (("severity", self.severity), ("days", self.days), ("window", self.window)):
+        wanted = METRIC_INFO[self.measures.currentData()]["params"]
+        for key, w in (("severity", self.severity), ("days", self.days), ("window", self.window_days),
+                       ("max_scan_age", self.scan_age)):
             w.setEnabled(key in wanted)
 
     def values(self) -> Dict[str, Any]:
-        metric = self.metric.currentData()
-        current = {"severity": self.severity.currentData(), "days": self.days.value(), "window": self.window.value()}
+        metric = self.measures.currentData()
+        current = {"severity": self.severity.currentData(), "days": self.days.value(), "window": self.window_days.value(),
+                   "max_scan_age": self.scan_age.value()}
         return {"name": self.name.text(), "metric": metric,
                 "params": {key: current[key] for key in METRIC_INFO[metric]["params"] if key in current},
                 "unit": self.unit_text.text().strip() or None, "green": _float(self.green), "red": _float(self.red),

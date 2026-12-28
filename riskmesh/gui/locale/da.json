@@ -2088,5 +2088,11 @@
 "Kri": "KRI",
 "Reporting period": "Rapporteringsperiode",
 "Settings": "Indstillinger",
-"Import file": "Importfil"
+"Import file": "Importfil",
+"Newest scan at most (days)": "Nyeste scanning højst (dage)",
+"When the newest scan is older, the KRI has no value: nothing found is then not the same as nothing there": "Når den nyeste scanning er ældre, har KRI'en ingen værdi: at intet er fundet, er så ikke det samme, som at intet er der",
+"There is no vulnerability scan.": "Der er ingen sårbarhedsscanning.",
+"The newest vulnerability scan is {#} days old.": "Den nyeste sårbarhedsscanning er {#} dage gammel.",
+"There is no catalogue of exploited vulnerabilities (CISA KEV).": "Der er intet katalog over udnyttede sårbarheder (CISA KEV).",
+"There are no scores of what will be exploited (EPSS).": "Der er ingen tal for, hvad der ventes udnyttet (EPSS)."
 }

@@ -3929,7 +3929,8 @@ class KrisPage(Page):
             self.readings.fill([[r.date, _kri_value(r.value, x["unit"]), r.note or ""] for r in reversed(readings)],
                                keys=[r.id for r in reversed(readings)])
         else:
-            self.readings_label.setText(f"{html.escape(x['label'])}: computed from the data, so it has no readings.")
+            self.readings_label.setText(f"<b>{html.escape(tr(x['why']))}</b>" if x["why"] else
+                                        f"{html.escape(x['label'])}: computed from the data, so it has no readings.")
             self.readings.fill([])
         self._draw_trend(x)
 

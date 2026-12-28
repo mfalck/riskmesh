@@ -575,10 +575,12 @@ def _records(s: _Story) -> None:
     for scanned, content in _scans(s):
         svc.import_scan(content, f"scan-{scanned.isoformat()}.csv", source="Quarterly scan (demo)",
                         scan_date=scanned.isoformat())
-    svc.create_kri("Critical patches within 14 days", "patched_within_days", params={"window": 120},
+    svc.create_kri("Critical patches within 14 days", "patched_within_days",
+                   params={"window": 120, "max_scan_age": 100},      # they scan every quarter
                    green=90, red=60, driver_id=ids["hygiene"], driver_at_green=0.8, driver_at_red=1.4,
                    owner_id=ids["jane"], description="Share of critical vulnerabilities fixed within 14 days")
-    svc.create_kri("Open critical vulnerabilities", "open_vulnerabilities", green=0, red=5, owner_id=ids["jane"])
+    svc.create_kri("Open critical vulnerabilities", "open_vulnerabilities", params={"max_scan_age": 100},
+                   green=0, red=5, owner_id=ids["jane"])
     svc.create_kri("Findings past their due date", "overdue_findings", green=0, red=3, owner_id=ids["eva"])
     phishing = svc.create_kri("Phishing simulation click rate", unit="%", green=3, red=8, driver_id=ids["hygiene"],
                               driver_at_green=0.9, driver_at_red=1.3, owner_id=ids["mike"],
