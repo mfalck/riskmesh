@@ -763,7 +763,7 @@ def print_report(report: Dict[str, Any], title: str) -> None:
         return f"  +/- {Z90 * se[key]:,.0f}" if se.get(key) else ""
     print(f"Expected annual loss : {money(t['mean'])}{margin('mean')}")
     print(f"Typical year (P50)   : {money(t['p50'])}{margin('p50')}")
-    print(f"Bad year (P80)       : {money(t['p80'])}{margin('p80')}" if "p80" in t else "")
+    print(f"1 year in 5 (P80)    : {money(t['p80'])}{margin('p80')}" if "p80" in t else "")
     print(f"P90                  : {money(t['p90'])}{margin('p90')}")
     print(f"VaR 99 (P99)         : {money(t['p99'])}{margin('p99')}")
     print(f"TVaR 99              : {money(t['tvar99'])}{margin('tvar99')}")

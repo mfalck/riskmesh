@@ -64,6 +64,13 @@
 
 ### Corrected
 
+- **"A bad year" is the P90 everywhere**: one year in ten is worse. The risk register
+  and the customer report used the words for the P80, which is now "one year in five".
+  No figure changes.
+- **The panels are in Danish in the Danish view**: suppliers, stress test and
+  concentration, *Plan within budget*, the run and the chart under *Analysis*, scenarios,
+  objectives, findings, *Reports* and the demo banner. Amounts in remarks are written as
+  the amounts beside them, and what another program owns is named in words.
 - **Controls whose effect is not in the figures are said to be.** When a control is
   tied to a risk with one estimate, nobody has said whether that is the loss before
   or after the control, so nothing was counted, without a word. Now the desktop

@@ -74,8 +74,8 @@ TEXT: Dict[str, Dict[str, str]] = {
     "controls": {"en": "Controls and their latest test", "da": "Kontroller og deres seneste test"},
     "controls_head": {"en": "Control|Type|Status|Last test|Result", "da": "Kontrol|Type|Status|Seneste test|Resultat"},
     "loss": {"en": "Annual loss (with controls)", "da": "Tab om året (med kontroller)"},
-    "loss_head": {"en": " |Expected|Typical year (P50)|Bad year (P80)|Very bad year (P90)",
-                  "da": " |Forventet|Typisk år (P50)|Dårligt år (P80)|Meget dårligt år (P90)"},
+    "loss_head": {"en": " |Expected|Typical year (P50)|One year in five (P80)|Bad year, one in ten (P90)",
+                  "da": " |Forventet|Typisk år (P50)|Et år ud af fem (P80)|Dårligt år, ét ud af ti (P90)"},
     "loss_row": {"en": "Your loss from outages of our services", "da": "Jeres tab ved nedbrud af vores services"},
     "far": {"en": "One year in 100 costs {} or more (P99). Few data reach that far, so it says less than the others.",
             "da": "Ét år ud af 100 koster {} eller mere (P99). Få data rækker så langt, så det siger mindre end de "

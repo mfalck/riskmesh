@@ -351,11 +351,11 @@ unit or the total, before or after controls.
 | Max | the loss exceeded once in a million years (analytic) or the largest simulated year |
 | Tail contribution | each risk's share of TVaR 99: its expected loss in the worst 1% of the years of the total. The contributions add up to TVaR |
 
-P50 and P80 (the typical and the bad year) are the robust figures; P99 and
+P50 and P80 (a typical year, and one year in five) are the robust figures; P99 and
 TVaR rest on the least certain parts of the estimates (the tails of the loss
 distributions and the drivers' uncertainty) and should be read as such. The
 overview and the management report therefore use P50, P80 and P90 as the key
-figures and show P99 and TVaR apart.
+figures (*a bad year* is P90, one in ten, everywhere) and show P99 and TVaR apart.
 
 **How often must it happen?** A control that costs C a year and saves s each time
 its risk happens pays for itself from C / s events a year. Its expected saving is

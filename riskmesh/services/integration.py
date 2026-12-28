@@ -58,6 +58,11 @@ def owned_elsewhere(contractmesh_url: Optional[str], assurancemesh_url: Optional
     return {kind: owner for kind, owner in OWNED.items() if on[owner[0]]}
 
 
+def _said(field: str) -> str:
+    """A field's name in words: supplier_ids -> suppliers."""
+    return re.sub(r"_id$", "", re.sub(r"_ids$", "s", field)).replace("_", " ")
+
+
 class OwnedElsewhere:
     """Mixin for the service: refuses changes to what another application owns, except from `riskmesh sync`."""
 
@@ -78,8 +83,8 @@ class OwnedElsewhere:
         changed = [f for f in (entity.field_names() if fields == ALL else fields)
                    if f not in ("updated_at", "created_at") and getattr(before, f, None) != getattr(entity, f, None)]
         if changed:
-            raise ConflictError(f"{', '.join(changed)} of {type(entity).__name__} '{name}' are kept in {owner}: "
-                                "change them there; `riskmesh sync` brings them here.")
+            raise ConflictError(f"Kept in {owner}: the {', '.join(_said(f) for f in changed)} of "
+                                f"{type(entity).__name__} '{name}'. Change it there; `riskmesh sync` brings it here.")
 
     @contextmanager
     def syncing(self) -> Iterator[None]:
