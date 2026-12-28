@@ -756,6 +756,11 @@ class ControlEvent(Entity):
     # what was tested, as AssuranceMesh says: OPERATING_EFFECTIVENESS, or DESIGN / IMPLEMENTATION, where the sample
     # says nothing about how often the control fails. Not set: operation
     dimension: Optional[str] = None
+    # where the control was tested, when it is in several places (AssuranceMesh's implementation): its id and name,
+    # and whether the control is no longer used there
+    place_id: Optional[str] = None
+    place: Optional[str] = None
+    place_retired: bool = False
 
 
 @dataclass
@@ -1051,6 +1056,10 @@ class Vulnerability(Entity):
     asset_id: Optional[str] = None       # the asset whose name matches the host
     business_unit_id: Optional[str] = None
     import_file_id: Optional[str] = None  # the last scan that reported it
+    # when we could first see it: the first scan that reported it, or first_found when that scan lists closed ones too
+    entered_at: Optional[str] = None
+    # by scanner (the scans' source, lower case): the last scan that found it open. One scanner closes no other's
+    seen_by: Dict[str, str] = field(default_factory=dict)
 
 
 @dataclass

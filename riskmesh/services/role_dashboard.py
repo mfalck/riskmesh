@@ -63,6 +63,7 @@ class RoleDashboard:
         def risk_scores(self, risk: Risk, graph: Optional[Dict[str, Any]] = None) -> Dict[str, Any]: ...
         def latest_control_tests(self) -> Dict[str, ControlEvent]: ...
         def residual_consistency(self, tolerance: float = 0.25) -> List[Dict[str, Any]]: ...
+        def uncounted_controls(self) -> List[Dict[str, Any]]: ...
         def calibration_reviews(self, expert_years: float = 2.0, expert_events: float = 5.0,
                                 include_kept: bool = False, today: Optional[date] = None) -> List[Dict[str, Any]]: ...
         def engine_for(self, purpose: str, unit_id: Optional[str] = None,
@@ -255,6 +256,10 @@ class RoleDashboard:
             if row["explained"]:
                 continue
             todo.append([what[row["verdict"]], row["risk"], self._role_unit(ctx, unit_of.get(row["risk_id"]))])
+        for row in self.uncounted_controls():
+            if not row["said"]:
+                todo.append(["Effect of its controls is not counted", row["risk"],
+                             self._role_unit(ctx, unit_of.get(row["risk_id"]))])
         # the observed events disagree with the estimate and nobody has decided yet (services/evidence.py)
         disputed = self.calibration_reviews(today=ctx["today"])
         for row in disputed:

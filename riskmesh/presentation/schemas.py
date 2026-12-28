@@ -1074,6 +1074,11 @@ class ResidualExplanation(_In):
     reason: str = Field(..., min_length=1, max_length=2000)   # kept on the risk and in the audit log
 
 
+class OneEstimate(_In):
+    is_from: Literal["before", "after"]   # the one estimate is the loss before the controls, or with them in place
+    reason: str = Field("", max_length=2000)
+
+
 class CalibrationKeep(_In):
     reason: str = Field(..., min_length=1, max_length=2000)   # why the estimate stays: in the audit log
     expert_years: float = Field(2.0, gt=0)

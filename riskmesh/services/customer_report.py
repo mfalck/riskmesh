@@ -10,6 +10,9 @@ as PDF, in English or Danish.
 - the objectives behind those services and whether they are within tolerance;
 - incidents in the last 12 months that hit the customer, and whether we
   notified it in time;
+- the open findings on those controls, services and suppliers, and what the
+  suppliers' own assurance reports say, with their reservations;
+- what the report does not show, so that nobody takes it for the whole;
 - what is still missing (an LEI, an RTO, an exit plan ...).
 
 The report carries the audit chain head it was made from and the latest
@@ -19,12 +22,12 @@ check later that the copy they hold is the one we issued.
 
 import html
 from datetime import date, datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from ..domain import audit, ooxml
 from ..domain.compound import AccuracyError
 from ..domain.errors import DomainError, ValidationError
-from ..domain.models import Incident, Objective
+from ..domain.models import SEVERITIES, AssuranceReport, Control, Finding, Incident, Objective
 from ..gui.i18n import translated  # texts only: it needs no Qt
 from .core import ServiceCore
 from .management_report import Formatter
@@ -35,9 +38,10 @@ if TYPE_CHECKING:  # the assembled service: the areas this module calls
     from ..domain.models import BusinessUnit, ControlEvent, ReportingPeriod
 
 
-REPORT_VERSION = "5"  # 2: without the root causes of incidents; 3: says how the figures were calculated;
+REPORT_VERSION = "6"  # 2: without the root causes of incidents; 3: says how the figures were calculated;
 # 4: only the customer's own figures (no risk losses, levels or totals that include other customers);
-# 5: the conditions for using the figures (from the model card)
+# 5: the conditions for using the figures (from the model card);
+# 6: open findings, the suppliers' assurance reports, where a control was tested, and what the report leaves out
 REPORT_TRIALS = 50_000  # simulated years when the report simulates (see engine_for)
 
 
@@ -53,7 +57,7 @@ TEXT: Dict[str, Dict[str, str]] = {
     "critical_function": {"en": "supports a critical or important function",
                           "da": "understøtter en kritisk eller vigtig funktion"},
     "contract": {"en": "contract {} – {}", "da": "kontrakt {} – {}"},
-    "notify": {"en": "we notify incidents within {} h", "da": "vi underretter om hændelser inden for {} t."},
+    "notify": {"en": "agreed deadline for notifying incidents: {} h", "da": "aftalt frist for underretning om hændelser: {} t."},
     "hours": {"en": "h", "da": "t."},
     "none": {"en": "None.", "da": "Ingen."},
     "services": {"en": "Services we deliver to you", "da": "Services, vi leverer til jer"},
@@ -97,7 +101,36 @@ TEXT: Dict[str, Dict[str, str]] = {
     "incidents": {"en": "Incidents in the last 12 months", "da": "Hændelser i de seneste 12 måneder"},
     "incidents_head": {"en": "Incident|Detected|Status|Notify by|Notified|On time",
                        "da": "Hændelse|Opdaget|Status|Underret senest|Underrettet|Til tiden"},
-    "no_incidents": {"en": "No incidents affected your services.", "da": "Ingen hændelser har ramt jeres services."},
+    "no_incidents": {"en": "No incidents that affected your services are recorded.",
+                     "da": "Der er ikke registreret hændelser, som har ramt jeres services."},
+    "not_tested": {"en": "not tested", "da": "ikke testet"},
+    "findings": {"en": "Open findings about these services", "da": "Åbne fund om disse services"},
+    "findings_head": {"en": "Reference|Finding|Severity|Status|Due", "da": "Reference|Fund|Alvor|Status|Frist"},
+    "no_findings": {"en": "No open findings on these controls, services and suppliers are recorded.",
+                    "da": "Der er ikke registreret åbne fund på disse kontroller, services og leverandører."},
+    "reports": {"en": "What the suppliers' auditors say", "da": "Hvad leverandørernes revisorer siger"},
+    "reports_head": {"en": "Supplier|Report|Period|Opinion|Controls with deviations|Not covered",
+                     "da": "Leverandør|Erklæring|Periode|Konklusion|Kontroller med afvigelser|Ikke omfattet"},
+    "no_report": {"en": "no assurance report recorded", "da": "ingen erklæring registreret"},
+    "op_unqualified": {"en": "without reservations", "da": "uden forbehold"},
+    "op_qualified": {"en": "WITH RESERVATIONS", "da": "MED FORBEHOLD"},
+    "op_adverse": {"en": "ADVERSE", "da": "AFKRÆFTENDE"},
+    "op_disclaimer": {"en": "NO CONCLUSION", "da": "INGEN KONKLUSION"},
+    "no_opinion": {"en": "not stated", "da": "ikke oplyst"},
+    "type_1": {"en": "type 1: design only, not that it worked", "da": "type 1: kun design, ikke at det virkede"},
+    "left_out": {"en": "What this report does not show", "da": "Det viser rapporten ikke"},
+    "lo_controls": {"en": "{} other controls. The table has only those linked to a risk to your services.",
+                    "da": "{} andre kontroller. Tabellen har kun dem, der er knyttet til en risiko for jeres services."},
+    "lo_findings": {"en": "{} other open findings, not linked to your services, their controls or suppliers. {} of them "
+                          "are high or critical.",
+                    "da": "{} andre åbne fund, der ikke er knyttet til jeres services, deres kontroller eller "
+                          "leverandører. {} af dem er høje eller kritiske."},
+    "lo_untested": {"en": "{} of the controls shown have no completed test.",
+                    "da": "{} af de viste kontroller har ingen gennemført test."},
+    "lo_evidence": {"en": "The evidence for the controls, periods without evidence, and whether each requirement in your "
+                          "contract is met. Ask for them.",
+                    "da": "Beviserne for kontrollerne, perioder uden bevis, og om hvert krav i jeres kontrakt er "
+                          "opfyldt. Spørg efter dem."},
     "n_sent": {"en": "yes", "da": "ja"},
     "n_late": {"en": "late", "da": "for sent"},
     "n_not_sent": {"en": "not notified", "da": "ikke underrettet"},
@@ -196,6 +229,11 @@ class CustomerReport(ServiceCore):
                       for o in sorted(self.repo.list(Objective), key=lambda o: o.name)
                       if set(o.service_ids) & service_ids]
 
+        shown = [x for x in profile["controls"] if set(x["risk_ids"]) & risk_ids]
+        findings, other_findings = self._customer_findings(c["id"], service_ids, {x["id"] for x in shown},
+                                                           {s["id"] for s in profile["suppliers"]})
+        active = [x for x in self.repo.list(Control) if x.implementation_status in ("IMPLEMENTED", "IN_PROGRESS")]
+
         since = (date.today() - timedelta(days=365)).isoformat()
         g = self._graph()
         incidents = []
@@ -258,8 +296,14 @@ class CustomerReport(ServiceCore):
                       for r in profile["risks"]],
             "controls": [{"name": x["name"], "type": x["control_type"], "status": x["implementation_status"],
                           "last_test": (tests[x["id"]].date if x["id"] in tests else None),
-                          "last_result": (tests[x["id"]].status if x["id"] in tests else None)}
-                         for x in profile["controls"] if set(x["risk_ids"]) & risk_ids],
+                          "last_result": (tests[x["id"]].status if x["id"] in tests else None),
+                          "last_place": (tests[x["id"]].place if x["id"] in tests else None)} for x in shown],
+            "findings": findings,
+            "assurance_reports": self._supplier_reports(profile["suppliers"]),
+            "left_out": {"controls": len({x.id for x in active} - {x["id"] for x in shown}),
+                         "untested": sum(1 for x in shown if x["id"] not in tests),
+                         "findings": len(other_findings),
+                         "serious_findings": sum(1 for x in other_findings if x.severity in ("CRITICAL", "HIGH"))},
             "penalty_exposure": exposure,
             "analysis": analysis,
             "conditions": conditions,
@@ -282,6 +326,35 @@ class CustomerReport(ServiceCore):
         if temporary:  # a sandbox: not the overall risk picture
             body["sandbox_notice"] = temporary
         return {**body, "report_hash": audit.sha256(body)}
+
+    def _customer_findings(self, customer_id: str, service_ids: Set[str], control_ids: Set[str],
+                           supplier_ids: Set[str]) -> Tuple[List[Dict[str, Any]], List[Finding]]:
+        """The findings not closed that concern this customer, worst first, and the others (none of another customer)."""
+        mine, others = [], []
+        for x in sorted(self.repo.list(Finding), key=lambda x: (SEVERITIES.index(x.severity), x.found_at)):
+            if x.status == "CLOSED" or (x.customer_id and x.customer_id != customer_id):
+                continue
+            if x.customer_id or x.service_id in service_ids or x.control_id in control_ids \
+                    or x.supplier_id in supplier_ids:
+                mine.append({"reference": x.reference, "title": x.title, "severity": x.severity, "status": x.status,
+                             "due": x.due_at})
+            else:
+                others.append(x)
+        return mine, others
+
+    def _supplier_reports(self, suppliers: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """The newest assurance report of each supplier behind the services, with its reservations; or that there is none."""
+        out = []
+        for s in suppliers:
+            own = [r for r in self.repo.list(AssuranceReport) if r.supplier_id == s["id"] and r.status != "draft"]
+            r = max(own, key=lambda r: (r.period_end or r.issued_on or "", r.created_at or ""), default=None)
+            out.append({"supplier": s["name"], "report": None} if r is None else {
+                "supplier": s["name"], "report": r.name, "report_type": r.report_type, "period_start": r.period_start,
+                "period_end": r.period_end, "opinion": r.opinion,
+                "deviations": [str(x.get("reference") or x.get("control") or x.get("result") or "?") for x in r.controls
+                               if x.get("deviations")],
+                "not_covered": list(r.subservice_organisations) if r.subservice_method == "carve-out" else []})
+        return out
 
     # -- the report as a document -------------------------------------------------------------------
 
@@ -315,7 +388,19 @@ class CustomerReport(ServiceCore):
         table("risks", "risks_head", [[x["name"], x["likelihood"], f"{x['annual_probability']:.0%}"]
                                       for x in r["risks"]], right=(1, 2))
         table("controls", "controls_head", [[x["name"], f.word(x["type"]), f.word(x["status"]), x["last_test"],
-                                             f.word(x["last_result"])] for x in r["controls"]])
+                                             (f.word(x["last_result"]) if x["last_result"] else f.t("not_tested"))
+                                             + (f" ({x['last_place']})" if x.get("last_place") else "")]
+                                            for x in r["controls"]])
+        if "findings" in r:        # not in a report released by an earlier version
+            table("findings", "findings_head", [[x["reference"], x["title"], f.word(x["severity"]), f.word(x["status"]),
+                                                 x["due"]] for x in r["findings"]], empty="no_findings")
+        if r.get("assurance_reports"):
+            table("reports", "reports_head", [
+                [x["supplier"], f.t("no_report")] + [None] * 4 if x["report"] is None else
+                [x["supplier"], x["report"], " – ".join(d for d in (x["period_start"], x["period_end"]) if d),
+                 f.t(f"op_{x['opinion']}" if f"op_{x['opinion']}" in TEXT else "no_opinion")
+                 + (f" ({f.t('type_1')})" if x["report_type"] == "1" else ""),
+                 ", ".join(x["deviations"]), ", ".join(x["not_covered"])] for x in r["assurance_reports"]])
         m = r.get("method") or {}
         note = m.get("note")
         how = f.t("simulated", f.number(m["n_trials"])) if m.get("engine") == "monte_carlo" else \
@@ -341,6 +426,14 @@ class CustomerReport(ServiceCore):
             [i["title"], when(i["detected_at"]), f.word(i["status"]), when(i["notify_by"]), when(i["notified_at"]),
              f.t("n_" + i["notification"]) if "n_" + str(i["notification"]) in TEXT else "–"]
             for i in r["incidents"]], empty="no_incidents")
+        left = r.get("left_out")
+        if left:
+            said = [f.t("lo_controls", left["controls"])] if left["controls"] else []
+            if left["findings"]:
+                said.append(f.t("lo_findings", left["findings"], left["serious_findings"]))
+            if left["untested"]:
+                said.append(f.t("lo_untested", left["untested"]))
+            out += [("heading", f.t("left_out")), ("bullets", [*said, f.t("lo_evidence")])]
         if r["open_points"]:
             out += [("heading", f.t("open_points")), ("bullets", [f.point(x) for x in r["open_points"]])]
         return out

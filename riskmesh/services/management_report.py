@@ -131,6 +131,16 @@ TEXT: Dict[str, Dict[str, str]] = {
                           "hundrede {} i stedet for {} (præmie medregnet)."},
     "s_ins_appetite": {"en": "With insurance, {} is within appetite, also when the premiums count as a loss.",
                        "da": "Med forsikring er {} inden for appetitten, også når præmien regnes som et tab."},
+    "s_expected_only": {"en": "We expect to lose {} a year from {} risks.",
+                        "da": "Vi forventer at tabe {} om året fra {} risici."},
+    "s_uncounted": {"en": "NOT COUNTED: the effect of the implemented controls on {} risks is not in these figures, "
+                          "because nobody has said whether the estimate is from before or after them: {}.",
+                    "da": "IKKE REGNET MED: Virkningen af de implementerede kontroller på {} risici er ikke med i "
+                          "tallene, fordi ingen har sagt, om estimatet er fra før eller efter dem: {}."},
+    "s_included": {"en": "For {} risks the estimate was made with the controls in place, so what the controls remove "
+                         "is not known: {}.",
+                   "da": "For {} risici er estimatet lavet med kontrollerne på plads, så det vides ikke, hvad "
+                         "kontrollerne fjerner: {}."},
     "s_ins_appetite_not": {"en": "With insurance, {} is within appetite, but not when the premiums count as a loss.",
                            "da": "Med forsikring er {} inden for appetitten, men ikke når præmien regnes som et tab."},
     "s_contradicted": {"en": "The figures rest on {} estimates after controls that the implemented controls "
@@ -335,6 +345,7 @@ class ManagementReport:
                        checks: bool = False) -> Dict[str, Any]: ...
         def control_values(self, tail: bool = True) -> Dict[str, Any]: ...
         def residual_consistency(self, tolerance: float = 0.25) -> List[Dict[str, Any]]: ...
+        def uncounted_controls(self) -> List[Dict[str, Any]]: ...
         def list_periods(self) -> List[Any]: ...
         owned: Dict[str, Any]
         def acceptance_reviews(self, today: Optional[date] = None) -> List[Dict[str, Any]]: ...
@@ -481,9 +492,17 @@ class ManagementReport:
                                                  if not a["breached_with_premium"]],
             }
         reduction = before["mean"] - total["mean"]
-        summary = [f.t("s_expected", f.rough(total["mean"]), len(residual["risks"]), f.rough(reduction),
-                       f.pct(reduction / before["mean"] if before["mean"] else None)),
-                   f.t("s_bad", f.rough(total["p90"]), f.rough(total["p50"]))]
+        one_estimate = [r for r in self.uncounted_controls() if r["risk_id"] in in_scope]
+        # with the same figure before and after, nothing is known of what the controls remove: that is not 0
+        summary = [f.t("s_expected_only", f.rough(total["mean"]), len(residual["risks"]))
+                   if one_estimate and reduction <= 1e-6 * max(before["mean"], 1.0) else
+                   f.t("s_expected", f.rough(total["mean"]), len(residual["risks"]), f.rough(reduction),
+                       f.pct(reduction / before["mean"] if before["mean"] else None))]
+        for key, told in (("s_uncounted", False), ("s_included", True)):
+            names = [r["risk"] for r in one_estimate if bool(r["said"]) == told]
+            if names:
+                summary.append(f.t(key, len(names), ", ".join(names[:3]) + (" …" if len(names) > 3 else "")))
+        summary += [f.t("s_bad", f.rough(total["p90"]), f.rough(total["p50"]))]
         if "mean" in bands and "p90" in bands:
             summary.append(f.t("s_range", f.rough(bands["mean"]["low"]), f.rough(bands["mean"]["high"]),
                                f.rough(bands["p90"]["low"]), f.rough(bands["p90"]["high"])))

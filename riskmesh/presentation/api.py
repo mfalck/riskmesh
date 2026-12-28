@@ -1013,6 +1013,15 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     async def evidence_categories():
         return svc.evidence_categories()
 
+    @api.get("/evidence/compare", tags=["evidence"])
+    @figures
+    def compare_rates(by: str = "supplier", category: Optional[str] = None, since: Optional[str] = None):
+        """
+        How often something happens a year at each supplier (or by=unit), its own observations drawn towards the others'
+        (hierarchical Bayes). `others`: what the others say of it, as a benchmark. Not stored.
+        """
+        return svc.compare_rates(by, category, since)
+
     @api.get("/calibration", tags=["evidence"])
     @figures
     def calibration_overview(expert_years: float = 2.0, expert_events: float = 5.0):
@@ -1392,6 +1401,19 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
             raise HTTPException(422, "tolerance must be above 0.")
         return svc.residual_consistency(tolerance)
 
+    @api.get("/uncounted-controls", tags=["decisions"])
+    @figures
+    def uncounted_controls():
+        """Risks with one estimate and implemented controls whose effect is not in it, or nobody has said (only reads)."""
+        return svc.uncounted_controls()
+
+    @api.post("/risks/{risk_id}/one-estimate", tags=["decisions"])
+    async def one_estimate(risk_id: str, body: s.OneEstimate):
+        """Says that the risk's one estimate is from before its controls (their effect is built in) or after them."""
+        if body.is_from == "before":
+            return svc.count_controls(risk_id).to_dict()
+        return svc.controls_in_estimate(risk_id, body.reason).to_dict()
+
     @api.post("/risks/{risk_id}/explain-residual", tags=["decisions"])
     async def explain_residual(risk_id: str, body: s.ResidualExplanation):
         """Why a risk's estimate after controls stands although its implemented controls contradict it."""
@@ -1528,6 +1550,12 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     def control_values(tail: bool = True):
         """What each control is worth: expected loss it removes vs its annualised cost, and its P99 effect."""
         return svc.control_values(tail)
+
+    @api.get("/decisions/best-sets", tags=["decisions"])
+    @analysis
+    def best_sets(include_insurance: bool = False):
+        """The sets of planned controls that no other set beats: the most saved a year at each first-year cost."""
+        return svc.best_sets(include_insurance)
 
     @api.get("/decisions/needed-frequency", tags=["decisions"])
     async def needed_frequency(annual_cost: float, loss: float, effect: float = 1.0):
@@ -2307,6 +2335,30 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     def kri_overview(as_of: Optional[str] = None, months: int = 12):
         """Every KRI now and month by month back, its status, and the driver levels the KRIs suggest."""
         return svc.kri_overview(as_of, months)
+
+    @api.get("/time-to-close", tags=["kris"])
+    @figures
+    def time_to_close(kind: str = "vulnerabilities", days: List[float] = Query([14, 30, 90])):
+        """
+        The share of the vulnerabilities (or kind=findings) closed within some days, by severity, with those still open
+        counted (Kaplan-Meier). `said`: the result in sentences. Not stored.
+        """
+        return svc.time_to_close(kind, days)
+
+    @api.get("/kris/unusual-months", tags=["kris"])
+    @figures
+    def unusual_kri_months(as_of: Optional[str] = None):
+        """The months where the KRIs together were unlike the others (an isolation forest). Not stored."""
+        return svc.unusual_kri_months(as_of)
+
+    @api.get("/kris/{kri_id}/outlook", tags=["kris"])
+    @figures
+    def kri_outlook(kri_id: str, as_of: Optional[str] = None):
+        """
+        A KRI's trend (linear regression), its forecast by the method that has been closest on its own past, how each
+        method did, and whether incidents follow it (Poisson regression). `said`: the result in sentences. Not stored.
+        """
+        return svc.kri_outlook(kri_id, as_of)
 
     @api.get("/kris", tags=["kris"])
     async def list_kris():

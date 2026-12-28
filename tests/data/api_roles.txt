@@ -94,6 +94,7 @@ GET    /api/dashboard/role                                                    vi
 GET    /api/decision-log                                                      viewer
 GET    /api/decision-log/reviews                                              viewer
 GET    /api/decision-log/{decision_id}                                        viewer
+GET    /api/decisions/best-sets                                               viewer
 GET    /api/decisions/controls                                                viewer
 GET    /api/decisions/insurance                                               viewer
 GET    /api/decisions/needed-frequency                                        viewer
@@ -107,6 +108,7 @@ GET    /api/driver-effects                                                    vi
 GET    /api/drivers                                                           viewer
 GET    /api/drivers/overview                                                  viewer
 GET    /api/evidence/categories                                               viewer
+GET    /api/evidence/compare                                                  viewer
 GET    /api/export                                                            viewer
 GET    /api/export.xlsx                                                       viewer
 GET    /api/findings                                                          viewer
@@ -124,6 +126,8 @@ GET    /api/incidents/{incident_id}/deadlines                                 vi
 GET    /api/integration/syncs                                                 viewer
 GET    /api/kris                                                              viewer
 GET    /api/kris/overview                                                     viewer
+GET    /api/kris/unusual-months                                               viewer
+GET    /api/kris/{kri_id}/outlook                                             viewer
 GET    /api/kris/{kri_id}/readings                                            viewer
 GET    /api/lost-control-effects                                              viewer
 GET    /api/meta                                                              viewer
@@ -198,6 +202,8 @@ GET    /api/threats/coverage                                                  vi
 GET    /api/threats/coverage/navigator                                        viewer
 GET    /api/threats/register                                                  viewer
 GET    /api/threats/{item_id}                                                 viewer
+GET    /api/time-to-close                                                     viewer
+GET    /api/uncounted-controls                                                viewer
 GET    /api/users                                                             admin
 GET    /api/users/{user_id}/tokens                                            admin
 GET    /api/vulnerabilities                                                   viewer
@@ -302,6 +308,7 @@ POST   /api/risks                                                             ed
 POST   /api/risks/{risk_id}/calibration/apply                                 editor
 POST   /api/risks/{risk_id}/calibration/keep                                  editor
 POST   /api/risks/{risk_id}/explain-residual                                  editor
+POST   /api/risks/{risk_id}/one-estimate                                      editor
 POST   /api/risks/{risk_id}/update-method                                     editor
 POST   /api/runs/{run_id}/reproduce                                           viewer
 POST   /api/sandboxes                                                         editor

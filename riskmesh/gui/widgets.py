@@ -56,6 +56,12 @@ def often(events: Optional[float]) -> str:
     return how_often(events).translate(str.maketrans(".,", ",."))
 
 
+def kri_number(value: float) -> str:
+    """A measured value with the digits that matter, in the Danish form, as amounts."""
+    from ..services.kri_outlook import short_number
+    return short_number(value).replace(".", ",")
+
+
 def compact(value: Optional[float]) -> str:
     if value is None:
         return "–"

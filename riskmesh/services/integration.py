@@ -449,7 +449,9 @@ def _pull(svc: Any, contractmesh_url: Optional[str], assurancemesh_url: Optional
                                                 "iso_refs": refs, "implementation_status": status,
                                                 **({"control_type": c["kind"]} if c.get("kind") else {})}, counts,
                         unit_id)
+                places = {i["id"]: i for i in d.get("implementations") or [] if i.get("id")}
                 for t in d.get("tests") or []:
+                    place = places.get(t.get("implementation_id") or "")
                     types = TEST_TYPES.get(t.get("method"), ("REVIEW",))
                     known = svc.repo.get(ControlEvent, t["id"])
                     # a test moved from RiskMesh: AssuranceMesh was not given how it was done and has stand-ins
@@ -467,7 +469,9 @@ def _pull(svc: Any, contractmesh_url: Optional[str], assurancemesh_url: Optional
                         "event_type": known.event_type if known and known.event_type in types else types[0],
                         "status": {"PASSED": "PASSED", "FAILED": "FAILED", "PASSED_WITH_EXCEPTIONS": "PARTIAL"}.get(
                             t.get("result"), "IN_PROGRESS"),
-                        "description": t.get("description"), **how}, counts)
+                        "description": t.get("description"), "place_id": place["id"] if place else None,
+                        "place": place.get("scope") if place else None,
+                        "place_retired": bool(place and place.get("state") == "RETIRED"), **how}, counts)
             subjects = {r["id"]: r for r in reports}
             here = {s.id for s in svc.repo.list(Supplier)}
             for f in findings:

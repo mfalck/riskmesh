@@ -39,6 +39,7 @@ from .core import ServiceCore
 
 ACTIVE = ("PLANNED", "IN_PROGRESS", "IMPLEMENTED")
 CANDIDATES = ("PLANNED", "IN_PROGRESS")
+FRONT_SETS = 60    # sets carried on when there are too many controls to try every combination
 SEARCH_ITEMS = 8   # controls and policies of which every combination is tried for the appetite (256 sets)
 EXPLAINED_WITHIN = 0.05  # an explanation of an estimate after controls holds while its figures are within 5%
 
@@ -46,6 +47,15 @@ EXPLAINED_WITHIN = 0.05  # an explanation of an estimate after controls holds wh
 def _eal(risk: Dict[str, Any]) -> float:
     freq = risk.get("residual_frequency") or risk["frequency"]
     return risk_model.expected_annual_loss(freq, Severity.from_risk(risk, True))
+
+
+def _front(sets: List[Any]) -> List[Any]:
+    """The sets that no other beats: by rising cost (first), each with a higher net benefit (second) than those before."""
+    out: List[Any] = []
+    for s in sorted(sets, key=lambda s: (s[0], -s[1], len(s[4]))):
+        if not out or s[1] > out[-1][1] + 1e-6:
+            out.append(s)
+    return out
 
 
 CAP_TRIALS, CAP_SEED = 100_000, 42   # when an annual penalty cap matters, which takes a simulation
@@ -370,7 +380,8 @@ class Decisions(ServiceCore):
         out = {"controls": valued, "not_quantified": [m for m in missing if m["missing"]],
                "total_p99": base if base is not None else (_total_p99(risks) if risks else 0.0),
                # the figures rest on these estimates after controls although the controls contradict them
-               "contradicted_residuals": sorted(contradicted.values(), key=lambda r: -r["after_controls"])}
+               "contradicted_residuals": sorted(contradicted.values(), key=lambda r: -r["after_controls"]),
+               "uncounted": [r for r in self.uncounted_controls() if not r["said"]]}
         if tail and risks and (self.policy_specs(list(risks)) or self.policy_specs(list(risks), "PROPOSED")):
             # insurance as the alternative to a control: what it recovers and does to the tail, for its premium
             out["insurance"] = self.insurance_values(state=risks)
@@ -832,6 +843,67 @@ class Decisions(ServiceCore):
                              "names": [x.name if isinstance(x, Control) else x["name"] for x in members(least)]}
                 if least else None}
 
+    def best_sets(self, include_insurance: bool = False) -> Dict[str, Any]:
+        """
+        The sets of planned controls that no other set beats: for each first-year cost, the one that saves the most a
+        year net of its cost (a Pareto front). With at most SEARCH_ITEMS controls every set is tried. With more, sets
+        are built one control at a time and only those not beaten so far are kept (at most FRONT_SETS), so a better
+        one can be missed: `complete` is False. Each set says what its controls must deliver of their saving to pay
+        (`break_even`) and whether the appetites are kept; each control in how many of the sets it is.
+        """
+        net = include_insurance
+        ctx = self._new_ctx()
+        ctx.update(policies=self.policy_specs(list(ctx["state"])), recovered={})
+        items: List[Any] = [c for c in self.repo.list(Control)
+                            if c.implementation_status in CANDIDATES and self._has_effect(c, ctx["drivers"])]
+        if net:
+            items += self.policy_specs(list(ctx["state"]), "PROPOSED")
+        units = {u.id: u.to_dict() for u in self.repo.list(BusinessUnit) if not u.closed_on}
+        alone = {id(x): self._candidate(x, ctx, net) for x in items}
+        items = [x for x in items if alone[id(x)]["benefit"] > 0]
+        items.sort(key=lambda x: -alone[id(x)]["net_benefit"] / max(alone[id(x)]["first_year_cost"], 1.0))
+        complete = len(items) <= SEARCH_ITEMS
+        # (first-year cost, net benefit, benefit, annualised cost, the items, the plan's state)
+        sets: List[Tuple[float, float, float, float, Tuple[int, ...], Dict[str, Any]]] = [(0.0, 0.0, 0.0, 0.0, (), ctx)]
+        for i, item in enumerate(items):
+            for cost, gain, saved, yearly, members, state in list(sets):
+                if not isinstance(item, Control) and any(
+                        not isinstance(items[j], Control) and set(items[j]["risk_ids"]) & set(item["risk_ids"])
+                        for j in members):
+                    continue   # two policies for the same risk are not both chosen
+                v = self._candidate(item, state, net)
+                sets.append((cost + v["first_year_cost"], gain + v["net_benefit"], saved + v["benefit"],
+                             yearly + v["annualised_cost"], (*members, i), v["_next"]))
+            if not complete:
+                sets = _front(sets)
+                if len(sets) > FRONT_SETS:   # thinned evenly; the first and the last stay
+                    sets = [sets[round(j * (len(sets) - 1) / (FRONT_SETS - 1))] for j in range(FRONT_SETS)]
+        front, rows = _front(sets), []
+        before: Set[int] = set()
+
+        def name(j: int) -> str:
+            x = items[j]
+            return str(x.name if isinstance(x, Control) else x["name"])
+
+        def ident(j: int) -> str:
+            return str(items[j].id if isinstance(items[j], Control) else items[j]["id"])
+        for cost, gain, saved, yearly, members, state in front:
+            now = set(members)
+            rows.append({"first_year_cost": cost, "net_benefit": gain, "benefit": saved, "annualised_cost": yearly,
+                         "ids": [ident(j) for j in members], "names": sorted(name(j) for j in members),
+                         "added": sorted(name(j) for j in now - before), "removed": sorted(name(j) for j in before - now),
+                         "break_even": max(yearly, 0.0) / saved if saved > 0 else None,
+                         "keeps_appetites": self._appetite_excess(
+                             state["state"], units, state["policies"] if net else None) <= 1e-9})
+            before = now
+        funded = [f for f in front if f[4]]
+        return {"sets": rows, "complete": complete, "considered": len(items), "include_insurance": net,
+                "controls": sorted(({"id": ident(j), "name": name(j), "in_sets": sum(1 for f in funded if j in f[4]),
+                                     "of": len(funded), "first_year_cost": alone[id(items[j])]["first_year_cost"],
+                                     "net_benefit_alone": alone[id(items[j])]["net_benefit"]}
+                                    for j in range(len(items))), key=lambda c: (-int(c["in_sets"]), str(c["name"]))),
+                "note": "Chosen with the risks as independent and at the estimates of what each control does."}
+
     def _half_effect(self, chosen: List[Any], steps: List[Dict[str, Any]], before: Dict[str, Dict[str, Any]],
                      ctx: Dict[str, Any], units: Dict[str, Dict[str, Any]], net: bool,
                      in_force: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -1208,6 +1280,98 @@ class Decisions(ServiceCore):
                               "effect may be overstated, or the estimate leaves them out.",
                 }[verdict]})
         return out
+
+    # -- risks with one estimate: is it from before or after their controls? ------------------------
+
+    def uncounted_controls(self) -> List[Dict[str, Any]]:
+        """
+        Risks with implemented controls whose effect is not in their estimate after controls, because the risk has
+        only one estimate and nobody has said what that is: the loss before the controls (count_controls builds them
+        in) or with them in place (controls_in_estimate). Until then before and after are the same figure, which
+        does not mean that the controls remove nothing. `said`: who told that they are in the estimate. Only reads.
+        """
+        controls = [c for c in self.repo.list(Control)
+                    if c.implementation_status == "IMPLEMENTED" and self._has_direct(c) and (c.in_place or 0.0) < 1]
+        already = _already_in(controls)
+        counted_from_before = {rid for c in controls for rid in (c.built_in or {}).get("from_before") or []}
+        out = []
+        for risk in sorted(self.repo.list(Risk), key=lambda r: r.name.lower()):
+            after = (risk.residual_frequency or risk.residual_impact or risk.residual_outage_hours
+                     or any(e.get("residual_frequency") or e.get("residual_impact") for e in risk.events or []))
+            if risk.estimates_after_controls or (after and risk.id not in counted_from_before):
+                continue
+            acting = [c for c in controls if risk.id in c.risk_ids and c.id not in already.get(risk.id, ())
+                      and risk.id not in ((c.built_in or {}).get("risk_ids") or [])
+                      and c.id not in (risk.method_adjustments or {})]
+            if not acting:
+                continue
+            said = risk.residual_explanation or {}
+            told = said if {c.id for c in acting} <= set(said.get("includes") or []) else None
+            d = risk.to_dict()
+            try:
+                estimate = _eal(d)
+                for c in acting:
+                    d = self._with_effect(d, c, self._built_effect(c, c.in_place or 0.0))
+                counted = _eal(d)
+            except (ValueError, KeyError, TypeError):
+                continue
+            out.append({"risk_id": risk.id, "risk": risk.name, "estimate": round(estimate, 2),
+                        "with_controls": round(counted, 2), "said": told,
+                        "controls": [{"id": c.id, "name": c.name} for c in sorted(acting, key=lambda c: c.name.lower())]})
+        return out
+
+    def _uncounted(self, risk_id: str) -> Dict[str, Any]:
+        risk = self._require(Risk, risk_id, "Risk")
+        row = next((r for r in self.uncounted_controls() if r["risk_id"] == risk_id), None)
+        if row is None:
+            raise ValidationError(f"Every implemented control with an effect on '{risk.name}' is counted already.")
+        return row
+
+    def count_controls(self, risk_id: str) -> Risk:
+        """
+        The risk's one estimate is the loss before its controls: builds the implemented controls' effects into its
+        estimate after controls. From then on the risk follows them (a failure rate, a new effect, retired).
+        """
+        row = self._uncounted(risk_id)
+        elsewhere = self.status_kept_elsewhere()
+        drivers = {d.id: d for d in self.repo.list(Driver)}
+        names = ", ".join(c["name"] for c in row["controls"])
+        why = f"the estimate is from before the controls: effect built in of {names}"
+        controls = [self._require(Control, c["id"], "Control") for c in row["controls"]]
+        for c in controls:
+            self._check_applicable(replace(c, risk_ids=[risk_id]))
+        with self.context(reason=f"{self.reason} - {why}" if self.reason else why):
+            for c in controls:
+                share = c.in_place or 0.0
+                fr, ir = self._built_effect(c, share)
+                self._move_effect(risk_id, c, fr, ir, c.event_ids, remove=False)
+                was = dict(c.built_in or {})
+                if not (was.get("frequency") or was.get("impact")):
+                    was.update(frequency=fr, impact=ir, share=share, risk_ids=[], event_ids=list(c.event_ids),
+                               date=date.today().isoformat())
+                dp = self._driver_part(c, drivers)
+                if dp and elsewhere and not was.get("driver"):   # its status does not say that this was done
+                    level = round(min(max(self._require(Driver, dp[0], "Driver").level * dp[1], 0.05), 20.0), 6)
+                    self.update_driver(dp[0], level=level)
+                    was["driver"] = dp[0]
+                self.update_control(c.id, built_in={
+                    **was, "risk_ids": [*was["risk_ids"], risk_id],
+                    "from_before": [*(was.get("from_before") or []), risk_id]})
+        return self._require(Risk, risk_id, "Risk")
+
+    def controls_in_estimate(self, risk_id: str, reason: str = "") -> Risk:
+        """
+        The risk's one estimate was made with its implemented controls in place: no figure changes, and what the
+        controls remove is not known. It holds until another control is implemented on the risk.
+        """
+        row = self._uncounted(risk_id)
+        reason = (reason or "").strip() or "The estimate was made with these controls in place"
+        if len(reason) > 2000:
+            raise ValidationError("The explanation is at most 2,000 characters.")
+        said = {"reason": reason, "by": self.actor, "date": date.today().isoformat(),
+                "includes": [c["id"] for c in row["controls"]]}
+        with self.context(reason=f"Estimate made with the controls in place: {reason}"):
+            return self._update(Risk, risk_id, {"residual_explanation": said})
 
     def explain_residual(self, risk_id: str, reason: str) -> Risk:
         """

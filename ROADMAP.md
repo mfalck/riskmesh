@@ -22,6 +22,8 @@ Version 1.0.0 was released on 13 December 2026. On `main`:
 - **How sure the figures are:** input uncertainty as ranges, also for estimates with a shared basis and in the management
   report, sensitivity of each input, which estimate is worth improving before a decision, dependence
   bounds, a model card, calibration against incidents, and backtests of closed periods.
+- **Early signals:** the trend and forecast of a KRI, whether incidents follow it, and unusual months, changes of level, and how long
+  vulnerabilities and findings stay open.
 - **Decisions:** what each control is worth, how often its risks must happen before it pays, investment
   plans, insurance, appetite, risk acceptances and treatment. Reports lead with P50, P80 and P90; P99 and TVaR stand apart,
   because few data reach that far.
@@ -96,26 +98,20 @@ the core.
 
 Candidates, roughly in order of value:
 
-- **Control portfolio optimisation: the Pareto front.** The investment plan today picks greedily on one measure (the expected annual loss saved per unit of cost). That misses sets that work better together through drivers and shared risks, and it hides the choice between cutting frequent small losses and cutting the tail.
-  - The front of control sets that no other set beats on all of cost, remaining expected annual loss and the tail (TVaR99 or P99.5), with the knee where the next unit of money buys little.
-  - Appetite as a constraint, not a fourth objective: e.g. the cheapest set that keeps P80 within appetite is a point on the front. Sets above appetite are shown greyed out.
-  - Today's greedy plan shown as a point, with how far it is from the front.
-  - Computed with the exact analytic engine, so a set dominates another for a reason and not because of Monte Carlo noise. All sets for up to about 20 candidate controls; beyond that a search (e.g. NSGA-II), shown as an approximate front.
-  - Uncertainty shown honestly: sets close to the front can be equally good once the estimates' uncertainty is counted, so each set says how robust its place is. The front shows the choice; the decision is recorded as today.
-- **Hierarchical Bayesian calibration**: units, customers and benchmarks share strength according to how alike they are.
+- **More on the best sets of controls** (the front of cost and net saving is built: *Best sets…*).
+  - The tail (TVaR99 or P99.5) as a further measure, and the cheapest set that keeps the appetites marked on the front.
+  - How robust each set is when the uncertainty of the estimates is counted: sets close to the front can be equally good.
+  - A chart of the front, with the plan within the budget shown as a point on or below it.
+- **Hierarchical Bayesian calibration of losses**: as is done for how often something happens (*Compare…*), also for what it costs.
 - **Driver networks**: drivers that affect each other, with interventions propagated through the network.
 - **Global sensitivity analysis** (e.g. Sobol): which assumptions drive the result, including their interactions.
-- **Trends and change points in KRIs**: an early signal of emerging risk to look into, not a score.
-  - Linear regression for the trend, e.g. "patching gets 1.5 days slower a month", with an interval that allows for months that resemble each other.
-  - A forecast some months ahead: a random walk, with and without drift, and exponential smoothing.
-  - Whether events follow a KRI: Poisson or negative binomial regression, since events are counts. A relation is not a cause.
 - **Machine learning only where data is plentiful** (e.g. vulnerability scans), for triage and suggestions, never as the estimate itself.
   - Which vulnerabilities will not be fixed in time: logistic regression first, then a random forest or gradient boosting if it does better.
   - Which hosts or suppliers stand out from the others: an isolation forest.
 
-These are an optional extra for organisations with more data than most, so the core gets no new dependencies. Each
-method says how much data it needs, and shows a result only when it does better on the organisation's own history than a
-simple guess (e.g. "the same as last month"). With less data it says what is missing.
+The methods themselves are there (`riskmesh/domain/trees.py`, no new package), used for the forecasts of KRIs. What is left
+needs real scans over some months to be tried on. Each method says how much data it needs, and shows a result only when it
+does better on the organisation's own history than a simple guess. With less data it says what is missing.
 
 ## Moved to the shared roadmap
 

@@ -471,12 +471,70 @@ def print_sensitivity(r: dict, measure: str = "p99", top: int = 15) -> None:
     print(r["note"])
 
 
+def print_kri_outlook(o: dict, methods: bool = False) -> None:
+    """What a KRI's history says of what comes, and with `methods` how each method did on it."""
+    from ..services.kri_outlook import METHOD_NAMES
+    print(o["name"])
+    for line in o["said"]:
+        print(f"  {line}")
+    if methods and o["forecast"]["methods"]:
+        print(f"  {'Method':22}{'Missed by':>11}{'Closer than the simple guess':>30}")
+        for m in o["forecast"]["methods"]:
+            if m["tried"]:
+                print(f"  {METHOD_NAMES[m['method']]:22}{m['missed_by']:>11.3g}"
+                      f"{'' if m['method'] == 'simple' else format(m['gain'], '+.0%'):>30}")
+            else:
+                print(f"  {METHOD_NAMES[m['method']]:22}{'needs ' + str(m['needs']) + ' measurements':>41}")
+
+
 def estimate_text(what: str, value: Optional[float]) -> str:
     """The value of an estimate as it is said: how often, an amount per event, or a share."""
     from ..domain.decisions import how_often
     if value is None:
         return "-"
     return how_often(value) if what == "frequency" else f"{value:.0%}" if what == "effect" else money(value).strip()
+
+
+def print_time_to_close(o: dict) -> None:
+    print(f"How long the {o['kind']} stay open, {o['as_of']}")
+    print(f"{'':12}{'Number':>8}{'Open':>7}{'Half within':>13}" + "".join(f"{f'{d:g} days':>24}" for d in o["days"]))
+    for g in o["groups"]:
+        cells = []
+        for w in g["within"]:
+            cells.append("too few that long" if w["closed"] is None else f"{w['closed']:.0%}" + (
+                f" ({w['low']:.0%}-{w['high']:.0%})" if w["low"] is not None else ""))
+        half = f"{g['median']:.0f} days" if g["median"] is not None else "-"
+        print(f"{g['name']:12}{g['items']:>8}{g['open']:>7}" + (f"{half:>13}" + "".join(f"{c:>24}" for c in cells)
+                                                                 if g["enough"] else f"  needs {g['needs']}"))
+    for line in o["said"]:
+        print(line)
+
+
+def print_compare_rates(o: dict) -> None:
+    if o["rows"]:
+        print(f"{'':40}{'Events':>8}{'Years':>8}{'Its own':>10}{'Shared':>10}{'90% interval':>18}{'Own weight':>12}")
+    for r in o["rows"]:
+        interval = f"{r['low']:.2f} to {r['high']:.2f}"
+        print(f"{r['name'][:39]:40}{r['events']:>8}{r['years']:>8.1f}{r['own']:>10.2f}{r['shared']:>10.2f}{interval:>18}"
+              f"{r['own_weight']:>12.0%}")
+    for line in o["said"]:
+        print(line)
+
+
+def print_best_sets(o: dict) -> None:
+    if len(o["sets"]) < 2:
+        print("No planned control saves more a year than it costs.")
+        return
+    print(f"{'First year':>14}{'Net a year':>14}{'Must deliver':>14}{'Appetites':>11}  Controls")
+    for s in o["sets"][1:]:
+        print(f"{money(s['first_year_cost']).strip():>14}{money(s['net_benefit']).strip():>14}{s['break_even']:>14.0%}"
+              f"{'kept' if s['keeps_appetites'] else 'breached':>11}  {', '.join(s['names'])}")
+    print("In how many of these sets:")
+    for c in o["controls"]:
+        print(f"  {c['in_sets']} of {c['of']}  {c['name']}")
+    if not o["complete"]:
+        print(f"{o['considered']} controls are too many to try every set, so a better one may be missing.")
+    print(o["note"])
 
 
 def print_value_of_information(r: dict, top: int = 10) -> None:
@@ -1324,7 +1382,27 @@ def _residual_check(args, svc: RiskService) -> int:
         svc.explain_residual(risk.id, why)
         print(f"Explained: '{risk.name}'. The figures are unchanged; the explanation holds while they are.")
         return 0
+    for name, before in ((args.before, True), (args.included, False)):
+        if name:
+            risk = _find(svc.list_risks(), name)
+            if risk is None:
+                print(f"Error: no risk called {name!r}", file=sys.stderr)
+                return 1
+            if before:
+                svc.count_controls(risk.id)
+                print(f"The controls' effect is built into the estimate after controls of '{risk.name}'.")
+            else:
+                svc.controls_in_estimate(risk.id)
+                print(f"Noted: the estimate of '{risk.name}' was made with its controls in place. No figure changed.")
+            return 0
     rows = svc.residual_consistency(args.tolerance)
+    uncounted = [r for r in svc.uncounted_controls() if not r["said"]]
+    if uncounted:
+        print_uncounted(uncounted)
+        print('  riskmesh residual-check --before "<risk>"     the estimate is the loss before the controls: count them'
+              '\n  riskmesh residual-check --included "<risk>"   it was made with the controls in place\n')
+        if not rows:
+            return 0
     if not rows:
         print("The estimates after controls agree with the implemented controls.")
         return 0
@@ -1340,6 +1418,19 @@ def _residual_check(args, svc: RiskService) -> int:
                   f"{row['explained']['reason']}")
     print('\nriskmesh residual-check --explain "<risk>" "<why>"   when the estimate stands')
     return 0
+
+
+def print_uncounted(rows: List[Dict[str, Any]]) -> None:
+    """Risks where the same figure before and after does not mean that the controls remove nothing."""
+    if not rows:
+        return
+    print("NOT COUNTED: these risks have one estimate, and nobody has said whether it is from before or after their "
+          "controls. Until then the effect of the controls is not in the figures.")
+    for r in rows[:20]:
+        print(f"  {r['risk'][:40]:<41}{money(r['estimate'])}  with the controls counted {money(r['with_controls']).strip()}"
+              f"  ({', '.join(c['name'] for c in r['controls'])})")
+    if len(rows) > 20:
+        print(f"  and {len(rows) - 20} more")
 
 
 def print_contradicted(rows: List[Dict[str, Any]]) -> None:
@@ -1991,6 +2082,9 @@ def build_parser() -> argparse.ArgumentParser:
     rcp.add_argument("--tolerance", type=float, default=0.25, help="how far off before it is listed (default 0.25)")
     rcp.add_argument("--explain", nargs=2, metavar=("RISK", "WHY"),
                      help="say why this risk's estimate after controls stands (kept on the risk and in the audit log)")
+    rcp.add_argument("--before", metavar="RISK", help="this risk's one estimate is the loss before its controls: "
+                                                      "count the implemented ones")
+    rcp.add_argument("--included", metavar="RISK", help="this risk's one estimate was made with its controls in place")
     lep = sub.add_parser("lost-effects", help="implemented controls whose effect on an ISO 27005 or FAIR risk was lost")
     which = lep.add_mutually_exclusive_group()
     which.add_argument("--add", nargs=2, metavar=("CONTROL", "RISK"), help="add the control's effect to the risk")
@@ -2033,6 +2127,8 @@ def build_parser() -> argparse.ArgumentParser:
     krip = sub.add_parser("kris", help="key risk indicators: values, status, trend and the driver levels they suggest")
     krip.add_argument("--months", type=int, default=6, help="months of trend to show (default 6)")
     krip.add_argument("--apply", metavar="DRIVER", help="set this driver's level to what its KRIs suggest")
+    krip.add_argument("--outlook", nargs="?", const="", metavar="KRI",
+                      help="the trend, the forecast and whether incidents follow: of this KRI, or of all of them")
     vp = sub.add_parser("vulns", help="vulnerability scans: import (archived as received), list, rebuild")
     vp_sub = vp.add_subparsers(dest="vulns_command", required=True)
     vpi = vp_sub.add_parser("import", help="import a scan export (Qualys, Nessus, OpenVAS or any CSV)")
@@ -2300,6 +2396,17 @@ def build_parser() -> argparse.ArgumentParser:
     sens.add_argument("--measure", choices=("p99", "p80", "mean"), default="p99", help="the figure (default p99)")
     sens.add_argument("--top", type=int, default=15, help="how many inputs to list (default 15)")
     sens.add_argument("--json", metavar="FILE", help="also write the full result to FILE")
+
+    ttc = sub.add_parser("time-to-close", help="how long vulnerabilities or findings stay open, with those still open "
+                                               "counted")
+    ttc.add_argument("--findings", action="store_true", help="the findings (default: the vulnerabilities)")
+    ttc.add_argument("--days", type=float, nargs="+", default=[14, 30, 90], help="default 14 30 90")
+    cmp_ = sub.add_parser("compare", help="how often something happens at each supplier, sharing what is known of them all")
+    cmp_.add_argument("--units", action="store_true", help="the units instead of the suppliers")
+    cmp_.add_argument("--category", help="only the observations of this category")
+    cmp_.add_argument("--since", metavar="DATE", help="when recording began (default: the first observation)")
+    bst = sub.add_parser("best-sets", help="the sets of planned controls that no other set beats, by first-year cost")
+    bst.add_argument("--insurance", action="store_true", help="the proposed policies can be chosen too")
 
     voi = sub.add_parser("worth-knowing", help="which estimate is worth improving, because it could change whether a "
                                                "planned control pays for itself (value of information)")
@@ -2988,6 +3095,13 @@ def run(args, svc: RiskService) -> int:
                 json.dump(result, f, indent=2)
             print(f"Result written to {args.json}")
 
+    elif args.command == "time-to-close":
+        print_time_to_close(svc.time_to_close("findings" if args.findings else "vulnerabilities", args.days))
+    elif args.command == "compare":
+        print_compare_rates(svc.compare_rates("unit" if args.units else "supplier", args.category, args.since))
+    elif args.command == "best-sets":
+        print_best_sets(svc.best_sets(args.insurance))
+
     elif args.command == "worth-knowing":
         result = svc.value_of_information(args.effect_factor, args.remaining)
         print_value_of_information(result, args.top)
@@ -3196,6 +3310,21 @@ def run(args, svc: RiskService) -> int:
                 return 1
             print(f"{drv.name}: level {drv.level:g} -> {svc.apply_kri_suggestion(drv.id).level:g}")
             return 0
+        if args.outlook is not None:
+            wanted = svc.list_kris()
+            if args.outlook:
+                one = _find(wanted, args.outlook)
+                if one is None:
+                    print(f"Error: no KRI called {args.outlook!r}", file=sys.stderr)
+                    return 1
+                wanted = [one]
+            for x in wanted:
+                print_kri_outlook(svc.kri_outlook(x.id), methods=bool(args.outlook))
+            if not args.outlook:
+                print("All KRIs together")
+                for line in svc.unusual_kri_months()["said"]:
+                    print(f"  {line}")
+            return 0
         o = svc.kri_overview(months=args.months)
         if not o["kris"]:
             print("No KRIs yet.")
@@ -3229,6 +3358,9 @@ def run(args, svc: RiskService) -> int:
             scan = svc.import_scan(content, os.path.basename(args.file), args.source, args.date, args.full, unit)
             print(f"{scan['rows']} rows: {scan['new']} new, {scan['updated']} seen again, {scan['fixed']} fixed, "
                   f"{scan['reopened']} reopened. Archived with SHA-256 {scan['file']['sha256'][:16]}...")
+            if scan["other_sources"]:
+                print(f"{scan['other_sources']} on these hosts stay open: this scan did not show them, but they were found "
+                      "by another source (--source).")
             if scan["unmatched_hosts"]:
                 print(f"Hosts that match no asset ({len(scan['unmatched_hosts'])}): "
                       + ", ".join(scan["unmatched_hosts"][:10]))
@@ -3506,6 +3638,7 @@ def run(args, svc: RiskService) -> int:
             for x in p["left_out"]:
                 print(f"  - {x['name']}: {x['reason']}")
         print_contradicted(v["contradicted_residuals"])
+        print_uncounted(v["uncounted"])
     elif args.command == "dependencies":
         return _dependencies(args, svc)
     elif args.command == "decision-log":

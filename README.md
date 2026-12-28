@@ -2193,7 +2193,9 @@ lets them move the analysis.
   host and QID/plugin: when it was first found, when it was fixed, and whether
   it came back. A host whose name matches an asset is linked to it. With
   `full_scan`, open vulnerabilities on the scanned hosts that a new scan no
-  longer reports are marked fixed. The register is derived from the archive
+  longer reports are marked fixed, when the same source found them: one scanner
+  does not close what another found, so give each its own name in `--source` and
+  use the same each time. A scan imported late is read in its place. The register is derived from the archive
   and can be rebuilt from it at any time (`riskmesh vulns rebuild`).
 - **Findings.** From audits, ISAE 3402 reports, penetration tests and supplier
   reviews: imported from a list (CSV or Excel) or entered by hand. A finding
@@ -2220,6 +2222,42 @@ lets them move the analysis.
   suggests a level in between. Applying it (`riskmesh kris --apply "<driver>"`)
   changes every risk the driver drives and is recorded with the KRIs as the
   reason.
+- **Trend and forecast.** What a KRI's own history says of what comes: a signal
+  to look into. No figure depends on it. *Trend and forecast…* on the *KRIs*
+  page, or `riskmesh kris --outlook ["<KRI>"]`.
+  - *The trend* is a linear regression: the change a month with its 90%
+    interval, widened because months resemble the ones before them. From 12
+    measurements.
+  - *The forecast* (six months, or four quarters) comes with an 80% interval and
+    the chance that the KRI is red then. Every method with enough measurements is
+    tried on this KRI's past, seeing only what was known at the time: keeping its
+    pace, a weighted average and linear regression from 12, a random forest from
+    36 and gradient boosting from 48. One is used only when it was at least 5%
+    closer than the guess that the KRI stays where it is, by more than chance.
+    Otherwise that guess is the forecast. The interval is made of the errors the
+    method really made.
+  - *Whether incidents follow it*: a Poisson regression of the incidents in a month
+    on the KRI the month before, for the risks its driver drives (all incidents
+    without a driver). From 24 months and 10 incidents. A relation is not a cause.
+  - *Unusual months*: an isolation forest over all KRIs, from two KRIs with 24
+    months in common.
+
+  - *A change of level*: when the KRI began to behave differently (CUSUM), also
+    when it went back again, and the months it can have been. From 24 months, with 6 on each side.
+
+  A KRI measured by hand counts in the months it was measured; a missing one in
+  between is filled in, and it says so. The API is `GET /api/kris/{id}/outlook` and
+  `/api/kris/unusual-months`.
+- **Time to close.** The average age of what was closed looks too good, because
+  the slow ones are still open. *Time to close…* on the *KRIs* and *Findings*
+  pages (`riskmesh time-to-close [--findings]`) counts an open one for as long as
+  it has been open (Kaplan-Meier) and shows the share closed within 14, 30 and 90
+  days with a 95% interval, in all and by severity, and whether those of the last
+  half year are closed faster than the earlier ones (log-rank test). From 20; a
+  share is shown only while 5 have been followed that long. A vulnerability is
+  followed to the last scan that saw it, and is as old as the scan says. One that
+  was open already at the first scan counts from that scan: those closed before it
+  are not known, and leaving that out would make the early ones look slow.
 - **Exploited vulnerabilities.** A scan says how bad a weakness is; CISA's
   catalogue of known exploited vulnerabilities (KEV) and FIRST's daily EPSS
   scores say whether it is being exploited. Upload both as reference data: the
@@ -2269,6 +2307,13 @@ lets them move the analysis.
   the risk manager's to-do list) lists the risks whose estimate after
   controls is more than 25% off what their implemented controls imply, or
   lower than before though no control acts on them.
+- **One estimate: before or after the controls?** A risk with a single estimate does
+  not say. Until you do, the effect of its implemented controls is not in the
+  figures, and the *Decisions* page, the *Analysis* page, the management report and
+  `riskmesh residual-check` say so. Choose *Before or after controls…* on the
+  *Decisions* page, or `riskmesh residual-check --before "<risk>"` (their effect is
+  counted from now on) or `--included "<risk>"` (the estimate was made with them in
+  place, and nothing moves). A control added later is asked about again.
 - **An estimate the controls contradict is said, or explained.** The value of
   the controls, the investment plan and the management report rest on the
   estimates after controls. While the implemented controls contradict one, they
@@ -2286,6 +2331,10 @@ riskmesh findings import isae3402-2025.xlsx --type isae3402 --source "ISAE 3402 
 riskmesh assurance extract soc2-2025.pdf soc2-2025.json   # a supplier's report: PDF -> draft to review
 riskmesh assurance import soc2-2025.json --pdf soc2-2025.pdf
 riskmesh kris                      # values, status, trend, suggested driver levels
+riskmesh kris --outlook            # trend, forecast and whether incidents follow
+riskmesh time-to-close             # share closed within 14, 30 and 90 days
+riskmesh compare                   # how often at each supplier, sharing what is known
+riskmesh best-sets                 # which planned controls, at each first-year cost
 riskmesh failure-rates             # tests and findings per control
 ```
 
@@ -2446,7 +2495,12 @@ One report per customer, in English or Danish, as a Word document or a page to p
 - the services we deliver to it (criticality, RTO, RPO) and the suppliers
   behind them, by rank for DORA customers;
 - the risks to those services, with how likely each is (1-5 and the chance of
-  at least one event a year), and the controls with their latest test;
+  at least one event a year), and the controls with their latest test, or that
+  they have none, and where it was made;
+- the open findings on those controls, services and suppliers, and what the
+  suppliers' own auditors say: opinion, controls with deviations, and what the
+  report does not cover;
+- what it does not show: how many other controls and open findings there are;
 - our expected penalty exposure to the customer from outages (expected,
   1 in 10, 1 in 100), and the customer's own loss from outages if its loss per
   outage hour is set;

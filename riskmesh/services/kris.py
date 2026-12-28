@@ -292,7 +292,9 @@ class KrisFindings(ServiceCore):
         """
         Archives a vulnerability scan and updates the vulnerabilities from it.
         full_scan: the scan covered its hosts completely, so open vulnerabilities on
-        those hosts that it does not report are fixed (for exports without a status).
+        those hosts that it does not report are fixed (for exports without a status). Only those that the
+        same source found: another scanner's stay open, and `other_sources` says how many. A scan older than
+        one already read is put in its place: the register is then read again from the archive.
         """
         self._check_size(content)
         if business_unit_id:
@@ -306,37 +308,48 @@ class KrisFindings(ServiceCore):
         file = self._archive("vulnerability_scan", content, filename, source, day,
                              {"full_scan": bool(full_scan), "business_unit_id": business_unit_id})
         self._record_rows(file, len(rows))
-        result = self._apply_scan(file, rows)
+        earlier = [f for f in self.repo.list(ImportFile) if f.file_kind == "vulnerability_scan" and f.id != file.id]
+        if earlier and (any((f.received_at or "") > day for f in earlier)
+                        or any(not v.entered_at for v in self.repo.list(Vulnerability))):  # read by an older version
+            result = self._replay_scans()[file.id]
+        else:
+            result = self._apply_scan(file, rows)
         return {"file": {key: v for key, v in file.to_dict().items() if key != "content_b64"}, **result}
 
-    def _apply_scan(self, file: ImportFile, rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+    def _apply_scan(self, file: ImportFile, rows: List[Dict[str, Any]],
+                    ids: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+        """`ids`: by key, what a vulnerability was called before the scans were read again."""
         day = file.received_at or (file.created_at or "")[:10]
         assets = {a.name.strip().lower(): a for a in self.repo.list(Asset)}
         existing = {v.key: v for v in self.repo.list(Vulnerability)}
-        counts = {"rows": len(rows), "new": 0, "updated": 0, "fixed": 0, "reopened": 0}
-        seen, hosts, unmatched = set(), set(), set()
+        counts = {"rows": len(rows), "new": 0, "updated": 0, "fixed": 0, "reopened": 0, "other_sources": 0}
+        source = " ".join((file.source or "").split()).casefold()
+        hosts, unmatched = set(), set()
+        lists_closed = any(r["status"] == "FIXED" for r in rows)
         # the unit may have been merged into another since the file was received
         default_unit = self.current_unit_id(file.options.get("business_unit_id"))
-        for r in rows:
-            key = k.vulnerability_key(r["host"], r["plugin_id"], r["title"])
-            seen.add(key)
+        found = k.merge_rows(rows)
+        for key, r in found.items():
             hosts.add(r["host"].strip().lower())
             asset = assets.get(r["host"].strip().lower())
             if asset is None:
                 unmatched.add(r["host"])
             v = existing.get(key)
             fixed = r["status"] == "FIXED"
+            entered = r["first_found"] if lists_closed else max(r["first_found"], day)
             if v is None:
                 v = Vulnerability(key=key, host=r["host"], title=r["title"], severity=r["severity"],
                                   first_found=r["first_found"], last_found=r["last_found"],
                                   status="FIXED" if fixed else "OPEN",
-                                  fixed_at=(r["fixed_at"] or day) if fixed else None)
+                                  fixed_at=(r["fixed_at"] or day) if fixed else None, entered_at=entered)
+                v.id = (ids or {}).get(key, v.id)
                 counts["new"] += 1
                 existing[key] = v
             else:
                 was_fixed = v.status == "FIXED"
                 v.first_found = min(v.first_found, r["first_found"])
                 v.last_found = max(v.last_found, r["last_found"])
+                v.entered_at = min(v.entered_at or entered, entered)
                 v.title, v.severity = r["title"], r["severity"]
                 if fixed and not was_fixed:
                     v.status, v.fixed_at = "FIXED", r["fixed_at"] or day
@@ -346,7 +359,11 @@ class KrisFindings(ServiceCore):
                     counts["reopened"] += 1
                 else:
                     counts["updated"] += 1
-            v.plugin_id, v.cve, v.import_file_id = r["plugin_id"], r["cve"] or v.cve, file.id
+            if v.status == "FIXED":
+                v.seen_by = {}
+            elif not fixed:
+                v.seen_by = {**v.seen_by, source: max(v.seen_by.get(source, ""), day)}
+            v.plugin_id, v.cve, v.import_file_id = r["plugin_id"], k.join_cves(v.cve, r["cve"]), file.id
             v.asset_id = asset.id if asset else None
             v.business_unit_id = asset.business_unit_id if asset else default_unit
             v.created_at = v.created_at or _now()
@@ -354,11 +371,18 @@ class KrisFindings(ServiceCore):
             self.repo.save(v)
         if file.options.get("full_scan"):
             for v in existing.values():
-                if v.key not in seen and v.status == "OPEN" and v.host.strip().lower() in hosts \
-                        and v.first_found <= day:
-                    v.status, v.fixed_at, v.updated_at = "FIXED", day, _now()
+                if v.key in found or v.status != "OPEN" or v.host.strip().lower() not in hosts \
+                        or v.first_found > day:
+                    continue
+                if source in v.seen_by and v.seen_by[source] <= day:   # this scanner does not find it any more
+                    v.seen_by = {s: d for s, d in v.seen_by.items() if s != source}
+                    if not v.seen_by:
+                        v.status, v.fixed_at = "FIXED", day
+                        counts["fixed"] += 1
+                    v.updated_at = _now()
                     self.repo.save(v)
-                    counts["fixed"] += 1
+                if v.status == "OPEN":
+                    counts["other_sources"] += 1
         return {**counts, "unmatched_hosts": sorted(unmatched)}
 
     def rebuild_vulnerabilities(self) -> Dict[str, int]:
@@ -370,14 +394,30 @@ class KrisFindings(ServiceCore):
 
     def _rebuild_vulnerabilities(self) -> Dict[str, int]:
         """The derived register from the archive (no audit entry: called by imports, which record themselves)."""
-        for v in self.repo.list(Vulnerability):
-            self.repo.delete(Vulnerability, v.id)
+        scans = self._replay_scans()
+        return {"scans": len(scans), "vulnerabilities": len(self.repo.list(Vulnerability))}
+
+    def _replay_scans(self) -> Dict[str, Dict[str, Any]]:
+        """Reads every archived scan again in the order they were made; what each of them changed, by file."""
+        ids = {v.key: v.id for v in self.repo.list(Vulnerability)}
+        for i in ids.values():
+            self.repo.delete(Vulnerability, i)
+        out = {}
         scans = sorted((f for f in self.repo.list(ImportFile) if f.file_kind == "vulnerability_scan"),
                        key=lambda f: (f.received_at or "", f.created_at or ""))
         for f in scans:
             _, data = self.import_file_content(f.id)
-            self._apply_scan(f, k.parse_scan(data, f.filename, f.received_at))
-        return {"scans": len(scans), "vulnerabilities": len(self.repo.list(Vulnerability))}
+            out[f.id] = self._apply_scan(f, k.parse_scan(data, f.filename, f.received_at), ids)
+        return out
+
+    def scanned_since(self) -> Optional[str]:
+        """The day of the first archived scan; None without any."""
+        return min((f.received_at for f in self.repo.list(ImportFile)
+                    if f.file_kind == "vulnerability_scan" and f.received_at), default=None)
+
+    def seen_from(self, v: Vulnerability, since: Optional[str]) -> str:
+        """When we could first see it. For one read by an older version: no earlier than the first scan (`since`)."""
+        return v.entered_at or max(v.first_found, since or v.first_found)
 
     def list_vulnerabilities(self, status: Optional[str] = None, severity: Optional[str] = None,
                              host: Optional[str] = None) -> List[Vulnerability]:
@@ -396,6 +436,7 @@ class KrisFindings(ServiceCore):
         first; and the totals: how many are in KEV, and how many of the open CVEs EPSS expects to be seen
         exploited in the next 30 days: somewhere in the world, not at you, and each CVE once.
         """
+        from ..domain import exploit
         data = self.exploit_data()
         rows = [self._with_exploit(v, data) for v in self.repo.list(Vulnerability) if v.status == "OPEN"]
         with_cve = [r for r in rows if r.get("cve")]
@@ -419,7 +460,7 @@ class KrisFindings(ServiceCore):
         return {"open": len(rows), "with_cve": len(with_cve), "in_kev": len(kev),
                 "in_kev_ransomware": sum(1 for r in kev if r["kev_ransomware"]),
                 "expected_exploited_30_days": k.expected_exploited(scored),
-                "cves": len({r["cve"].upper() for r in with_cve}),
+                "cves": len({c for r in with_cve for c in exploit.cves(r["cve"]) or [r["cve"].upper()]}),
                 "kev_version": data["kev_version"], "epss_date": data["epss_date"],
                 "vulnerabilities": [{x: r.get(x) for x in keep} for r in ranked[:max(1, min(limit, 1000))]],
                 "notes": notes}
@@ -646,7 +687,9 @@ class KrisFindings(ServiceCore):
 
     def _kri_data(self) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
         data = self.exploit_data()
-        return ([self._with_exploit(v, data) for v in self.repo.list(Vulnerability)],
+        since = self.scanned_since()
+        return ([{**self._with_exploit(v, data), "entered_at": self.seen_from(v, since)}
+                 for v in self.repo.list(Vulnerability)],
                 [f.to_dict() for f in self.repo.list(Finding)])
 
     def kri_overview(self, as_of: Optional[str] = None, months: int = 12) -> Dict[str, Any]:

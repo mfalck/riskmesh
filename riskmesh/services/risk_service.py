@@ -78,10 +78,12 @@ from .frameworks import FRAMEWORK_WRITE_METHODS, ControlFrameworks
 from .incidents import INCIDENT_WRITE_METHODS, Incidents
 from .insurance import INSURANCE_WRITE_METHODS, Insurance
 from .integration import last_syncs
+from .kri_outlook import KriOutlook
 from .kris import KRI_WRITE_METHODS, KrisFindings
 from .management_report import ManagementReport
 from .objectives import OBJECTIVE_WRITE_METHODS, Objectives
 from .organisation import ORGANISATION_WRITE_METHODS, Organisation
+from .patterns import Patterns
 from .portfolio import PORTFOLIO_WRITE_METHODS, Portfolio
 from .projection import Horizon
 from .reference import REFERENCE_WRITE_METHODS, ReferenceData
@@ -149,8 +151,8 @@ def _no_numbers_as_text(value: Any, name: str) -> None:
 class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdParty, Portfolio, Incidents, DoraExtract, Evidence,
                   Objectives, Threats, Decisions, Insurance, Drivers,
                   Scenarios, CustomerReport, RoleDashboard, ManagementReport, Significance, ExcelExchange, KrisFindings,
-                  ReferenceData, Organisation, Accountability, Tour, Sandboxes, Promotion, Branding, SheetImport,
-                  ControlFrameworks, AssuranceReports, Horizon, RiskTreatment, DecisionLog, Dependencies,
+                  ReferenceData, Organisation, Accountability, Tour, Sandboxes, Promotion, Branding, SheetImport, KriOutlook,
+                  Patterns, ControlFrameworks, AssuranceReports, Horizon, RiskTreatment, DecisionLog, Dependencies,
                   RiskRegister, CustomerAccess):
 
     # How much to calculate (analysis.interactive / analysis.reports in the config): "exact" adds the
@@ -1203,13 +1205,29 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         self._delete(Control, control_id)
 
     def latest_control_tests(self) -> Dict[str, ControlEvent]:
-        latest: Dict[str, ControlEvent] = {}
+        """
+        The test that says how each control stands: the latest one. A control in several places has a latest test in
+        each, and what was tested (its design, its operation) has its own: the worst of them counts, so that one
+        passed at one supplier does not hide one that failed at another. A test that names no place is about all.
+        """
+        def when(ev: ControlEvent) -> Tuple[str, str]:
+            return ev.date, ev.created_at or ""
+        done: Dict[str, List[ControlEvent]] = {}
         for ev in self.repo.list(ControlEvent):
-            if ev.status == "IN_PROGRESS":
-                continue
-            current = latest.get(ev.control_id)
-            if current is None or (ev.date, ev.created_at or "") > (current.date, current.created_at or ""):
-                latest[ev.control_id] = ev
+            if ev.status != "IN_PROGRESS":
+                done.setdefault(ev.control_id, []).append(ev)
+        latest: Dict[str, ControlEvent] = {}
+        for control_id, events in done.items():
+            events = [e for e in events if not e.place_retired] or events
+            newest: Dict[Tuple[Optional[str], str], ControlEvent] = {}
+            places: List[Optional[str]] = [*{e.place_id for e in events if e.place_id}] or [None]
+            for place in places:
+                for e in events:
+                    key = place, e.dimension or "OPERATING_EFFECTIVENESS"
+                    if e.place_id in (None, place) and (key not in newest or when(e) > when(newest[key])):
+                        newest[key] = e
+            worst = min(CONTROL_TEST_SCORE[e.status] for e in newest.values())
+            latest[control_id] = max((e for e in newest.values() if CONTROL_TEST_SCORE[e.status] == worst), key=when)
         return latest
 
     # =====================================================================

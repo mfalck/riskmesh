@@ -45,6 +45,7 @@ TEXT: Dict[str, Dict[str, str]] = {
     "chosen": {"en": "{}, {} chosen risks", "da": "{}, {} udvalgte risici"},
     "about": {"en": "Made {} · {} risks · amounts in {} a year · run #{}",
               "da": "Lavet {} · {} risici · beløb i {} pr. år · kørsel nr. {}"},
+    "uncounted": {"en": "effect not in the figures", "da": "virkning ikke regnet med"},
     "add_up": {"en": "P50, P80 and P90 cannot be added up: the total has its own, from the same run.",
                "da": "P50, P80 og P90 kan ikke lægges sammen: totalen har sine egne, fra samme kørsel."},
     "add_up_chosen": {"en": "P50, P80 and P90 cannot be added up, so the chosen risks have no total of them.",
@@ -117,6 +118,7 @@ class RiskRegister(ServiceCore):
         @property
         def currency_code(self) -> str: ...
         def _graph(self) -> Dict[str, Any]: ...
+        def uncounted_controls(self) -> List[Dict[str, Any]]: ...
         def _scoped_risks(self, scope: Optional[str]) -> List[Risk]: ...
         def analysis_fingerprint(self, params: Dict[str, Any]) -> str: ...
         def engine_for(self, purpose: str, unit_id: Optional[str] = None,
@@ -184,8 +186,9 @@ class RiskRegister(ServiceCore):
         controls: Dict[str, List[Dict[str, str]]] = {}
         for c in sorted(self.repo.list(Control), key=lambda c: c.name):
             for rid in c.risk_ids:
-                controls.setdefault(rid, []).append({"name": c.name, "status": c.implementation_status})
+                controls.setdefault(rid, []).append({"id": c.id, "name": c.name, "status": c.implementation_status})
         graph = self._graph()
+        uncounted = {(r["risk_id"], c["id"]) for r in self.uncounted_controls() for c in r["controls"]}
         rows = []
         for rid in scope["risk_ids"]:
             if rid not in before or rid not in after or rid not in stored:
@@ -196,7 +199,8 @@ class RiskRegister(ServiceCore):
             row: Dict[str, Any] = {
                 "id": rid, "name": risk.name, "description": risk.description, "unit": unit.name if unit else None,
                 "unit_number": (unit.code or unit.number) if unit else None, "owner": owner.name if owner else None,
-                "category": risk.category, "controls": controls.get(rid, []),
+                "category": risk.category, "controls": [{"name": c["name"], "status": c["status"], "counted": (rid, c["id"]) not in uncounted}
+                                                     for c in controls.get(rid, [])],
                 "inherent_expected_loss": before[rid]["mean"], "residual_expected_loss": after[rid]["mean"],
                 **{p: after[rid][p] for p in ("p50", "p80", "p90")}}
             for when in ("inherent", "residual"):
@@ -277,7 +281,8 @@ class RiskRegister(ServiceCore):
         for row in d["risks"]:
             unit = " – ".join(x for x in (row["unit_number"], row["unit"]) if x)
             controls = "\n".join(c["name"] + (f" ({f.t('status_' + c['status'])})" if f"status_{c['status']}" in TEXT
-                                              else "") for c in row["controls"])
+                                              else "") + ("" if c["counted"] else f" ({f.t('uncounted')})")
+                                 for c in row["controls"])
             append_row(ws, [row["number"], row["name"], row["description"], unit, row["owner"] or f.t("no_owner"),
                             row["category"], controls or None, *(row[k] for k in MONEY),
                             *(row[f"{when}_{what}"] for when in ("inherent", "residual") for what in SCORES),

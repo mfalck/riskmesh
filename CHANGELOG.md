@@ -18,6 +18,33 @@
   under *Calculations*, `riskmesh worth-knowing` and
   `POST /api/simulations/value-of-information`. Nothing else changes.
 
+### Early signals
+
+- **Trend and forecast for a KRI**: a linear regression with an interval, and a
+  forecast six months ahead with the chance that it is red then. Several methods
+  are tried on the KRI's own past, among them linear regression, a random forest
+  and gradient boosting, and one is used only when it has been closer than the
+  guess that the KRI stays where it is. Otherwise that guess is the forecast.
+- **Whether incidents follow a KRI** (Poisson regression), and **months where the
+  KRIs together are unusual** (an isolation forest). Both say when there is too
+  little data. *Trend and forecast…* under *KRIs*, `riskmesh kris --outlook`,
+  `GET /api/kris/{id}/outlook` and `/api/kris/unusual-months`. No figure depends
+  on any of it, and there is no new package to install.
+- **When a KRI changed level**, e.g. after a change of supplier (CUSUM), with the
+  months it can have been. A steady rise and a KRI that wanders are not changes.
+- **Time to close** for vulnerabilities and findings: the share closed within 14,
+  30 and 90 days with its interval, by severity, with those still open counted
+  (Kaplan-Meier), and whether the last half year is faster than before. What was
+  open already at the first scan counts from that scan. *Time to
+  close…*, `riskmesh time-to-close`, `GET /api/time-to-close`.
+- **Compare suppliers and units**: how often something happens at each, drawn
+  towards the others the less it has been followed (hierarchical Bayes), and what
+  the others say of it as a benchmark. *Compare…* under *Data and calibration*,
+  `riskmesh compare`, `GET /api/evidence/compare`.
+- **Best sets of controls**: for each first-year cost, the set of planned controls
+  that saves the most (a Pareto front), and which controls are in them all. *Best
+  sets…* under *Decisions*, `riskmesh best-sets`, `GET /api/decisions/best-sets`.
+
 ### Customers
 
 - **A customer can fetch its own report**, with a token that opens that report
@@ -28,6 +55,32 @@
   `riskmesh third-party release` and `token`, and `/api/customer-report`. It
   needs `[auth]` with a login. A backup made now cannot be restored by an
   earlier RiskMesh.
+
+- **The customer report says more, and says what it leaves out**: the open findings
+  about the customer's services, what the suppliers' auditors say with their
+  reservations, where a control was tested, and how many controls and findings are
+  not shown. **Read the next one before you send it.** "Agreed deadline" and "none
+  recorded" replace wording that promised more than was known.
+
+### Corrected
+
+- **Controls whose effect is not in the figures are said to be.** When a control is
+  tied to a risk with one estimate, nobody has said whether that is the loss before
+  or after the control, so nothing was counted, without a word. Now the desktop
+  program asks, *Decisions > Before or after controls…* and `riskmesh residual-check`
+  list the risks, and `--before "<risk>"` counts the effect or `--included "<risk>"`
+  says that it is in the estimate. **No figure moves until you answer.** With
+  `residual_check = "require"` a period cannot be closed before.
+- **A control that failed in one place is not hidden by a later test that passed in
+  another.** With tests from AssuranceMesh, the latest test in each place counts, and
+  the worst of them is the control's.
+- **Every CVE of a finding is kept.** A finding with a row per CVE kept only the last,
+  so an exploited one could be missed.
+- **A scan closes only what the same scanner found**, and a scan imported late is read
+  in its place. The register is rebuilt from the archive at the next import, or now
+  with `riskmesh vulns rebuild`. **Open vulnerabilities and their KRIs can rise.**
+- **A KRI's history begins at the first scan** instead of being built up from the dates
+  in it, which looked like a rise.
 
 ### Reports to read
 

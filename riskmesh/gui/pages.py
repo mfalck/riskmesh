@@ -636,6 +636,34 @@ class RisksPage(Page):
 
 # ---------------------------------------------------------------------------
 
+def ask_one_estimate(parent: QWidget, svc: RiskService, risk_ids: Optional[List[str]] = None) -> bool:
+    """
+    For each risk with one estimate and implemented controls that are not counted: is the estimate from before the
+    controls, or with them in place? True when something was said. Nothing changes for what is put off.
+    """
+    done = False
+    for r in [r for r in svc.uncounted_controls() if not r["said"] and (risk_ids is None or r["risk_id"] in risk_ids)]:
+        box = QMessageBox(parent)
+        box.setIcon(QMessageBox.Question)
+        box.setWindowTitle(tr("Before or after controls?"))
+        box.setText(tr(f"'{r['risk']}' has one estimate: {money(r['estimate']).strip()} a year. Is it the loss before these "
+                       f"controls, or with them in place?"))
+        box.setInformativeText(", ".join(c["name"] for c in r["controls"]) + "\n\n" + tr(
+            f"Before: their effect is counted, and the loss after controls becomes {money(r['with_controls']).strip()}. "
+            "With them in place: no figure changes."))
+        before = box.addButton(tr("Before the controls"), QMessageBox.AcceptRole)
+        after = box.addButton(tr("With them in place"), QMessageBox.AcceptRole)
+        box.addButton(tr("Decide later"), QMessageBox.RejectRole)
+        box.exec()
+        if box.clickedButton() is before:
+            done = bool(guarded(parent, lambda r=r: svc.count_controls(r["risk_id"]))) or done
+        elif box.clickedButton() is after:
+            done = bool(guarded(parent, lambda r=r: svc.controls_in_estimate(r["risk_id"]))) or done
+        else:
+            break
+    return done
+
+
 class ControlsPage(Page):
     def __init__(self, svc, on_change):
         super().__init__(svc, on_change)
@@ -707,7 +735,7 @@ class ControlsPage(Page):
                          title(c.implementation_status),
                          "●" * (c.effectiveness_rating or 0) + "○" * (5 - (c.effectiveness_rating or 0))
                          if c.effectiveness_rating else "not rated",
-                         f"{title(t.status)} · {t.date}" if t else "not tested", len(c.risk_ids)])
+                         f"{title(t.status)} · {t.date}" + (f" · {t.place}" if t.place else "") if t else "not tested", len(c.risk_ids)])
             if t:
                 colors[(i, 5)] = {"PASSED": "#bbf7d0", "PARTIAL": "#fef08a", "FAILED": "#fecaca"}.get(t.status, "")
         self.table.fill(rows, keys=[c.id for c in controls], colors={k: v for k, v in colors.items() if v})
@@ -726,8 +754,8 @@ class ControlsPage(Page):
         events = self.svc.list_control_events(cid)
         colors = {(i, 2): {"PASSED": "#bbf7d0", "PARTIAL": "#fef08a", "FAILED": "#fecaca"}.get(e.status, "")
                   for i, e in enumerate(events)}
-        self.tests.fill([[e.date, title(e.event_type), title(e.status), e.description or ""] for e in events],
-                        keys=[e.id for e in events], colors={k: v for k, v in colors.items() if v})
+        self.tests.fill([[e.date, title(e.event_type), title(e.status), ": ".join(x for x in (e.place, e.description) if x)]
+                         for e in events], keys=[e.id for e in events], colors={k: v for k, v in colors.items() if v})
         header = self.tests.horizontalHeader()
         for col in range(3):
             header.setSectionResizeMode(col, QHeaderView.ResizeToContents)
@@ -792,7 +820,9 @@ class ControlsPage(Page):
         dialog = ControlDialog(self.svc, unit_id=self.unit.currentData(), parent=self)
         if dialog.exec():
             v = dialog.values()
-            if guarded(self, lambda: self.svc.create_control(v.pop("business_unit_id"), v.pop("name"), **v)):
+            made = guarded(self, lambda: self.svc.create_control(v.pop("business_unit_id"), v.pop("name"), **v))
+            if made:
+                ask_one_estimate(self, self.svc, made.risk_ids)
                 self.changed()
 
     def edit(self):
@@ -802,8 +832,10 @@ class ControlsPage(Page):
         dialog = ControlDialog(self.svc, self.svc.get_control(cid), parent=self)
         if dialog.exec():
             with self.svc.context(reason=dialog.change_reason()):
-                if guarded(self, lambda: self.svc.update_control(cid, **dialog.values())):
-                    self.changed()
+                done = guarded(self, lambda: self.svc.update_control(cid, **dialog.values()))
+            if done:
+                ask_one_estimate(self, self.svc, done.risk_ids)
+                self.changed()
 
     def delete(self):
         cid = self.table.selected_key()
@@ -912,6 +944,11 @@ class AnalysisPage(Page):
         self.run_info = QLabel("Choose scope and method, then press Run.")
         self.run_info.setWordWrap(True)
         self.layout_.addWidget(self.run_info)
+        self.uncounted = QLabel("")
+        role(self.uncounted, "warning")
+        self.uncounted.setWordWrap(True)
+        self.uncounted.hide()
+        self.layout_.addWidget(self.uncounted)
         self.appetite_info = QLabel("")
         self.appetite_info.setWordWrap(True)
         self.layout_.addWidget(self.appetite_info)
@@ -998,7 +1035,14 @@ class AnalysisPage(Page):
             f"<b>Run #{run['number']}</b>{label} · {how}, {run['created_at'][:16].replace('T', ' ')} by "
             f"{html.escape(run['created_by'])} · {status} · fingerprint <code>{run['fingerprint'][:12]}</code>")
         inh, res = report["inherent"]["total"], report["residual"]["total"]
-        self.stats.fill([[label_, money(inh[k]), money(res[k]), money(inh[k] - res[k])] for k, label_ in self.STATS],
+        # one estimate for before and after: the same figure does not say that the controls remove nothing
+        uncounted = {r["risk_id"]: r["risk"] for r in self.svc.uncounted_controls()}
+        names = [uncounted[r["id"]] for r in report["residual"]["risks"] if r["id"] in uncounted]
+        self.uncounted.setText(f"What the controls remove is not in the figures of {len(names)} risks: "
+                               f"{', '.join(names[:5])}. Choose Decisions > Before or after controls…" if names else "")
+        self.uncounted.setVisible(bool(names))
+        self.stats.fill([[label_, money(inh[k]), money(res[k]), "not counted" if names and abs(inh[k] - res[k]) < 0.5 else
+                          money(inh[k] - res[k])] for k, label_ in self.STATS],
                         colors={(i, j): "#f1f5f9" for i, (k, _) in enumerate(self.STATS) if k in self.RARE
                                 for j in range(4)})
         rows = [[r["name"], money(r["mean"]), f"{r['prob_any_loss'] * 100:.0f}%", money(r["p80"]), money(r["p90"]),
@@ -2344,6 +2388,11 @@ class DecisionsPage(Page):
         implement.setToolTip("Mark the planned control implemented and build its effect into its risks")
         implement.clicked.connect(self.implement)
         self.edit_buttons.append(implement)
+        one = QPushButton("Before or after controls…")
+        one.setToolTip("For risks with one estimate: say whether it is the loss before the controls or with them in "
+                       "place, so that their effect is counted once")
+        one.clicked.connect(self.one_estimate)
+        self.edit_buttons.append(one)
         explain = QPushButton("Explain an estimate")
         explain.setToolTip("Say why a risk's estimate after controls stands although its controls contradict it")
         explain.clicked.connect(self.explain)
@@ -2369,6 +2418,11 @@ class DecisionsPage(Page):
                           "nobody can say how likely is")
         needed.clicked.connect(lambda: NeededFrequencyDialog(self.svc, self).exec())
         bar.addWidget(needed)
+        best = QPushButton("Best sets…")
+        best.setToolTip("For each first-year cost, the set of planned controls that saves the most a year")
+        best.clicked.connect(self.show_best_sets)
+        bar.addWidget(best)
+        bar.addWidget(one)
         bar.addWidget(explain)
         bar.addWidget(implement)
         self.layout_.addLayout(bar)
@@ -2390,6 +2444,12 @@ class DecisionsPage(Page):
         split.addWidget(self.plan)
         self.layout_.addWidget(split, 1)
 
+    def show_best_sets(self) -> None:
+        from .dialogs import BestSetsDialog
+        dialog = guarded(self, lambda: BestSetsDialog(self.svc, False, parent=self))
+        if dialog:
+            dialog.exec()
+
     def refresh(self) -> None:
         v = self.svc.control_values()
         rows, colors = [], {}
@@ -2402,10 +2462,14 @@ class DecisionsPage(Page):
         self.table.fill(rows, keys=[c["id"] for c in v["controls"]], colors=colors)
         self.contradicted = v["contradicted_residuals"]
         names = [r["risk"] for r in self.contradicted]
-        self.warning.setText(f"The implemented controls contradict the estimate after controls of {len(names)} risks, "
-                             f"and nobody has explained it. The figures rest on them: {', '.join(names[:5])}"
-                             if names else "")
-        self.warning.setVisible(bool(names))
+        uncounted = [r["risk"] for r in v["uncounted"]]
+        said = [f"The implemented controls contradict the estimate after controls of {len(names)} risks, "
+                f"and nobody has explained it. The figures rest on them: {', '.join(names[:5])}"] if names else []
+        if uncounted:
+            said.append(f"The effect of the controls is not in the figures of {len(uncounted)} risks, until you say whether "
+                        f"their estimate is from before or after controls: {', '.join(uncounted[:5])}")
+        self.warning.setText("\n".join(tr(x) for x in said))
+        self.warning.setVisible(bool(said))
         limited = [c["name"] for c in v["controls"] if c.get("limit_note")]
         bound = [c["name"] for c in v["controls"] if c.get("probability_note")]
         self.table.setToolTip("\n".join(x for x in (
@@ -2486,6 +2550,13 @@ class DecisionsPage(Page):
             lines += ["", "Not funded:"] + [f"  - {c['name']}: {c['reason']}" for c in p["left_out"]]
         lines += ["", p["note"]]
         self.plan.setPlainText("\n".join(lines))
+
+    def one_estimate(self) -> None:
+        if not any(not r["said"] for r in self.svc.uncounted_controls()):
+            QMessageBox.information(self, "Decisions", "Every implemented control with an effect is counted, or its risk's "
+                                                       "estimate was made with it in place.")
+        elif ask_one_estimate(self, self.svc):
+            self.changed()
 
     def explain(self) -> None:
         rows = {f"{r['risk']} ({money(r['after_controls']).strip()} / {money(r['implied_by_controls']).strip()})": r
@@ -3208,6 +3279,10 @@ class EvidencePage(Page):
         self.apply_btn.clicked.connect(self.apply)
         self.edit_buttons.append(self.apply_btn)
         bar.addWidget(self.apply_btn)
+        compare = QPushButton("Compare…")
+        compare.setToolTip("How often something happens at each supplier or unit, sharing what is known of them all")
+        compare.clicked.connect(self.show_comparison)
+        bar.addWidget(compare)
         self.tail_btn = QPushButton("Apply with fitted tail")
         self.tail_btn.setToolTip("The loss becomes the calibrated lognormal below the threshold and the fitted "
                                  "generalised Pareto tail above it (needs at least 50 observed losses)")
@@ -3236,6 +3311,12 @@ class EvidencePage(Page):
         self.detail.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
         split.addWidget(self.detail)
         self.layout_.addWidget(split, 1)
+
+    def show_comparison(self) -> None:
+        from .dialogs import CompareRatesDialog
+        dialog = guarded(self, lambda: CompareRatesDialog(self.svc, "supplier", parent=self))
+        if dialog:
+            dialog.exec()
 
     def _tab(self) -> str:
         # by position: the shown text is translated
@@ -3732,6 +3813,14 @@ class KrisPage(Page):
                              "exploited by FIRST's EPSS scores (uploaded as reference data)")
         exploited.clicked.connect(self.show_exploitable)
         bar.insertWidget(0, exploited)
+        outlook = QPushButton("Trend and forecast…")
+        outlook.setToolTip("Where a KRI may be in some months, how sure that is, and whether incidents follow it")
+        outlook.clicked.connect(self.show_outlook)
+        bar.insertWidget(0, outlook)
+        closing = QPushButton("Time to close…")
+        closing.setToolTip("How large a share is closed within 14, 30 and 90 days, with those still open counted")
+        closing.clicked.connect(self.show_time_to_close)
+        bar.insertWidget(0, closing)
         self.layout_.addLayout(bar)
         split = QSplitter(Qt.Vertical)
         self.table = Table(["KRI", "Measures", "Value", "Change", "Green", "Red", "Status", "Driver"],
@@ -3773,6 +3862,18 @@ class KrisPage(Page):
 
     def _row(self, key: Optional[str]) -> Optional[Dict[str, Any]]:
         return next((x for x in self._overview["kris"] if x["id"] == key), None)
+
+    def show_time_to_close(self) -> None:
+        from .dialogs import TimeToCloseDialog
+        dialog = guarded(self, lambda: TimeToCloseDialog(self.svc, "vulnerabilities", parent=self))
+        if dialog:
+            dialog.exec()
+
+    def show_outlook(self) -> None:
+        from .dialogs import KriOutlookDialog
+        dialog = guarded(self, lambda: KriOutlookDialog(self.svc, self.table.selected_key(), parent=self))
+        if dialog:
+            dialog.exec()
 
     def show_exploitable(self) -> None:
         from .dialogs import ExploitableDialog
@@ -3982,6 +4083,10 @@ class FindingsPage(Page):
             combo.currentIndexChanged.connect(self.fill)
             bar.addWidget(combo)
         bar.addStretch()
+        closing = QPushButton("Time to close…")
+        closing.setToolTip("How large a share is closed within 14, 30 and 90 days, with those still open counted")
+        closing.clicked.connect(self.show_time_to_close)
+        bar.addWidget(closing)
         for text, slot in (("New", self.add), ("Edit", self.edit), ("Delete", self.delete),
                            ("Import list...", self.import_list)):
             b = QPushButton(text)
@@ -4004,6 +4109,12 @@ class FindingsPage(Page):
         self._findings: List[Any] = []
         self._controls: Dict[str, str] = {}
         self._people: Dict[str, str] = {}
+
+    def show_time_to_close(self) -> None:
+        from .dialogs import TimeToCloseDialog
+        dialog = guarded(self, lambda: TimeToCloseDialog(self.svc, "findings", parent=self))
+        if dialog:
+            dialog.exec()
 
     def refresh(self) -> None:
         self._findings = self.svc.list_findings()
