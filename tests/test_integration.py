@@ -177,19 +177,19 @@ def test_references_to_every_framework_come_along_and_count_in_its_coverage(svc)
 
 def test_what_the_others_own_is_refused_here(svc):
     _sync(svc)
-    with pytest.raises(ConflictError, match="kept in ContractMesh"):
+    with pytest.raises(ConflictError, match=r"[Kk]ept in ContractMesh"):
         svc.update_supplier(SUP, name="Renamed here")
-    with pytest.raises(ConflictError, match="kept in ContractMesh"):
+    with pytest.raises(ConflictError, match=r"[Kk]ept in ContractMesh"):
         svc.delete_supplier(SUP)
-    with pytest.raises(ConflictError, match="kept in ContractMesh"):
+    with pytest.raises(ConflictError, match=r"[Kk]ept in ContractMesh"):
         svc.create_supplier("Made here")
-    with pytest.raises(ConflictError, match=r"rto_hours of Service .* kept in ContractMesh"):
+    with pytest.raises(ConflictError, match=r"[Kk]ept in ContractMesh: the rto hours of Service"):
         svc.update_service(SVC, rto_hours=1.0)
-    with pytest.raises(ConflictError, match="kept in AssuranceMesh"):
+    with pytest.raises(ConflictError, match=r"[Kk]ept in AssuranceMesh"):
         svc.update_finding(FND, status="CLOSED")
-    with pytest.raises(ConflictError, match=r"name of Control .* kept in AssuranceMesh"):
+    with pytest.raises(ConflictError, match=r"[Kk]ept in AssuranceMesh: the name of Control"):
         svc.update_control(CTL, name="Renamed here")
-    with pytest.raises(ConflictError, match=r"control_type of Control .* kept in AssuranceMesh"):
+    with pytest.raises(ConflictError, match=r"[Kk]ept in AssuranceMesh: the control type of Control"):
         svc.update_control(CTL, control_type="DETECTIVE")
     assert svc.repo.get(Supplier, SUP).name == "Example Hosting A/S"
 

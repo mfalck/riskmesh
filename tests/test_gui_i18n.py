@@ -192,6 +192,90 @@ def test_the_language_file_is_well_formed():
     assert all(v.strip() for v in table.values())
 
 
+def panel_texts(root):
+    """What the application writes in its text panels, line by line, and in its charts."""
+    out = set()
+    for w in root.findChildren(QtWidgets.QPlainTextEdit):
+        if w.isReadOnly():
+            out |= {line[i18n.LEAD.match(line).end():] for line in w.toPlainText().split("\n")}
+    for w in root.findChildren(QtWidgets.QWidget):
+        chart = w.chart() if callable(getattr(w, "chart", None)) else None
+        if chart is not None:
+            out |= {chart.title(), *(a.titleText() for a in chart.axes()), *(s.name() for s in chart.series())}
+    return out
+
+
+def test_the_panels_the_charts_and_the_run_are_in_danish(danish, monkeypatch):
+    """What a page writes when something is chosen or calculated: not there when the page opens."""
+    from riskmesh.domain.models import ENTITY_TYPES
+    from riskmesh.gui.app import MainWindow
+    from riskmesh.gui.pages import DashboardPage
+    from riskmesh.services.demo import seed_demo
+    monkeypatch.setattr(DashboardPage, "_store", lambda self, value: None)
+    w = MainWindow(Settings(backend="memory", user_name="tester"))
+    seed_demo(w.svc)
+    w.refresh_all()
+    page = {name: w.pages[i] for i, name in enumerate(w.PAGES)}
+    said = set()
+
+    def read(p):
+        i18n.translate(p)
+        said.update(panel_texts(p))
+    third = page["Third parties"]
+    for kind in range(3):
+        third.kind.setCurrentIndex(kind)
+        third.refresh()
+        third.table.setCurrentCell(0, 0)
+        third.show_exposure()
+        read(third)
+        if kind < 2:
+            third.run_stress()
+            read(third)
+    third.run_concentration()
+    read(third)
+    plan = page["Decisions"]
+    plan.refresh()
+    for budget, appetite in ((100_000, False), (100_000, True), (1_000_000, True)):
+        plan.budget.setValue(budget)
+        plan.for_appetite.setChecked(appetite)
+        plan.run_plan()
+        read(plan)
+    for name in ("Objectives", "Threats", "KRIs", "Risk events", "Findings", "Scenarios"):
+        page[name].refresh()
+        for t in page[name].findChildren(QtWidgets.QTableWidget):
+            for row in range(min(t.rowCount(), 3)):
+                t.setCurrentCell(row, 0)
+                read(page[name])
+    analysis = page["Analysis"]
+    analysis.run(True)
+    read(analysis)
+    said |= {analysis.run_info.text(), *analysis.appetite_info.text().split("<br>")}
+    data = {str(v) for cls in ENTITY_TYPES for e in w.svc.repo.list(cls) for v in e.to_dict().values()
+            if isinstance(v, str)}
+    w.close()
+    done = set(i18n.load("da").values())
+    english = re.compile(r"\b(the|of|with|and|is|are|depends|fails|costs?|saves|within|outside|budget of|expected loss|"
+                         r"data has|today|level|supplier|unit|high|critical|found|loss)\b", re.IGNORECASE)
+
+    def left(text):
+        for name in sorted((d for d in data if len(d) > 3), key=len, reverse=True):
+            text = text.replace(name, " ")
+        return english.search(re.sub("<[^>]+>", " ", text))
+    assert len(said) > 80
+    english_left = sorted(t for t in said if t not in data and t not in done and left(t))
+    assert not english_left, "\n".join(english_left)
+
+
+def test_a_role_overview_and_the_refusal_of_another_programs_data(danish):
+    """The amounts in a card's remark are written as the card's own, and a refusal names the field in words."""
+    from riskmesh.gui.widgets import danish_amounts
+    assert danish_amounts("expected loss then 1,863,989") == "expected loss then 1.863.989"
+    assert danish_amounts("1,5 and 12,34 and 2026-12") == "1,5 and 12,34 and 2026-12"
+    said = ("Kept in ContractMesh: the suppliers of Service 'Customer portal'. Change it there; "
+            "`riskmesh sync` brings it here.")
+    assert "Ret det dér" in i18n.tr(said) and "Customer portal" in i18n.tr(said)
+
+
 def visible_texts(root):
     out = set()
     widgets = [root, *root.findChildren(QtWidgets.QWidget)]

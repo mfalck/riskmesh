@@ -112,6 +112,19 @@ def tr(text: Any, data: bool = False) -> Any:
     return hit
 
 
+LEAD = re.compile(r"[\s+\-•↳]*")
+
+
+def tr_lines(text: str) -> str:
+    """The text of a panel: each line on its own, with what stands before it (an indent, a dash) kept."""
+    out = []
+    for line in text.split("\n"):
+        start = LEAD.match(line).end()     # type: ignore[union-attr]
+        whole = tr(line, data=True)
+        out.append(whole if whole != line else line[:start] + tr(line[start:], data=True))
+    return "\n".join(out)
+
+
 @functools.cache
 def _texts(code: str) -> Tuple[Dict[str, str], List[Tuple["re.Pattern[str]", str]]]:
     table = load(code)
@@ -144,14 +157,25 @@ def _translate(text: str) -> str:
     for regex, value in _patterns:
         m = regex.match(text)
         if m:
-            parts = iter(tr(g, data=True) for g in m.groups())
+            parts = iter(_part(g) for g in m.groups())
             return PART.sub(lambda _, parts=parts: next(parts), value)
+    if "<br>" in text:
+        return "<br>".join(tr(line) for line in text.split("<br>"))
     if "\n" in text:
         lines = text.split("\n")
         out = [tr(line) for line in lines]
         if out != lines:
             return "\n".join(out)
     return text
+
+
+def _part(text: str) -> str:
+    """What stands in a pattern: a name, a text of ours, or several of ours with commas between them."""
+    if ", " in text and tr(text, data=True) == text:
+        pieces = text.split(", ")
+        if all(p in _table and p not in _own for p in pieces):
+            return ", ".join(_table[p] for p in pieces)
+    return str(tr(text, data=True))
 
 
 def missing(text: str) -> bool:
@@ -208,6 +232,13 @@ def translate(root: Any) -> None:
                 _set(w.title, w.setTitle)
             elif isinstance(w, (QLineEdit, QPlainTextEdit)):
                 _set(w.placeholderText, w.setPlaceholderText)
+                if isinstance(w, QPlainTextEdit) and w.isReadOnly() and w.toPlainText():
+                    text = w.toPlainText()          # what the application says, not what someone writes
+                    new = tr_lines(text)
+                    if new != text:
+                        w.setPlainText(new)
+            elif callable(getattr(w, "chart", None)):       # a QChartView
+                _translate_chart(w.chart())
             elif isinstance(w, QComboBox):
                 for i in range(0 if w.isEditable() else w.count()):
                     # a person, unit or risk to choose has its id with it; the application's own choices often not
@@ -254,6 +285,16 @@ def translate(root: Any) -> None:
                     _set(action.toolTip, action.setToolTip)
         except RuntimeError:
             continue
+
+
+def _translate_chart(chart: Any) -> None:
+    if chart is None:
+        return
+    _set(chart.title, chart.setTitle)
+    for part in chart.axes():
+        _set(part.titleText, part.setTitleText)
+    for part in chart.series():
+        _set(part.name, part.setName, data=True)
 
 
 def _set(get: Callable[[], str], put: Callable[[str], Any], data: bool = False) -> bool:

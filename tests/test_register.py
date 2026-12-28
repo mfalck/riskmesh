@@ -50,6 +50,15 @@ def test_the_figures_and_the_total_are_those_of_the_run(demo):
     assert demo.reproduce_run(d["run"]["id"])["reproducible"]
 
 
+def test_a_bad_year_is_the_p90_in_every_report():
+    from riskmesh.services import customer_report
+    for language, bad, defined in (("en", "Bad year", "P90 is a bad year"),
+                                   ("da", "Dårligt år", "P90 er et dårligt år")):
+        assert any(defined in t[language] for t in TEXT.values())
+        assert not any(defined.replace("P90", "P80") in t[language] for t in TEXT.values())
+        assert ["P90" in h for h in customer_report.TEXT["loss_head"][language].split("|") if bad in h] == [True]
+
+
 def test_a_unit_has_its_own_run_and_total(demo):
     finance = next(u for u in demo.list_business_units() if u.name == "Finance")
     d = demo.risk_register(finance.id)

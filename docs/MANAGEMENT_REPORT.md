@@ -16,7 +16,7 @@ In the desktop application: *Reports > Management report…*. In the API:
 ## What it holds
 
 1. **Summary**: a few sentences. What we expect to lose a year and what the
-   controls in place remove, the bad year (1 in 100) and the average of those
+   controls in place remove, the rare years (1 in 100) and the average of those
    years, how far those figures can move given how uncertain the estimates
    are, whether the losses are within the risk appetite, how few risks cause
    half of the bad years, the change since the last closed period, and the

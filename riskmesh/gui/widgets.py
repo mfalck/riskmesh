@@ -51,6 +51,11 @@ def money(value: Optional[float]) -> str:
     return _coded(f"{value:,.0f}".replace(",", "."))
 
 
+def danish_amounts(text: str) -> str:
+    """A text of a service, with its amounts ("1,234,567") in the form of the amounts around it ("1.234.567")."""
+    return re.sub(r"(?<![\d.,])[1-9]\d{0,2}(?:,\d{3})+(?![\d,])", lambda m: m[0].replace(",", "."), text or "")
+
+
 def often(events: Optional[float]) -> str:
     """0.12 -> 'every 8,3 years' (the numbers in the Danish form, as amounts)."""
     return how_often(events).translate(str.maketrans(".,", ",."))

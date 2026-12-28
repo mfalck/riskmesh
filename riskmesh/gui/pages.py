@@ -101,6 +101,7 @@ from .widgets import (
     DependenceBox,
     Table,
     compact,
+    danish_amounts,
     describe_frequency,
     describe_impact,
     guarded,
@@ -269,7 +270,7 @@ class DashboardPage(Page):
             card = Card(c["label"])
             value = c["value"]
             text = money(value) if c["unit"] == "money" else ("–" if value is None else str(value))
-            card.set(text, c["hint"])
+            card.set(text, danish_amounts(c["hint"]))
             card.value.setStyleSheet(self.LEVEL_STYLE.get(c["level"], ""))
             grid.addWidget(card, i // 3, i % 3)
         self.role_layout.addLayout(grid)
@@ -1822,7 +1823,7 @@ class ThirdPartyPage(Page):
             lines.append(f"If no failover works, it costs {money(st['total_if_failover_fails']).strip()}")
         if st["notify_within"]:
             lines.append("To be told, from when we find out: "
-                         + ", ".join(f"{x['customer']} within {x['hours']:g} hours" for x in st["notify_within"]))
+                         + ", ".join(tr(f"{x['customer']} within {x['hours']:g} hours") for x in st["notify_within"]))
         if st["customers_without_penalty_terms"]:
             lines.append("No penalty terms registered for: " + ", ".join(st["customers_without_penalty_terms"]))
         self.exposure.setPlainText("\n".join(lines))
@@ -1848,7 +1849,7 @@ class ThirdPartyPage(Page):
             if x["saved_by_redundancy"]:
                 lines.append(f"    saved by a backup: {', '.join(x['saved_by_redundancy'])}; "
                              f"{money(x['outage_cost_if_failover_fails']).strip()} if the failover fails")
-        lines += [f"Single point of failure: {p['name']}: {'; '.join(p['why'])}"
+        lines += [f"Single point of failure: {p['name']}: {'; '.join(tr(x) for x in p['why'])}"
                   for p in r["single_points_of_failure"]]
         lines += [f"Tier: {m['name']} is {m['note']}" for m in r["tier_mismatches"]]
         lines += [f"Shared subcontractor: {s['service']} is backed up by {' and '.join(s['backups'])}, but all "
@@ -2498,10 +2499,12 @@ class DecisionsPage(Page):
         if not p:
             return
         lines = [f"Budget {money(p['budget']).strip()}, used {money(p['spent']).strip()} (first-year cost)"]
-        lines += [f"  + {s['name']:<40}{money(s['first_year_cost'])}   saves {money(s['net_benefit']).strip()}/yr net"
-                  + ("   (for the appetite)" if s.get("reason") == "appetite" else "")
-                  + (f"   (pays for itself at {s['break_even']:.0%} of its effect)" if s.get("break_even") else "")
-                  + (f"   (replaces {', '.join(s['replaces'])})" if s.get("replaces") else "")
+        lines += [f"  + {s['name']:<40}{money(s['first_year_cost'])}   "
+                  + tr(f"saves {money(s['net_benefit']).strip()}/yr net")
+                  + "".join(f"   ({tr(x)})" for x in (
+                      "for the appetite" if s.get("reason") == "appetite" else "",
+                      f"pays for itself at {s['break_even']:.0%} of its effect" if s.get("break_even") else "",
+                      f"replaces {', '.join(s['replaces'])}" if s.get("replaces") else "") if x)
                   for s in p["chosen"]] or ["  (nothing within the budget saves more than it costs)"]
         if "before" in p:
             b, a = p["before"], p["after"]
@@ -2545,7 +2548,7 @@ class DecisionsPage(Page):
             lines += [f"The least that keeps the appetite: {money(least['budget']).strip()} for "
                       f"{', '.join(least['names'])} ({money(least['net_benefit']).strip()} a year net)."]
         if p.get("over_budget_but_worth_it"):
-            lines += [p["over_budget_but_worth_it"]]
+            lines += [danish_amounts(p["over_budget_but_worth_it"])]
         if p["left_out"]:
             lines += ["", "Not funded:"] + [f"  - {c['name']}: {c['reason']}" for c in p["left_out"]]
         lines += ["", p["note"]]
@@ -3217,7 +3220,7 @@ class ObjectivesPage(Page):
         if not x:
             return
         lines = [x["name"], f"KPI: {x['kpi'] or '-'}    target date: {x['target_date'] or '-'}", "", "Threatened by:"]
-        lines += [f"  {t['name']:<32} {t['via']}" for t in x["threats"]] or ["  (no risks mapped)"]
+        lines += [f"  {t['name']:<32} {tr(t['via'])}" for t in x["threats"]] or ["  (no risks mapped)"]
         self.detail.setPlainText("\n".join(lines))
 
     def add(self):
@@ -3410,7 +3413,7 @@ class EvidencePage(Page):
         lines += tail_fit_lines(c["tail"])
         self.tail_btn.setEnabled(bool(c["tail"].get("suggested")) and self.can_edit)
         lines += [""] + [f"  {o['date']}  {o['category']:<18} x{o['count']:<4} {money(o['loss']) if o['loss'] else '':>14}"
-                         f"  {o['level']}" for o in c["observations"]]
+                         f"  {tr(o['level'])}" for o in c["observations"]]
         lines += [f"  benchmark  {b['name']} (weight {b['weight']:g})" for b in c["benchmarks"]]
         self.detail.setPlainText("\n".join(lines))
 
@@ -3717,10 +3720,10 @@ class ScenariosPage(Page):
                          f"(own cost {money(o['own_cost']).strip()}, penalties {money(o['penalties']).strip()})")
             if o["notify_within"]:
                 lines.append("  ""To be told, from when we find out: "
-                             + ", ".join(f"{x['customer']} within {x['hours']:g} hours" for x in o["notify_within"]))
-        lines += ["", f"{'':<16}{'Today':>20}{'Scenario':>20}"]
+                             + ", ".join(tr(f"{x['customer']} within {x['hours']:g} hours") for x in o["notify_within"]))
+        lines += ["", f"{'':<16}{tr('Today'):>20}{tr('Scenario'):>20}"]
         for label, k in (("Expected loss", "mean"), ("P90", "p90"), ("P99", "p99")):
-            lines.append(f"{label:<16}{money(b[k]).strip():>20}{money(a[k]).strip():>20}")
+            lines.append(f"{tr(label):<16}{money(b[k]).strip():>20}{money(a[k]).strip():>20}")
         changes = []
         for x, y in zip(b["objectives"] + b["appetite"], a["objectives"] + a["appetite"]):
             if x["breached"] != y["breached"]:
@@ -4158,7 +4161,7 @@ class FindingsPage(Page):
         f = next((f for f in self._findings if f.id == key), None)
         if f is None:
             return
-        head = f"{f.title} ({title(f.severity).lower()}, {title(f.source_type)}"
+        head = f"{f.title} ({tr(title(f.severity).lower())}, {tr(title(f.source_type))}"
         lines = [head + (f", {f.reference})" if f.reference else ")")]
         lines.append(f"Found {f.found_at}" + (f", due {f.due_at}" if f.due_at else "")
                      + (f", closed {f.closed_at}" if f.closed_at else ""))
