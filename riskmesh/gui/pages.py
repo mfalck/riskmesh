@@ -182,7 +182,7 @@ class DashboardPage(Page):
         grid = QGridLayout()
         self.cards = {key: Card(caption) for key, caption in (
             ("risks", "Risks"), ("high", "High priority risks"), ("score", "Average risk score"),
-            ("eal", "Expected annual loss"), ("eff", "Control effectiveness"), ("events", "Open risk events"))}
+            ("eal", "Expected annual loss"), ("eff", "Controls that passed their latest test"), ("events", "Open risk events"))}
         for i, card in enumerate(self.cards.values()):
             grid.addWidget(card, i // 3, i % 3)
         o.addLayout(grid)
@@ -304,9 +304,9 @@ class DashboardPage(Page):
         self.cards["score"].set(f"{d['average_inherent_score']:.1f} → {d['average_residual_score']:.1f}",
                                 "inherent → residual (1-25)")
         self.cards["eal"].set(compact(d["expected_annual_loss_total"]), "sum over all risks after controls")
-        eff = d["control_effectiveness"]
-        self.cards["eff"].set("–" if eff is None else f"{eff:.0f}%",
-                              f"{c['controls_implemented']} of {c['controls']} controls implemented")
+        t = d["control_tests"]
+        self.cards["eff"].set(f"{t['PASSED']} of {c['controls_implemented']}",
+                              f"{t['PARTIAL']} partly, {t['FAILED']} failed, {t['NOT_TESTED']} not tested")
         self.cards["events"].set(str(c["open_risk_events"]),
                                  f"{c['units_without_risk_owner']} of {c['business_units']} units lack a risk owner")
         self.top.fill([[r["name"], money(r["expected_annual_loss"])] for r in d["top_risks"]])
@@ -1276,9 +1276,9 @@ class ReportsPage(Page):
         cmp_l = QVBoxLayout(cmp_w)
         cmp_bar = QHBoxLayout()
         self.a, self.b = QComboBox(), QComboBox()
-        go = QPushButton("Compare")
+        go = QPushButton("Compare the two")
         go.clicked.connect(self.compare)
-        for w in (QLabel("<b>Compare</b>"), self.a, QLabel("→"), self.b, go):
+        for w in (QLabel("<b>Compare two analyses</b>"), self.a, QLabel("→"), self.b, go):
             cmp_bar.addWidget(w)
         cmp_bar.addStretch()
         cmp_l.addLayout(cmp_bar)
@@ -1643,7 +1643,7 @@ class ThirdPartyPage(Page):
         super().__init__(svc, on_change)
         self.layout_.addWidget(heading("Third parties"))
         self.cards = {k: Card(k) for k in ("Suppliers", "Customers", "Contract value", "Regulated customers",
-                                           "Open findings")}
+                                           "To look at")}
         row = QHBoxLayout()
         for c in self.cards.values():
             row.addWidget(c)
@@ -1713,7 +1713,7 @@ class ThirdPartyPage(Page):
         self.exposure.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
         self.exposure.setPlaceholderText("Select a row to see what depends on it")
         bl.addWidget(self.exposure, 2)
-        self.findings = Table(["Finding", "Name", "Type", "Severity"])
+        self.findings = Table(["To look at", "Name", "Type", "Severity"])
         bl.addWidget(self.findings, 3)
         split.addWidget(bottom)
         self.layout_.addWidget(split, 1)
@@ -1729,7 +1729,7 @@ class ThirdPartyPage(Page):
         self.cards["Customers"].set(str(t["customers"]), f"{t['critical_function_customers']} critical function")
         self.cards["Contract value"].set(compact(t["contract_value"]), "per year")
         self.cards["Regulated customers"].set(str(t["regulated_customers"]), "NIS2, DORA, CER ...")
-        self.cards["Open findings"].set(str(len(o["findings"])), f"{high} high")
+        self.cards["To look at"].set(str(len(o["findings"])), f"{high} high")
         tab = self._tab()
         regs = lambda d: ", ".join(f"{k.replace('_', ' ')} {v}" for k, v in d.items())
         if tab == "Suppliers":
@@ -2458,7 +2458,7 @@ class DecisionsPage(Page):
             colors[(i, 4)] = "#bbf7d0" if c["net_benefit"] > 0 else "#fecaca"
             rows.append([c["name"], title(c["status"]), money(c["benefit"]), money(c["annualised_cost"]),
                          money(c["net_benefit"]), "" if c["rosi"] is None else f"{c['rosi']:+.0%}",
-                         often(c["needed_frequency"]), often(c["frequency_without"]),
+                         often(c["needed_frequency"]) if c["priced"] else "no price", often(c["frequency_without"]),
                          money(c.get("p99_without", 0) - c.get("p99_with", 0))])
         self.table.fill(rows, keys=[c["id"] for c in v["controls"]], colors=colors)
         self.contradicted = v["contradicted_residuals"]
@@ -3282,7 +3282,7 @@ class EvidencePage(Page):
         self.apply_btn.clicked.connect(self.apply)
         self.edit_buttons.append(self.apply_btn)
         bar.addWidget(self.apply_btn)
-        compare = QPushButton("Compare…")
+        compare = QPushButton("Compare suppliers and units…")
         compare.setToolTip("How often something happens at each supplier or unit, sharing what is known of them all")
         compare.clicked.connect(self.show_comparison)
         bar.addWidget(compare)
@@ -4059,7 +4059,8 @@ class FindingsPage(Page):
     def __init__(self, svc, on_change):
         super().__init__(svc, on_change)
         self.layout_.addWidget(heading("Findings"))
-        intro = QLabel("Findings from audits, ISAE 3402 reports, penetration tests and supplier reviews. A finding "
+        intro = QLabel("Findings from audits, ISAE 3402 reports, penetration tests and supplier reviews. What is missing "
+                       "in the data about suppliers and services is on Third parties. A finding "
                        "mapped to a control counts in that control's failure rate (Data), and the findings feed the "
                        "KRIs.")
         intro.setWordWrap(True)
@@ -4147,7 +4148,7 @@ class FindingsPage(Page):
         for n, f in enumerate(shown):
             control = self._controls.get(f.control_id or "", "") or f.iso_control or ""
             rows.append([f.found_at, f.title, title(f.source_type), title(f.severity), title(f.status),
-                         f.due_at or "", control, self._people.get(f.owner_id or "", "")])
+                         f.due_at or "", control, self._people.get(f.owner_id or "", "") or f.owner_name or ""])
             colors[(n, 3)] = FINDING_COLORS.get(f.severity, "")
             if self._open(f) and f.due_at and f.due_at < today:
                 colors[(n, 5)] = "#fecaca"

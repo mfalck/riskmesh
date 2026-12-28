@@ -39,7 +39,7 @@ def opened(svc, risk, **fields):
 def decided(svc, risk, when=None, **fields):
     d = opened(svc, risk, **fields)
     return svc.decide_decision(d.id, "offline copy", "It is worth it", day(180), decided_by="Ann",
-                               **({"decided_on": when} if when else {}))
+                               **({"decided_on": when, "reference": "minutes"} if when else {}))
 
 
 def state(svc, today=None):
@@ -64,7 +64,8 @@ def test_a_decision_keeps_what_was_chosen_by_whom_why_and_the_figures(world):
     ({"options": OPTIONS[:1]}, "at least two options"), ({"chosen": "Something else"}, "one of the decision's own"),
     ({"reason": " "}, "why it was chosen"), ({"review_on": None}, "looked at again"),
     ({"decided_by": ""}, "who decided"), ({"decided_on": day(1)}, "in the future"),
-    ({"review_on": day(-1)}, "before it was decided"), ({"figures": []}, "Not part of deciding")])
+    ({"review_on": day(-1)}, "before it was decided"), ({"figures": []}, "Not part of deciding"),
+    ({"decided_on": day(-3)}, "written down")])
 def test_a_decision_without_what_it_needs_is_refused(world, change, message):
     svc, risk, _, _ = world
     d = opened(svc, risk, options=change.pop("options", OPTIONS))

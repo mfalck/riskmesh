@@ -96,6 +96,38 @@ stored, no figure of the risk model depends on them, and there is no new package
 
 ### Corrected
 
+- **Trend and forecast** count only real measurements, not the months filled in
+  between them; a long gap stops the history there, and a KRI that never varied
+  gets no forecast. Incidents that only share a season with a KRI are not said
+  to follow it, and skewed figures are called unusual less often.
+- **Comparing suppliers and units**: several cases in one record count as fewer
+  than as many on their own, so a difference is claimed less often. The page
+  says that one that reports less looks better.
+- **What pays**: the investment plan names the best set when every set can be
+  tried, says when a better one may exist, and says when a control has no price.
+  *Worth knowing* says why its answer can differ.
+- **The risk register** shows the chance a year and what an event costs, and
+  says that exact figures rest on judgements. The two are the last columns of
+  the CSV file.
+- **Customer reports**: penalties, open points and exit can be left out of a
+  draft (`--leave-out`, `leave_out`). After a restore, what customers could
+  fetch is withdrawn until someone releases it again.
+- **The management report** asks for a decision on suppliers with a serious
+  point, and names a responsible person that is not in RiskMesh.
+- **Controls** on the overview are counted: how many passed their latest test,
+  instead of one average.
+- Dates in a file are read one way in the whole file.
+- With segregation of duties on, someone else than who recorded a decision takes
+  it, and someone else looks back on it. A decision from an earlier day needs
+  where it is written down, as the figures kept with it are today's.
+- `riskmesh sync` keeps the link to our own control when the wording of what a
+  report expects of us is corrected, links a carved-out supplier that is
+  registered, and takes end dates from the contract itself, saying so when
+  ContractMesh has two. **With ContractMesh connected, a customer's contract
+  dates are changed there.**
+- *Compare* says what it compares, and what is missing in the data about
+  suppliers is called *To look at*, not findings.
+
 - **A KRI about vulnerabilities has no value when nobody has looked.** Without a
   scan, or when the newest is more than 45 days old, it is *no data* and says
   why, where it was green before. Set the limit on the KRI (`max_scan_age`) if

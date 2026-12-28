@@ -41,7 +41,7 @@ from scipy import stats as sps
 
 from .trees import Boosting, Forest, isolation_scores
 
-VERSION = "forecast-2"
+VERSION = "forecast-3"         # 3: months filled in are no measurements
 LEAST = 12                      # measurements before anything is said of what comes
 NEEDS = {"simple": LEAST, "drift": LEAST, "smoothing": LEAST, "linear": LEAST, "forest": 36, "boosting": 48}
 NAMES = tuple(NEEDS)
@@ -50,6 +50,7 @@ FIRST = 8                       # what the first trial forecast has seen
 GAIN = 0.05                     # how much closer than the simple guess a method has to be
 LEVEL = 0.8                     # of the forecast's interval
 LAGS = 3
+GAP = 3                         # measurements missing in a row: with more, only what comes after them is used
 WALKS = 1.3                     # below this (von Neumann's ratio) what is left after the line may be a walk
 EVENTS_LEAST, MONTHS_LEAST = 10, 24
 UNUSUAL_MONTHS = 24
@@ -81,15 +82,37 @@ def even_series(points: Dict[int, float]) -> Tuple[List[int], List[float], int, 
     return months, [float(v) for v in values], step, filled
 
 
+def measured(points: Dict[int, float], months: Sequence[int], step: int) -> List[bool]:
+    """Which of the even steps have a measurement of their own; the others were filled in."""
+    return [any(abs(m - a) <= step // 2 for a in points) for m in months]
+
+
+def since_gap(points: Dict[int, float]) -> Tuple[Dict[int, float], int]:
+    """The measurements after the last long gap (more than GAP missing in a row), and how many are before it."""
+    at = sorted(points)
+    if len(at) < 2:
+        return dict(points), 0
+    gap = float(np.median(np.diff(at)))
+    step = min(AHEAD, key=lambda s: abs(s - gap))
+    start = next((i for i in range(len(at) - 1, 0, -1) if at[i] - at[i - 1] > (GAP + 1) * step), 0)
+    return {m: points[m] for m in at[start:]}, start
+
+
 # -- the trend -------------------------------------------------------------------------------------
 
-def trend(values: Sequence[float], step: int = 1) -> Optional[Dict[str, Any]]:
-    """The line through the measurements: the change a month with its 90% interval, and whether it is clear."""
+def trend(values: Sequence[float], step: int = 1, real: Optional[Sequence[bool]] = None) -> Optional[Dict[str, Any]]:
+    """
+    The line through the measurements: the change a month with its 90% interval, and whether it is clear. `real`: which
+    of the values were measured; those filled in between them do not count.
+    """
     y = np.asarray(values, dtype=float)
+    t = np.arange(len(y)) * float(step)
+    if real is not None:
+        y, t = y[np.asarray(real, dtype=bool)], t[np.asarray(real, dtype=bool)]
     n = len(y)
     if n < LEAST:
         return None
-    t = np.arange(n) * float(step)
+    apart = float(t[-1] - t[0]) / (n - 1)
     tc = t - t.mean()
     slope = float(tc @ y / (tc @ tc))
     rest = y - y.mean() - slope * tc
@@ -105,7 +128,7 @@ def trend(values: Sequence[float], step: int = 1) -> Optional[Dict[str, Any]]:
         d = np.diff(y) - np.diff(y).mean()
         # how far the walk itself goes: noise in a measurement is taken back in the next one, and does not count
         pace = float(d @ d) + 2 * sum((1 - lag / 4) * float(d[lag:] @ d[:-lag]) for lag in (1, 2, 3))
-        walk = math.sqrt(1.2 / n * max(pace, 0.0) / (n - 2)) / step
+        walk = math.sqrt(1.2 / n * max(pace, 0.0) / (n - 2)) / apart
     wide = max(float(sps.t.ppf(0.95, count - 2)) * error, float(sps.t.ppf(0.95, n - 2)) * walk)
     whole = float(((y - y.mean()) ** 2).sum())
     return {"a_month": slope, "low": slope - wide, "high": slope + wide, "clear": abs(slope) > wide,
@@ -177,6 +200,18 @@ def _tried(name: str, y: np.ndarray, ahead: int, low: Optional[float], high: Opt
     return out
 
 
+def _judged(errors: np.ndarray, own: np.ndarray) -> np.ndarray:
+    """Only the forecasts made from a measurement, against a measurement: what was filled in has seen what came after."""
+    if own.all():
+        return errors
+    out = errors.copy()
+    for i in range(FIRST, len(own)):
+        for h in range(out.shape[1]):
+            if not own[i - 1] or i + h >= len(own) or not own[i + h]:
+                out[i - FIRST, h] = np.nan
+    return out
+
+
 def _spread(errors: np.ndarray, ahead: int) -> np.ndarray:
     """The usual size of the error at each step ahead: never smaller further away."""
     one = math.sqrt(float(np.nanmean(errors[:, 0] ** 2)))
@@ -189,21 +224,25 @@ def _spread(errors: np.ndarray, ahead: int) -> np.ndarray:
 
 
 def forecast(values: Sequence[float], step: int = 1, green: Optional[float] = None, red: Optional[float] = None,
-             higher_is_better: bool = False, least: Optional[float] = None, most: Optional[float] = None
-             ) -> Dict[str, Any]:
+             higher_is_better: bool = False, least: Optional[float] = None, most: Optional[float] = None,
+             real: Optional[Sequence[bool]] = None) -> Dict[str, Any]:
     """
     The forecast by the method that has been closest on these measurements, and how each method did. `least` and
-    `most`: what the KRI cannot pass, e.g. 0 and 100 for a share.
+    `most`: what the KRI cannot pass, e.g. 0 and 100 for a share. `real`: which values were measured; those filled in
+    between them do not count, and no method is judged on them. One that has never varied gets no forecast: how much it
+    can move is not known.
     """
     y = np.asarray(values, dtype=float)
-    n, ahead = len(y), AHEAD[step]
-    if n < LEAST:
-        return {"enough": False, "needs": LEAST, "has": n, "methods": [], "points": []}
+    own = np.ones(len(y), dtype=bool) if real is None else np.asarray(real, dtype=bool)
+    n, ahead = int(own.sum()), AHEAD[step]
+    if n < LEAST or np.ptp(y[own]) == 0:
+        return {"enough": False, "needs": LEAST, "has": n, "methods": [], "points": [], "varies": n < LEAST}
     look = min(ahead, 3)     # judged on the nearest steps: further ahead there are few trials
     usable = [m for m in NAMES if n >= NEEDS[m]]
-    errors = {m: _tried(m, y, ahead, least, most) for m in usable}
-    missed = {m: np.nanmean(np.abs(e[:, :look]), axis=1) if m in ("simple", "drift", "smoothing", "linear")
-              else np.array([np.nan if np.isnan(r).all() else float(np.nanmean(np.abs(r))) for r in e[:, :look]])
+    errors = {m: _judged(_tried(m, y, ahead, least, most), own) for m in usable}
+    if int((~np.isnan(errors["simple"][:, 0])).sum()) < 3:     # too few that follow each other to judge a method on
+        return {"enough": False, "needs": LEAST, "has": n, "methods": [], "points": [], "varies": True, "apart": True}
+    missed = {m: np.array([np.nan if np.isnan(r).all() else float(np.nanmean(np.abs(r))) for r in e[:, :look]])
               for m, e in errors.items()}
     rows, chosen, best = [], "simple", math.inf
     for m in NAMES:
@@ -211,14 +250,17 @@ def forecast(values: Sequence[float], step: int = 1, green: Optional[float] = No
             rows.append({"method": m, "tried": False, "needs": NEEDS[m], "gain": None, "beats": False})
             continue
         both = ~np.isnan(missed[m])
-        base, own = missed["simple"][both], missed[m][both]
-        better = base - own
+        if not both.any():
+            rows.append({"method": m, "tried": False, "needs": NEEDS[m], "gain": None, "beats": False})
+            continue
+        base, off = missed["simple"][both], missed[m][both]
+        better = base - off
         gain = float(better.mean() / base.mean()) if base.mean() > 0 else 0.0
         # trials from neighbouring months overlap, so they count as fewer
         chance = float(better.std(ddof=1)) / math.sqrt(max(len(better) / look, 2.0)) if len(better) > 2 else math.inf
         beats = m != "simple" and gain >= GAIN and float(better.mean()) > chance
         rows.append({"method": m, "tried": True, "needs": NEEDS[m], "trials": int(both.sum()),
-                     "missed_by": float(own.mean()), "gain": gain, "beats": beats})
+                     "missed_by": float(off.mean()), "gain": gain, "beats": beats})
         if beats and 1.0 - gain < best:
             best, chosen = 1.0 - gain, m
     said = _within(METHODS[chosen](y, ahead), least, most)
@@ -240,7 +282,7 @@ def forecast(values: Sequence[float], step: int = 1, green: Optional[float] = No
         sign = -1.0 if higher_is_better else 1.0
         if sign * y[-1] < sign * red:
             crosses = next(((h + 1) * step for h in range(ahead) if sign * float(said[h]) >= sign * red), None)
-    return {"enough": True, "needs": LEAST, "has": n, "chosen": chosen, "level": LEVEL, "methods": rows,
+    return {"enough": True, "needs": LEAST, "has": n, "varies": True, "chosen": chosen, "level": LEVEL, "methods": rows,
             "points": points, "red_in_months": crosses}
 
 
@@ -265,7 +307,8 @@ def _poisson(x: np.ndarray, y: np.ndarray) -> Tuple[np.ndarray, np.ndarray, floa
 def follows(kri: Dict[int, float], events: Dict[int, int], first_month: int, last_month: int) -> Dict[str, Any]:
     """
     Whether the events of a month follow the KRI the month before. events: the count by month number; a month in
-    between without one had none. The ratio is for a rise of one usual step (a standard deviation) of the KRI.
+    between without one had none. The ratio is for a rise of one usual step (a standard deviation) of the KRI. Two
+    things that both follow the year look related, so the relation must also be there with the time of year counted.
     """
     months = [m for m in range(first_month, last_month + 1) if m - 1 in kri]
     x = np.array([kri[m - 1] for m in months], dtype=float)
@@ -286,6 +329,8 @@ def follows(kri: Dict[int, float], events: Dict[int, int], first_month: int, las
         lo, mid, hi = (math.exp(min(max(float(beta[1]) + k * error, -30.0), 30.0)) for k in (-wide, 0.0, wide))
         return {"ratio": mid, "low": lo, "high": hi, "clear": lo > 1 or hi < 1, "extra": extra}
     alone, with_time = fit([level, z]), fit([level, z, clock])
+    turn = 2 * math.pi * np.array([m % 12 for m in months]) / 12
+    with_season = fit([level, z, clock, np.sin(turn), np.cos(turn)])
     # what would have been said month by month, against the average until then
     score = []
     for i in range(max(12, len(z) // 2), len(z)):
@@ -297,10 +342,12 @@ def follows(kri: Dict[int, float], events: Dict[int, int], first_month: int, las
         score.append((y[i] * math.log(said) - said) - (y[i] * math.log(usual) - usual))
     predicts = bool(score) and float(np.mean(score)) > 0
     same_way = (alone["ratio"] > 1) == (with_time["ratio"] > 1)
+    in_season = with_season["clear"] and (alone["ratio"] > 1) == (with_season["ratio"] > 1)
+    related = alone["clear"] and with_time["clear"] and same_way and predicts
     return {**out, "enough": True, "a_step": one, "ratio": alone["ratio"], "low": alone["low"], "high": alone["high"],
             "clear": alone["clear"], "clear_with_time": with_time["clear"] and same_way, "with_time": with_time,
             "predicts": predicts, "varies_more": alone["extra"],
-            "follows": alone["clear"] and with_time["clear"] and same_way and predicts}
+            "season": related and not in_season, "follows": related and in_season}
 
 
 # -- unusual months ---------------------------------------------------------------------------------
@@ -314,14 +361,35 @@ def _robust(v: np.ndarray) -> np.ndarray:
     return np.asarray((v - middle) / size)
 
 
+def _evened(y: np.ndarray) -> np.ndarray:
+    """
+    The values on a scale where counts and amounts lie evenly about their middle: the square root for whole numbers,
+    the logarithm for other values above 0. As they are when some are negative.
+    """
+    if y.min() < 0:
+        return y
+    if np.all(y == np.round(y)):
+        return np.asarray(2 * np.sqrt(y + 0.375))
+    return np.asarray(np.log(y)) if y.min() > 0 else np.asarray(np.sqrt(y))
+
+
 def unusual_values(values: Sequence[float], limit: float = 4.0) -> List[int]:
-    """The places of the values that are far from the rest, after the trend is taken out."""
+    """
+    The places of the values that are far from the rest, after the trend is taken out: both as they are and evened out
+    (_evened), as a count of rare events or an amount often has a few that are much larger than the rest.
+    """
     y = np.asarray(values, dtype=float)
     if len(y) < LEAST or np.ptp(y) == 0:
         return []
     t = np.arange(len(y), dtype=float)
     slope = float(sps.theilslopes(y, t)[0])    # a line that one outlier does not tilt
-    return [int(i) for i in np.nonzero(np.abs(_robust(y - slope * t)) > limit)[0]]
+    far = np.abs(_robust(y - slope * t)) > limit
+    if far.any():
+        z = _evened(y)
+        far &= np.abs(_robust(z - float(sps.theilslopes(z, t)[0]) * t)) > limit
+        if y.min() >= 0 and np.all(y == np.round(y)) and np.median(y) == 0:   # rare events: two in a month can be chance
+            far &= sps.poisson.sf(y - 1, y.mean()) * len(y) < 0.05
+    return [int(i) for i in np.nonzero(far)[0]]
 
 
 def unusual_months(series: Dict[str, Dict[int, float]], seed: int = 42) -> Dict[str, Any]:

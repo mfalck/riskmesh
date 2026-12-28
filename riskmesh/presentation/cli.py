@@ -1210,7 +1210,7 @@ def _customer_release(args, svc: RiskService, cust) -> int:
             print(f"Nothing has been prepared for {cust.name}.")
         return 0
     if args.action == "prepare":
-        r = svc.prepare_customer_release(cust.id)
+        r = svc.prepare_customer_release(cust.id, args.leave_out or ())
         print(f"Draft {r.number} for {cust.name} is stored. Read it before you publish it:  riskmesh third-party "
               f"release read \"{cust.name}\" --file report.docx")
         return 0
@@ -2134,6 +2134,8 @@ def build_parser() -> argparse.ArgumentParser:
     tpl.add_argument("--file", help="read: the file to write, .docx (Word) or .html")
     tpl.add_argument("--language", choices=["en", "da"], default="en", help="read: the report's language (default en)")
     tpl.add_argument("--reason", help="withdraw: why (recorded)")
+    tpl.add_argument("--leave-out", action="append", choices=["penalties", "open_points", "exit"],
+                     help="prepare: leave this out; the report says so (can be given more than once)")
     tpo = tp_sub.add_parser("token", help="a token with which a customer fetches the report released to it, and "
                                           "nothing else")
     tpo.add_argument("action", choices=["list", "create", "revoke"])
@@ -3711,7 +3713,7 @@ def run(args, svc: RiskService) -> int:
         if paying:
             print("\nPays for itself if its risks happen at least:")
             for c in paying:
-                print(f"  {c['name'][:37]:<38}{how_often(c['needed_frequency']):<24}"
+                print(f"  {c['name'][:37]:<38}{how_often(c['needed_frequency']) if c['priced'] else 'price missing':<24}"
                       f"estimated {how_often(c['frequency_without'])}")
             print()
         for m in v["not_quantified"]:

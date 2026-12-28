@@ -135,6 +135,8 @@ class EvidenceRules:
                 self._check_duties("deleting a decision", self.created_by(d.kind, d.id))
             return
         if before is None or not before.decided_on:
+            if d.decided_on and before is not None:
+                self._check_duties("taking a decision", self.created_by(d.kind, d.id))
             if d.decided_on and d.decided_on < (date.today() - timedelta(days=BACKDATED_DAYS)).isoformat():
                 self._need_reason(f"The decision is from {d.decided_on}, more than {BACKDATED_DAYS} days ago, but the "
                                   "figures kept with it are today's")
@@ -145,6 +147,7 @@ class EvidenceRules:
             allowed.add("control_ids")
         if len(d.reviews) == len(before.reviews) + 1 and d.reviews[:-1] == before.reviews:
             allowed |= {"reviews", "review_on", "figures"}
+            self._check_duties("looking back at a decision", self.last_set_by(d.kind, d.id, "decided_on"))
         if before.withdrawn_on:
             allowed.discard("withdrawn_on")
         if changed - allowed:

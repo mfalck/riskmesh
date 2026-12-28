@@ -28,7 +28,8 @@ OWNED: Dict[str, Tuple[str, FrozenSet[str]]] = {
     Supplier.kind: ("ContractMesh", ALL),
     Service.kind: ("ContractMesh", frozenset({"name", "description", "criticality", "supplier_ids", "rto_hours",
                                               "rpo_hours", "ict_service_type", "data_locations"})),
-    Customer.kind: ("ContractMesh", frozenset({"name", "notes", "sector", "regulations", "critical_function",
+    Customer.kind: ("ContractMesh", frozenset({"name", "notes", "sector", "regulations", "critical_function", "contract_start",
+                                                     "contract_end",
                                                "service_ids", "contract_value", "notification_hours", "audit_rights",
                                                "exit_support", "penalty_per_hour", "penalty_grace_hours",
                                                "penalty_cap", "penalty_annual_cap"})),
@@ -240,6 +241,24 @@ def customer_terms(agreements: List[Dict[str, Any]]) -> Dict[str, Any]:
             "penalty_cap": cap("penalty_cap"), "penalty_annual_cap": cap("penalty_annual_cap")}
 
 
+def _contract_period(agreements: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """The first and last day of the contracts behind a customer's agreements; nothing when ContractMesh has none."""
+    dated = [a["contract"] for a in agreements if a.get("contract")]
+    starts, ends = ([d[k] for d in dated if d.get(k)] for k in ("start", "end"))
+    return {**({"contract_start": min(starts)} if starts else {}),
+            **({"contract_end": max(ends)} if ends and len(ends) == len(dated) else {})}
+
+
+def _supplier_end(s: Dict[str, Any], notes: List[str]) -> Optional[str]:
+    """When the agreement with a supplier ends: the date in the contract, if there is one; and it says when the two
+    dates in ContractMesh differ."""
+    own, agreed = s.get("contract_end"), s.get("contracts_until")
+    if own and agreed and own != agreed:
+        notes.append(f"{s['name']}: ContractMesh has two end dates, {own} on the supplier and {agreed} in the contract; "
+                     "the one in the contract is used")
+    return agreed or own
+
+
 def _ended_contracts(client: Any, agreements: List[Dict[str, Any]]) -> Dict[str, str]:
     """The contracts behind these agreements that are expired or terminated: id -> name."""
     if not any(a.get("contract_id") for a in agreements):
@@ -302,8 +321,8 @@ def _person_id(svc: Any, name: Optional[str]) -> Optional[str]:
     if not name:
         return None
     from ..domain.models import Person
-    found = [p for p in svc.repo.list(Person) if p.name == name]
-    return found[0].id if found else None
+    found = [p for p in svc.repo.list(Person) if p.name.strip().casefold() == name.strip().casefold()]
+    return found[0].id if len(found) == 1 else None
 
 
 def sync_status(svc: Any, contractmesh_url: Optional[str], assurancemesh_url: Optional[str],
@@ -401,7 +420,7 @@ def _pull(svc: Any, contractmesh_url: Optional[str], assurancemesh_url: Optional
                     "processes_personal_data": bool(s.get("processes_personal_data")),
                     "data_locations": s.get("data_locations") or [], "certifications": s.get("certifications") or [],
                     "subcontractor_ids": s.get("subcontractor_ids") or [], "contract_start": s.get("contract_start"),
-                    "contract_end": s.get("contract_end"), "next_review": s.get("next_review"),
+                    "contract_end": _supplier_end(s, notes), "next_review": s.get("next_review"),
                     "exit_plan": s.get("exit_plan"), "exit_weeks": s.get("exit_weeks"),
                     "exit_cost": s.get("exit_cost"), "exit_alternative": s.get("exit_alternative"),
                     "exit_tested": s.get("exit_tested")}, counts)
@@ -414,7 +433,7 @@ def _pull(svc: Any, contractmesh_url: Optional[str], assurancemesh_url: Optional
                     notes.append(f"{cu['name']}: has more than one agreement with a penalty. RiskMesh has one set of "
                                  "terms per customer, so they are added up: an upper bound")
                 fields = _as_there(Customer, cu, ("name", "notes", "sector", "regulations", "critical_function"))
-                _upsert(svc, Customer, cu["id"], {**fields, **customer_terms(mine)}, counts)
+                _upsert(svc, Customer, cu["id"], {**fields, **customer_terms(mine), **_contract_period(mine)}, counts)
             missing.extend(_missing(svc, {Customer: [x["id"] for x in customers], Service: [x["id"] for x in services],
                                           Supplier: [x["id"] for x in suppliers]}, remove_missing))
             _record(svc, "ContractMesh", c, head_c, counts, len(missing))
@@ -497,6 +516,7 @@ def _pull(svc: Any, contractmesh_url: Optional[str], assurancemesh_url: Optional
                                         f.get("source"), "OTHER"),
                     "found_at": f.get("found_on"), "due_at": f.get("due"), "closed_at": f.get("closed_on"),
                     "owner_id": _person_id(svc, f.get("owner")),
+                    "owner_name": None if _person_id(svc, f.get("owner")) else f.get("owner"),
                     "accepted_on": accepted.get("decided_on"), "accepted_by": accepted.get("decided_by"),
                     "accepted_until": accepted.get("until"),
                     "acceptance_reason": accepted.get("justification")}, counts)
@@ -504,7 +524,13 @@ def _pull(svc: Any, contractmesh_url: Optional[str], assurancemesh_url: Optional
                 if r["subject"]["id"] not in {s.id for s in svc.repo.list(Supplier)}:
                     continue    # a supplier RiskMesh does not have (yet): comes with the next sync of ContractMesh
                 known_report = svc.repo.get(AssuranceReport, r["id"])
-                ours = {c["text"]: c.get("control_ids") or [] for c in (known_report.cuecs if known_report else [])}
+                kept = known_report.cuecs if known_report else []
+                ours = {c["text"]: c.get("control_ids") or [] for c in kept}
+                by_id = {c["id"]: c.get("control_ids") or [] for c in kept if c.get("id")}
+                # with its id there, a link stays when the text is corrected; an AssuranceMesh from before has none
+                asked = r.get("user_entity_refs") or [{"text": t} for t in r.get("user_entity_controls") or []]
+                left_out = [x.strip() for x in (r.get("carve_outs") or "").split(";") if x.strip()]
+                registered = {x.name.strip().casefold(): x.id for x in svc.repo.list(Supplier)}
                 tested = known_report.controls if known_report else []
                 excepted: Dict[str, Any] = {}
                 if all(c.get("from") == "AssuranceMesh" for c in tested):   # none read from the PDF here
@@ -521,10 +547,11 @@ def _pull(svc: Any, contractmesh_url: Optional[str], assurancemesh_url: Optional
                     "opinion": (r.get("opinion") or "").lower() if r.get("opinion") in
                     ("UNQUALIFIED", "QUALIFIED", "ADVERSE", "DISCLAIMER") else None,
                     "subservice_method": "carve-out" if r.get("carve_outs") else None,
-                    "subservice_organisations": [x.strip() for x in (r.get("carve_outs") or "").split(";")
-                                                 if x.strip()],
-                    "cuecs": [{"text": t, "control_ids": ours.get(t, [])}
-                              for t in r.get("user_entity_controls") or []], **excepted}, counts)
+                    "subservice_organisations": [x for x in left_out if x.casefold() not in registered],
+                    "subservice_supplier_ids": [registered[x.casefold()] for x in left_out if x.casefold() in registered],
+                    "cuecs": [{**({"id": x["id"]} if x.get("id") else {}), "text": x["text"],
+                               "control_ids": by_id.get(x.get("id"), ours.get(x["text"], []))} for x in asked],
+                    **excepted}, counts)
             gone.extend(_missing(svc, {
                 Finding: [x["id"] for x in findings], AssuranceReport: [x["id"] for x in reports],
                 ControlEvent: [t["id"] for d in details.values() for t in d.get("tests") or []],

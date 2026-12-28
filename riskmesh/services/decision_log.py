@@ -148,7 +148,7 @@ class DecisionLog(ServiceCore):
                         **optional: Any) -> Decision:
         """
         Records what somebody decided: the option, why, and when to look at it again. Give `decided_by` (a name) or
-        `decided_by_id` (a person here); `decided_on` is today unless given. What the risks cost now, and where the
+        `decided_by_id` (a person here); `decided_on` is today unless given; an earlier day needs a `reference`. What the risks cost now, and where the
         signals stand, are kept with it.
         """
         d = self.get_decision(decision_id)
@@ -163,6 +163,9 @@ class DecisionLog(ServiceCore):
         optional["decided_on"] = optional.get("decided_on") or date.today().isoformat()
         if not optional.get("reference"):
             optional.pop("reference", None)
+            if (self._day(optional["decided_on"], "decided_on") or "") < date.today().isoformat() and not d.reference:
+                raise ValidationError("A decision from an earlier day needs where it is written down (reference): the "
+                                      "figures kept with it are today's.")
         return self._update(Decision, decision_id, {"chosen": chosen, "reason": reason, "review_on": review_on,
                                                     "figures": self._figures_now(d), **optional})
 

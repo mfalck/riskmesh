@@ -386,10 +386,12 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
                             + ("" if result["ok"] else "; it did not pass verification"),
                             changes={"head": [replaced.hash if replaced else None, result["head_hash"]],
                                      "content_sha256": [None, backup.get("content_sha256")]})
+                held = self._hold_back_releases()
         finally:
             self._head = None  # a refused restore leaves the chain as it was; read its head again
             self._last_audit_ts = None
         return {"restored": counts, "verification": result, "lost_anchors": lost,
+                "releases_held_back": held,
                 "tokens_not_restored": len(content.get(ApiToken.kind) or [])}
 
     def _check_runs(self, entries: List[AuditEntry]) -> List[Dict[str, Any]]:
@@ -2357,6 +2359,15 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
     # Overviews for dashboards
     # =====================================================================
 
+    def control_test_counts(self) -> Dict[str, int]:
+        """The implemented controls by their latest completed test."""
+        tests = self.latest_control_tests()
+        out = {"PASSED": 0, "PARTIAL": 0, "FAILED": 0, "NOT_TESTED": 0}
+        for c in self.repo.list(Control):
+            if c.implementation_status == "IMPLEMENTED":
+                out[tests[c.id].status if c.id in tests else "NOT_TESTED"] += 1
+        return out
+
     def control_effectiveness(self) -> Optional[float]:
         """
         0-100. Based on the latest completed test of each tested control
@@ -2425,6 +2436,7 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
             "average_inherent_score": sum(inherent_scores) / len(inherent_scores) if risks else 0.0,
             "average_residual_score": sum(residual_scores) / len(residual_scores) if risks else 0.0,
             "control_effectiveness": effectiveness,
+            "control_tests": self.control_test_counts(),
             "risks_by_category": dict(Counter(r.category or "uncategorised" for r in risks).most_common()),
             "risks_by_severity": [{"level": lvl, "count": severity.get(lvl, 0)}
                                   for lvl in reversed(risk_model.SEVERITY_LEVELS)],
