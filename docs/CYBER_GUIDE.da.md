@@ -5,7 +5,8 @@ cybersikkerhedsrisici: fra trusler og svagheder til kontroller, fund,
 incidents og hvad ledelsen skal vide. Den bygger på
 [QUICK_GUIDE.da.md](QUICK_GUIDE.da.md) og bruger den opdigtede demovirksomhed
 (*Filer > Indlæs eksempeldata…*). Navnene i *kursiv* er sider i menuen til
-venstre, sådan som de hedder på dansk.
+venstre, sådan som de hedder på dansk. Klik på *Vis alle sider* nederst i
+menuen, hvis en side ikke er der.
 
 [English version](CYBER_GUIDE.md)
 

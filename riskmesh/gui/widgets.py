@@ -611,6 +611,7 @@ class NavTree(QTreeWidget):
         self.on_toggle = on_toggle
         self._rows: List[QTreeWidgetItem] = []
         self._heads: List[QTreeWidgetItem] = []
+        self._usual: Optional[set] = None        # the pages shown when not all are
         wanted = set(open_groups)
         for title, pages in groups:
             head = QTreeWidgetItem([title])
@@ -641,8 +642,24 @@ class NavTree(QTreeWidget):
         item = self.currentItem()
         return self._rows.index(item) if item in self._rows else -1
 
+    def show_only(self, rows: Optional[Iterable[int]], open_groups: Iterable[str] = ()) -> None:
+        """
+        Only these pages, all in open groups; None: every page, with these groups open. The page one is on stays, and
+        one that is opened from elsewhere comes back (setCurrentRow).
+        """
+        self._usual = None if rows is None else set(rows)
+        wanted, here = set(open_groups), self.currentRow()
+        for row, item in enumerate(self._rows):
+            item.setHidden(self._usual is not None and row not in self._usual and row != here)
+        for head in self._heads:
+            head.setHidden(all(head.child(i).isHidden() for i in range(head.childCount())))
+            head.setExpanded(self._usual is not None or head.data(0, Qt.UserRole) in wanted
+                             or any(head.child(i) is self.currentItem() for i in range(head.childCount())))
+
     def setCurrentRow(self, row: int) -> None:
         item = self._rows[row]
+        item.setHidden(False)
+        item.parent().setHidden(False)
         item.parent().setExpanded(True)          # a page is never hidden in a shut group
         self.setCurrentItem(item)
 
@@ -653,7 +670,7 @@ class NavTree(QTreeWidget):
     def _clicked(self, item: QTreeWidgetItem, _column: int) -> None:
         if item in self._heads:
             item.setExpanded(not item.isExpanded())
-            if self.on_toggle is not None:
+            if self.on_toggle is not None and self._usual is None:     # with few pages it is not the lasting choice
                 self.on_toggle(self.open_groups())
 
     def _changed(self, current: Optional[QTreeWidgetItem], _previous: Any) -> None:

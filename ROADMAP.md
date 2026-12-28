@@ -1,6 +1,6 @@
 # RiskMesh roadmap
 
-As of 25 December 2026. RiskMesh is one of four programs. What concerns contracts, controls, findings, follow-up and
+As of 28 December 2026. RiskMesh is one of four programs. What concerns contracts, controls, findings, follow-up and
 policies, and the order across the programs, is in
 [the shared roadmap](https://github.com/mfalck/coremesh/blob/main/ROADMAP.md). This one is about the risks and the
 calculation. What was built and when is in the [CHANGELOG](CHANGELOG.md).
@@ -41,6 +41,31 @@ Version 1.0.0 was released on 13 December 2026. On `main`:
 
 ## Next
 
+### First: figures and reports that cannot be misread
+
+From a review in December 2026. What gave a wrong figure or conclusion is corrected; this is what is left.
+
+- **Early signals**
+  - Only real measurements count towards a trend and a forecast, not the months filled in between them, and a large gap stops
+    it. Measurements that never varied do not give a forecast without uncertainty.
+  - *Compare* counts records, or allows for several cases in one, before it says that suppliers differ. It says where it is
+    shown that the one who reports less looks better.
+  - Seasons are named when incidents seem to follow a KRI, and skewed figures are not called unusual so often.
+- **One answer to what pays**: the investment plan, *Best sets* and *Worth knowing* on the same basis, or with the
+  difference explained. The plan says when a better set may exist, and a control without a price says so.
+- **Reports**
+  - The risk register shows the chance a year, so that a rare and large risk does not look free.
+  - Sections of the customer report can be left out before it is exported.
+  - Suppliers without an exit plan or with an overdue review are among what management must decide.
+  - "Calculated exactly" says that the estimates are still judgements, and an empty register is not called up to date.
+- **What comes from the other programs**: a responsible person who is not in RiskMesh is named instead of left out.
+- **The card *Control effectiveness*** shows how many controls passed, failed and were not tested, instead of one average.
+- **Imports and restores**: one reading of the dates in a file, and released customer reports are looked at again after a
+  restore.
+- **Decision log**: segregation of duties for deciding and looking back, and a reason for dating a decision back.
+
+### Then
+
 1. **The multi-year horizon** ([docs/HORIZON.md](docs/HORIZON.md)), for risks whose chance rises over time, such as
    post-quantum cryptography. The inputs and the exact projection are built, but no client shows them yet. Left: the results
    and the cost of waiting in the command line and the API, a page with the curves, and an example in the demo data.
@@ -54,7 +79,7 @@ Version 1.0.0 was released on 13 December 2026. On `main`:
      expert already used it. A mean is never used as a median, and a spread is never made up.
    - Overlaps are never merged automatically, and the exploited list is never used as a frequency.
 4. **What the figures still leave out**
-   - Reverse stress tests: the likeliest combinations of events that take the loss beyond appetite, as scenarios to discuss.
+   - Reverse stress tests are built (*What breaks the limit*). Left: a combination it finds kept as a scenario to discuss.
    - The sensitivity of the correlations.
    - Uncertainty ranges stored with the analysis runs.
    - Insurance: several layers on one risk, and an insurer that does not pay.
