@@ -103,10 +103,10 @@ Candidates, roughly in order of value:
   - How robust each set is when the uncertainty of the estimates is counted: sets close to the front can be equally good.
   - A chart of the front, with the plan within the budget shown as a point on or below it.
 - **Hierarchical Bayesian calibration of losses**: as is done for how often something happens (*Compare…*), also for what it costs.
-- **Driver networks**: drivers that affect each other, with interventions propagated through the network.
+- **Driver networks**: drivers that affect each other, with interventions propagated through the network. *Common causes* has the drivers and their risks, but no links between drivers.
 - **Global sensitivity analysis** (e.g. Sobol): which assumptions drive the result, including their interactions.
 - **Machine learning only where data is plentiful** (e.g. vulnerability scans), for triage and suggestions, never as the estimate itself.
-  - Which vulnerabilities will not be fixed in time: logistic regression first, then a random forest or gradient boosting if it does better.
+  - Which vulnerabilities will not be fixed in time: the logistic regression is built (*Fixed too late*). Next a random forest or gradient boosting, if it does better.
   - Which hosts or suppliers stand out from the others: an isolation forest.
 
 The methods themselves are there (`riskmesh/domain/trees.py`, no new package), used for the forecasts of KRIs. What is left

@@ -135,6 +135,7 @@ def test_a_bad_distribution_that_is_already_stored_is_named_and_can_be_corrected
 READS_WITH_POST = {"/api/simulations", "/api/simulations/compare", "/api/simulations/tail", "/api/drivers/what-if",
                    "/api/simulations/bounds", "/api/simulations/sensitivity",
                    "/api/simulations/uncertainty", "/api/simulations/value-of-information", "/api/model-card", "/api/scenarios/try", "/api/analysis/prepare",
+                   "/api/simulations/reverse-stress", "/api/common-causes", "/api/expert-weights",
                    "/api/runs/{run_id}/reproduce"}
 ADMIN = {("POST", "/api/periods/{key}/close"), ("POST", "/api/periods/{key}/reopen"),
          ("POST", "/api/audit-log/anchor"), ("POST", "/api/vulnerabilities/rebuild"),

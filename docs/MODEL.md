@@ -726,6 +726,36 @@ in a known direction.
 - **Best sets of controls** (`riskmesh best-sets`): every combination of up to 8
   controls; with more, those not beaten so far are built on, so a better set can be
   missed, and it says so.
+- **What breaks a limit** (`riskmesh reverse-stress`,
+  `riskmesh/domain/reverse_stress.py`): 100,000 simulated years after controls,
+  before insurance. A year over the limit is put down to the fewest risks that
+  reach it together, the largest first. The factor on the losses is found exactly
+  among those years, and checked against one risk whose answer is known. Fewer
+  than 50 such years are said to be few. It knows no way that no risk describes.
+- **Weak links** (`riskmesh weak-links`, `riskmesh/domain/network.py`): counted
+  through the registered links with the same rules for backups as the supplier
+  page, which the tests compare it with. Where most passes through is Brandes'
+  betweenness. It says what fails with a supplier, not how likely that is.
+- **Vulnerabilities fixed too late** (`riskmesh late-fixes`,
+  `riskmesh/domain/late.py`): a logistic regression with a ridge penalty on what
+  was known the day each was first seen. It needs 100 with a known outcome, 20 late
+  and 20 in time, on 10 days. Each part of the past is foretold from what was known
+  before it, and the regression is used only when its squared error beats the share
+  late at each severity by 1.645 standard errors, with days as the units. On
+  made-up data it was used in none of 180 sets of pure noise, in 46 of 60 sets of
+  250 with a strong pattern, and in all of those with 600 or more. An outcome counts
+  as known only once it could have been late, else the quick ones would count first.
+- **Common causes** (`riskmesh common-causes`, `riskmesh/domain/causes.py`): the
+  drivers and the risks as the simulation has them, summed over a grid for up to 4
+  connected drivers and over 100,000 drawn years for more. Checked against an
+  integral and against 400,000 simulated years. Correlations are left out, and
+  drivers do not affect each other. It rests on the sensitivities you have stated.
+- **Weight of the experts** (`riskmesh expert-weights`,
+  `riskmesh/domain/cooke.py`): Cooke's classical model with the cut-off that does
+  best, and each question foretold with the weights found without it, compared with
+  counting all equally. Of 60 made-up panels of 5 with 15 questions the weights
+  beat equal counting on questions left out in 47%, though the two honest experts
+  got 94% of the weight. So it says when equal counting is as good.
 - **Seeds and the exact figure, on request** (`riskmesh bounds`). The same seed
   always gives the same figures, which checks the program; different seeds
   show whether the number of simulated years is enough for the P99 and the

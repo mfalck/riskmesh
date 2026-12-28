@@ -129,6 +129,7 @@ GET    /api/kris/overview                                                     vi
 GET    /api/kris/unusual-months                                               viewer
 GET    /api/kris/{kri_id}/outlook                                             viewer
 GET    /api/kris/{kri_id}/readings                                            viewer
+GET    /api/late-vulnerabilities                                              viewer
 GET    /api/lost-control-effects                                              viewer
 GET    /api/meta                                                              viewer
 GET    /api/methods                                                           viewer
@@ -208,6 +209,7 @@ GET    /api/users                                                             ad
 GET    /api/users/{user_id}/tokens                                            admin
 GET    /api/vulnerabilities                                                   viewer
 GET    /api/vulnerabilities/exploitable                                       viewer
+GET    /api/weak-links                                                        viewer
 GET    /api/weaknesses                                                        viewer
 GET    /api/weaknesses/{item_id}                                              viewer
 PATCH  /api/acceptances/{acceptance_id}                                       editor
@@ -259,6 +261,7 @@ POST   /api/benchmarks                                                        ed
 POST   /api/business-units                                                    editor
 POST   /api/business-units/{unit_id}/close                                    editor
 POST   /api/business-units/{unit_id}/reopen                                   editor
+POST   /api/common-causes                                                     viewer
 POST   /api/consequence-scales                                                editor
 POST   /api/control-events                                                    editor
 POST   /api/controls                                                          editor
@@ -278,6 +281,7 @@ POST   /api/driver-effects                                                    ed
 POST   /api/drivers                                                           editor
 POST   /api/drivers/what-if                                                   viewer
 POST   /api/drivers/{driver_id}/apply-kris                                    editor
+POST   /api/expert-weights                                                    viewer
 POST   /api/findings                                                          editor
 POST   /api/findings/import                                                   editor
 POST   /api/findings/preview                                                  editor
@@ -323,6 +327,7 @@ POST   /api/sheet-import/preview                                              ed
 POST   /api/simulations                                                       viewer
 POST   /api/simulations/bounds                                                viewer
 POST   /api/simulations/compare                                               viewer
+POST   /api/simulations/reverse-stress                                        viewer
 POST   /api/simulations/sensitivity                                           viewer
 POST   /api/simulations/tail                                                  viewer
 POST   /api/simulations/uncertainty                                           viewer

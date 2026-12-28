@@ -18,6 +18,30 @@
   under *Calculations*, `riskmesh worth-knowing` and
   `POST /api/simulations/value-of-information`. Nothing else changes.
 
+### Further questions
+
+Five questions that the registers and the estimates can answer together, under
+*Further questions* in the desktop application. They only read: nothing is
+stored, no figure of the risk model depends on them, and there is no new package.
+
+- **What breaks the limit** (a reverse stress test): which risks reach a loss you
+  cannot bear, alone or together, and how many times larger the losses must be
+  before it happens more often than you accept. `riskmesh reverse-stress`,
+  `POST /api/simulations/reverse-stress`.
+- **Weak links**: which supplier, subcontractor or asset takes most services down
+  with it, also when no service names it, which two only do so together, and
+  where most passes through. `riskmesh weak-links`, `GET /api/weak-links`.
+- **Fixed too late**: which open vulnerabilities will probably not be fixed in
+  time, by a logistic regression on your own scans. It is used only when it has
+  done better on your own past than the share late at each severity; else it says
+  what is missing. `riskmesh late-fixes`, `GET /api/late-vulnerabilities`.
+- **Common causes** (a Bayesian network of the drivers): how often several risks
+  happen in the same year, and, when one has happened, which others are now more
+  likely. `riskmesh common-causes`, `POST /api/common-causes`.
+- **Weight of the experts** (Cooke's classical model): whose estimates should
+  weigh most, from a file of questions with a known answer, and their combined
+  answers to the others. `riskmesh expert-weights`, `POST /api/expert-weights`.
+
 ### Early signals
 
 - **Trend and forecast for a KRI**: a linear regression with an interval, and a

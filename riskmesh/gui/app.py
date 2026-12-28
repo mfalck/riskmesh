@@ -67,6 +67,7 @@ from .pages import (
     ThreatsPage,
     UsersPage,
 )
+from .questions import CommonCausesPage, ExpertWeightsPage, LateFixesPage, ReverseStressPage, WeakLinksPage
 from .theme import brand_pixmap
 from .views import AggregationPage, ConsequencesPage, HeatMapPage, InformationPage, OwnersPage, SensitivityPage
 from .widgets import DependenceBox, NavTree, guarded
@@ -80,6 +81,8 @@ class MainWindow(QMainWindow):
               ("Events and data", ["Incidents", "Risk events", "Findings", "Data", "Reference data"]),
               ("Calculations", ["Analysis", "Aggregation", "Sensitivity", "Worth knowing", "Non-monetary", "Scenarios",
                                 "Appetite", "Forecast checks", "Sandboxes"]),
+              ("Further questions", ["What breaks the limit", "Weak links", "Fixed too late", "Common causes",
+                                     "Weight of the experts"]),
               ("Reporting", ["Reports", "Decisions", "Decision log"]),
               ("Setup", ["Organisation", "Users", "Audit log"])]
     OPEN_GROUPS = ("Status", "Risk register")  # open until the user chooses otherwise
@@ -116,6 +119,11 @@ class MainWindow(QMainWindow):
                 "Aggregation": AggregationPage(self.svc, self.refresh_all),
                 "Sensitivity": SensitivityPage(self.svc, self.refresh_all),
                 "Worth knowing": InformationPage(self.svc, self.refresh_all),
+                "What breaks the limit": ReverseStressPage(self.svc, self.refresh_all),
+                "Weak links": WeakLinksPage(self.svc, self.refresh_all),
+                "Fixed too late": LateFixesPage(self.svc, self.refresh_all),
+                "Common causes": CommonCausesPage(self.svc, self.refresh_all),
+                "Weight of the experts": ExpertWeightsPage(self.svc, self.refresh_all),
                 "Non-monetary": ConsequencesPage(self.svc, self.refresh_all),
                 "Owners": OwnersPage(self.svc, self.refresh_all),
                 "Controls": ControlsPage(self.svc, self.refresh_all),

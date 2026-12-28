@@ -34,6 +34,7 @@ from urllib.parse import parse_qs, quote, unquote, urlencode
 
 from coremesh.http import correlation
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query, Request, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -1886,6 +1887,55 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         Not stored.
         """
         return svc.value_of_information(effect_factor, remaining)
+
+    @api.post("/simulations/reverse-stress", tags=["analysis"])
+    @needs("viewer")
+    @analysis
+    def reverse_stress_test(limit: Optional[float] = None, chance: Optional[float] = None, unit_id: Optional[str] = None):
+        """
+        What breaks a limit: how often a year costs `limit` or more, which risks reach it together, and how many times
+        larger the losses must be before it happens in more than `chance` of the years. Without a limit: from the
+        organisation's (or unit's) appetite. After controls, before insurance. Not stored.
+        """
+        return svc.reverse_stress_test(limit, chance, unit_id)
+
+    @api.post("/common-causes", tags=["analysis"])
+    @needs("viewer")
+    @analysis
+    def common_causes(body: s.CausesIn):
+        """
+        The drivers and their risks as a Bayesian network: how often several risks happen in the same year, and how likely
+        each is given the risks and the drivers' years that are known. Not stored.
+        """
+        return svc.common_causes(body.happened, body.not_happened, body.bad_years, body.good_years)
+
+    @api.get("/weak-links", tags=["analysis"])
+    @figures
+    def weak_links():
+        """
+        What each supplier, subcontractor and asset takes down when it fails, the pairs that only do so together, and the
+        places most ways to a customer pass through. Counted through the registered links.
+        """
+        return svc.weak_links()
+
+    @api.get("/late-vulnerabilities", tags=["analysis"])
+    @figures
+    def late_vulnerabilities(days: int = 30, limit: int = 100):
+        """
+        The open vulnerabilities that will probably not be fixed within `days`, by a logistic regression on your own scans.
+        Only when it has done better on your own past than the share late at each severity (`better`). Not stored.
+        """
+        return svc.late_vulnerabilities(days, limit)
+
+    @api.post("/expert-weights", tags=["analysis"])
+    @needs("viewer")
+    async def expert_weights(request: Request, filename: str = "experts.csv"):
+        """
+        Weighs experts by how their ranges held on questions with a known answer (Cooke's classical model). The request
+        body: a CSV or .xlsx with expert, question, low, middle, high, answer and scale. Not stored.
+        """
+        content = await _upload(request)
+        return await run_in_threadpool(svc.expert_weights, content, filename)
 
     @api.post("/model-card", tags=["analysis"])
     @needs("viewer")

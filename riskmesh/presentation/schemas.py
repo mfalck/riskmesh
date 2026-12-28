@@ -739,6 +739,13 @@ class DriverEffectOut(_Out):
     rationale: Optional[str] = None
 
 
+class CausesIn(_In):
+    happened: List[str] = Field(default_factory=list, description="ids of the risks that happened this year")
+    not_happened: List[str] = Field(default_factory=list, description="ids of the risks that did not")
+    bad_years: List[str] = Field(default_factory=list, description="ids of the drivers having a 1-in-10 bad year")
+    good_years: List[str] = Field(default_factory=list, description="ids of the drivers that are not")
+
+
 class WhatIf(_In):
     levels: Dict[str, float] = Field(..., description="driver id -> level to try")
 
