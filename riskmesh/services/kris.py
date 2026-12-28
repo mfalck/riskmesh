@@ -20,7 +20,7 @@ KRIs and findings: vulnerability scans, findings lists and key risk indicators.
 import base64
 import hashlib
 from datetime import date, timedelta
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 
 from ..domain import files
 from ..domain import kri as k
@@ -156,6 +156,9 @@ class KrisFindings(ServiceCore):
             if "severity" in e.params:
                 self._enum(str(e.params["severity"]).upper(), SEVERITIES, "params.severity")
                 e.params["severity"] = str(e.params["severity"]).upper()
+            age = e.params.get("max_scan_age", 1)
+            if isinstance(age, bool) or not isinstance(age, int) or not 1 <= age <= 3650:
+                raise ValidationError("params.max_scan_age must be a number of days from 1 to 3650.")
             for f in ("green", "red", "driver_at_green", "driver_at_red"):
                 v = getattr(e, f)
                 if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float))):
@@ -409,6 +412,14 @@ class KrisFindings(ServiceCore):
             _, data = self.import_file_content(f.id)
             out[f.id] = self._apply_scan(f, k.parse_scan(data, f.filename, f.received_at), ids)
         return out
+
+    def kri_unknown(self, vulnerabilities: List[Dict[str, Any]]) -> Callable[[Kri, str], Optional[str]]:
+        """Asks why a KRI has no value on a day, when what would show it is missing or too old."""
+        scans = [f.received_at for f in self.repo.list(ImportFile)
+                 if f.file_kind == "vulnerability_scan" and f.received_at]
+        data = self.exploit_data()
+        return lambda x, day: k.why_unknown(x.metric, x.params, day, vulnerabilities, scans, bool(data["kev"]),
+                                            bool(data["epss"]))
 
     def scanned_since(self) -> Optional[str]:
         """The day of the first archived scan; None without any."""
@@ -693,18 +704,23 @@ class KrisFindings(ServiceCore):
                 [f.to_dict() for f in self.repo.list(Finding)])
 
     def kri_overview(self, as_of: Optional[str] = None, months: int = 12) -> Dict[str, Any]:
-        """Every KRI now and month by month back, its status, and the driver levels the KRIs suggest."""
+        """
+        Every KRI now and month by month back, its status, and the driver levels the KRIs suggest. One about
+        vulnerabilities has no value without a scan, or when the newest is older than its `max_scan_age`; `why` says so.
+        """
         day = (as_of or date.today().isoformat())[:10]
         self._date(day, "as_of")
         months = max(0, min(int(months), 60))
         vulns, findings = self._kri_data()
+        unknown = self.kri_unknown(vulns)
         drivers = {d.id: d for d in self.repo.list(Driver)}
         dates = k.month_ends(day, months)
         rows = []
         by_driver: Dict[str, List[Tuple[str, float]]] = {}
         for x in self.list_kris():
             readings = [r.to_dict() for r in self.list_kri_readings(x.id)] if x.metric == "manual" else []
-            values = [k.metric_value(x.metric, x.params, d, vulns, findings, readings) for d in dates]
+            values = [None if unknown(x, d) else k.metric_value(x.metric, x.params, d, vulns, findings, readings)
+                      for d in dates]
             trend = [{"date": d, "value": v} for d, v in zip(dates, values)]
             value = values[-1]
             suggested = k.suggested_level(value, x.green, x.red, x.driver_at_green, x.driver_at_red) \
@@ -717,6 +733,7 @@ class KrisFindings(ServiceCore):
                 "params": {**k.METRIC_INFO[x.metric]["params"], **x.params}, "unit": x.unit,
                 "green": x.green, "red": x.red, "higher_is_better": x.higher_is_better,
                 "value": value, "status": k.status(value, x.green, x.red, x.higher_is_better),
+                "why": unknown(x, day),
                 "change": None if value is None or previous is None else value - previous,
                 "trend": trend,
                 "driver": ({"id": x.driver_id, "name": drivers[x.driver_id].name,

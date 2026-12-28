@@ -8,6 +8,7 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 QtWidgets = pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
+QtGui = pytest.importorskip("PySide6.QtGui", exc_type=ImportError)
 
 from riskmesh.config import Settings  # noqa: E402
 from riskmesh.services.demo import seed_demo  # noqa: E402
@@ -75,12 +76,20 @@ def test_the_kri_dialog_round_trips_and_keeps_only_the_metrics_parameters(window
     assert (v["green"], v["red"], v["higher_is_better"]) == (95.0, 80.0, True)
     assert (v["driver_id"], v["driver_at_green"], v["driver_at_red"]) == (driver.id, 0.9, 1.4)
     dialog = KriDialog(svc)
-    dialog.metric.setCurrentIndex(dialog.metric.findData("patched_within_days"))
-    assert dialog.days.isEnabled() and dialog.window.isEnabled() and dialog.severity.isEnabled()
+    dialog.measures.setCurrentIndex(dialog.measures.findData("patched_within_days"))
+    assert dialog.days.isEnabled() and dialog.window_days.isEnabled() and dialog.severity.isEnabled()
     dialog.days.setValue(30)
-    assert dialog.values()["params"] == {"severity": "CRITICAL", "days": 30, "window": 90}
-    dialog.metric.setCurrentIndex(dialog.metric.findData("open_findings"))
+    assert dialog.values()["params"] == {"severity": "CRITICAL", "days": 30, "window": 90,
+                                          "max_scan_age": 45}
+    dialog.measures.setCurrentIndex(dialog.measures.findData("open_findings"))
     assert not dialog.days.isEnabled() and dialog.values()["params"] == {"severity": "CRITICAL"}
+
+
+def test_no_field_of_the_kri_dialog_hides_what_qt_calls(window):
+    """Fields called `window` and `metric` made it fail in the Danish view, and when it was drawn."""
+    from riskmesh.gui.dialogs import KriDialog
+    dialog = KriDialog(window.svc)
+    assert dialog.window() is dialog and isinstance(dialog.metric(QtGui.QPaintDevice.PdmWidth), int)
 
 
 def test_new_edit_and_delete_a_kri_and_its_readings(window, monkeypatch):

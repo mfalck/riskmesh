@@ -442,11 +442,12 @@ def parse_findings(content: bytes, filename: str = "", default_source: str = "AU
 
 METRIC_INFO: Dict[str, Dict[str, Any]] = {
     "patched_within_days": {"label": "% of vulnerabilities fixed within N days", "unit": "%",
-                            "higher_is_better": True, "params": {"days": 14, "severity": "CRITICAL", "window": 90}},
+                            "higher_is_better": True, "params": {"days": 14, "severity": "CRITICAL", "window": 90,
+                                                                    "max_scan_age": 45}},
     "open_vulnerability_age": {"label": "Average age of open vulnerabilities (days)", "unit": "days",
-                               "higher_is_better": False, "params": {"severity": "CRITICAL"}},
+                               "higher_is_better": False, "params": {"severity": "CRITICAL", "max_scan_age": 45}},
     "open_vulnerabilities": {"label": "Open vulnerabilities", "unit": "count", "higher_is_better": False,
-                             "params": {"severity": "CRITICAL"}},
+                             "params": {"severity": "CRITICAL", "max_scan_age": 45}},
     "open_findings": {"label": "Open findings", "unit": "count", "higher_is_better": False,
                       "params": {"severity": "HIGH"}},
     "overdue_findings": {"label": "Findings past their due date", "unit": "count", "higher_is_better": False,
@@ -456,11 +457,12 @@ METRIC_INFO: Dict[str, Dict[str, Any]] = {
     "manual": {"label": "Measured by hand (readings)", "unit": None, "higher_is_better": False, "params": {}},
     # CISA KEV and FIRST EPSS (domain/exploit.py): whether a weakness is being exploited, not only how bad it is
     "known_exploited_open": {"label": "Open vulnerabilities known to be exploited (CISA KEV)", "unit": "count",
-                             "higher_is_better": False, "params": {"severity": "INFO"}},
+                             "higher_is_better": False, "params": {"severity": "INFO", "max_scan_age": 45}},
     # EPSS is the chance that a CVE is seen exploited somewhere in the world, not at you: a threat level, and one
     # per CVE however many hosts have it
     "expected_exploited": {"label": "Open CVEs expected to be exploited somewhere in 30 days (EPSS)",
-                           "unit": "count", "higher_is_better": False, "params": {"severity": "INFO"}},
+                           "unit": "count", "higher_is_better": False,
+                           "params": {"severity": "INFO", "max_scan_age": 45}},
 }
 
 
@@ -545,6 +547,28 @@ def metric_value(metric: str, params: Dict[str, Any], day: str, vulnerabilities:
                                              for g in keyed))
         return 100.0 * again / len(recent)
     raise ValueError(f"unknown metric {metric!r}")
+
+
+def why_unknown(metric: str, params: Dict[str, Any], day: str, vulnerabilities: Sequence[Dict[str, Any]],
+                scans: Sequence[str], kev: bool = True, epss: bool = True) -> Optional[str]:
+    """
+    Why what was found cannot say how it was on `day`: nothing found is not the same as nothing there. `scans` is the
+    days of the scans, `kev` and `epss` whether there is a catalogue and scores at all. None when it can be said, also
+    for a day before the first scan that a scan had the history of.
+    """
+    p = {**METRIC_INFO[metric]["params"], **(params or {})}
+    if "max_scan_age" not in METRIC_INFO[metric]["params"]:
+        return None
+    if metric == "known_exploited_open" and not kev:
+        return "There is no catalogue of exploited vulnerabilities (CISA KEV)."
+    if metric == "expected_exploited" and not epss:
+        return "There are no scores of what will be exploited (EPSS)."
+    past = [s for s in scans if s <= day]
+    if not past:
+        known = scans and any((v.get("entered_at") or v["first_found"]) <= day for v in vulnerabilities)
+        return None if known else "There is no vulnerability scan."
+    age = days_between(max(past), day)
+    return f"The newest vulnerability scan is {age} days old." if age > int(p["max_scan_age"]) else None
 
 
 def control_key(f: Dict[str, Any]) -> Optional[str]:

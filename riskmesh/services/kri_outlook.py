@@ -28,6 +28,7 @@ class KriOutlook(ServiceCore):
 
     if TYPE_CHECKING:  # members of other service areas this one uses
         def _kri_data(self) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]: ...
+        def kri_unknown(self, vulnerabilities: List[Dict[str, Any]]) -> Callable[[Kri, str], Optional[str]]: ...
         def get_kri(self, kri_id: str) -> Kri: ...
         def list_kris(self) -> List[Kri]: ...
         def list_kri_readings(self, kri_id: str) -> List[KriReading]: ...
@@ -46,10 +47,11 @@ class KriOutlook(ServiceCore):
         if began is None or began > day:
             return {}
         last = fc.last_full_month(day)
+        unknown = self.kri_unknown(vulns)
         out = {}
         for d in k.month_ends(day, MONTHS):
             m = fc.month_number(d)
-            if m > last or d < began:
+            if m > last or d < began or unknown(x, d):
                 continue
             value = k.metric_value(x.metric, x.params, d, vulns, findings)
             if value is not None:

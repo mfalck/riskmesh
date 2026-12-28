@@ -2218,6 +2218,12 @@ lets them move the analysis.
   | `known_exploited_open` | open vulnerabilities whose CVE is in CISA's KEV catalogue (counted from the day it was listed) |
   | `expected_exploited` | open vulnerabilities expected to be exploited in the next 30 days: the sum of their EPSS scores |
 
+  **Nothing found is not the same as nothing there.** A KRI about vulnerabilities
+  has no value, and the status *no data*, without a scan, or when the newest is
+  more than 45 days old; change the limit on the KRI (`max_scan_age`) to fit how
+  often you scan. The two last ones also need their catalogue. The KRI says what
+  is missing, and the management report names it.
+
   Green and red thresholds give a status. A KRI can tell about a driver: give
   the driver level at the green and at the red threshold, and the KRI's value
   suggests a level in between. Applying it (`riskmesh kris --apply "<driver>"`)

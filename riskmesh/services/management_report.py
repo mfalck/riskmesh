@@ -78,6 +78,8 @@ TEXT: Dict[str, Dict[str, str]] = {
     "d_acc": {"en": "Accepted, but the expected loss is higher since",
               "da": "Accepteret, men det forventede tab er steget siden"},
     "d_kri": {"en": "Key risk indicator in the red", "da": "Risikoindikator er rød"},
+    "d_kri_none": {"en": "Risk indicator without a value: its scan or catalogue is missing or too old",
+                   "da": "Risikoindikator uden værdi: dens scanning eller katalog mangler eller er for gammelt"},
     "d_finding": {"en": "Finding overdue", "da": "Fund er over fristen"},
     "d_owner": {"en": "Large risk without an owner", "da": "Stor risiko uden ejer"},
     "d_sync": {"en": "Data not fetched for over a month", "da": "Data er ikke hentet i over en måned"},
@@ -648,6 +650,8 @@ class ManagementReport:
         for k in self.kri_overview(months=0)["kris"]:
             if k["status"] == "red":
                 add("d_kri", k["name"], who(k["owner_id"]))
+            elif k["why"]:
+                add("d_kri_none", k["name"], who(k["owner_id"]))
         for x in sorted(self.repo.list(Finding), key=lambda x: x.due_at or ""):
             if x.status in ("OPEN", "IN_PROGRESS") and x.due_at and x.due_at[:10] < today:
                 add("d_finding", x.title, who(x.owner_id), x.due_at[:10])
