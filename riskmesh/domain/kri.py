@@ -19,7 +19,7 @@ import re
 from datetime import date, datetime, timedelta
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
 
-from . import xlsx
+from . import exploit, xlsx
 from .models import SEVERITIES
 
 SEVERITY_RANK = {s: i for i, s in enumerate(SEVERITIES)}  # 0 = most severe
@@ -253,6 +253,32 @@ def parse_scan(content: bytes, filename: str = "", scan_date: Optional[str] = No
     return out
 
 
+def merge_rows(rows: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """
+    The rows of one scan by vulnerability. An export has a row for each port or each CVE of the same weakness on a
+    host: it is open while one of them is, as severe as the worst of those, and has all their CVEs.
+    """
+    by_key: Dict[str, List[Dict[str, Any]]] = {}
+    for r in rows:
+        by_key.setdefault(vulnerability_key(r["host"], r["plugin_id"], r["title"]), []).append(r)
+    out = {}
+    for key, same in by_key.items():
+        still = [r for r in same if r["status"] != "FIXED"]
+        own = still or same
+        closed = [r["fixed_at"] for r in own if r["fixed_at"]]
+        out[key] = {**own[0], "severity": min((r["severity"] for r in own), key=lambda s: SEVERITY_RANK.get(s, 99)),
+                    "first_found": min(r["first_found"] for r in own), "last_found": max(r["last_found"] for r in own),
+                    "cve": join_cves(*(r["cve"] for r in own)),
+                    "fixed_at": max(closed) if closed and not still else None}
+    return out
+
+
+def join_cves(*texts: Optional[str]) -> Optional[str]:
+    """All the CVE numbers in the texts, each once; a text without any is kept as it is when none has one."""
+    ids = exploit.cves(" ".join(t for t in texts if t))
+    return ", ".join(ids) or next((t for t in texts if t), None)
+
+
 def vulnerability_key(host: str, plugin_id: Optional[str], title: str) -> str:
     return f"{host.strip().lower()}|{(plugin_id or title).strip().lower()}"
 
@@ -470,6 +496,8 @@ def metric_value(metric: str, params: Dict[str, Any], day: str, vulnerabilities:
                  findings: Sequence[Dict[str, Any]], readings: Sequence[Dict[str, Any]] = ()) -> Optional[float]:
     """The metric on `day` (ISO date), from the data as it stood then; None when there is nothing to measure."""
     p = {**METRIC_INFO[metric]["params"], **(params or {})}
+    # one that no scan had shown by that day was not known: those closed before the first scan are not known either
+    vulnerabilities = [v for v in vulnerabilities if (v.get("entered_at") or v["first_found"]) <= day]
     sev = str(p.get("severity", "INFO")).upper()
     if metric == "manual":
         past = [r for r in readings if r["date"] <= day]

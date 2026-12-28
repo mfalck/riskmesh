@@ -1382,7 +1382,27 @@ def _residual_check(args, svc: RiskService) -> int:
         svc.explain_residual(risk.id, why)
         print(f"Explained: '{risk.name}'. The figures are unchanged; the explanation holds while they are.")
         return 0
+    for name, before in ((args.before, True), (args.included, False)):
+        if name:
+            risk = _find(svc.list_risks(), name)
+            if risk is None:
+                print(f"Error: no risk called {name!r}", file=sys.stderr)
+                return 1
+            if before:
+                svc.count_controls(risk.id)
+                print(f"The controls' effect is built into the estimate after controls of '{risk.name}'.")
+            else:
+                svc.controls_in_estimate(risk.id)
+                print(f"Noted: the estimate of '{risk.name}' was made with its controls in place. No figure changed.")
+            return 0
     rows = svc.residual_consistency(args.tolerance)
+    uncounted = [r for r in svc.uncounted_controls() if not r["said"]]
+    if uncounted:
+        print_uncounted(uncounted)
+        print('  riskmesh residual-check --before "<risk>"     the estimate is the loss before the controls: count them'
+              '\n  riskmesh residual-check --included "<risk>"   it was made with the controls in place\n')
+        if not rows:
+            return 0
     if not rows:
         print("The estimates after controls agree with the implemented controls.")
         return 0
@@ -1398,6 +1418,19 @@ def _residual_check(args, svc: RiskService) -> int:
                   f"{row['explained']['reason']}")
     print('\nriskmesh residual-check --explain "<risk>" "<why>"   when the estimate stands')
     return 0
+
+
+def print_uncounted(rows: List[Dict[str, Any]]) -> None:
+    """Risks where the same figure before and after does not mean that the controls remove nothing."""
+    if not rows:
+        return
+    print("NOT COUNTED: these risks have one estimate, and nobody has said whether it is from before or after their "
+          "controls. Until then the effect of the controls is not in the figures.")
+    for r in rows[:20]:
+        print(f"  {r['risk'][:40]:<41}{money(r['estimate'])}  with the controls counted {money(r['with_controls']).strip()}"
+              f"  ({', '.join(c['name'] for c in r['controls'])})")
+    if len(rows) > 20:
+        print(f"  and {len(rows) - 20} more")
 
 
 def print_contradicted(rows: List[Dict[str, Any]]) -> None:
@@ -2049,6 +2082,9 @@ def build_parser() -> argparse.ArgumentParser:
     rcp.add_argument("--tolerance", type=float, default=0.25, help="how far off before it is listed (default 0.25)")
     rcp.add_argument("--explain", nargs=2, metavar=("RISK", "WHY"),
                      help="say why this risk's estimate after controls stands (kept on the risk and in the audit log)")
+    rcp.add_argument("--before", metavar="RISK", help="this risk's one estimate is the loss before its controls: "
+                                                      "count the implemented ones")
+    rcp.add_argument("--included", metavar="RISK", help="this risk's one estimate was made with its controls in place")
     lep = sub.add_parser("lost-effects", help="implemented controls whose effect on an ISO 27005 or FAIR risk was lost")
     which = lep.add_mutually_exclusive_group()
     which.add_argument("--add", nargs=2, metavar=("CONTROL", "RISK"), help="add the control's effect to the risk")
@@ -3322,6 +3358,9 @@ def run(args, svc: RiskService) -> int:
             scan = svc.import_scan(content, os.path.basename(args.file), args.source, args.date, args.full, unit)
             print(f"{scan['rows']} rows: {scan['new']} new, {scan['updated']} seen again, {scan['fixed']} fixed, "
                   f"{scan['reopened']} reopened. Archived with SHA-256 {scan['file']['sha256'][:16]}...")
+            if scan["other_sources"]:
+                print(f"{scan['other_sources']} on these hosts stay open: this scan did not show them, but they were found "
+                      "by another source (--source).")
             if scan["unmatched_hosts"]:
                 print(f"Hosts that match no asset ({len(scan['unmatched_hosts'])}): "
                       + ", ".join(scan["unmatched_hosts"][:10]))
@@ -3599,6 +3638,7 @@ def run(args, svc: RiskService) -> int:
             for x in p["left_out"]:
                 print(f"  - {x['name']}: {x['reason']}")
         print_contradicted(v["contradicted_residuals"])
+        print_uncounted(v["uncounted"])
     elif args.command == "dependencies":
         return _dependencies(args, svc)
     elif args.command == "decision-log":

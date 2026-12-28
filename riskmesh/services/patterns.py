@@ -5,7 +5,7 @@ What the registers say when they are looked at as a whole: how long vulnerabilit
 """
 
 from datetime import date
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple
 
 from ..domain import calibration as cal
 from ..domain import kri as k
@@ -24,12 +24,23 @@ class Patterns(ServiceCore):
 
     # -- how long they stay open ----------------------------------------------------------------------------
 
-    def _open_times(self, kind: str, today: str) -> Tuple[List[Tuple[str, str, sv.Item]], int]:
-        """(severity, found, (days, closed)) of each, and how many could not be used."""
-        out, unusable = [], 0
+    if TYPE_CHECKING:  # members of other service areas this one uses
+        def scanned_since(self) -> Optional[str]: ...
+        def seen_from(self, v: Vulnerability, since: Optional[str]) -> str: ...
+
+    def _open_times(self, kind: str, today: str) -> Tuple[List[Tuple[str, str, sv.Item]], int, int]:
+        """
+        (severity, found, (days, closed, days open when first seen)) of each; how many could not be used; and how many
+        were closed before anybody had seen them open, or on that day.
+        """
+        out: List[Tuple[str, str, sv.Item]] = []
+        unusable = unseen = 0
+        since = self.scanned_since() if kind == "vulnerabilities" else None
         rows: Sequence[Any] = self.repo.list(Vulnerability) if kind == "vulnerabilities" else self.repo.list(Finding)
         for e in rows:
+            seen = None
             if kind == "vulnerabilities":
+                seen = self.seen_from(e, since)
                 found, closed = e.first_found, e.status == "FIXED"
                 end = e.fixed_at if closed else e.last_found      # nobody has seen it open after the last scan
             else:
@@ -38,15 +49,21 @@ class Patterns(ServiceCore):
             if not end or end[:10] < found[:10] or found[:10] > today:
                 unusable += 1
                 continue
-            out.append((e.severity, found[:10], (float(k.days_between(found[:10], end[:10])), closed)))
-        return out, unusable
+            item = (float(k.days_between(found[:10], end[:10])), closed,
+                    float(max(k.days_between(found[:10], seen[:10]), 0)) if seen else 0.0)
+            if not sv.usable(item):
+                unseen += 1
+                continue
+            out.append((e.severity, found[:10], item))
+        return out, unusable, unseen
 
     def time_to_close(self, kind: str = "vulnerabilities", days: Sequence[float] = sv.DAYS,
                       today: Optional[str] = None) -> Dict[str, Any]:
         """
         How large a share of the vulnerabilities or findings is closed within some days, with those still open
         counted for as long as they have been open: in all, by severity, and those found in the last half year
-        against those before. An accepted finding counts as open until it was accepted, and is then followed no more.
+        against those before. A vulnerability that was already open at the first scan that reported it counts from
+        that scan on: those that were closed before it are not known. An accepted finding counts as open until it was accepted, and is then followed no more.
         """
         if kind not in KINDS:
             raise ValidationError(f"kind must be one of {', '.join(KINDS)}.")
@@ -55,7 +72,7 @@ class Patterns(ServiceCore):
             raise ValidationError("days: 1 to 10 numbers of days, each above 0 and at most 3650.")
         today = (today or date.today().isoformat())[:10]
         self._date(today, "today")
-        items, unusable = self._open_times(kind, today)
+        items, unusable, unseen = self._open_times(kind, today)
         groups = [{"name": "All", **sv.summary([i for _, _, i in items], days)}]
         groups += [{"name": s, **sv.summary(own, days)} for s in SEVERITIES
                    if (own := [i for sev, _, i in items if sev == s])]
@@ -64,16 +81,13 @@ class Patterns(ServiceCore):
         lately: Dict[str, Any] = {"days": RECENT, "new": sv.summary(new, days), "earlier": sv.summary(old, days),
                                   "chance": None, "faster": None}
         if lately["new"]["enough"] and lately["earlier"]["enough"]:
-            # the earlier ones have been followed longer: only the days that both can show are compared
-            most = max(d for d, _ in new)
-            lately["chance"] = sv.log_rank(new, [(min(d, most), c and d <= most) for d, c in old])
-            a, b = (next((w["closed"] for w in reversed(g["within"]) if w["days"] <= most and w["closed"] is not None), None)
-                    for g in (lately["new"], lately["earlier"]))
-            lately["faster"] = a > b if a is not None and b is not None and a != b else None
+            # on each day only those followed that long count, of both: the test says which is the faster as well
+            lately["chance"], lately["faster"] = sv.compare(new, old)
         first = min((found for _, found, _ in items), default=None)
         backlog = sum(1 for _, found, _ in items if found == first)
         out: Dict[str, Any] = {"kind": kind, "as_of": today, "days": days, "groups": groups, "lately": lately,
-                               "unusable": unusable, "backlog": backlog if backlog >= AT_START else 0, "first": first}
+                               "unusable": unusable, "unseen": unseen,
+                               "late": sum(1 for _, _, i in items if len(i) > 2 and i[2] > 0), "backlog": backlog if backlog >= AT_START else 0, "first": first}
         out["said"] = self._said_of_times(out)
         return out
 
@@ -95,7 +109,12 @@ class Patterns(ServiceCore):
                        "than the earlier ones, by more than chance.")
         elif late["chance"] is not None:
             out.append(f"No clear difference between those found in the last {late['days']} days and the earlier ones.")
-        if o["backlog"]:
+        if o["late"]:
+            out.append(f"{o['late']} were already open at the first scan that showed them. They count from that scan on, "
+                       "because those that were closed before it are not known.")
+        if o["unseen"]:
+            out.append(f"{o['unseen']} are left out: they were closed no later than the first scan that showed them.")
+        if o["backlog"] and not o["late"]:
             out.append(f"{o['backlog']} were found on the first day, {o['first']}. They may be older than that, and then "
                        "they took longer than it says.")
         if o["unusable"]:

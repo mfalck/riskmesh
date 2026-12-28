@@ -1401,6 +1401,19 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
             raise HTTPException(422, "tolerance must be above 0.")
         return svc.residual_consistency(tolerance)
 
+    @api.get("/uncounted-controls", tags=["decisions"])
+    @figures
+    def uncounted_controls():
+        """Risks with one estimate and implemented controls whose effect is not in it, or nobody has said (only reads)."""
+        return svc.uncounted_controls()
+
+    @api.post("/risks/{risk_id}/one-estimate", tags=["decisions"])
+    async def one_estimate(risk_id: str, body: s.OneEstimate):
+        """Says that the risk's one estimate is from before its controls (their effect is built in) or after them."""
+        if body.is_from == "before":
+            return svc.count_controls(risk_id).to_dict()
+        return svc.controls_in_estimate(risk_id, body.reason).to_dict()
+
     @api.post("/risks/{risk_id}/explain-residual", tags=["decisions"])
     async def explain_residual(risk_id: str, body: s.ResidualExplanation):
         """Why a risk's estimate after controls stands although its implemented controls contradict it."""

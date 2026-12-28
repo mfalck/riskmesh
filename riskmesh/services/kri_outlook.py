@@ -42,7 +42,7 @@ class KriOutlook(ServiceCore):
         vulns, findings = self._kri_data()
         of_findings = "finding" in x.metric
         began = min((v["found_at"] for v in findings), default=None) if of_findings else \
-            min((v["first_found"] for v in vulns), default=None)
+            min((v["entered_at"] for v in vulns), default=None)      # before the first scan only the slow ones are known
         if began is None or began > day:
             return {}
         last = fc.last_full_month(day)

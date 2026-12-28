@@ -713,7 +713,10 @@ in a known direction.
   `riskmesh/domain/survival.py`): Kaplan-Meier with Greenwood's log-log interval,
   checked against a textbook example. A vulnerability that was fixed is dated by the
   scan that no longer saw it, so the days are too many by up to the time between
-  scans; one from the first scan may be older than that.
+  scans. One that was open at the first scan enters the count there (left truncation),
+  with the age the scan gives it. On made-up steady series this removed a false
+  improvement that was otherwise found in 10 of 10. Findings count from the day they
+  were found; a list that only has the open ones is not corrected for.
 - **Sharing between suppliers or units** (`riskmesh compare`,
   `riskmesh/domain/sharing.py`): a Poisson-Gamma model whose mean and shape are
   learnt from them all. On made-up groups the 90% interval held the true rate in

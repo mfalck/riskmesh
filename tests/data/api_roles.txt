@@ -94,8 +94,8 @@ GET    /api/dashboard/role                                                    vi
 GET    /api/decision-log                                                      viewer
 GET    /api/decision-log/reviews                                              viewer
 GET    /api/decision-log/{decision_id}                                        viewer
-GET    /api/decisions/controls                                                viewer
 GET    /api/decisions/best-sets                                               viewer
+GET    /api/decisions/controls                                                viewer
 GET    /api/decisions/insurance                                               viewer
 GET    /api/decisions/needed-frequency                                        viewer
 GET    /api/decisions/plan                                                    viewer
@@ -192,7 +192,6 @@ GET    /api/suppliers                                                         vi
 GET    /api/suppliers/{supplier_id}                                           viewer
 GET    /api/suppliers/{supplier_id}/exposure                                  viewer
 GET    /api/third-parties/concentration                                       viewer
-GET    /api/time-to-close                                                     viewer
 GET    /api/third-parties/overview                                            viewer
 GET    /api/third-parties/stress-test                                         viewer
 GET    /api/third-parties/tolerance                                           viewer
@@ -203,6 +202,8 @@ GET    /api/threats/coverage                                                  vi
 GET    /api/threats/coverage/navigator                                        viewer
 GET    /api/threats/register                                                  viewer
 GET    /api/threats/{item_id}                                                 viewer
+GET    /api/time-to-close                                                     viewer
+GET    /api/uncounted-controls                                                viewer
 GET    /api/users                                                             admin
 GET    /api/users/{user_id}/tokens                                            admin
 GET    /api/vulnerabilities                                                   viewer
@@ -307,6 +308,7 @@ POST   /api/risks                                                             ed
 POST   /api/risks/{risk_id}/calibration/apply                                 editor
 POST   /api/risks/{risk_id}/calibration/keep                                  editor
 POST   /api/risks/{risk_id}/explain-residual                                  editor
+POST   /api/risks/{risk_id}/one-estimate                                      editor
 POST   /api/risks/{risk_id}/update-method                                     editor
 POST   /api/runs/{run_id}/reproduce                                           viewer
 POST   /api/sandboxes                                                         editor

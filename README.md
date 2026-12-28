@@ -2193,7 +2193,9 @@ lets them move the analysis.
   host and QID/plugin: when it was first found, when it was fixed, and whether
   it came back. A host whose name matches an asset is linked to it. With
   `full_scan`, open vulnerabilities on the scanned hosts that a new scan no
-  longer reports are marked fixed. The register is derived from the archive
+  longer reports are marked fixed, when the same source found them: one scanner
+  does not close what another found, so give each its own name in `--source` and
+  use the same each time. A scan imported late is read in its place. The register is derived from the archive
   and can be rebuilt from it at any time (`riskmesh vulns rebuild`).
 - **Findings.** From audits, ISAE 3402 reports, penetration tests and supplier
   reviews: imported from a list (CSV or Excel) or entered by hand. A finding
@@ -2253,7 +2255,9 @@ lets them move the analysis.
   days with a 95% interval, in all and by severity, and whether those of the last
   half year are closed faster than the earlier ones (log-rank test). From 20; a
   share is shown only while 5 have been followed that long. A vulnerability is
-  followed to the last scan that saw it, and is as old as the scan says.
+  followed to the last scan that saw it, and is as old as the scan says. One that
+  was open already at the first scan counts from that scan: those closed before it
+  are not known, and leaving that out would make the early ones look slow.
 - **Exploited vulnerabilities.** A scan says how bad a weakness is; CISA's
   catalogue of known exploited vulnerabilities (KEV) and FIRST's daily EPSS
   scores say whether it is being exploited. Upload both as reference data: the
@@ -2303,6 +2307,13 @@ lets them move the analysis.
   the risk manager's to-do list) lists the risks whose estimate after
   controls is more than 25% off what their implemented controls imply, or
   lower than before though no control acts on them.
+- **One estimate: before or after the controls?** A risk with a single estimate does
+  not say. Until you do, the effect of its implemented controls is not in the
+  figures, and the *Decisions* page, the *Analysis* page, the management report and
+  `riskmesh residual-check` say so. Choose *Before or after controls…* on the
+  *Decisions* page, or `riskmesh residual-check --before "<risk>"` (their effect is
+  counted from now on) or `--included "<risk>"` (the estimate was made with them in
+  place, and nothing moves). A control added later is asked about again.
 - **An estimate the controls contradict is said, or explained.** The value of
   the controls, the investment plan and the management report rest on the
   estimates after controls. While the implemented controls contradict one, they
@@ -2484,7 +2495,12 @@ One report per customer, in English or Danish, as a Word document or a page to p
 - the services we deliver to it (criticality, RTO, RPO) and the suppliers
   behind them, by rank for DORA customers;
 - the risks to those services, with how likely each is (1-5 and the chance of
-  at least one event a year), and the controls with their latest test;
+  at least one event a year), and the controls with their latest test, or that
+  they have none, and where it was made;
+- the open findings on those controls, services and suppliers, and what the
+  suppliers' own auditors say: opinion, controls with deviations, and what the
+  report does not cover;
+- what it does not show: how many other controls and open findings there are;
 - our expected penalty exposure to the customer from outages (expected,
   1 in 10, 1 in 100), and the customer's own loss from outages if its loss per
   outage hour is set;

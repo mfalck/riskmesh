@@ -220,6 +220,7 @@ class Reporting(ServiceCore):
         def _descendant_ids(self, unit_id: str, units: Optional[List[BusinessUnit]] = None) -> List[str]: ...
         def current_unit_id(self, unit_id: Optional[str]) -> Optional[str]: ...
         def contradicted_residuals(self) -> Dict[str, Dict[str, Any]]: ...
+        def uncounted_controls(self) -> List[Dict[str, Any]]: ...
         anchor_on_period_close: bool
         @property
         def currency_code(self) -> str: ...
@@ -300,6 +301,12 @@ class Reporting(ServiceCore):
             raise ConflictError(f"The period cannot be closed: the implemented controls contradict the estimate after "
                                 f"controls of {names}. Correct the estimate or the controls, or explain why the "
                                 "estimate stands (riskmesh residual-check).")
+        rows = [r for r in self.uncounted_controls() if not r["said"]] if self.residual_check == "require" else []
+        if rows:
+            names = ", ".join(f"'{r['risk']}'" for r in rows[:5]) + (f" and {len(rows) - 5} more" if len(rows) > 5 else "")
+            raise ConflictError(f"The period cannot be closed: the effect of the implemented controls is not in the "
+                                f"figures of {names}. Say whether their estimate is from before or after the controls "
+                                "(riskmesh residual-check).")
 
     def _periods_like(self, key: str) -> List[ReportingPeriod]:
         return self.repo.list(ReportingPeriod, key=parse_period(key)[0])
