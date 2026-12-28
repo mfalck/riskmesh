@@ -1152,6 +1152,35 @@ py -m riskmesh worth-knowing --effect-factor 3 --remaining 0.3 --top 20
 API: `POST /api/simulations/value-of-information` (`effect_factor`,
 `remaining`). In the desktop application: the *Worth knowing* page.
 
+**Five further questions** (*Further questions* in the desktop application). They
+only read, and no figure depends on them.
+
+```powershell
+py -m riskmesh reverse-stress --limit 20000000 --chance 0.005
+py -m riskmesh weak-links
+py -m riskmesh late-fixes --days 30
+py -m riskmesh common-causes --happened "Ransomware attack"
+py -m riskmesh expert-weights --template experts.csv
+py -m riskmesh expert-weights experts.csv
+```
+
+- **What breaks the limit?** Which risks reach a loss you cannot bear, alone or
+  together, and how much worse than estimated it takes. Without a limit it is
+  the largest loss in the organisation's own appetite.
+- **Which are the weak links?** What each supplier, subcontractor and asset takes
+  down with it. Needs the links to be registered.
+- **What will be fixed too late?** Needs scans over some months: 100
+  vulnerabilities with a known outcome, 20 of them late and 20 in time.
+- **What does one event say about the others?** Through the drivers they share.
+  Needs drivers that vary from year to year.
+- **Whose estimates should weigh most?** Each expert gives a low (5%), middle and
+  high (95%) value for at least 10 questions with a known answer, and for those
+  you want to know. The file has a row per expert and question.
+
+API: `POST /api/simulations/reverse-stress`, `GET /api/weak-links`,
+`GET /api/late-vulnerabilities`, `POST /api/common-causes` and
+`POST /api/expert-weights`. How each is checked: `docs/MODEL.md`.
+
 **The figures as ranges from the uncertainty of the estimates.** An estimate
 is not known exactly. Each risk says where its estimates come from
 (`estimate_source`: `data`, `elicitation` for structured expert judgement with

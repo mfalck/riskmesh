@@ -86,6 +86,7 @@ from .organisation import ORGANISATION_WRITE_METHODS, Organisation
 from .patterns import Patterns
 from .portfolio import PORTFOLIO_WRITE_METHODS, Portfolio
 from .projection import Horizon
+from .questions import Questions
 from .reference import REFERENCE_WRITE_METHODS, ReferenceData
 from .register import REGISTER_WRITE_METHODS, RiskRegister
 from .reporting import REPORTING_WRITE_METHODS, Reporting
@@ -153,7 +154,7 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
                   Scenarios, CustomerReport, RoleDashboard, ManagementReport, Significance, ExcelExchange, KrisFindings,
                   ReferenceData, Organisation, Accountability, Tour, Sandboxes, Promotion, Branding, SheetImport, KriOutlook,
                   Patterns, ControlFrameworks, AssuranceReports, Horizon, RiskTreatment, DecisionLog, Dependencies,
-                  RiskRegister, CustomerAccess):
+                  RiskRegister, CustomerAccess, Questions):
 
     # How much to calculate (analysis.interactive / analysis.reports in the config): "exact" adds the
     # risks up exactly with the analytic engine and leaves their dependence out (said in a note);

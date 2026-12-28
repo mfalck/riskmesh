@@ -537,6 +537,72 @@ def print_best_sets(o: dict) -> None:
     print(o["note"])
 
 
+def print_reverse_stress(o: dict) -> None:
+    """How the limit is reached, and how much worse things must be."""
+    print(f"A year that costs {money(o['limit'])} or more" + (f" (appetite: {o['appetite']})" if o["appetite"] else ""))
+    print("\n".join(o["said"]))
+    if o["stories"]:
+        print(f"\n{'Share':>7}{'A year':>9}  What reaches it together")
+        for s in o["stories"]:
+            print(f"{s['share']:>7.1%}{s['chance']:>9.2%}  {' + '.join(s['risks'])}")
+    print(f"\n{'Risk':46}{'Part of it':>12}{'Needed':>9}{'Alone':>9}{'Times as large':>16}")
+    for r in o["risks"]:
+        times = "never" if r["factor"] is None else f"{r['factor']:.1f}"
+        print(f"{r['name'][:45]:46}{r['share_of_loss']:>12.1%}{r['decisive']:>9.1%}{r['chance_alone']:>9.2%}{times:>16}")
+    print(o["note"])
+
+
+def print_weak_links(o: dict, top: int = 15) -> None:
+    print("\n".join(o["said"]))
+    rows = [r for r in o["rows"] if r["services"]][:top]
+    if rows:
+        print(f"\n{'Supplier or asset':40}{'Services':>10}{'Through others':>16}{'Critical':>10}{'Customers':>11}{'Backed up':>11}")
+    for r in rows:
+        print(f"{r['name'][:39]:40}{r['services']:>10}{r['through_others']:>16}{r['critical_services']:>10}"
+              f"{r['customers']:>11}{r['backed_up']:>11}")
+    for p in o["pairs"][:top]:
+        print(f"Only together: {' + '.join(p['names'])}: {', '.join(p['service_names'])}")
+    for b in o["between"][:5]:
+        print(f"{b['share']:>6.0%} of the ways to a customer pass through {b['name']}")
+
+
+def print_late(o: dict) -> None:
+    print("\n".join(o["said"]) or "There are no vulnerability scans.")
+    for s in o["shares"]:
+        print(f"  {s['severity']:10}{s['late']:>6} of {s['known']:<6} late ({s['share']:.0%})")
+    if o["open"]:
+        print(f"\n{'Late':>6}{'Open':>6}{'Left':>6}  {'Machine':28}Vulnerability")
+    for v in o["open"]:
+        print(f"{v['chance']:>6.0%}{v['days_open']:>6}{v['days_left']:>6}  {v['host'][:27]:28}{v['title'][:70]}")
+
+
+def print_common_causes(o: dict) -> None:
+    print("\n".join(o["said"]))
+    asked = o["chance_of_what_was_seen"] is not None
+    print(f"\n{'Risk':46}{'Usual':>8}{'Now':>14}  Causes")
+    for r in o["risks"]:
+        now = r["seen"].replace("_", " ").lower() if r["seen"] else f"{r['after']:.1%}" if asked else ""
+        print(f"{r['name'][:45]:46}{r['before']:>8.1%}{now:>14}  {', '.join(r['driver_names'])}")
+    if o["drivers"]:
+        print(f"\n{'Cause: chance of a bad year':46}{'Usual':>8}{'Now':>14}")
+    for d in o["drivers"]:
+        now = f"{d['after']:.1%}" if asked else ""
+        print(f"{d['name'][:45]:46}{d['before']:>8.1%}{now:>14}")
+    print(o["note"])
+
+
+def print_expert_weights(o: dict) -> None:
+    print("\n".join(o["said"]))
+    print(f"\n{'Expert':36}{'Weight':>8}{'Held':>10}{'Fits':>8}{'Narrowness':>12}")
+    for e in o["experts"]:
+        held = f"{e['within']}/{o['known']}"
+        print(f"{e['name'][:35]:36}{e['weight']:>8.0%}{held:>10}{e['calibration']:>8.3f}{e['information']:>12.2f}")
+    print(f"\n{'Low':>12}{'Middle':>12}{'High':>12}{'Equal weights':>15}  Question")
+    for q in o["questions"]:
+        if q["answer"] is None:
+            print("".join(f"{v:>12.4g}" for v in q["combined"]) + f"{q['even'][1]:>15.4g}  {q['question']}")
+
+
 def print_value_of_information(r: dict, top: int = 10) -> None:
     """The estimates worth improving first, and how sure the choice of each planned control is."""
     if not r["decisions"]:
@@ -563,6 +629,50 @@ def print_value_of_information(r: dict, top: int = 10) -> None:
     for note in r["notes"]:
         print(f"Note: {note}")
     print(r["note"])
+
+
+def _question(svc: Any, args: Any) -> int:
+    """The five questions of services/questions.py."""
+    if args.command == "reverse-stress":
+        result = svc.reverse_stress_test(args.limit, args.chance, svc.find_unit(args.unit) if args.unit else None)
+        print_reverse_stress(result)
+    elif args.command == "weak-links":
+        result = svc.weak_links()
+        print_weak_links(result, args.top)
+    elif args.command == "late-fixes":
+        result = svc.late_vulnerabilities(args.days, args.top)
+        print_late(result)
+    elif args.command == "common-causes":
+        risks, drivers = svc.list_risks(), svc.list_drivers()
+        result = svc.common_causes([_named(risks, n, "risk") for n in args.happened],
+                                   [_named(risks, n, "risk") for n in args.not_happened],
+                                   [_named(drivers, n, "driver") for n in args.bad_year],
+                                   [_named(drivers, n, "driver") for n in args.good_year])
+        print_common_causes(result)
+    elif args.template:
+        with open(args.template, "x", encoding="utf-8-sig", newline="") as f:
+            f.write(svc.expert_template())
+        print(f"Template written to {args.template}")
+        return 0
+    elif not args.file:
+        raise ValidationError("Give the file with the answers, or --template FILE for an empty one.")
+    else:
+        result = svc.expert_weights(files.read_at_most(args.file, files.MAX_UPLOAD_BYTES), os.path.basename(args.file))
+        print_expert_weights(result)
+    if args.json:
+        with open(args.json, "w", encoding="utf-8") as f:
+            json.dump(result, f, indent=2)
+        print(f"Result written to {args.json}")
+    return 0
+
+
+def _named(items: Any, text: str, what: str) -> str:
+    """The id of the item with this id or name."""
+    found = [i.id for i in items if i.id == text] or [i.id for i in items if i.name.lower() == text.strip().lower()]
+    if len(found) != 1:
+        raise ValidationError(f"There is no {what} '{text}'." if not found else
+                              f"There are {len(found)} {what}s named '{text}': use the id.")
+    return str(found[0])
 
 
 def _assurance(svc: Any, args: Any) -> int:
@@ -2417,6 +2527,27 @@ def build_parser() -> argparse.ArgumentParser:
     voi.add_argument("--top", type=int, default=10, help="how many estimates to list (default 10)")
     voi.add_argument("--json", metavar="FILE", help="also write the full result to FILE")
 
+    rst = sub.add_parser("reverse-stress", help="what breaks a limit: which risks reach it together, and how much worse than "
+                                                "estimated it takes")
+    rst.add_argument("--limit", type=float, help="the loss a year that must not be reached (default: from the appetite)")
+    rst.add_argument("--chance", type=float, help="the share of the years it is accepted in (default: the appetite's, or 0.01)")
+    rst.add_argument("--unit", help="only this unit's risks: its name or id")
+    weak = sub.add_parser("weak-links", help="which supplier, subcontractor or asset takes most services down with it")
+    weak.add_argument("--top", type=int, default=15, help="how many to list (default 15)")
+    lat = sub.add_parser("late-fixes", help="which open vulnerabilities will probably not be fixed in time")
+    lat.add_argument("--days", type=int, default=30, help="in time is within this many days (default 30)")
+    lat.add_argument("--top", type=int, default=20, help="how many to list (default 20)")
+    cau = sub.add_parser("common-causes", help="how often risks with a common cause happen together, and what one says about "
+                                               "the others")
+    for name, what in (("happened", "a risk that happened this year"), ("not-happened", "a risk that did not"),
+                       ("bad-year", "a driver having a 1-in-10 bad year"), ("good-year", "a driver that is not")):
+        cau.add_argument(f"--{name}", action="append", default=[], metavar="NAME", help=f"{what}: its name or id (repeatable)")
+    exp = sub.add_parser("expert-weights", help="whose estimates should weigh most, from questions with a known answer (Cooke)")
+    exp.add_argument("file", nargs="?", help="the answers (.csv or .xlsx)")
+    exp.add_argument("--template", metavar="FILE", help="write a template to FILE instead")
+    for one in (rst, weak, lat, cau, exp):
+        one.add_argument("--json", metavar="FILE", help="also write the full result to FILE")
+
     card = sub.add_parser("model-card", help="what the figures rest on, how far they are checked, and the "
                                              "conditions for using them (Markdown)")
     card.add_argument("--run", metavar="ID", help="the card of an analysis run (its id)")
@@ -3101,6 +3232,9 @@ def run(args, svc: RiskService) -> int:
         print_compare_rates(svc.compare_rates("unit" if args.units else "supplier", args.category, args.since))
     elif args.command == "best-sets":
         print_best_sets(svc.best_sets(args.insurance))
+
+    elif args.command in ("reverse-stress", "weak-links", "late-fixes", "common-causes", "expert-weights"):
+        return _question(svc, args)
 
     elif args.command == "worth-knowing":
         result = svc.value_of_information(args.effect_factor, args.remaining)
