@@ -2213,5 +2213,7 @@
 "On questions left out when the weights were found, counting them equally does as well or better: use that.": "På spørgsmål, der var holdt ude, da vægtene blev fundet, er det lige så godt eller bedre at tælle alle lige: Brug det.",
 "Add": "Tilføj",
 "Vulnerability": "Sårbarhed",
-" days": " dage"
+" days": " dage",
+"Show all pages": "Vis alle sider",
+"Show fewer pages": "Vis færre sider"
 }

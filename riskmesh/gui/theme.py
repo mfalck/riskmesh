@@ -89,6 +89,8 @@ QToolTip {{ background: {INK}; color: white; border: none; padding: 5px 8px; bor
 #Nav::item:selected {{ background: rgba(37, 99, 235, 0.22); color: white; border-left: 2px solid {ACCENT}; }}
 #Nav {{ show-decoration-selected: 0; }}
 #Nav::branch, #Nav::branch:selected, #Nav::branch:hover {{ background: transparent; border: none; }}
+#AllPages {{ color: {SIDEBAR_TEXT}; background: transparent; border: none; text-align: left; padding: 4px 18px; }}
+#AllPages:hover {{ color: white; }}
 #SidebarFooter {{ color: {SIDEBAR_MUTED}; font-size: 8pt; }}
 
 /* page header */

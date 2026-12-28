@@ -21,6 +21,8 @@ def window(app, monkeypatch):
     stored = []
     monkeypatch.setattr(MainWindow, "_open_groups", lambda self: list(self.OPEN_GROUPS))
     monkeypatch.setattr(MainWindow, "_store_open_groups", lambda self, groups: stored.append(groups))
+    monkeypatch.setattr(MainWindow, "_all_pages", lambda self: True)
+    monkeypatch.setattr(MainWindow, "_store_all_pages", lambda self, everything: stored.append(everything))
     w = MainWindow(Settings(backend="memory", user_name="tester"))
     w.stored = stored
     yield w
@@ -55,6 +57,34 @@ def test_a_click_on_a_group_folds_it_and_is_remembered(window):
     assert nav.currentRow() == before              # a group is never the current page
     nav._clicked(status, 0)
     assert status.isExpanded() and window.stored[-1] == ["Status", "Risk register"]
+
+
+def shown(window):
+    return [p for p, item in zip(window.PAGES, window.nav._rows) if not item.isHidden() and not item.parent().isHidden()]
+
+
+def test_the_usual_pages_first_and_all_with_one_click(app, window):
+    window._show_pages(False)
+    assert shown(window) == [p for p in window.PAGES if p in window.USUAL] and len(window.USUAL) == 10
+    visible = [h for h in window.nav._heads if not h.isHidden()]
+    assert all(h.isExpanded() for h in visible) and "Calculations" not in [h.text(0) for h in visible]
+    window.nav._clicked(visible[0], 0)             # folding one here does not change what is open among all pages
+    assert window.stored == []
+    window.all_pages.click()
+    assert shown(window) == window.PAGES and window.stored == [True]
+    assert window.nav.open_groups() == ["Status", "Risk register"]
+    window.all_pages.click()
+    assert window.stored == [True, False] and window.all_pages.text() == "Show all pages"
+
+
+def test_a_page_that_is_not_among_the_usual_is_shown_when_it_is_opened(window):
+    window._show_pages(False)
+    row = window.PAGES.index("Sensitivity")
+    window.nav.setCurrentRow(row)                  # as the guided tour does
+    assert window.nav.currentRow() == row and "Sensitivity" in shown(window) and "Aggregation" not in shown(window)
+    window._show_pages(True)
+    window._show_pages(False)
+    assert "Sensitivity" in shown(window)          # the page one is on is not taken away
 
 
 def test_groups_are_remembered_by_their_english_names(app, window):

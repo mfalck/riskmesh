@@ -4,6 +4,8 @@ En kort guide til skrivebordsprogrammet, bygget på den opdigtede
 demovirksomhed. Hvert trin siger, hvor du skal klikke, og hvad du skal se
 efter. Navnene i *kursiv* er sider i menuen til venstre eller punkter i
 menuerne, sådan som de hedder, når programmet er på dansk (*Hjælp > Sprog…*).
+Menuen begynder med de ti sider, de fleste har brug for: Klik på *Vis alle
+sider* nederst i den for at se dem alle.
 
 [English version](QUICK_GUIDE.md)
 

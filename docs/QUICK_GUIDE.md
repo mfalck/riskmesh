@@ -3,7 +3,8 @@
 A short guide to the desktop application, built on the invented demo company.
 Each step says where to click and what to look at. The names in *italics* are
 pages in the left-hand menu or menu items; in Danish they are translated
-(*Help > Language…*).
+(*Help > Language…*). The menu starts with the ten pages most need: click *Show all
+pages* at the bottom of it to see them all.
 
 [Dansk udgave](QUICK_GUIDE.da.md)
 

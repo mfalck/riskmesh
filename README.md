@@ -379,7 +379,8 @@ question), scenarios, appetite, analysis with run history and loss exceedance ch
 decisions, reports, forecast checks (the backtest and the transitions between
 heat-map levels), sandboxes, the audit log with integrity check, and users (for
 administrators: roles, passwords, sessions and API tokens). Changes are recorded
-with source `gui`, your configured name and an optional reason. File menu:
+with source `gui`, your configured name and an optional reason. The menu starts with
+the ten pages most need; *Show all pages* at its bottom shows the others. File menu:
 import/export JSON, load example data (the demo or one of the example
 organisations), open another configuration file.
 

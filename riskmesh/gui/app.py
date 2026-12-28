@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QProgressDialog,
+    QPushButton,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -87,6 +88,9 @@ class MainWindow(QMainWindow):
               ("Setup", ["Organisation", "Users", "Audit log"])]
     OPEN_GROUPS = ("Status", "Risk register")  # open until the user chooses otherwise
     PAGES = [page for _, pages in GROUPS for page in pages]
+    # what most need from day to day; the others are one click away (Show all pages)
+    USUAL = ("Overview", "Risks", "Controls", "Third parties", "KRIs", "Incidents", "Findings", "Weak links", "Reports",
+             "Organisation")
 
     def __init__(self, settings: Settings, svc=None, user=None):
         super().__init__()
@@ -202,6 +206,13 @@ class MainWindow(QMainWindow):
         self.nav = NavTree(self.GROUPS, self._open_groups(), self._store_open_groups)
         self.nav.setObjectName("Nav")
         column.addWidget(self.nav, 1)
+        self.all_pages = QPushButton()
+        self.all_pages.setObjectName("AllPages")
+        self.all_pages.setFlat(True)
+        self.all_pages.setCursor(Qt.PointingHandCursor)
+        self.all_pages.clicked.connect(lambda: self._choose_pages(not self.showing_all))
+        column.addWidget(self.all_pages)
+        self._show_pages(self._all_pages())
         footer = QLabel(f"Version {__version__}")
         footer.setObjectName("SidebarFooter")
         footer.setContentsMargins(18, 0, 0, 0)
@@ -218,6 +229,25 @@ class MainWindow(QMainWindow):
             names = {title for title, _ in self.GROUPS}
             return [g for g in stored.split("|") if g in names]
         return list(self.OPEN_GROUPS)
+
+    def _show_pages(self, everything: bool) -> None:
+        """Every page in the sidebar, or the usual ones."""
+        self.showing_all = everything
+        self.nav.show_only(None if everything else [self.PAGES.index(p) for p in self.USUAL], self._open_groups())
+        self.all_pages.setText(tr("Show fewer pages") if everything else tr("Show all pages"))
+
+    def _choose_pages(self, everything: bool) -> None:
+        self._show_pages(everything)
+        self._store_all_pages(everything)
+
+    def _all_pages(self) -> bool:
+        """Whether the user has chosen to see every page (kept on this computer)."""
+        from PySide6.QtCore import QSettings
+        return QSettings("RiskMesh", "RiskMesh").value("sidebar/all") == "yes"
+
+    def _store_all_pages(self, everything: bool) -> None:
+        from PySide6.QtCore import QSettings
+        QSettings("RiskMesh", "RiskMesh").setValue("sidebar/all", "yes" if everything else "no")
 
     def _store_open_groups(self, groups: list) -> None:
         from PySide6.QtCore import QSettings

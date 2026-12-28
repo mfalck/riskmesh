@@ -18,6 +18,14 @@
   under *Calculations*, `riskmesh worth-knowing` and
   `POST /api/simulations/value-of-information`. Nothing else changes.
 
+### A shorter menu
+
+- The desktop application starts with the ten pages most need: *Overview*,
+  *Risks*, *Controls*, *Third parties*, *KRIs*, *Incidents*, *Findings*, *Weak
+  links*, *Reports* and *Organisation*. **Show all pages** at the bottom of the
+  menu shows the other 29, and the choice is remembered. Nothing is removed, and
+  a page opened from elsewhere, such as the guided tour, shows in the menu.
+
 ### Further questions
 
 Five questions that the registers and the estimates can answer together, under
