@@ -12,7 +12,9 @@ Percentiles: P90 is the smallest loss that at least 90% of the years do not exce
 distribution function first reaches 0.9). TVaR 99 is the mean of exactly the worst 1% of the years.
 """
 
+import itertools
 import math
+from uuid import UUID
 
 import numpy as np
 import pytest
@@ -25,6 +27,14 @@ from riskmesh.storage import MemoryRepository
 REAL_CLOSING = True   # the released closing method (see conftest.py); these portfolios are small
 TRIALS, SEED = 400_000, 7
 PERCENTILES = (50, 80, 90, 95, 99)
+
+
+@pytest.fixture(autouse=True)
+def the_same_ids_every_time(monkeypatch):
+    """Each risk draws from a stream of its own id. With new ids in every run, a wide lognormal's sampled mean was
+    outside four standard errors about once in 500 runs; with the same ids, the same figures are checked each time."""
+    numbers = itertools.count(1)
+    monkeypatch.setattr("riskmesh.domain.models.uuid4", lambda: UUID(int=next(numbers), version=4))
 
 
 def portfolio(*risks, correlation=None, driver=None):
@@ -128,7 +138,7 @@ def test_a_rare_event_with_a_lognormal_loss():
     a, m, c = analytic(svc), monte_carlo(svc), closed(svc)
     for key, value in expected.items():
         # the mean of the worst 1% of a lognormal this wide rests on few years: about 4% sampling error, skewed
-        # upwards (+15% in one run of a thousand; each risk draws from a stream of its own id, so runs differ):
+        # upwards (+15% in one run of a thousand):
         # 0.25 is six standard errors. The mean itself has about 3.6% with 400,000 years
         # (sqrt((exp(sigma^2)/p - 1)/n)): 4 standard errors
         # P99 is where F = 0.8, far out: its standard error is sigma * sqrt(0.99 * 0.01 / n) / (p * phi(z)),
