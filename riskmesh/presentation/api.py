@@ -1111,6 +1111,27 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     async def delete_correlation(correlation_id: str):
         svc.delete_correlation(correlation_id)
 
+    @api.get("/shared-weaknesses", response_model=List[s.SharedWeaknessOut], tags=["portfolio"])
+    async def list_shared_weaknesses():
+        return [x.to_dict() for x in svc.list_shared_weaknesses()]
+
+    @api.get("/shared-weaknesses/report", tags=["portfolio"])
+    def shared_weakness_report():
+        """Each shared weakness and the losses as stated, with independent controls, and if they always failed together."""
+        return svc.shared_weakness_report()
+
+    @api.post("/shared-weaknesses", response_model=s.SharedWeaknessOut, status_code=201, tags=["portfolio"])
+    async def create_shared_weakness(body: s.SharedWeaknessCreate):
+        return svc.create_shared_weakness(**body.model_dump()).to_dict()
+
+    @api.patch("/shared-weaknesses/{weakness_id}", response_model=s.SharedWeaknessOut, tags=["portfolio"])
+    async def update_shared_weakness(weakness_id: str, body: s.SharedWeaknessUpdate):
+        return svc.update_shared_weakness(weakness_id, **_changes(body)).to_dict()
+
+    @api.delete("/shared-weaknesses/{weakness_id}", status_code=204, tags=["portfolio"])
+    async def delete_shared_weakness(weakness_id: str):
+        svc.delete_shared_weakness(weakness_id)
+
     @api.get("/appetites", response_model=List[s.AppetiteOut], tags=["portfolio"])
     async def list_appetites():
         return [x.to_dict() for x in svc.list_appetites()]

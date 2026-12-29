@@ -18,6 +18,21 @@
   under *Calculations*, `riskmesh worth-knowing` and
   `POST /api/simulations/value-of-information`. Nothing else changes.
 
+### Controls that fail together
+
+- **Shared weaknesses**: say which controls tend to fail together, to what degree
+  and why, for example because the same subcontractor runs them. The figures after
+  controls then count less than independent controls would remove, down to only
+  the best single one. Each risk's loss is shown as stated, with independent
+  controls and if they always failed together. *Appetite and correlation* in the
+  desktop application, `riskmesh shared-weaknesses`, `/api/shared-weaknesses` and
+  a sheet in the workbook. No figure changes until one is stated, and the
+  estimates in the register are never changed. An earlier RiskMesh leaves them
+  out when it reads an export made now.
+- *Corrected*: the check of a service's tolerance used the outage hours without
+  the drivers' levels, though every other calculation counts them. It changes
+  only where a driver that affects the loss is not at level 1.
+
 ### A shorter menu
 
 - The desktop application starts with the ten pages most need: *Overview*,

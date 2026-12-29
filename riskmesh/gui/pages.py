@@ -82,6 +82,7 @@ from .dialogs import (
     SandboxDialog,
     ScenarioDialog,
     ServiceDialog,
+    SharedWeaknessDialog,
     SupplierDialog,
     ThreatActorDialog,
     ThreatDialog,
@@ -1994,9 +1995,78 @@ class PortfolioPage(Page):
         self.correlations.doubleClicked.connect(lambda *_: self.edit_correlation())
         bl.addWidget(self.correlations)
         split.addWidget(bottom)
+
+        last = QWidget()
+        wl = QVBoxLayout(last)
+        bar = QHBoxLayout()
+        bar.addWidget(QLabel("<b>Shared weaknesses</b> between controls"))
+        self.shared_info = QLabel("")
+        role(self.shared_info, "muted")
+        self.shared_info.setWordWrap(True)
+        bar.addWidget(self.shared_info, 1)
+        for text, slot in (("New", self.add_shared), ("Edit", self.edit_shared), ("Delete", self.delete_shared)):
+            b = QPushButton(text)
+            b.clicked.connect(slot)
+            self.edit_buttons.append(b)
+            bar.addWidget(b)
+        wl.addLayout(bar)
+        self.shared = Table(["Shared weakness", "Controls", "Degree", "Risk", "Loss a year", "If independent",
+                             "If always together", "Reason"], numeric=[2, 4, 5, 6])
+        self.shared.doubleClicked.connect(lambda *_: self.edit_shared())
+        wl.addWidget(self.shared)
+        split.addWidget(last)
         self.layout_.addWidget(split, 1)
 
+    def refresh_shared(self) -> None:
+        r = guarded(self, self.svc.shared_weakness_report)
+        if r is None:
+            return
+        rows, keys, tips = [], [], {}
+        for w in r["weaknesses"]:
+            for x in w["risks"] or [None]:
+                if x and x["note"]:
+                    tips[(len(rows), 3)] = x["note"]
+                rows.append([w["name"], ", ".join(c["name"] for c in w["controls"]), f"{w['degree']:.2f}",
+                             x["name"] if x else "no risk has two of them with an effect",
+                             *([compact(x[k]) for k in ("loss", "loss_independent", "loss_together")] if x
+                               else ["", "", ""]), w["reason"]])
+                keys.append(w["id"])
+        self.shared.fill(rows, keys=keys)
+        for (i, j), text in tips.items():
+            item = self.shared.item(i, j)
+            if item is not None:
+                item.setToolTip(text)
+        t = r["total"]
+        self.shared_info.setText("Controls are taken to fail independently of each other." if not rows else "" if not t else
+                                 f"All risks lose {compact(t['stated']['mean'])} a year on average, with independent controls "
+                                 f"{compact(t['independent']['mean'])}. The degree is a judgement.")
+
+    def add_shared(self):
+        if len(self.svc.list_controls()) < 2:
+            QMessageBox.information(self, "Shared weakness", "A shared weakness needs at least two controls.")
+            return
+        dialog = SharedWeaknessDialog(self.svc, parent=self)
+        if dialog.exec() and guarded(self, lambda: self.svc.create_shared_weakness(**dialog.values())):
+            self.changed()
+
+    def edit_shared(self):
+        key = self.shared.selected_key()
+        if not key:
+            return
+        dialog = SharedWeaknessDialog(self.svc, self.svc.get_shared_weakness(key), parent=self)
+        if dialog.exec():
+            with self.svc.context(reason=dialog.change_reason()):
+                if guarded(self, lambda: self.svc.update_shared_weakness(key, **dialog.values())):
+                    self.changed()
+
+    def delete_shared(self):
+        key = self.shared.selected_key()
+        if key and QMessageBox.question(self, "Delete", "Delete this shared weakness?") == QMessageBox.Yes:
+            if guarded(self, lambda: self.svc.delete_shared_weakness(key)) is not None:
+                self.changed()
+
     def refresh(self) -> None:
+        self.refresh_shared()
         risks = {r.id: r.name for r in self.svc.list_risks()}
         units = unit_names(self.svc)
         corrs = self.svc.list_correlations()

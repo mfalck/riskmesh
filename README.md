@@ -526,7 +526,8 @@ are worse. Both engines calculate it exactly.
 **Controls on some events.** A control can name the events it acts on
 (`event_ids`, ids or names of its risks' events); a risk none of whose events
 it names gets the effect on all of them. Several controls on the same events
-combine as 1 - (1 - a)(1 - b), so they never remove more than all of it. A
+combine as 1 - (1 - a)(1 - b), so they never remove more than all of it (unless
+they [share a weakness](#shared-weaknesses-controls-that-fail-together)). A
 control that does not always work (`failure_rate`) has its effect scaled by
 the share of the time it works. A control that is partly in place
 (`in_place`, e.g. 0.5 for a roll-out half done) is partly in today's
@@ -1744,7 +1745,7 @@ A control can carry its cost (`implementation_cost` one-off, `annual_cost`,
 `lifetime_years`) and its effect: the share of events it prevents
 (`frequency_reduction`) and the share of the loss per event it removes
 (`impact_reduction`, which also shortens outages). Effects of several controls
-on one risk multiply.
+on one risk multiply, unless they share a weakness (below).
 
 `GET /api/decisions/controls` values every control on the current estimates:
 
@@ -1778,6 +1779,39 @@ top of those already picked (so two controls on one risk are not counted
 twice), and shows the expected loss, P90 and P99 before and after, and which
 appetites and objective tolerances that changes. Tail figures come from the
 analytic engine (risks independent).
+
+### Shared weaknesses: controls that fail together
+
+Two controls that the same subcontractor runs are not two independent barriers:
+when one fails, the other tends to fail too. State it as a shared weakness, with
+the controls, a degree from 0 to 1 and the reason:
+
+```bash
+riskmesh shared-weaknesses --add "Same operator" --control "Backup" --control "Monitoring" \
+    --degree 0.5 --because "One team at the hosting supplier runs both" --supplier "Hoster"
+riskmesh shared-weaknesses             # what it does to the figures
+```
+
+Controls that remove 80% and 70% leave 6% of the loss when they are independent.
+At degree 0.5 they leave 13%, and at 1, where they always fail together, 20%:
+only the stronger one counts. The list shows each risk's loss a year all three
+ways, and the mean, P90 and P99 of all risks, so you can see how much hangs on
+the degree. **The degree is a judgement**, and the model card says so.
+
+- Nothing changes until you state one, and deleting it gives the old figures back.
+  The estimates in the register are not touched.
+- It counts in every calculation after controls, and in what a control is worth:
+  a second control with the same weakness is worth less.
+- An estimate after controls that you made by hand is left as it is, since it may
+  hold this already. Only effects that RiskMesh built in are combined anew.
+- Two controls count together only where both reduce the frequency, or both the
+  loss. A control can be in one shared weakness.
+- It does not make the bad years of different risks come together. Use a driver
+  for that.
+
+In the desktop application it is under *Appetite and correlation*, in the
+workbook the sheet *Shared weaknesses*, in the API `/api/shared-weaknesses` and
+`/api/shared-weaknesses/report`.
 
 A control can also work **through a driver**: `driver_id` and
 `driver_reduction` (e.g. patch automation lowers "patch and access hygiene" by

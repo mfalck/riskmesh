@@ -87,6 +87,7 @@ from ..domain.models import (
     RiskEvent,
     Scenario,
     Service,
+    SharedWeakness,
     Supplier,
     Threat,
     ThreatActor,
@@ -1215,6 +1216,45 @@ class CorrelationDialog(BaseDialog):
         return {"risk_a_id": self.risk_a.currentData(), "risk_b_id": self.risk_b.currentData(),
                 "coefficient": round(self.coefficient.value(), 2),
                 "rationale": self.rationale.toPlainText().strip() or None}
+
+
+class SharedWeaknessDialog(BaseDialog):
+    """Controls that tend to fail together, to what degree and why."""
+
+    def __init__(self, svc: RiskService, weakness: Optional[SharedWeakness] = None, parent: Optional[QWidget] = None):
+        super().__init__("Edit shared weakness" if weakness else "New shared weakness", weakness is not None, parent)
+        w = weakness
+        self.name = QLineEdit(w.name if w else "")
+        self.name.setPlaceholderText("e.g. Same subcontractor runs both")
+        self.controls = _check_list([c for c in svc.list_controls() if c.implementation_status != "RETIRED"
+                                     or (w and c.id in w.control_ids)], w.control_ids if w else [])
+        self.degree = QDoubleSpinBox()
+        self.degree.setRange(0.05, 1.0)
+        self.degree.setSingleStep(0.05)
+        self.degree.setDecimals(2)
+        self.degree.setValue(w.degree if w else 0.5)
+        hint = QLabel("Tick two controls or more. Near 0: they fail independently, as when nothing is stated. 1: they always fail together, so only "
+                      "the strongest counts. The degree is your judgement, not a measurement.")
+        hint.setWordWrap(True)
+        role(hint, "muted")
+        self.supplier = QComboBox()
+        self.supplier.addItem("(none)", None)
+        for s in svc.list_suppliers():
+            self.supplier.addItem(s.name, s.id)
+        if w and w.supplier_id:
+            self.supplier.setCurrentIndex(max(0, self.supplier.findData(w.supplier_id)))
+        self.why = QPlainTextEdit(w.reason if w else "")
+        self.why.setPlaceholderText("Why do they fail together, and what does the degree rest on?")
+        self.why.setFixedHeight(60)
+        for label, x in (("Name", self.name), ("Controls", self.controls), ("Degree", self.degree),
+                         ("", hint), ("Supplier", self.supplier), ("Reason", self.why)):
+            self.form.addRow(label, x)
+        self.finish()
+
+    def values(self) -> Dict[str, Any]:
+        return {"name": self.name.text().strip(), "control_ids": _checked(self.controls),
+                "degree": round(self.degree.value(), 2), "supplier_id": self.supplier.currentData(),
+                "reason": self.why.toPlainText().strip()}
 
 
 class AppetiteDialog(BaseDialog):

@@ -21,7 +21,8 @@ LIMITATIONS = (
     "The tail beyond the estimated points is that of the chosen distribution; P99 and TVaR depend on it.",
     "Risks are independent unless a driver, an outage or a correlation joins them; with the Gaussian copula "
     "(the default) a correlation has no tail dependence.",
-    "Controls act as multipliers and fail independently of the events.",
+    "Controls act as multipliers and fail independently of the events, and of each other unless a shared weakness is "
+    "stated for them.",
     "Consequences that are not money are shown apart and never added to the amounts.",
 )
 
@@ -73,6 +74,11 @@ def conditions(facts: Dict[str, Any]) -> Dict[str, List[str]]:
             cautions.append(f"That reaches only the {reach['risks']} of {reach['of']} risks that have a correlation "
                             f"({_pct(reach['share_of_expected_loss'])} of the expected loss); the others stay "
                             "independent also in the worst years, however strong the stress.")
+
+    if facts.get("shared_weaknesses"):
+        cautions.append(f"{facts['shared_weaknesses']} shared weakness(es) between controls are in the figures after "
+                        "controls. To what degree the controls fail together is a judgement: compare with independent "
+                        "controls before a decision that hangs on it.")
 
     outcomes = facts["outcomes"]
     last = outcomes.get("last_check")

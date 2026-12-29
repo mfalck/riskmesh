@@ -644,6 +644,22 @@ class Control(Entity):
 
 
 @dataclass
+class SharedWeakness(Entity):
+    """
+    Controls that tend to fail together, e.g. because the same supplier operates them all. The degree (0-1) says
+    how much: at 1 they always fail together, and only the strongest counts. A person's judgement, with the
+    reason; the estimates stay as they are and the calculations take it into account (domain/shared.py).
+    """
+    kind: ClassVar[str] = "shared_weakness"
+    collection: ClassVar[str] = "shared_weaknesses"
+    name: str
+    control_ids: List[str] = field(default_factory=list)   # a control is in one shared weakness only
+    degree: float = 0.5
+    reason: str = ""                             # why they fail together, and what the degree rests on
+    supplier_id: Optional[str] = None            # the supplier they all rest on, if that is why
+
+
+@dataclass
 class InsurancePolicy(Entity):
     """
     Insurance that transfers part of some risks' losses: of an event that costs X the insurer pays
@@ -1269,7 +1285,7 @@ DATA_TYPES = (Person, ConsequenceScale, OrgDimension, OrgNode, BusinessUnit, Ass
               Scenario, Correlation, Appetite, Control, InsurancePolicy, RiskAcceptance,
               RiskEvent, ControlEvent, Incident, Observation, Benchmark, ImportFile, Finding, Kri, KriReading,
               OrgEvent, DatasetInfo, SandboxRecord, SandboxInfo, CurrencySetting, ApplicabilityDecision,
-              AssuranceReport, Decision)
+              AssuranceReport, Decision, SharedWeakness)
 # Vulnerability is derived from the archived scans (ImportFile), so it is not a data type of its own
 ENTITY_TYPES = DATA_TYPES + (AuditEntry, AnalysisRun, User, ApiToken, AuditAnchor, ReportingPeriod, PeriodFact,
                              Vulnerability, NumberSeries, ClosingJob, CustomerRelease, CustomerToken)
@@ -1330,6 +1346,8 @@ REFERENCES = [
     (Scenario, "outage_supplier_id", Supplier, False, "SCENARIO_OUTAGE"),
     (Scenario, "outage_service_id", Service, False, "SCENARIO_OUTAGE"),
     (Control, "driver_id", Driver, False, "IMPROVES"),
+    (SharedWeakness, "control_ids", Control, True, "WEAKENS"),
+    (SharedWeakness, "supplier_id", Supplier, False, "RESTS_ON"),
     (Correlation, "risk_a_id", Risk, False, "CORRELATES"),
     (Correlation, "risk_b_id", Risk, False, "CORRELATES"),
     (Appetite, "business_unit_id", BusinessUnit, False, "APPLIES_TO"),

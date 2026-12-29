@@ -81,6 +81,8 @@ def everything():
                                 objective_ids=[objective.id], kri_ids=[kri.id])
     svc.decide_decision(first.id, "A", "Cheaper", "2099-12-31", decided_by_id=person.id)
     svc.create_decision("Which supplier now?", replaces_id=first.id)
+    more = svc.create_control(unit.id, "Second control", risk_ids=[risk.id])
+    svc.create_shared_weakness("Same operator", [control.id, more.id], 0.5, "One team", supplier_id=a.id)
     svc.create_scenario("Service down", outage_service_id=service.id, outage_hours=8)
     function = svc.create_org_dimension("Function", accountable=True)
     group = svc.create_org_node(function.id, "Security")

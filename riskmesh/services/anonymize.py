@@ -55,7 +55,8 @@ PREFIX = {"persons": "Person", "business_units": "Unit", "risks": "Risk", "contr
           "risk_events": "Event", "findings": "Finding", "kris": "KRI", "org_dimensions": "Dimension",
           "org_nodes": "Value", "consequence_scales": "Scale", "observations": "Observation",
           "benchmarks": "Benchmark", "control_events": "Test", "import_files": "File",
-          "insurance_policies": "Policy", "decisions": "Decision"}
+          "insurance_policies": "Policy", "decisions": "Decision",
+          "shared_weaknesses": "Shared weakness"}
 NAME_KEYS = {"name", "title"}
 # keys of free text: always replaced, even a single word
 FREE_TEXT = ("description", "note", "statement", "rationale", "comment", "summary", "text", "reason", "label",

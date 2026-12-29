@@ -93,6 +93,7 @@ from .reporting import REPORTING_WRITE_METHODS, Reporting
 from .role_dashboard import RoleDashboard
 from .sandboxes import SANDBOX_WRITE_METHODS, Promotion, Sandboxes
 from .scenarios import SCENARIO_WRITE_METHODS, Scenarios
+from .shared_weakness import SHARED_WRITE_METHODS, SharedWeaknesses
 from .sheet_import import SHEET_IMPORT_WRITE_METHODS, SheetImport
 from .significance import Significance
 from .third_party import THIRD_PARTY_WRITE_METHODS, ThirdParty
@@ -154,7 +155,7 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
                   Scenarios, CustomerReport, RoleDashboard, ManagementReport, Significance, ExcelExchange, KrisFindings,
                   ReferenceData, Organisation, Accountability, Tour, Sandboxes, Promotion, Branding, SheetImport, KriOutlook,
                   Patterns, ControlFrameworks, AssuranceReports, Horizon, RiskTreatment, DecisionLog, Dependencies,
-                  RiskRegister, CustomerAccess, Questions):
+                  RiskRegister, CustomerAccess, Questions, SharedWeaknesses):
 
     # How much to calculate (analysis.interactive / analysis.reports in the config): "exact" adds the
     # risks up exactly with the analytic engine and leaves their dependence out (said in a note);
@@ -687,6 +688,7 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         elif not (self._validate_portfolio(e) or self._validate_incident(e) or self._validate_evidence(e)
                      or self._validate_objective(e) or self._validate_insurance(e) or self._validate_acceptance(e)
                      or self._validate_decision(e) or self._validate_threat(e) or self._validate_driver(e)
+                     or self._validate_shared(e)
                      or self._validate_scenario(e) or self._validate_kri(e)
                      or self._validate_organisation(e) or self._validate_accountability(e)
                      or self._validate_frameworks(e) or self._validate_assurance(e)):
@@ -1807,6 +1809,7 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
             "outcomes": {"closed_periods": len(closed), "last_check": last_check},
             "checks": found, "check_lines": lines,
             "non_monetary": sum(1 for r in risks if r.non_monetary),
+            "shared_weaknesses": self._shared_counted(risks),
         }
         # the table shows "none" on its own row; its share is in judgement for the conditions only
         facts["inputs"]["share_by_source"]["judgement"] = share["judgement"] - share.get("none", 0.0)
@@ -2159,7 +2162,7 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         """Exactly the data a report depends on (and nothing else)."""
         risks = self._scoped_risks(unit_id)
         fields = ("id", "name", "business_unit_id", "frequency", "impact", "residual_frequency", "residual_impact")
-        shock = ("outage_hours", "residual_outage_hours", "consequences", "drivers")
+        shock = ("outage_hours", "residual_outage_hours", "consequences", "drivers", "shared")
         engine = self._scoped_engine(risks, unit_id)
         risks = [r for r in risks if r.id in engine]
         # outage fields only when used, so the fingerprints of runs made before they existed stay valid
@@ -2676,7 +2679,8 @@ WRITE_METHODS = (
      + SCENARIO_WRITE_METHODS + KRI_WRITE_METHODS + REFERENCE_WRITE_METHODS
      + ORGANISATION_WRITE_METHODS + ACCOUNTABILITY_WRITE_METHODS + SANDBOX_WRITE_METHODS
      + SHEET_IMPORT_WRITE_METHODS + FRAMEWORK_WRITE_METHODS + ASSURANCE_WRITE_METHODS
-     + ACCEPTANCE_WRITE_METHODS + DECISION_LOG_WRITE_METHODS + REGISTER_WRITE_METHODS + CUSTOMER_ACCESS_WRITE_METHODS)
+     + ACCEPTANCE_WRITE_METHODS + DECISION_LOG_WRITE_METHODS + SHARED_WRITE_METHODS
+     + REGISTER_WRITE_METHODS + CUSTOMER_ACCESS_WRITE_METHODS)
 
 
 # What needs more than the editor's role, as in the API: users, tokens and anchors, closing and reopening
