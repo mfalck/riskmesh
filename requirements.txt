@@ -2,7 +2,7 @@
 numpy>=1.26
 scipy>=1.11
 openpyxl>=3.1
-coremesh[http,oidc,anchors] @ https://github.com/mfalck/coremesh/releases/download/v0.2.0/coremesh-0.2.0-py3-none-any.whl#sha256=79123afd5c807aa8800a63cfe0b24690f5ab991ed7ea1443625a5eadee36de16
+coremesh[http,oidc,anchors] @ https://github.com/mfalck/coremesh/releases/download/v0.2.1/coremesh-0.2.1-py3-none-any.whl#sha256=ca0b4f5130a347fb5fbca0d682ae82408c178055fee65b30e326cd02101be9a6
 # presentation: REST API
 fastapi>=0.110
 uvicorn[standard]>=0.29
