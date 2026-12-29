@@ -21,6 +21,7 @@ import math
 from typing import Any, Dict, List, Optional
 
 from .risk_model import MAX_MIXTURE_PARTS, SCIPY_DISTRIBUTIONS
+from .shared import with_control
 
 FREQ_KEYS = {"poisson": "rate", "bernoulli": "p", "negbin": "rate"}
 SCALE_KEYS = {"lognorm_p10_p90": ("p10", "p90"), "lognorm_min_p50_p90": ("min", "p50", "p90"),
@@ -117,7 +118,8 @@ def apply_effect(risk: Dict[str, Any], frequency_reduction: float, impact_reduct
     or taken out with remove=True. The result always has residual fields. On a risk with events
     the effect works on the events in event_ids (all of them if it names none of the risk's
     events), and the risk's figures are derived from its events again. The reductions are averages;
-    `failure` (the share of the events in which the control `control` fails): see change_loss.
+    `failure` (the share of the events in which the control `control` fails): see change_loss. What the
+    control shares with the others on the risk (`shared`, domain/shared.py) follows.
     """
     r = copy.deepcopy(risk)
     kf = 1.0 - (frequency_reduction or 0.0)
@@ -133,7 +135,7 @@ def apply_effect(risk: Dict[str, Any], frequency_reduction: float, impact_reduct
         outage = r.get("residual_outage_hours") or r.get("outage_hours")
         if outage and ir and set(risk_events.chosen(r["events"], event_ids)) == {e["id"] for e in r["events"]}:
             r["residual_outage_hours"] = loss(outage) or outage
-        return r
+        return with_control(r, control, (frequency_reduction or 0.0, ir), remove)
     freq = r.get("residual_frequency") or r["frequency"]
     impact = r.get("residual_impact") or r["impact"]
     r["residual_frequency"] = scale_frequency(freq, kf) if kf != 1.0 else freq
@@ -141,7 +143,7 @@ def apply_effect(risk: Dict[str, Any], frequency_reduction: float, impact_reduct
     outage = r.get("residual_outage_hours") or r.get("outage_hours")
     if outage and ir:
         r["residual_outage_hours"] = loss(outage) or outage
-    return r
+    return with_control(r, control, (frequency_reduction or 0.0, ir), remove)
 
 
 def check_adjustments(adjustments: Any) -> Dict[str, Any]:

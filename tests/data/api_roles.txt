@@ -30,6 +30,7 @@ DELETE /api/risks/{risk_id}                                                   ed
 DELETE /api/sandboxes/{slug}                                                  editor
 DELETE /api/scenarios/{scenario_id}                                           editor
 DELETE /api/services/{service_id}                                             editor
+DELETE /api/shared-weaknesses/{weakness_id}                                   editor
 DELETE /api/suppliers/{supplier_id}                                           editor
 DELETE /api/threat-actors/{item_id}                                           editor
 DELETE /api/threats/{item_id}                                                 editor
@@ -184,6 +185,8 @@ GET    /api/scenarios/{scenario_id}                                           vi
 GET    /api/services                                                          viewer
 GET    /api/services/{service_id}                                             viewer
 GET    /api/services/{service_id}/exposure                                    viewer
+GET    /api/shared-weaknesses                                                 viewer
+GET    /api/shared-weaknesses/report                                          viewer
 GET    /api/sheet-import/drafts                                               viewer
 GET    /api/sheet-import/mappings                                             viewer
 GET    /api/sheet-import/template.xlsx                                        viewer
@@ -241,6 +244,7 @@ PATCH  /api/runs/{run_id}                                                     ed
 PATCH  /api/sandboxes/{slug}                                                  editor
 PATCH  /api/scenarios/{scenario_id}                                           editor
 PATCH  /api/services/{service_id}                                             editor
+PATCH  /api/shared-weaknesses/{weakness_id}                                   editor
 PATCH  /api/suppliers/{supplier_id}                                           editor
 PATCH  /api/threat-actors/{item_id}                                           editor
 PATCH  /api/threats/{item_id}                                                 editor
@@ -322,6 +326,7 @@ POST   /api/sandboxes/{slug}/promote/preview                                  ed
 POST   /api/scenarios                                                         editor
 POST   /api/scenarios/try                                                     viewer
 POST   /api/services                                                          editor
+POST   /api/shared-weaknesses                                                 editor
 POST   /api/sheet-import                                                      editor
 POST   /api/sheet-import/preview                                              editor
 POST   /api/simulations                                                       viewer

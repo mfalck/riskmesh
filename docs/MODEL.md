@@ -133,6 +133,15 @@ from the controls' effects:
 - A control reduces the frequency and/or the loss per event by a share.
   Several controls on the same events combine as 1 - (1 - a)(1 - b), so they
   never remove more than all of it.
+- Controls that tend to fail together, for example because the same supplier
+  runs them, can be stated as a **shared weakness** with a degree d (0-1). They
+  then remove (1 - d) times what independent controls would, plus d times what
+  the best single one does: with 80% and 70%, 94% at d = 0, 87% at 0.5 and 80%
+  at 1. Frequency and loss are combined apart, and on a risk with events per
+  event. The stored estimates are not changed: the difference is put on where
+  the risks enter a calculation, and only on effects RiskMesh has built in. An
+  estimate after controls made by hand, or from what happened, is left as it
+  is. A control added or taken out is valued with what it shares.
 - A control that fails part of the time (`failure_rate`) lowers the frequency
   by its effect times the share of the time it works. A reduction of the loss
   (and of the outage) is drawn per event instead: the reduced loss where the
@@ -552,7 +561,10 @@ in a known direction.
 6. **A driver's shock is lognormal**, with its spread given by the 1-in-10
    multiplier. The multipliers average 1, so the expected loss is the estimate.
 7. **Controls act as multipliers** on frequency and loss per event, combine
-   multiplicatively, and fail independently of the events and of each other.
+   multiplicatively, and fail independently of the events and of each other
+   unless a shared weakness is stated (section 3). Its degree is a judgement.
+   It raises what is left on each risk; it does not make several risks have
+   their bad years together: a driver does that.
    A failure rate scales the effect in every year: a control never fails for a
    whole year, or for several risks at once, so the tail is somewhat too light
    where many risks rest on one control. A driver with variation on those risks

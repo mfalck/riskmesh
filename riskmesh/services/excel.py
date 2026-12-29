@@ -79,6 +79,7 @@ from ..domain.models import (
     RiskEvent,
     Scenario,
     Service,
+    SharedWeakness,
     Supplier,
     Threat,
     ThreatActor,
@@ -359,6 +360,12 @@ SHEETS: List[Tuple[str, Type[Entity], List[Col]]] = [
         Col("Stops exposure", "stops_exposure", "bool", width=10),
         Col("Confidential years with it", "exposure_confidentiality_years", "number", width=10),
         Col("Description", "description", width=40)]),
+    ("Shared weaknesses", SharedWeakness, [
+        Col("Name", "name", required=True, width=30),
+        Col("Controls", "control_ids", "refs", required=True, ref=Control, width=44, note="two or more"),
+        Col("Degree 0 to 1", "degree", "number", required=True, width=10, note="1: they always fail together"),
+        Col("Reason", "reason", required=True, width=50),
+        Col("Supplier", "supplier_id", "ref", ref=Supplier, width=24)]),
     ("Insurance", InsurancePolicy, [
         Col("Name", "name", required=True, width=28),
         Col("Status", "status", "enum", values=POLICY_STATUSES, width=12),
@@ -549,6 +556,7 @@ README = [
     "- Decision log: what was decided, between which options, by whom and why. Without a date it is open. What was",
     "    decided cannot be changed. It changes no figure.",
     "- Correlations: how strongly two risks tend to have bad years together, -1 to 1 (0.3 weak, 0.6 strong).",
+    "- Shared weaknesses: controls that tend to fail together, e.g. run by the same supplier. Degree 0-1 is a judgement.",
     "- Appetite tolerance: points 'loss @ chance', e.g. '1000000 @ 10%; 10000000 @ 1%' = at most 10% chance",
     "    per year of losing more than 1,000,000 and at most 1% of more than 10,000,000. No organisation = all.",
     "",

@@ -187,6 +187,38 @@ def _decision_log(args, svc: RiskService) -> int:
     return 0
 
 
+def _shared_weaknesses(args, svc: RiskService) -> int:
+    """riskmesh shared-weaknesses: controls that tend to fail together, and what that does to the figures."""
+    if args.delete:
+        svc.delete_shared_weakness(_named(svc.list_shared_weaknesses(), args.delete, "shared weakness"))
+    if args.add:
+        if args.degree is None or not args.because:
+            raise ValidationError("Give --degree (above 0, at most 1) and --because (why they fail together).")
+        svc.create_shared_weakness(
+            args.add, [_named(svc.list_controls(), c, "control") for c in args.control], args.degree, args.because,
+            supplier_id=_named(svc.list_suppliers(), args.supplier, "supplier") if args.supplier else None)
+    r = svc.shared_weakness_report()
+    for w in r["weaknesses"]:
+        print(f"{w['name']}: degree {w['degree']:g}" + (f", supplier {w['supplier']}" if w["supplier"] else ""))
+        print(f"  controls: {', '.join(c['name'] for c in w['controls'])}\n  because: {w['reason']}")
+        for x in w["risks"]:
+            print(f"  {x['name'][:40]:<41} {money(x['loss']).strip()} a year; independent "
+                  f"{money(x['loss_independent']).strip()}, always together {money(x['loss_together']).strip()}"
+                  + (f" ({x['note']})" if x["note"] else ""))
+        if not w["risks"]:
+            print("  No risk has two of these controls with an effect: no figure changes.")
+    if not r["weaknesses"]:
+        print("No shared weaknesses: the controls are taken to fail independently of each other.")
+        return 0
+    if r["total"]:
+        print(f"\n{'All risks':<22}{'Mean':>16}{'P90':>16}{'P99':>16}")
+        for key, text in (("stated", "as stated"), ("independent", "independent"), ("together", "always together")):
+            t = r["total"][key]
+            print(f"{text:<22}{money(t['mean']).strip():>16}{money(t['p90']).strip():>16}{money(t['p99']).strip():>16}")
+    print(f"\n{r['note']}")
+    return 0
+
+
 DEPENDENCY_ATTENTION = {
     "TEST_FAILED": "the latest test failed", "TEST_PARTIAL": "the latest test passed in part",
     "NOT_IMPLEMENTED": "not implemented", "SERIOUS_FINDING": "an open high or critical finding",
@@ -2399,6 +2431,13 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("id")
     x.add_argument("--reason", required=True, help="kept in the audit log")
     x.add_argument("--on", metavar="DATE", help="default: today")
+    x = sub.add_parser("shared-weaknesses", help="controls that tend to fail together, and what that does to the figures")
+    x.add_argument("--add", metavar="NAME", help="state one, with --control twice or more, --degree and --because")
+    x.add_argument("--control", action="append", default=[], metavar="NAME", help="a control it joins; repeat it")
+    x.add_argument("--degree", type=float, help="above 0 and at most 1: 1 is that they always fail together")
+    x.add_argument("--because", metavar="WHY", help="why they fail together, and what the degree rests on")
+    x.add_argument("--supplier", help="the supplier they all rest on")
+    x.add_argument("--delete", metavar="NAME")
     logp = sub.add_parser("decision-log", help="what was decided, why, and whether it still stands")
     log_sub = logp.add_subparsers(dest="log_command", required=True)
     x = log_sub.add_parser("list", help="the decisions, those to look at first")
@@ -3781,6 +3820,8 @@ def run(args, svc: RiskService) -> int:
         return _dependencies(args, svc)
     elif args.command == "decision-log":
         return _decision_log(args, svc)
+    elif args.command == "shared-weaknesses":
+        return _shared_weaknesses(args, svc)
     elif args.command == "acceptances":
         return _acceptances(args, svc)
     elif args.command == "insurance":

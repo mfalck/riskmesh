@@ -42,6 +42,7 @@ from ..domain.models import (
     RiskEvent,
     Scenario,
     Service,
+    SharedWeakness,
     Supplier,
     Threat,
     ThreatActor,
@@ -115,6 +116,7 @@ NOT_LINKS: Set[Tuple[Type[Entity], str]] = {
     (Weakness, "business_unit_id"), (Weakness, "owner_id"),
     (Decision, "business_unit_id"), (Decision, "owner_id"), (Decision, "decided_by_id"), (Decision, "replaces_id"),
     (Decision, "figures"),
+    (SharedWeakness, "control_ids"), (SharedWeakness, "supplier_id"),       # shown with the correlations
 }
 
 # the types that are items, in the order they are listed

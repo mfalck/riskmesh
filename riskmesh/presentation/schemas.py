@@ -1113,6 +1113,30 @@ class CorrelationOut(_Out):
     rationale: Optional[str] = None
 
 
+class SharedWeaknessCreate(_In):
+    name: str = Field(..., min_length=1)
+    control_ids: List[str] = Field(..., min_length=2, description="controls that tend to fail together")
+    degree: float = Field(..., gt=0, le=1, description="a judgement; 1: they always fail together")
+    reason: str = Field(..., min_length=1, description="why, and what the degree rests on")
+    supplier_id: Optional[str] = Field(None, description="the supplier they all rest on, if that is why")
+
+
+class SharedWeaknessUpdate(_In):
+    name: Optional[str] = Field(None, min_length=1)
+    control_ids: Optional[List[str]] = Field(None, min_length=2)
+    degree: Optional[float] = Field(None, gt=0, le=1)
+    reason: Optional[str] = Field(None, min_length=1)
+    supplier_id: Optional[str] = None
+
+
+class SharedWeaknessOut(_Out):
+    name: str
+    control_ids: List[str]
+    degree: float
+    reason: str
+    supplier_id: Optional[str] = None
+
+
 class AppetitePoint(BaseModel):
     loss: float = Field(..., gt=0)
     probability: float = Field(..., gt=0, lt=1)
