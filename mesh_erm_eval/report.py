@@ -6,7 +6,7 @@ the JSON has every digit, for whoever recalculates. What needs a person comes be
 import html
 import math
 import re
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from coremesh.export import csv_text
 
@@ -99,10 +99,11 @@ def _simulated(data: Dataset, sim: Dict[str, Any]) -> List[str]:
                   row("Average of the worst 1% (CVaR 99%)", "cvar99"), ["Lowest and highest simulated", f"{money(t['min'])} to {money(t['max'])}", "-"]])
     out += ["± is only how exact the simulation is. How uncertain the estimates are is seen here:", ""]
     x = sim["sensitivity"]
-    rows = [["As combined", t], ["The lowest expert is right throughout", x["lowest"]["figures"]],
-            ["The highest expert is right throughout", x["highest"]["figures"]]]
+    rows: List[Tuple[str, Any]] = [
+            ("As combined", t), ("The lowest expert is right throughout", x["lowest"]["figures"]),
+            ("The highest expert is right throughout", x["highest"]["figures"])]
     if x["stress"]["figures"]:
-        rows.append(["The risks go wrong together", x["stress"]["figures"]])
+        rows.append(("The risks go wrong together", x["stress"]["figures"]))
     out += table(["", "Average year", "VaR 99%", "CVaR 99%"],
                  [[name, *(money(f[k]) for k in ("mean", "p99", "cvar99"))] for name, f in rows if f])
     if x["stress"]["figures"]:
