@@ -59,6 +59,14 @@ Without AssuranceMesh nothing is different.
   back, and both return when it is effective again. A failure rate lets a partly
   effective control count for the share of the time it works. The sync lists each
   risk's expected loss before and after, also in the audit log.
+- **Recent proof that it ran.** One that runs continuously or at least monthly also counts
+  0% when the last proof that it ran is more than 90 days old, a quarterly one after
+  185 and a half-yearly after 365 (`[integration] max_proof_age_days`). It needs an
+  AssuranceMesh that says when the control last ran; with an earlier one nothing is
+  asked.
+- **Not assessed yet is shown apart** in the management report and *Not concluded
+  effective…*, with how much lower the expected loss would be if the control works, so
+  that missing evidence is not taken for a new risk.
 - **An override** lets the effect count until a day, with a reason. It ends early
   when the conclusion changes, and there is none for a control concluded
   ineffective. In *Not concluded effective…* under *Controls*, with `riskmesh

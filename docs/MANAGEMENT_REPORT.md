@@ -63,7 +63,9 @@ In the desktop application: *Reports > Management report…*. In the API:
 13. **Controls in place that are not concluded effective** (with AssuranceMesh,
     when there are any): the conclusion, the risks, and whether they count 0%, count
     by an override, or are still in an estimate entered by hand, with the loss with
-    and without the effect. The summary says so too, and each is under *Needs a
+    and without the effect. How much lower the expected loss would be if those that
+    count 0% did work, with those not assessed yet by themselves: missing evidence
+    is not a new risk. The summary says so too, and each is under *Needs a
     decision*.
 14. **How far the figures can be relied on**: the conditions from the model
     card (what the figures are fit for, and what to be careful with).

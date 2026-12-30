@@ -597,6 +597,13 @@ class Appetite(Entity):
     owner_id: Optional[str] = None
 
 
+# [integration] max_proof_age_days: how old the last proof that a control ran may be, by how often it runs. A quarterly one
+# that ran on the first day of one quarter and the last of the next has half a year between. The others have no limit but
+# that of the conclusion.
+MAX_PROOF_AGE_DAYS = {"CONTINUOUS": 90, "DAILY": 90, "WEEKLY": 90, "MONTHLY": 90, "QUARTERLY": 185, "HALF_YEARLY": 365}
+FREQUENCIES = (*MAX_PROOF_AGE_DAYS, "YEARLY", "AD_HOC")
+
+
 @dataclass
 class Control(Entity):
     kind: ClassVar[str] = "control"
@@ -642,7 +649,8 @@ class Control(Entity):
     built_in: Dict[str, Any] = field(default_factory=dict)
     # the latest conclusion in each dimension (DESIGN, IMPLEMENTATION, OPERATING_EFFECTIVENESS), kept by
     # AssuranceMesh and only changed by `riskmesh sync` (services/effectiveness.py): {"conclusion", "assessed_on",
-    # "period_start", "period_end", "place", "assessment_id", "not_assessed_in", "doubts"}, only what is set.
+    # "period_start", "period_end", "place", "assessment_id", "not_assessed_in", "doubts"}, only what is set. Of
+    # its operation also "frequency" (how often it runs) and "proven_until" (the last day there is proof for).
     conclusions: Dict[str, Any] = field(default_factory=dict)
     # what those mean for the figures, worked out by RiskMesh (services/control_assurance.py): {"state", "why",
     # "factor" (0 or 1: the share of its effect that counts), "effective_factor_source", "assessment_ids", "as_of"}.

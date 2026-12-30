@@ -19,6 +19,7 @@ from ..domain import ooxml
 from ..domain.decisions import how_often
 from ..domain.errors import ValidationError
 from ..domain.models import Appetite, AuditEntry, BusinessUnit, Control, Finding, Objective, Person, Risk
+from .control_assurance import UNASSESSED
 from .effectiveness import STATE
 
 LANGUAGES = ("en", "da")
@@ -89,6 +90,8 @@ TEXT: Dict[str, Dict[str, str]] = {
                "da": "Kontrol er ikke længere på plads, men er stadig med i tallene"},
     "d_unproven": {"en": "Control not concluded effective: its effect counts 0%",
                    "da": "Kontrol er ikke konkluderet effektiv: dens virkning tæller 0 %"},
+    "d_unassessed": {"en": "Control not assessed yet: assess it, its effect counts 0% until then",
+                     "da": "Kontrol er ikke vurderet endnu: vurdér den, indtil da tæller dens virkning 0 %"},
     "d_still_in": {"en": "Control not concluded effective, but still in an estimate: assess the risk again",
                    "da": "Kontrol er ikke konkluderet effektiv, men stadig med i et estimat: vurdér risikoen igen"},
     "d_override": {"en": "Control not concluded effective counts by an override until",
@@ -164,6 +167,10 @@ TEXT: Dict[str, Dict[str, str]] = {
     "cr_no": {"en": "NO", "da": "NEJ"},
     "s_zero": {"en": "{} controls that are in place count 0%, because they are not concluded effective: {}.",
                "da": "{} kontroller, der er på plads, tæller 0 %, fordi de ikke er konkluderet effektive: {}."},
+    "s_unassessed": {"en": "{} controls that are in place are not assessed yet, so they count 0%: {}. That is missing "
+                           "evidence, not a new risk: if they work, the expected loss a year is {} lower.",
+                     "da": "{} kontroller, der er på plads, er ikke vurderet endnu og tæller derfor 0 %: {}. Det er manglende "
+                           "bevis, ikke en ny risiko: Hvis de virker, er det forventede tab om året {} lavere."},
     "s_unproven": {"en": "The effect of {} controls that are not concluded effective is in the figures all the same: {}. "
                          "Without it the expected loss a year would be {} higher.",
                    "da": "Virkningen af {} kontroller, som ikke er konkluderet effektive, er alligevel med i tallene: {}. "
@@ -175,6 +182,10 @@ TEXT: Dict[str, Dict[str, str]] = {
     "un_zero": {"en": "0%", "da": "0 %"},
     "un_still": {"en": "In the estimate: assess the risk again", "da": "I estimatet: vurdér risikoen igen"},
     "un_until": {"en": "Override until {}: {}", "da": "Undtagelse til {}: {}"},
+    "un_work": {"en": "If the controls that count 0% did work, the expected loss a year would be lower by {}. All of them "
+                      "together: {}.",
+                "da": "Hvis de kontroller, der tæller 0 %, virkede, ville det forventede tab om året være lavere med {}. "
+                      "Alle tilsammen: {}."},
     "un_note": {"en": "All the risks together, calculated as independent and before insurance: expected loss {} a year, "
                       "without the effects still in it {}; P99 {}, without {}.",
                 "da": "Alle risici tilsammen, regnet som uafhængige og før forsikring: forventet tab {} om året, uden "
@@ -567,7 +578,15 @@ class ManagementReport:
         if unexplained:
             summary.append(f.t("s_contradicted", len(unexplained), ", ".join(unexplained[:3])
                                + (" …" if len(unexplained) > 3 else "")))
-        zero = [c["name"] for c in unproven["controls"] if not c["counts"] and not c["risks"]]
+        work = unproven["if_they_work"]
+        by_state: List[Dict[str, Any]] = work["by_state"] if work else []
+        nobody_said: Dict[str, Any] = next((x for x in by_state if x["state"] == UNASSESSED), {})
+        if nobody_said:
+            names = nobody_said["controls"]
+            summary.append(f.t("s_unassessed", len(names), ", ".join(names[:3]) + (" …" if len(names) > 3 else ""),
+                               f.rough(nobody_said["lower"])))
+        zero = [c["name"] for c in unproven["controls"] if not c["counts"] and not c["risks"]
+                and not (nobody_said and c["name"] in nobody_said["controls"])]
         if zero:
             summary.append(f.t("s_zero", len(zero), ", ".join(zero[:3]) + (" …" if len(zero) > 3 else "")))
         if unproven["total"]:
@@ -611,6 +630,7 @@ class ManagementReport:
                           "eal_without": sum(r["eal_without"] for r in c["risks"]),
                           "override": c["override"]} for c in unproven["controls"]],
             "unproven_total": unproven["total"],
+            "unproven_if_they_work": work,
             "insurance": insurance, "previous": previous,
             "conditions": self._conditions(card, language),
             "fingerprint": card["scope"].get("fingerprint"), "audit_seq": card["scope"].get("audit_seq"),
@@ -711,7 +731,8 @@ class ManagementReport:
             if row["override"]:
                 add("d_override", row["name"], due=row["override"]["expires"])
             else:
-                add("d_still_in" if row["risks"] else "d_unproven", row["name"])
+                add("d_still_in" if row["risks"] else "d_unassessed" if row["state"] == UNASSESSED else "d_unproven",
+                    row["name"])
         for text in stale_sources(self):
             add("d_sync", text)
         return out
@@ -855,6 +876,8 @@ class ManagementReport:
         if d["unproven"]:
             doc.heading(f.t("unproven"), 1)
             doc.table([f.t("un_head").split("|")] + self._unproven_rows(f, d), right=[3, 4])
+            if d["unproven_if_they_work"]:
+                doc.paragraph(self._work_note(f, d))
             if d["unproven_total"]:
                 doc.paragraph(self._unproven_note(f, d), size=9, color="595959")
         doc.heading(f.t("conditions"), 1)
@@ -904,6 +927,13 @@ class ManagementReport:
                  f.money(c["eal"]) if c["still_in"] else "", f.money(c["eal_without"]) if c["still_in"] else "",
                  f.t("un_until", c["override"]["expires"], c["override"]["reason"]) if c["override"] else
                  f.t("un_still" if c["still_in"] else "un_zero")] for c in d["unproven"]]
+
+    @staticmethod
+    def _work_note(f: Formatter, d: Dict[str, Any]) -> str:
+        from ..gui.i18n import translated
+        work = d["unproven_if_they_work"]
+        return f.t("un_work", ", ".join(f"{f.money(x['lower'])} ({translated(STATE[x['state']], f.language).lower()})"
+                                        for x in work["by_state"]), f.money(work["lower"]))
 
     @staticmethod
     def _unproven_note(f: Formatter, d: Dict[str, Any]) -> str:
@@ -1007,6 +1037,8 @@ class ManagementReport:
             s = deck.slide(f.t("unproven"))
             s.table(0.5, 1.5, [2.8, 2.1, 2.5, 1.5, 1.5, 1.9], [f.t("un_head").split("|")] + [
                 [str(x)[:60] for x in row] for row in self._unproven_rows(f, d)[:10]], right=[3, 4])
+            if d["unproven_if_they_work"]:
+                s.text(0.5, 6.0, 12.3, 0.5, [self._work_note(f, d)], size=12)
             if d["unproven_total"]:
                 s.text(0.5, 6.5, 12.3, 0.8, [self._unproven_note(f, d)], size=10, color="595959")
         s = deck.slide(f.t("conditions"))

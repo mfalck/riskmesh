@@ -343,7 +343,9 @@ def _concluded(status: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
         kept = {"assessment_id": d.get("assessment_id"), "assessed_on": d.get("assessed_on"), "period_start": d.get("period_start"),
                 "period_end": d.get("period_end"), "place": scopes.get(d.get("implementation_id")),
                 "not_assessed_in": [p for p in (d.get("not_assessed_in") if assessed else scopes.values()) or [] if p],
-                "doubts": doubts + list(d.get("weak_basis") or [])}
+                "doubts": doubts + list(d.get("weak_basis") or []),
+                **({"frequency": status.get("frequency"), "proven_until": status.get("proven_until")}
+                   if name == "OPERATING_EFFECTIVENESS" and assessed else {})}
         out[name] = {"conclusion": str(d["conclusion"]), **{k: v for k, v in kept.items() if v}}
     return out
 

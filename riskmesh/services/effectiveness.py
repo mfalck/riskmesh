@@ -14,7 +14,7 @@ from datetime import date
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple
 
 from ..domain.errors import ValidationError
-from ..domain.models import Control, Driver, Risk
+from ..domain.models import MAX_PROOF_AGE_DAYS, Control, Driver, Risk
 from .control_assurance import (
     DIMENSION,
     EFFECTIVE,
@@ -38,6 +38,7 @@ CONCLUSION = {"NOT_ASSESSED": "Not assessed", "EFFECTIVE": "Effective", "PARTIAL
 # why a conclusion may no longer hold: what happened since, and what it rests on (AssuranceMesh's `weak_basis`)
 DOUBT = {"FAILED_SINCE": "a test failed after it", "OLD_VERSION": "it is about an earlier version of the control",
          "REVIEW_OVERDUE": "it is past its review date", "TOO_OLD": "it is too old",
+         "PROOF_OLD": "there is no recent proof that the control ran",
          "FAILED_TEST": "it rests on a test that failed",
          "EVIDENCE_INSUFFICIENT": "it rests on evidence that a review found insufficient",
          "EVIDENCE_NOT_REVIEWED": "it rests on evidence that nobody has reviewed",
@@ -60,6 +61,7 @@ class Effectiveness(ServiceCore):
     """Mixin for RiskService."""
 
     conclusion_max_age_days: int = MAX_AGE_DAYS
+    proof_max_age_days: Dict[str, int] = MAX_PROOF_AGE_DAYS
 
     if TYPE_CHECKING:  # members of other service areas this one uses
         def status_kept_elsewhere(self) -> Optional[str]: ...
@@ -72,13 +74,15 @@ class Effectiveness(ServiceCore):
         @staticmethod
         def _effect(c: Control) -> Tuple[float, float]: ...
         @staticmethod
+        def _built_effect(c: Control, share: float) -> Tuple[float, float]: ...
+        @staticmethod
         def _with_effect(risk: Dict[str, Any], c: Control, effect: Tuple[float, float], remove: bool = False
                          ) -> Dict[str, Any]: ...
 
     # -- the state, and the figures that follow it -------------------------------------------------
 
     def _assess(self, c: Control) -> Dict[str, Any]:
-        return assess(c, date.today(), self.conclusion_max_age_days)
+        return assess(c, date.today(), self.conclusion_max_age_days, self.proof_max_age_days)
 
     def _assure(self, c: Control) -> Control:
         """Keeps what the control's conclusions mean today, and lets the risks and the driver follow."""
@@ -206,6 +210,36 @@ class Effectiveness(ServiceCore):
                 out[rid] = before
         return out
 
+    def _if_they_work(self, drivers: Dict[str, Driver], base: Dict[str, Dict[str, Any]], scope: Set[str],
+                      out: List[Control]) -> Optional[Dict[str, Any]]:
+        """What the expected loss a year would be lower if the controls whose effect is taken out did work: for those of
+        each state, and for all of them together (less than the sum, when they act on the same risks)."""
+        from .decisions import _caps_off, _eal
+
+        def loss(state: Dict[str, Dict[str, Any]]) -> float:
+            mine = {i: r for i, r in state.items() if i in scope}
+            return sum(map(_eal, mine.values())) - _caps_off(mine)
+
+        def lower(controls: List[Control]) -> float:
+            levels: Dict[str, float] = {}
+            for c in controls:
+                did = c.built_in.get("driver") if c.built_in.get("driver_out") else None
+                if did in drivers:
+                    levels[did] = max(levels.get(did, drivers[did].level) * (1.0 - (c.driver_reduction or 0.0)), 0.05)
+            state = dict(self._ctx_state(levels, []) if levels else base)
+            for c in controls:
+                acts = replace(c, assurance={}, event_ids=list(c.built_in.get("event_ids") or c.event_ids))
+                effect = self._built_effect(acts, float(c.built_in.get("share") or 0.0))
+                for rid in c.built_in.get("risk_ids") or [] if any(effect) else ():
+                    if rid in state:
+                        state[rid] = self._with_effect(state[rid], acts, effect)
+            return loss(base) - loss(state)
+        if not out:
+            return None
+        by = {s: [c for c in out if c.assurance["state"] == s] for s in (UNASSESSED, STALE, PARTLY, INEFFECTIVE)}
+        return {"by_state": [{"state": s, "controls": [c.name for c in cs], "lower": lower(cs)} for s, cs in by.items() if cs],
+                "lower": lower(out)}
+
     def unproven_effects(self, unit_id: Optional[str] = None, totals: bool = True) -> Dict[str, Any]:
         """
         `controls`: the implemented controls that AssuranceMesh does not conclude to work, with their state. `counts`
@@ -213,12 +247,13 @@ class Effectiveness(ServiceCore):
         override or in an estimate somebody entered, and what they would be without it; `taken_out`: the risks where
         it counts 0%. `total`: all the risks (of the unit) without any of those effects. `in_doubt`: the controls
         concluded effective on a weak basis, or not assessed everywhere. `not_known`: implemented controls whose
-        conclusions have not been read, so that they count as before. `due`: see assurance_due. Only reads.
+        conclusions have not been read, so that they count as before. `if_they_work`: how much lower the expected loss a
+        year would be if those that count 0% did work, so that a control nobody has assessed is not taken for a risk. `due`: see assurance_due. Only reads.
         totals=False: without the P99.
         """
         from .decisions import _already_in, _caps_off, _eal, _total_p99
         out: Dict[str, Any] = {"controls": [], "in_doubt": [], "not_known": [], "due": self.assurance_due(),
-                               "total": None, "note": NOTE}
+                               "total": None, "if_they_work": None, "note": NOTE}
         implemented = sorted((c for c in self.repo.list(Control) if c.implementation_status == "IMPLEMENTED"),
                              key=lambda c: c.name.lower())
         if self.status_kept_elsewhere():
@@ -232,14 +267,14 @@ class Effectiveness(ServiceCore):
         already = _already_in(implemented)
         uncounted = {(r["risk_id"], c["id"]) for r in self.uncounted_controls() if not r["said"] for c in r["controls"]}
         scope = {r.id for r in self._scoped_risks(unit_id)} & set(base) if unit_id else set(base)
-        taken = []
+        taken, not_counted = [], []
         for c in asked:
             a, built = c.assurance, c.built_in or {}
             about = c.conclusions.get(OPERATING) or {}
             row = {"id": c.id, "name": c.name, "state": a["state"], "why": list(a["why"]),
                    "conclusion": about.get("conclusion") or "NOT_ASSESSED", "assessed_on": about.get("assessed_on"),
                    "period_start": about.get("period_start"), "period_end": about.get("period_end"),
-                   "place": about.get("place"), "not_assessed_in": list(about.get("not_assessed_in") or []),
+                   "proven_until": about.get("proven_until"), "place": about.get("place"), "not_assessed_in": list(about.get("not_assessed_in") or []),
                    "doubts": list(dict.fromkeys(x for d in DIMENSION
                                                 for x in (c.conclusions.get(d) or {}).get("doubts") or []))}
             if credit(c) and a["effective_factor_source"] != OVERRIDE:
@@ -257,6 +292,8 @@ class Effectiveness(ServiceCore):
                 continue
             if risks:
                 taken.append((c, direct, did))
+            if out_of or (moved and not credit(c)):
+                not_counted.append(c)
             out["controls"].append({
                 **row, "counts": bool(credit(c)), "risks": risks, "taken_out": out_of,
                 "eal_added": sum(r["eal_without"] - r["eal"] for r in risks),
@@ -264,6 +301,7 @@ class Effectiveness(ServiceCore):
                 "driver": {"id": did, "name": drivers[did].name} if did else None,
                 "driver_taken_back": moved.name if moved else None,
                 "override": dict(c.assurance_override) if credit(c) else None})
+        out["if_they_work"] = self._if_they_work(drivers, base, scope, not_counted)
         if totals and taken:
             now = {i: r for i, r in base.items() if i in scope}
             without = {i: r for i, r in self._state_without(base, drivers, taken, already).items() if i in scope}

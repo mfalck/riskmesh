@@ -37,6 +37,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from coremesh.urls import check_origin, is_secure_url, without_password
 
+from .domain.models import FREQUENCIES, MAX_PROOF_AGE_DAYS
+
 if sys.version_info >= (3, 11):
     import tomllib
 else:  # pragma: no cover
@@ -132,6 +134,8 @@ kev_url = ""                        # default CISA's known_exploited_vulnerabili
 contractmesh_url = ""               # suppliers, services, customers and their agreements
 assurancemesh_url = ""              # controls' definitions, their tests, findings and assurance reports
 max_conclusion_age_days = 365       # an older conclusion that a control works no longer counts: 0% of its effect
+# ... and one of a control that runs often needs recent proof that it ran. Those not named keep these limits; 0: none.
+max_proof_age_days = { CONTINUOUS = 90, DAILY = 90, WEEKLY = 90, MONTHLY = 90, QUARTERLY = 185, HALF_YEARLY = 365 }
 
 [audit]
 # Anchoring makes removal of the newest audit entries detectable (see README).
@@ -266,6 +270,7 @@ class Settings:
     contractmesh_url: Optional[str] = None
     assurancemesh_url: Optional[str] = None
     max_conclusion_age_days: int = 365   # AssuranceMesh's conclusion that a control works counts this long
+    max_proof_age_days: Dict[str, int] = field(default_factory=lambda: dict(MAX_PROOF_AGE_DAYS))   # by its frequency
     auth_mode: str = "none"            # none | local | oidc | local+oidc
     session_hours: float = 12
     oidc_session_hours: float = 8      # a session from single sign-on; the provider may close the user meanwhile
@@ -390,6 +395,10 @@ class Settings:
         age = self.max_conclusion_age_days
         if isinstance(age, bool) or not isinstance(age, int) or age < 1:
             raise ValueError(f"integration.max_conclusion_age_days must be a whole number of days from 1 (got {age!r}).")
+        for how_often, days in self.max_proof_age_days.items():
+            if isinstance(days, bool) or not isinstance(days, int) or days < 0:
+                raise ValueError(f"integration.max_proof_age_days.{how_often} must be a whole number of days, or 0 for no "
+                                 f"limit (got {days!r}).")
         for name in ("contractmesh_url", "assurancemesh_url"):
             url = getattr(self, name)
             if url and not is_secure_url(url):
@@ -517,7 +526,8 @@ KNOWN_KEYS: Dict[str, Any] = _keys(
     ui=_keys("language"),
     branding=_keys("logo"),
     reference=_keys("epss_url", "kev_url"),
-    integration=_keys("contractmesh_url", "assurancemesh_url", "max_conclusion_age_days"),
+    integration=_keys("contractmesh_url", "assurancemesh_url", "max_conclusion_age_days",
+                      max_proof_age_days=_keys(*FREQUENCIES)),
     audit=_keys("signing_key", "tsa_url", "tsa_ca_file", "trusted_keys", "anchor_on_period_close",
                 "segregation_of_duties", "residual_check", "require_anchor"),
     model=_keys("owner", "validator", "validated_on"),
@@ -631,6 +641,7 @@ def load_settings(path: Optional[str] = None) -> Settings:
         s.contractmesh_url = str(integration_cfg.get("contractmesh_url") or "").strip() or None
         s.assurancemesh_url = str(integration_cfg.get("assurancemesh_url") or "").strip() or None
         s.max_conclusion_age_days = integration_cfg.get("max_conclusion_age_days", s.max_conclusion_age_days)
+        s.max_proof_age_days = {**s.max_proof_age_days, **integration_cfg.get("max_proof_age_days", {})}
         audit_cfg = data.get("audit", {})
         if audit_cfg.get("signing_key"):
             s.audit_signing_key = _resolve_path(audit_cfg["signing_key"], base)

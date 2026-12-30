@@ -48,6 +48,8 @@ def control_text(c: Control) -> str:
             said = "; ".join(remarks(d))
             period = f" ({d['period_start']} – {d['period_end']})" if d.get("period_start") and d.get("period_end") else ""
             lines.append(f"{tr(name)}: {_where(d, label(d['conclusion']))}{period}" + (f" ({said})" if said else ""))
+    if (c.conclusions.get("OPERATING_EFFECTIVENESS") or {}).get("proven_until"):
+        lines.append(tr(f"There is proof that it ran until {c.conclusions['OPERATING_EFFECTIVENESS']['proven_until']}."))
     a = c.assurance
     if a:
         what = f"In the figures: {STATE[a['state']]}, 0% of its effect counts." if not a["factor"] else \
@@ -117,6 +119,9 @@ class UnprovenDialog(QDialog):
         self.table = Table(["Control", "Conclusion", "Risk", "Loss a year", "Without the effect", "In the figures",
                             "Remarks"], numeric=[3, 4])
         layout.addWidget(self.table, 1)
+        self.work = QLabel()
+        self.work.setWordWrap(True)
+        layout.addWidget(self.work)
         self.doubt = QLabel()
         self.doubt.setWordWrap(True)
         layout.addWidget(self.doubt)
@@ -169,6 +174,12 @@ class UnprovenDialog(QDialog):
             f"{money(t['p99_without']).strip()}." if t else
             "0% of the effect of these controls is in the figures." if rows else
             "Every control whose effect counts in the figures is concluded effective, or no conclusions are known."))
+        work = found["if_they_work"]
+        self.work.setText("\n".join([tr("If those that count 0% did work, the expected loss a year would be lower by:")] + [
+            f"{tr(STATE[x['state']])} ({len(x['controls'])}): {money(x['lower']).strip()}" for x in work["by_state"]]
+            + ([f"{tr('All together')}: {money(work['lower']).strip()}"] if len(work["by_state"]) > 1 else []))
+            if work else "")
+        self.work.setVisible(bool(work))
         lines_ = [f"{c['name']}: {'; '.join(remarks(c))}" for c in found["in_doubt"]]
         self.doubt.setText("\n".join([tr("They count, but look again:"), *lines_]) if lines_ else "")
         self.doubt.setVisible(bool(lines_))

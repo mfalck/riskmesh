@@ -173,10 +173,23 @@ the latest conclusions and moves the figures.
 | Partly effective | operating effectiveness is partly effective | 0%, unless a failure rate says how often it fails |
 | Not effective | any of the three is ineffective | 0%, and no override |
 | Not assessed | no conclusion, not enough evidence, or not applicable | 0% |
-| Out of date | a test failed since, an earlier version of the control, past its review, or older than `max_conclusion_age_days` (365) | 0% |
+| Out of date | a test failed since, an earlier version of the control, past its review, older than `max_conclusion_age_days` (365), or no recent proof that it ran | 0% |
 
 - A conclusion on a weak basis, or with places that are not assessed, still counts
   and is named.
+- **Recent proof.** A conclusion may be a year old, but the last proof that the
+  control ran may not, when it runs often: 90 days for one that runs
+  continuously, daily, weekly or monthly, 185 for a quarterly and 365 for a
+  half-yearly one. The others have the conclusion's limit only. Proof is a
+  test in operation, or evidence with a period; AssuranceMesh says how often the
+  control runs and the last day there is proof for (`proven_until`), in the place
+  where it is oldest. Without such a day, that of the conclusion counts. The
+  limits are ours; `max_proof_age_days` changes them.
+- **Not assessed is not the same as not working.** Both count 0%, but the
+  management report, *Not concluded effective…* and `if_they_work` in
+  `GET /api/unproven-effects` say how much lower the expected loss would be if
+  they did work, for each state by itself. Together it is less than the sum when
+  they act on the same risks.
 - **An override** needs a reason and a last day. It holds only for the state, and
   the doubts, it was given on.
 - **What follows**: the effect that *Implement* or *Before controls* built into a
@@ -189,7 +202,7 @@ the latest conclusions and moves the figures.
   the residual check names it. *Without the effect* takes the whole effect out, but
   never to more than an estimate before controls that was entered. The totals treat
   the risks as independent, before insurance.
-- **Time**: a conclusion becomes too old, and an override runs out, between syncs.
+- **Time**: a conclusion or its proof becomes too old, and an override runs out, between syncs.
   The figures move at the next sync, or with `riskmesh unproven-effects --apply`.
   Until then it is said, and closing a period needs a reason.
 - **Plans**: a planned control is valued by the effect it is expected to have.
