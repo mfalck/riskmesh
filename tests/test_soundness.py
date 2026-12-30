@@ -135,6 +135,56 @@ def test_a_correlation_on_top_of_a_shared_driver_and_correlations_left_out():
     assert [w["risks"] for w in found if w["kind"] == "joined_twice"] == [["Risk 0 / Risk 1"]]
 
 
+# -- one loss counted more than once -----------------------------------------------------------------------------------
+
+def twice(report):
+    return [w for w in report["checks"]["warnings"] if w["kind"] == "double_count"]
+
+
+def test_risks_with_the_same_scenario_are_said_with_the_most_that_counts_twice(stored):
+    """Expected losses 0.5 x 50,000, 100,000 and 10,000, so 25,000, 50,000 and 5,000: all but the largest is 30,000."""
+    a, b, c, d = make(stored, *({"impact": {"dist": "fixed", "value": v}} for v in (50_000, 100_000, 10_000, 40_000)))
+    before = stored.run_analysis("compare")
+    assert twice(before) == []
+    stored.update_risk(a.id, scenario_ids=["RANSOM"])
+    assert twice(stored.run_analysis("compare")) == []
+    stored.update_risk(b.id, scenario_ids=["RANSOM", "THEFT"])
+    stored.update_risk(c.id, scenario_ids=["THEFT"])
+    after = stored.run_analysis("compare")
+    found, = twice(after)
+    assert found["risks"] == ["Risk 0 + Risk 1 + Risk 2"]
+    assert "Up to 30,000 of the expected loss of 100,000 a year" in found["text"]
+    assert after["residual"] == before["residual"]           # a warning only: all are still counted
+
+
+def test_only_risks_in_the_figures_count():
+    svc = RiskService(MemoryRepository())
+    make(svc, {"scenario_ids": ["RANSOM"]})
+    other = svc.create_business_unit("Sales")
+    svc.create_risk(other.id, "Elsewhere", RATE, FIXED, scenario_ids=["RANSOM"])
+    assert len(twice(svc.run_analysis("compare"))) == 1
+    assert twice(svc.run_analysis("compare", unit_id=other.id)) == []
+
+
+def test_groups_of_the_reference_data_count_too():
+    svc = RiskService(MemoryRepository())
+    make(svc, {"scenario_ids": ["X-1"]}, {"scenario_ids": ["X-2"]}, {"scenario_ids": ["X-3"]})
+    assert twice(svc.run_analysis("compare")) == []
+    data = {"_meta": {"title": "Overlap", "version": "1"}, "types": {f"X-{i}": "Loss" for i in (1, 2, 3)},
+            "groups": [{"id": "G1", "label": "Outage", "members": ["X-1", "X-2"]}]}
+    svc.import_reference_data(json.dumps(data).encode(), "overlap.json")
+    assert [w["risks"] for w in twice(svc.run_analysis("compare"))] == [["Risk 0 + Risk 1"]]
+
+
+def test_sets_that_share_a_risk_are_one_and_the_largest_is_first():
+    risks = [{"id": i, "name": i} for i in "abcdef"]
+    means = dict(zip("abcdef", (1, 2, 3, 40, 50, -5)))
+    found, = soundness.double_counts(risks, means, ["ab", "de", "bc", "ax", "f", "abc"])
+    assert found["risks"] == ["d + e", "a + b + c"]
+    assert "Up to 43 of the expected loss of 96" in found["text"]
+    assert soundness.double_counts(risks, means, ["ax"]) == []
+
+
 def test_a_copula_that_nothing_uses_is_said():
     risks = [{"id": i, "name": i, "impact": LOGNORMAL, "frequency": RATE, "most_in_a_year": 0} for i in "ab"]
     t = {"copula": "t", "tail_stress": None}
@@ -189,6 +239,13 @@ def test_the_desktop_shows_them_in_danish(monkeypatch):
         lines = page.checks.text().split("\n")
         assert lines[0].startswith("P99 og TVaR 99 bygger på cirka 10 af 1,000")
         assert lines[1].startswith("Forbundet både af en korrelation") and len(lines) == 2
+        for r in w.svc.list_risks()[:2]:
+            w.svc.update_risk(r.id, scenario_ids=["RANSOM"])
+        page.show_report(w.svc.run_analysis("compare"))
+        i18n.translate(w)
+        assert any(x.startswith("Kan være det samme tab") and "Op til" in x for x in page.checks.text().split("\n"))
+        page.show_report(w.svc.run_analysis("compare", "monte_carlo", 1_000))
+        i18n.translate(w)
         assert "antaget ud fra den valgte fordeling" in page.margins.text()
         assert {page.per_risk.item(i, 6).text() for i in range(7)} == {"antaget", "begrænset"}
         w.close()

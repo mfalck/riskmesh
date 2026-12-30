@@ -23,6 +23,14 @@
   under *Calculations*, `riskmesh worth-knowing` and
   `POST /api/simulations/value-of-information`. Nothing else changes.
 
+### One loss counted twice
+
+- **An analysis warns when it counts risks that may be the same loss**: two with
+  the same scenario, or with scenarios in one group of the scenario overlap
+  reference data. It says how much of the expected loss can be counted twice at
+  most. On the *Analysis* page, in `riskmesh simulate` and in the API's `checks`
+  (`double_count`). No figure changes, and all risks are still counted.
+
 ### How sure a fitted tail is
 
 - **A tail fitted to observed losses comes with a 90% interval for its P99**, in

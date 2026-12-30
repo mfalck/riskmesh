@@ -390,11 +390,16 @@ the expected loss with each is shown.
 | `imprecise` | the 90% interval from the simulation is wider than 10% of P99 or TVaR 99 to each side | four times the years halve it |
 | `thin_tail` | a fitted tail in use that rests on fewer than 30 losses above its threshold (or than `tail_min_exceedances`, if that is higher). One applied before the number was kept: its share of the events counted then | calibrate again when more losses are recorded |
 | `infinite_variance` | a loss whose tail has no finite variance (a Pareto tail with ξ of 0.5 or more) | cap the loss |
+| `double_count` | two risks in the figures have the same scenario, or scenarios in one group of the scenario overlap reference data. Says the most that can be counted twice of the expected loss: all but the largest of each set | merge them, or correct their scenarios if they are different losses |
 | `at_most_once` | a yearly probability (`bernoulli`), but two or more dates with an event within 365 days. The incidents and the observations are counted apart, as they can be the same events | give a rate |
 | `joined_twice` | two risks with a positive correlation that also follow the same driver with variation | let the correlation be only what the driver does not explain |
 | `copula_without_pairs` | a t-copula or tail stress, but no correlated risks | nothing: it has no effect |
 | `dependence_left_out` | correlated risks, added up as independent | Monte Carlo |
 | `estimate` | an estimate that looks like a slip: a loss or frequency far off the scale, or higher after controls than before | correct it |
+
+`double_count` can only see risks that have scenarios. Any id will do, also
+without reference data: give two risks that may be one loss the same. All risks
+are still counted.
 
 The limits (10,000 years, 10%) are ours. That there is no warning does not say
 that the estimates are right. The number of years is set in `riskmesh.toml`:

@@ -24,12 +24,13 @@ class Soundness(ServiceCore):
         def _implausible(self, risk: Risk) -> List[str]: ...
         def _driver_links(self, levels: Optional[Dict[str, float]] = None) -> Dict[str, List[Dict[str, Any]]]: ...
         def correlation_pairs(self, risk_ids: Any = None) -> List[Any]: ...
+        def scenario_overlap(self) -> Dict[str, Any]: ...
 
     def report_checks(self, report: Dict[str, Any], unit_id: Optional[str] = None, residual: bool = True,
                       copula: Optional[Dict[str, Any]] = None, current: bool = True) -> Dict[str, Any]:
         """
-        `warnings`: too few simulated years, and assumptions that do not fit together, each with a kind, a text and the
-        risks it is about. `tail`: per risk whether its tail is fitted to losses, entered, assumed or bounded, and the
+        `warnings`: too few simulated years, risks that may be one loss, and assumptions that do not fit together, each
+        with a kind, a text and the risks it is about. `tail`: per risk whether its tail is fitted to losses, entered, assumed or bounded, and the
         share of the expected loss of each. report: a report of simulation_report, or a comparison before and after
         controls (then the figures after are described). current: False when the data has changed since the report,
         so that only the simulation can be judged.
@@ -48,6 +49,7 @@ class Soundness(ServiceCore):
                   "most_in_a_year": most.get(r.id, 0), "exceedances": self._tail_exceedances(r, after)} for r in scoped]
         varying: Dict[str, Set[str]] = {
             rid: {link["id"] for link in links if link["sigma"] > 0} for rid, links in self._driver_links().items()}
+        warnings += soundness.double_counts(risks, means, self._maybe_one_loss(scoped))
         pairs = self.correlation_pairs([r.id for r in scoped])
         joined = main.get("correlation")
         warnings += soundness.contradictions(risks, pairs, varying, copula or self.copula.as_dict(),
@@ -57,6 +59,13 @@ class Soundness(ServiceCore):
         # the customer's own loss is not the risks' loss per event, so there is no tail of theirs to describe
         own = bool(unit_id and unit_id.startswith("customer-own:"))
         return {"warnings": warnings, "tail": None if own else soundness.tails(risks, means)}
+
+    def _maybe_one_loss(self, risks: List[Risk]) -> List[List[str]]:
+        """Sets of risks with the same scenario, or with scenarios in one group of the scenario overlap reference data."""
+        if sum(bool(r.scenario_ids) for r in risks) < 2:
+            return []       # nothing to compare, so the reference data need not be read
+        o = self.scenario_overlap()
+        return [[r["id"] for r in x["risks"]] for x in [*o["same_scenario"], *o["groups"]]]
 
     def _run_checks(self, run: AnalysisRun, stale: bool) -> Dict[str, Any]:
         """The checks of a stored run. A closing states its own precision, and keeps the figures it was closed with."""
