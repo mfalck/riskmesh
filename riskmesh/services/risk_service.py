@@ -101,6 +101,7 @@ from .soundness import Soundness
 from .third_party import THIRD_PARTY_WRITE_METHODS, ThirdParty
 from .threats import THREAT_WRITE_METHODS, Threats
 from .tour import Tour
+from .unit_view import UnitView
 from .users import USER_WRITE_METHODS, UserAdmin, token_state
 
 log = logging.getLogger(__name__)
@@ -158,7 +159,7 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
                   ReferenceData, Organisation, Accountability, Tour, Sandboxes, Promotion, Branding, SheetImport, KriOutlook,
                   Patterns, ControlFrameworks, AssuranceReports, Horizon, RiskTreatment, DecisionLog, Dependencies,
                   RiskRegister, CustomerAccess, Questions, SharedWeaknesses, Effectiveness,
-                  Soundness):
+                  Soundness, UnitView):
 
     # How much to calculate (analysis.interactive / analysis.reports in the config): "exact" adds the
     # risks up exactly with the analytic engine and leaves their dependence out (said in a note);
