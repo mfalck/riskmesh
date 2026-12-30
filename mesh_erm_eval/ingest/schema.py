@@ -106,7 +106,7 @@ SCHEMAS: Dict[str, Dict[str, Column]] = {
     "coverage": {
         "unit": Column("name", ("unit", "business unit", "enhed", "afdeling"), True),
         "start": Column("date", ("start", "from", "period start", "fra", "periode start"), True),
-        "end": Column("date", ("end", "to", "period end", "til", "periode slut"), True),
+        "end": Column("date", ("end", "to", "period end", "til", "slut", "periode slut"), True),
         "covered": Column("yes_no", ("covered", "reported", "dækket", "indberettet"), True),
         "reason": Column("text", ("reason", "why", "årsag", "begrundelse")),
     },

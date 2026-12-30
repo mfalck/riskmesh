@@ -3,6 +3,7 @@ import sqlite3
 from datetime import date, datetime
 
 import pytest
+from eval_makers import AS_OF, SCOPE, book, read, reasons
 
 from mesh_erm_eval.contracts import CUSTOMER, Dataset, Scope, ScopeError
 from mesh_erm_eval.ingest import values
@@ -10,8 +11,6 @@ from mesh_erm_eval.ingest.excel_loader import Options, load
 from mesh_erm_eval.ingest.mesh_reader import add_folder
 from mesh_erm_eval.ingest.schema import SCHEMAS, bare, check_mapping
 from riskmesh.domain.errors import ValidationError
-
-from eval_makers import AS_OF, SCOPE, book, read, reasons
 
 HEAD = ["Enhed", "Dato", "Beløb", "Valuta"]
 
