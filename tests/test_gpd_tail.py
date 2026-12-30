@@ -118,7 +118,7 @@ TODAY = date(2026, 12, 1)
 def risk_with_losses(svc):
     unit = svc.create_business_unit("Group")
     risk = svc.create_risk(unit.id, "Claims", {"type": "poisson", "rate": 20.0}, BODY)
-    losses = stats.genpareto(0.35, scale=40_000).rvs(120, random_state=np.random.default_rng(1)) + 5_000
+    losses = stats.genpareto(0.35, scale=40_000).rvs(160, random_state=np.random.default_rng(1)) + 5_000
     for i, loss in enumerate(losses):
         svc.create_observation(f"2025-{1 + i % 12:02d}-{1 + i % 28:02d}", "claims", risk_id=risk.id,
                                loss=float(loss), source="claims log")
@@ -129,7 +129,7 @@ def test_calibration_shows_and_applies_the_tail(risk_with_losses, capsys):
     svc, risk = risk_with_losses
     c = svc.calibrate_risk(risk.id, today=TODAY)
     t = c["tail"]
-    assert t["status"] == "fitted" and t["count"] == 120 and t["exceedances"] == 24
+    assert t["status"] == "fitted" and t["count"] == 160 and t["exceedances"] == 32
     assert t["suggested"]["body"] == c["impact"]["suggested"]   # the calibrated lognormal below the threshold
     _print_tail_fit(t)
     assert "Loss tail: GPD over" in capsys.readouterr().out

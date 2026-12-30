@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, Optional, Set, Tuple, Type, cast
 
 from ..domain import audit, risk_model
+from ..domain.calibration import TAIL_ENOUGH
 from ..domain.errors import NotFoundError, PermissionDenied, ValidationError
 from ..domain.models import NESTED_REFERENCES, REFERENCES, AuditEntry, BusinessUnit, Entity, nested_ids, without_nested
 from ..storage.base import E, Repository
@@ -113,6 +114,9 @@ class ServiceCore(OwnedElsewhere, EvidenceRules):
     # [audit] residual_check: "warn", or "require": no period is closed while an estimate after controls that the
     # implemented controls contradict has no explanation (see Decisions.explain_residual)
     residual_check: str = "warn"
+
+    # [calibration] tail_min_exceedances: losses above the threshold needed before a fitted tail may be applied
+    tail_min_exceedances: int = TAIL_ENOUGH
 
     # the settings outside the data that decide figures and controls; set where a service is made from a
     # configuration (bootstrap.py). The audit log then says when they changed (see _note_settings)

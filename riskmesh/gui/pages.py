@@ -3388,7 +3388,7 @@ class EvidencePage(Page):
         bar.addWidget(compare)
         self.tail_btn = QPushButton("Apply with fitted tail")
         self.tail_btn.setToolTip("The loss becomes the calibrated lognormal below the threshold and the fitted "
-                                 "generalised Pareto tail above it (needs at least 50 observed losses)")
+                                 "generalised Pareto tail above it (needs 30 losses above the threshold, unless riskmesh.toml says otherwise)")
         self.tail_btn.clicked.connect(lambda: self.apply(tail=True))
         self.tail_btn.setEnabled(False)  # only for a risk with a fitted tail, and for editors (show_detail)
         bar.addWidget(self.tail_btn)
@@ -3591,6 +3591,10 @@ def tail_fit_lines(t: Dict[str, Any]) -> list:
         fitted, current = t["gpd"].get(q), (t["current"] or {}).get(q)
         lines.append(f"  {q.upper()} per event: fitted {money(fitted).strip() if fitted is not None else '-'}"
                      + (f", current estimate {money(current).strip()}" if current is not None else ""))
+    u = t["tail_uncertainty"]
+    lines.append(f"  P99 per event, 90% interval: {money(u['p99_low']).strip()} to {money(u['p99_high']).strip()}"
+                 if u["p99_high"] is not None else
+                 f"  P99 per event, 90% interval: from {money(u['p99_low']).strip()}, with no upper end")
     if t["verdict"]:
         lines.append("  The losses are too few to tell the observed tail from the current estimate."
                      if t["verdict"] == "undecided" else

@@ -83,7 +83,7 @@ def test_calibration_shows_and_applies_the_fitted_tail(window, monkeypatch):
     unit = svc.list_business_units()[0]
     body = {"dist": "lognorm_p10_p90", "p10": 10_000, "p90": 200_000}
     risk = svc.create_risk(unit.id, "Claims", {"type": "poisson", "rate": 20.0}, body)
-    losses = stats.genpareto(0.35, scale=40_000).rvs(80, random_state=np.random.default_rng(1)) + 5_000
+    losses = stats.genpareto(0.35, scale=40_000).rvs(160, random_state=np.random.default_rng(1)) + 5_000
     for i, loss in enumerate(losses):
         svc.create_observation(f"2025-{1 + i % 12:02d}-{1 + i % 28:02d}", "claims", risk_id=risk.id,
                                loss=float(loss), source="claims log")
@@ -94,6 +94,11 @@ def test_calibration_shows_and_applies_the_fitted_tail(window, monkeypatch):
     assert "Loss tail: not fitted" in page.detail.toPlainText() and not page.tail_btn.isEnabled()
     page.table.selectRow(names.index("Claims"))
     assert "Loss tail: GPD over" in page.detail.toPlainText() and page.tail_btn.isEnabled()
+    assert "P99 per event, 90% interval" in page.detail.toPlainText()
+    svc.tail_min_exceedances = 40
+    page.show_detail()
+    assert "40 are needed" in page.detail.toPlainText() and not page.tail_btn.isEnabled()
+    svc.tail_min_exceedances = 30
     monkeypatch.setattr(QtWidgets.QMessageBox, "question", lambda *a, **k: QtWidgets.QMessageBox.Yes)
     page.apply(tail=True)
     assert svc.get_risk(risk.id).impact["dist"] == "spliced"
