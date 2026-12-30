@@ -199,6 +199,7 @@ def test_the_snapshot_survives_being_stored_and_its_hash_follows_the_content():
     data = read({"Tab": rows})
     assert Dataset.from_dict(data.to_dict()) == data
     assert data.hash() == Dataset.from_dict(data.to_dict()).hash()
+    assert read({"Tab": rows}).hash() == data.hash()
     rows[1][2] = 11
     assert read({"Tab": rows}).hash() != data.hash()
 

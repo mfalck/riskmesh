@@ -1,5 +1,7 @@
 """Invented files for the tests: no name, figure or company here is real."""
 import io
+import re
+import zipfile
 from datetime import date
 
 from openpyxl import Workbook
@@ -23,7 +25,15 @@ def book(sheets, change=None):
         change(wb)
     out = io.BytesIO()
     wb.save(out)
-    return out.getvalue()
+    # the same rows give the same bytes, so that a snapshot's hash follows what the sheets say and not the clock
+    same = io.BytesIO()
+    with zipfile.ZipFile(out) as z, zipfile.ZipFile(same, "w") as to:
+        for name in z.namelist():
+            part = z.read(name)
+            if name == "docProps/core.xml":
+                part = re.sub(rb"\d{4}-\d\d-\d\dT[\d:]+Z", b"2026-01-01T00:00:00Z", part)
+            to.writestr(zipfile.ZipInfo(name, (2026, 1, 1, 0, 0, 0)), part)
+    return same.getvalue()
 
 
 def read(sheets, change=None, scope=SCOPE, **options):
