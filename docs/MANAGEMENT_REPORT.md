@@ -60,9 +60,14 @@ In the desktop application: *Reports > Management report…*. In the API:
 12. **Estimates after controls that the controls contradict** (when there are
     any): the estimate, what the implemented controls imply, and the reason
     given, or that there is none. The summary says so too when a reason is missing.
-13. **How far the figures can be relied on**: the conditions from the model
+13. **Controls in place that are not concluded effective** (with AssuranceMesh,
+    when there are any): the conclusion, the risks, and whether they count 0%, count
+    by an override, or are still in an estimate entered by hand, with the loss with
+    and without the effect. The summary says so too, and each is under *Needs a
+    decision*.
+14. **How far the figures can be relied on**: the conditions from the model
     card (what the figures are fit for, and what to be careful with).
-14. **About the figures**: when data from other applications was last fetched, whether the dependence is included, and the data
+15. **About the figures**: when data from other applications was last fetched, whether the dependence is included, and the data
     fingerprint and audit log position the report was made from.
 
 ## The figures

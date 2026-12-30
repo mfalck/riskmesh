@@ -160,6 +160,46 @@ from the controls' effects:
 A control on the loss scales the loss distribution. Where a distribution
 cannot be scaled that way, the change is refused rather than ignored.
 
+### Controls not concluded effective
+
+With AssuranceMesh, a control's effect is multiplied by 1 while it is concluded to
+work and by 0 otherwise, whatever its implementation status says
+(`riskmesh/services/control_assurance.py`). `riskmesh sync` works the state out from
+the latest conclusions and moves the figures.
+
+| State | When | Its effect |
+|---|---|---|
+| Effective | operating effectiveness is effective, and neither design nor implementation is ineffective | counts, less its failure rate |
+| Partly effective | operating effectiveness is partly effective | 0%, unless a failure rate says how often it fails |
+| Not effective | any of the three is ineffective | 0%, and no override |
+| Not assessed | no conclusion, not enough evidence, or not applicable | 0% |
+| Out of date | a test failed since, an earlier version of the control, past its review, or older than `max_conclusion_age_days` (365) | 0% |
+
+- A conclusion on a weak basis, or with places that are not assessed, still counts
+  and is named.
+- **An override** needs a reason and a last day. It holds only for the state, and
+  the doubts, it was given on.
+- **What follows**: the effect that *Implement* or *Before controls* built into a
+  risk, and the driver level the control moved. Putting an effect back gives exactly
+  the estimate that was there. A driver level that somebody has set since is left, and
+  named: nobody can say what of it is the control's.
+- **What does not follow**: an estimate after controls entered by hand, and one
+  made with the controls in place (its figure *before* controls is derived, and
+  falls instead). When it is more than 25% below what the verified controls support,
+  the residual check names it. *Without the effect* takes the whole effect out, but
+  never to more than an estimate before controls that was entered. The totals treat
+  the risks as independent, before insurance.
+- **Time**: a conclusion becomes too old, and an override runs out, between syncs.
+  The figures move at the next sync, or with `riskmesh unproven-effects --apply`.
+  Until then it is said, and closing a period needs a reason.
+- **Plans**: a planned control is valued by the effect it is expected to have.
+- Only controls whose conclusions have been read are affected: not those of a RiskMesh on
+  its own, and not with an AssuranceMesh that does not serve them.
+
+On each control `assurance` keeps the state, the assessments it rests on, and
+`effective_factor_source`: `assurance_conclusion`, `manual_failure_rate` or
+`override_note`. The audit log has every change of it.
+
 ### Annual caps on penalties
 
 One event never costs a customer's penalty above the lower of its cap per

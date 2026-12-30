@@ -8,6 +8,7 @@ DELETE /api/business-units/{unit_id}/delegates/{person_id}                    ed
 DELETE /api/consequence-scales/{scale_id}                                     editor
 DELETE /api/control-events/{event_id}                                         editor
 DELETE /api/controls/{control_id}                                             editor
+DELETE /api/controls/{control_id}/assurance-override                          editor
 DELETE /api/correlations/{correlation_id}                                     editor
 DELETE /api/customer-tokens/{token_id}                                        admin
 DELETE /api/customers/{customer_id}                                           editor
@@ -208,6 +209,7 @@ GET    /api/threats/register                                                  vi
 GET    /api/threats/{item_id}                                                 viewer
 GET    /api/time-to-close                                                     viewer
 GET    /api/uncounted-controls                                                viewer
+GET    /api/unproven-effects                                                  viewer
 GET    /api/users                                                             admin
 GET    /api/users/{user_id}/tokens                                            admin
 GET    /api/vulnerabilities                                                   viewer
@@ -348,6 +350,7 @@ POST   /api/weaknesses                                                        ed
 PUT    /api/analysis/copula                                                   admin
 PUT    /api/business-units/{unit_id}/delegates/{person_id}                    editor
 PUT    /api/business-units/{unit_id}/risk-owner                               editor
+PUT    /api/controls/{control_id}/assurance-override                          editor
 PUT    /api/frameworks/applicability                                          editor
 PUT    /api/risks/{risk_id}/owners/{dimension_id}                             editor
 PUT    /api/users/{user_id}/password                                          admin

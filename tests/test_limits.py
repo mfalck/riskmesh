@@ -227,8 +227,8 @@ def test_endpoints_that_change_data_stay_on_the_event_loop():
     # the loss curves of a risk and of the total, the preview of one event's loss, and the calculation
     # modes (with the dependence), the demo tour, the dependence bounds, the sensitivity and uncertainty of the inputs, the model card, the management report, the overview per role, the coverage of a control framework, the statement of applicability, the residual check, the insurance values, the calibration review list, the impact tolerance, the risk register, the customer report in Word, the value of information, a KRI's outlook, the unusual months, time to close,
     # comparing rates, the best sets, the controls that are not counted, the reverse stress test, the common causes,
-    # the weak links and the late vulnerabilities
-    assert len(in_threads) == 72
+    # the weak links, the late vulnerabilities and the controls not concluded effective
+    assert len(in_threads) == 73
     assert re.findall(r"@(?:analysis|figures)[^(]*def (_[a-z_]+)[(]", source) == ["_reproduce_ordinary"]
     assert re.findall(r"(?:analysis|figures|closings)[.]start[(].*", source) == [
         "closings.start(lambda: _job(target, target.begin_reproduction(run_id),",

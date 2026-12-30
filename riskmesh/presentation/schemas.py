@@ -466,6 +466,11 @@ class ControlOut(_Out):
     horizon_from_year: Optional[int] = None
     stops_exposure: bool = False
     exposure_confidentiality_years: Optional[float] = None
+    conclusions: Dict[str, Dict[str, Any]] = Field({}, description="AssuranceMesh's latest conclusion in each "
+                                                   "dimension, as of the last sync (read only)")
+    assurance: Dict[str, Any] = Field({}, description="what they mean here: state, factor (the share of its effect that "
+                                                      "counts) and effective_factor_source (read only)")
+    assurance_override: Dict[str, Any] = {}
 
 
 # -- Threats, threat actors and weaknesses (docs/THREATS.md) --------------------
@@ -1084,6 +1089,11 @@ class ResidualExplanation(_In):
 class OneEstimate(_In):
     is_from: Literal["before", "after"]   # the one estimate is the loss before the controls, or with them in place
     reason: str = Field("", max_length=2000)
+
+
+class AssuranceOverride(_In):
+    reason: str = Field(..., min_length=1, max_length=2000)
+    expires: str = Field(..., description="the last day it counts (YYYY-MM-DD)")
 
 
 class CalibrationKeep(_In):

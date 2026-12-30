@@ -529,6 +529,9 @@ class Driver(Entity):
     level: float = 1.0
     uncertainty: float = 1.0                     # P90 of the yearly multiplier (1 = no variation)
     indicator: Optional[str] = None              # what is measured, e.g. "% of critical patches within 14 days"
+    # what controls kept in AssuranceMesh have multiplied the level by, by control id, so it can be taken back when one
+    # does not count. Emptied when somebody sets the level: it is then no longer known what of it is theirs.
+    moved_by: Dict[str, float] = field(default_factory=dict)
 
 
 @dataclass
@@ -634,7 +637,20 @@ class Control(Entity):
     # "share", "risk_ids", "event_ids", "date"}. While it is set, the risks follow the control: when it is no
     # longer implemented (or deleted) the effect is taken out again, and a new failure rate or reduction
     # moves them (services/decisions.py). Not set: the estimates were made with the control in mind.
+    # Of a control kept in AssuranceMesh also "driver" (the one it moved), "driver_out" (its move is taken back while
+    # the control does not count) and "as_it_was" (estimates that cannot be worked out again when it counts again).
     built_in: Dict[str, Any] = field(default_factory=dict)
+    # the latest conclusion in each dimension (DESIGN, IMPLEMENTATION, OPERATING_EFFECTIVENESS), kept by
+    # AssuranceMesh and only changed by `riskmesh sync` (services/effectiveness.py): {"conclusion", "assessed_on",
+    # "period_start", "period_end", "place", "assessment_id", "not_assessed_in", "doubts"}, only what is set.
+    conclusions: Dict[str, Any] = field(default_factory=dict)
+    # what those mean for the figures, worked out by RiskMesh (services/control_assurance.py): {"state", "why",
+    # "factor" (0 or 1: the share of its effect that counts), "effective_factor_source", "assessment_ids", "as_of"}.
+    # Empty: AssuranceMesh concludes nothing on it, and its effect counts as it is set here.
+    assurance: Dict[str, Any] = field(default_factory=dict)
+    # who lets the effect count for a while although the conclusion does not: {"reason", "by", "date", "expires",
+    # "state", "why"}, the last two as they were when it was given
+    assurance_override: Dict[str, Any] = field(default_factory=dict)
     # the multi-year horizon (docs/HORIZON.md): the first year it works in the projection (None: from the
     # start if implemented, not at all if not), whether it stops new exposure, and the shorter time the
     # exposed data stays confidential once it is in place (e.g. shorter retention).

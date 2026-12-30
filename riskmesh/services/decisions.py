@@ -35,6 +35,7 @@ from ..domain.consequences import Severity
 from ..domain.errors import ValidationError
 from ..domain.methods import QUANTITATIVE
 from ..domain.models import AuditEntry, BusinessUnit, Control, Driver, Risk
+from .control_assurance import OVERRIDE, credit
 from .core import ServiceCore
 
 ACTIVE = ("PLANNED", "IN_PROGRESS", "IMPLEMENTED")
@@ -182,6 +183,7 @@ class Decisions(ServiceCore):
         def _graph(self) -> Dict[str, Any]: ...
         def consequence_terms(self, risk: Risk, g: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]: ...
         def update_control(self, control_id: str, **changes: Any) -> Control: ...
+        def _assure(self, c: Control) -> Control: ...
         def update_driver(self, driver_id: str, **changes: Any) -> Driver: ...
         def update_risk(self, risk_id: str, **changes: Any) -> Risk: ...
         def policy_specs(self, risk_ids=None, status: str = "IN_FORCE") -> List[Dict[str, Any]]: ...
@@ -222,9 +224,10 @@ class Decisions(ServiceCore):
         """
         (frequency, loss) reduction of a control, for the share of the time it works. Of a control that is
         partly in place (not yet implemented), only the rest: today's estimates already include the part
-        in place, so the full effect (1 - e) is reached from (1 - e * in_place).
+        in place, so the full effect (1 - e) is reached from (1 - e * in_place). Nothing of one that
+        AssuranceMesh does not conclude to work (services/control_assurance.py).
         """
-        works = 1.0 - (c.failure_rate or 0.0)
+        works = (1.0 - (c.failure_rate or 0.0)) * credit(c)
         full = (c.frequency_reduction or 0.0) * works, (c.impact_reduction or 0.0) * works
         share = c.in_place or 0.0
         if c.implementation_status == "IMPLEMENTED" or share <= 0:
@@ -246,6 +249,8 @@ class Decisions(ServiceCore):
     @staticmethod
     def _driver_part(c: Control, drivers: Dict[str, Driver]):
         """(driver id, level multiplier) when the control improves a driver."""
+        if not credit(c) and (c.built_in.get("driver_out") or not c.built_in.get("driver")):
+            return None                 # it does not count, and the level does not have it
         if c.driver_id and c.driver_reduction and c.driver_id in drivers:
             return c.driver_id, 1.0 - c.driver_reduction
         return None
@@ -976,7 +981,8 @@ class Decisions(ServiceCore):
         Marks a planned control implemented and builds its effect into the residual
         estimates of its risks, so it is not counted twice later (recorded in the audit log).
         Where AssuranceMesh says whether a control is implemented, only the effect is built in, once,
-        and when it is implemented there.
+        and when it is implemented there. While it is not concluded effective there, 0% of it is built in: the
+        risks and the driver follow when the conclusion changes (services/effectiveness.py).
         """
         c = self._require(Control, control_id, "Control")
         elsewhere = self.status_kept_elsewhere()
@@ -987,10 +993,12 @@ class Decisions(ServiceCore):
             raise ValidationError(f"The effect of '{c.name}' is already built into its risks.")
         if not elsewhere and c.implementation_status not in CANDIDATES:
             raise ValidationError("Only a planned or in-progress control can be implemented.")
-        if not self._has_effect(c):
-            raise ValidationError("The control has no effect registered; set the status by hand instead.")
         drivers = {d.id: d for d in self.repo.list(Driver)}
-        dp = self._driver_part(c, drivers)
+        whole = replace(c, assurance={})          # what it does when it works
+        if not self._has_effect(whole, drivers):
+            raise ValidationError("The control has no effect registered; set the status by hand instead.")
+        dp = self._driver_part(whole, drivers)
+        counts = credit(c) > 0
         basis = f"effect of control '{c.name}' built in"
         if self._has_direct(c):
             fr, ir = self._built_effect(c, c.in_place or 0.0)
@@ -998,10 +1006,12 @@ class Decisions(ServiceCore):
             if c.failure_rate:
                 basis += f" (works {1 - c.failure_rate:.0%} of the time)"
         if dp:
-            basis += f"; driver '{drivers[dp[0]].name}' -{c.driver_reduction:.0%}"
+            basis += f"; driver '{drivers[dp[0]].name}' -{(c.driver_reduction or 0.0) * credit(c):.0%}"
+        if not counts:
+            basis += f"; it counts 0% while it is {c.assurance['state'].replace('_', ' ')} in AssuranceMesh"
         reason = f"{self.reason} - {basis}" if self.reason else basis
         if self._has_direct(c):
-            self._check_applicable(c)
+            self._check_applicable(whole)
         built_in: Dict[str, Any] = {}
         with self.context(reason=reason):
             if self._has_direct(c):
@@ -1028,9 +1038,10 @@ class Decisions(ServiceCore):
                             **({"already_in": already} if already else {})}
             if dp and elsewhere:      # says that it was done: the status does not
                 built_in = {"frequency": 0.0, "impact": 0.0, "share": 0.0, "risk_ids": [], "event_ids": [],
-                            "date": date.today().isoformat(), **built_in, "driver": dp[0]}
-            if dp:  # the driver is the state of things today: the control moves it
-                self.update_driver(dp[0], level=round(min(max(drivers[dp[0]].level * dp[1], 0.05), 20.0), 6))
+                            "date": date.today().isoformat(), **built_in, "driver": dp[0],
+                            **({} if counts else {"driver_out": True})}
+            if dp and counts:  # the driver is the state of things today: the control moves it
+                self._move_driver(dp[0], dp[1], c.id if elsewhere else None)
             done = self.update_control(control_id, implementation_status="IMPLEMENTED", built_in=built_in)
             # risks estimated as they are today derive their figures before controls from the implemented
             # controls, which now include this one
@@ -1069,6 +1080,65 @@ class Decisions(ServiceCore):
         return left
 
     # -- the effect built into the risks follows the control -------------------------------------
+
+    def _move_driver(self, driver_id: str, k: float, control_id: Optional[str]) -> None:
+        """Multiplies the driver's level by k; with control_id it can be taken back (_driver_follows)."""
+        d = self._require(Driver, driver_id, "Driver")
+        level = round(min(max(d.level * k, 0.05), 20.0), 6)
+        self._update(Driver, driver_id, {"level": level, **(
+            {"moved_by": {**d.moved_by, control_id: level / d.level}} if control_id else {})})
+
+    def _driver_follows(self, c: Control, b: Dict[str, Any], counts: bool) -> Dict[str, Any]:
+        """
+        Takes a control's move of its driver back, or makes it again; the control's `built_in` afterwards. A level
+        somebody has set since is left: nobody knows whether that was with the control in mind (unproven_effects
+        says so).
+        """
+        d = self.repo.get(Driver, b.get("driver") or "")
+        if d is None or counts != bool(b.get("driver_out")):
+            return b
+        if counts:
+            if c.driver_reduction:
+                self._move_driver(d.id, 1.0 - c.driver_reduction, c.id)
+            return {k: v for k, v in b.items() if k != "driver_out"}
+        k = d.moved_by.get(c.id)
+        if not k:
+            return b
+        self._update(Driver, d.id, {"level": round(min(max(d.level / k, 0.05), 20.0), 6),
+                                    "moved_by": {i: v for i, v in d.moved_by.items() if i != c.id}})
+        return {**b, "driver_out": True}
+
+    ESTIMATED = ("residual_frequency", "residual_impact", "residual_outage_hours")
+
+    def _specs_after(self, risk_id: str) -> Dict[str, Any]:
+        """The estimates after controls of a risk that they are entered on."""
+        r = self.repo.get(Risk, risk_id)
+        if r is None or (r.method and r.method != QUANTITATIVE):
+            return {}
+        d = r.to_dict()
+        return {"events": d["events"], "residual_outage_hours": d["residual_outage_hours"]} if r.events else {
+            f: d[f] for f in self.ESTIMATED}
+
+    def _take_out(self, rid: str, c: Control, old: Tuple[float, float], event_ids: List[str]) -> Optional[Dict[str, Any]]:
+        """Takes the effect out. When adding it again would not give back what was there (a chance cannot be above
+        100%), what was there, to put back while the risk is left alone."""
+        was = self._specs_after(rid)
+        self._move_effect(rid, c, *old, event_ids, remove=True)
+        now = self._specs_after(rid)
+        if not was or was == now:
+            return None
+        r = self._require(Risk, rid, "Risk").to_dict()
+        back = dec.apply_effect(r, *old, event_ids=event_ids, failure=c.failure_rate or 0.0, control=c.id)
+        same = abs(_eal(back) - _eal({**r, **was})) <= 1e-6 * max(_eal(back), 1e-9)
+        return None if same else {"was": was, "now": now, "effect": list(old)}
+
+    def _put_back(self, rid: str, c: Control, new: Tuple[float, float], b: Dict[str, Any]) -> bool:
+        kept = (b.get("as_it_was") or {}).get(rid)
+        if kept and kept["now"] == self._specs_after(rid) and all(
+                abs(x - y) < 1e-9 for x, y in zip(kept["effect"], new)):
+            self.update_risk(rid, **kept["was"])
+            return True
+        return self._move_effect(rid, c, *new, b.get("event_ids") or [], remove=False)
 
     def _move_effect(self, risk_id: str, c: Control, fr: float, ir: float, event_ids: List[str],
                      remove: bool) -> bool:
@@ -1131,7 +1201,7 @@ class Decisions(ServiceCore):
     @staticmethod
     def _built_effect(c: Control, share: float) -> Tuple[float, float]:
         """The effect to build in now, of a control whose part `share` was in the estimates already."""
-        works = 1.0 - (c.failure_rate or 0.0)
+        works = (1.0 - (c.failure_rate or 0.0)) * credit(c)
         full = (c.frequency_reduction or 0.0) * works, (c.impact_reduction or 0.0) * works
         if share <= 0:
             return full
@@ -1140,9 +1210,10 @@ class Decisions(ServiceCore):
 
     def _follow_control(self, before: Control, after: Control) -> Control:
         """
-        A control whose effect was built into its risks changed: no longer implemented (taken out), or a
-        new failure rate or reduction (the old effect out, the new in). Called by update_control and
-        delete_control, as one change with it.
+        A control whose effect was built into its risks changed: no longer implemented (taken out), a
+        new failure rate or reduction (the old effect out, the new in), or AssuranceMesh's conclusion on it (all of
+        it out while it does not count, and its move of a driver too). Called by update_control, delete_control and
+        a sync, as one change with it.
         """
         b = before.built_in
         if before.implementation_status != "IMPLEMENTED" or not b:
@@ -1150,21 +1221,39 @@ class Decisions(ServiceCore):
         gone = after.implementation_status != "IMPLEMENTED"
         new = (0.0, 0.0) if gone else self._built_effect(after, float(b.get("share") or 0.0))
         old = (float(b.get("frequency") or 0.0), float(b.get("impact") or 0.0))
-        if not gone and all(abs(x - y) < 1e-9 for x, y in zip(new, old)):
+        same = not gone and all(abs(x - y) < 1e-9 for x, y in zip(new, old))
+        counts = not gone and credit(after) > 0
+        # of a control kept here a driver's level is left: it is the state of things today
+        moves_driver = bool(b.get("driver")) and bool(after.conclusions) and counts == bool(b.get("driver_out"))
+        if same and not moves_driver:
             return after
         why = (f"control '{after.name}' is no longer implemented: its effect is taken out of its risks" if gone else
                f"control '{after.name}' changed: its effect on its risks is now frequency -{new[0]:.0%}, loss per "
                f"event -{new[1]:.0%} (was -{old[0]:.0%}, -{old[1]:.0%})")
+        if not gone and credit(before) != credit(after):
+            why += (f"; it is {after.assurance['state'].replace('_', ' ')} in AssuranceMesh"
+                    + (" and counts by an override" if after.assurance["effective_factor_source"] == OVERRIDE else ""))
         with self.context(reason=f"{self.reason} - {why}" if self.reason else why):
-            moved = []
+            if moves_driver:
+                was, b = b, self._driver_follows(after, b, counts)
+                if same and b == was:
+                    return after
+            if same:
+                return self._update(Control, after.id, {"built_in": b})
+            moved, as_it_was = [], {}
             for rid in b.get("risk_ids") or []:
-                if self._move_effect(rid, after, *old, b.get("event_ids") or [], remove=True):
-                    if not gone and self._move_effect(rid, after, *new, b.get("event_ids") or [], remove=False):
+                if self.repo.get(Risk, rid) is not None:
+                    lost = self._take_out(rid, after, old, b.get("event_ids") or [])
+                    if lost and not any(new):
+                        as_it_was[rid] = lost
+                    if not gone and self._put_back(rid, after, new, b):
                         moved.append(rid)
                     risk = self.repo.get(Risk, rid)
                     if risk is not None and risk.estimates_after_controls and risk.events:
                         self.update_risk(rid, events=risk.events)
-            kept = {} if gone else {**b, "frequency": new[0], "impact": new[1], "risk_ids": moved}
+            kept = {} if gone else {**{k: v for k, v in b.items() if k != "as_it_was"}, "frequency": new[0],
+                                    "impact": new[1], "risk_ids": moved,
+                                    **({"as_it_was": as_it_was} if as_it_was else {})}
             return self._update(Control, after.id, {"built_in": kept})
 
     # -- controls on risks assessed with a method ---------------------------------------------
@@ -1276,11 +1365,19 @@ class Decisions(ServiceCore):
                 d = {**risk.to_dict(), "consequences": {"terms": self.consequence_terms(risk, graph)}}
                 before = risk_model.expected_annual_loss(d["frequency"], Severity.from_risk(d, False))
                 after = _eal(d)
-                bare = {**d, "residual_frequency": None, "residual_impact": None, "residual_outage_hours": None,
-                        "events": [{**e, "residual_frequency": None, "residual_impact": None}
-                                   for e in d.get("events") or []]}
-                for c in acting:
-                    bare = self._with_effect(bare, c, self._built_effect(c, 0.0))
+                if risk.estimates_after_controls:
+                    # made with the controls in place, and the figure before them derived: what it is without those
+                    # that do not count (one built in here is out of it already)
+                    bare = d
+                    for c in acting:
+                        if not credit(c) and risk.id not in (c.built_in.get("risk_ids") or []):
+                            bare = self._with_effect(bare, c, self._effect(replace(c, assurance={})), remove=True)
+                else:
+                    bare = {**d, "residual_frequency": None, "residual_impact": None, "residual_outage_hours": None,
+                            "events": [{**e, "residual_frequency": None, "residual_impact": None}
+                                       for e in d.get("events") or []]}
+                    for c in acting:
+                        bare = self._with_effect(bare, c, self._built_effect(c, 0.0))
                 implied = _eal(bare)
             except (ValueError, KeyError, TypeError):
                 continue
@@ -1297,6 +1394,7 @@ class Decisions(ServiceCore):
                 continue
             else:
                 verdict = "lower" if ratio < 1 else "higher"
+            unverified = [c.name for c in acting if not credit(c)] if verdict == "lower" else []
             said = risk.residual_explanation
             holds = said and all(abs(now - float(said.get(k) or 0.0)) <= EXPLAINED_WITHIN * now + 0.01
                                  for k, now in (("after_controls", after), ("implied_by_controls", implied)))
@@ -1306,7 +1404,9 @@ class Decisions(ServiceCore):
                 "implied_by_controls": round(implied, 2), "ratio": round(ratio, 3) if ratio else None,
                 "controls": [{"id": c.id, "name": c.name, "effect": [round(x, 4) for x in self._built_effect(c, 0.0)],
                               "failure_rate": c.failure_rate} for c in acting],
-                "explanation": {
+                "unverified": unverified,
+                "explanation": "The estimate after controls is lower than the verified controls support: AssuranceMesh "
+                               f"does not conclude that these work: {', '.join(unverified)}." if unverified else {
                     "above_before": "The estimate after controls is higher than the one before them: one of the two "
                                     "is wrong.",
                     "no_control": "The estimate after controls is lower than before, but no implemented control "
@@ -1376,21 +1476,23 @@ class Decisions(ServiceCore):
         why = f"the estimate is from before the controls: effect built in of {names}"
         controls = [self._require(Control, c["id"], "Control") for c in row["controls"]]
         for c in controls:
-            self._check_applicable(replace(c, risk_ids=[risk_id]))
+            self._check_applicable(replace(c, risk_ids=[risk_id], assurance={}))
         with self.context(reason=f"{self.reason} - {why}" if self.reason else why):
             for c in controls:
                 share = c.in_place or 0.0
                 fr, ir = self._built_effect(c, share)
                 self._move_effect(risk_id, c, fr, ir, c.event_ids, remove=False)
                 was = dict(c.built_in or {})
-                if not (was.get("frequency") or was.get("impact")):
+                if not (was.get("frequency") or was.get("impact") or was.get("risk_ids")):
                     was.update(frequency=fr, impact=ir, share=share, risk_ids=[], event_ids=list(c.event_ids),
                                date=date.today().isoformat())
-                dp = self._driver_part(c, drivers)
+                dp = self._driver_part(replace(c, assurance={}), drivers)
                 if dp and elsewhere and not was.get("driver"):   # its status does not say that this was done
-                    level = round(min(max(self._require(Driver, dp[0], "Driver").level * dp[1], 0.05), 20.0), 6)
-                    self.update_driver(dp[0], level=level)
                     was["driver"] = dp[0]
+                    if credit(c):
+                        self._move_driver(dp[0], dp[1], c.id)
+                    else:
+                        was["driver_out"] = True
                 self.update_control(c.id, built_in={
                     **was, "risk_ids": [*was["risk_ids"], risk_id],
                     "from_before": [*(was.get("from_before") or []), risk_id]})
