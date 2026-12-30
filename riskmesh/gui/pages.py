@@ -1644,7 +1644,7 @@ class ForecastChecksPage(Page):
             t = self.svc.transitions(a, b, None, basis) if mode is None else \
                 self.svc.transitions(period_type=mode, basis=basis)
         except DomainError as e:  # e.g. fewer than two closed periods of the type
-            self.tr_summary.setText(html.escape(str(e)))
+            self.tr_summary.setText(html.escape(tr(str(e))))
             for table in (self.tr_matrix, self.tr_moves, self.tr_unchanged):
                 table.fill([])
             return
@@ -2601,7 +2601,7 @@ class DecisionsPage(Page):
         if insured and not self.plan.toPlainText():
             self.plan.setPlainText("These do not pay for themselves after the insurance in force (net a year): "
                                    + ", ".join(insured))
-        missing = [f"{m['name']} (missing {', '.join(m['missing'])})" for m in v["not_quantified"]]
+        missing = [f"{m['name']} ({tr('missing')} {', '.join(tr(x) for x in m['missing'])})" for m in v["not_quantified"]]
         if missing and not self.plan.toPlainText():
             self.plan.setPlaceholderText("Not quantified yet: " + "; ".join(missing))
 
@@ -3472,8 +3472,8 @@ class EvidencePage(Page):
             obs = self.svc.list_observations()
             headers = ["Date", "Category", "Count", "Loss", "Level", "Risk", "Source"]
             rows = [[o.date, o.category, o.count, money(o.loss) if o.loss is not None else "",
-                     f"supplier {sups.get(o.supplier_id, '?')}" if o.supplier_id else
-                     f"unit {units.get(o.business_unit_id, '?')}" if o.business_unit_id else "group",
+                     f"{tr('supplier')} {sups.get(o.supplier_id, '?')}" if o.supplier_id else
+                     f"{tr('unit')} {units.get(o.business_unit_id, '?')}" if o.business_unit_id else "group",
                      risks.get(o.risk_id, "") if o.risk_id else "", o.source or ""] for o in obs]
             keys, numeric, colors = [o.id for o in obs], [2, 3], {}
         else:

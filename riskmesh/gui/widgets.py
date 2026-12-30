@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 
 from ..domain.decisions import how_often
 from ..domain.errors import DomainError
+from .i18n import tr, translate
 from .theme import NAV_GROUP, NAV_ROW, SIDEBAR_MUTED, tint
 
 LEVEL_COLORS = {"Very High": "#fecaca", "High": "#fed7aa", "Medium": "#fef08a", "Low": "#bbf7d0", "Very Low": "#bbf7d0"}
@@ -125,8 +126,9 @@ def describe_impact(i: Optional[Dict[str, Any]]) -> str:
 
 
 def show_error(parent: Optional[QWidget], error: Exception) -> None:
-    # a message can quote names from the data, which Qt would read as markup: escaped, as rich text
-    text = html.escape(str(error)).replace("\n", "<br>")
+    # a message can quote names from the data, which Qt would read as markup: escaped, as rich text.
+    # Translated before that: the texts of the language file are not escaped
+    text = html.escape(tr(str(error))).replace("\n", "<br>")
     QMessageBox.warning(parent, "RiskMesh", f"<p>{text}</p>")
 
 
@@ -196,12 +198,13 @@ class Background(QObject):
             work = self._end()
             if finished is not None:
                 finished(work)
+                translate(self.page.window())     # what it wrote came after the last click
         elif self.stopped is not None and self.stopped.is_set():
-            self.progress.setLabelText("Stopping…")
+            self.progress.setLabelText(tr("Stopping…"))
             self.progress.show()  # Stop hides the dialog, but the calculation is not over yet
         else:
             done, what = self.how_far
-            self.progress.setLabelText(f"{what}: {done} blocks. Nothing is closed meanwhile.")
+            self.progress.setLabelText(tr(f"{what}: {done} blocks. Nothing is closed meanwhile."))
 
     def _end(self) -> Future[Any]:
         """Waits for the thread, removes everything that belongs to the calculation, and returns it."""
@@ -518,7 +521,7 @@ class ImpactEditor(QWidget):
             figures = event_preview(spec)
         except (ValueError, ArithmeticError) as e:
             self.chart.set_preview(None)
-            self.figures.setText(f"<span style='color:#b91c1c'>{html.escape(str(e))}</span>")
+            self.figures.setText(f"<span style='color:#b91c1c'>{html.escape(tr(str(e)))}</span>")
             return
         self.chart.set_preview(figures, given)
         self.figures.setText(

@@ -23,6 +23,7 @@ from ..domain.errors import DomainError
 from ..services.closing import PreparationStopped
 from .charts import BarChart, HeatMapChart, LossCurveChart, TornadoChart, TreemapChart
 from .dialogs import ScaleDialog
+from .i18n import tr
 from .pages import Page, _editor_only, unit_filter_combo, unit_names
 from .profile import RiskProfile
 from .widgets import DependenceBox, Table, busy, guarded, heading, money, money_spin, often, show_error
@@ -241,7 +242,7 @@ class AggregationPage(Page):
             return [(p["id"], p["name"], p["expected_annual_loss"]) for p in points]
         if key == "category":
             for p in points:
-                c = p.get("category") or "(no category)"
+                c = p.get("category") or tr("(no category)")
                 totals[c] = totals.get(c, 0.0) + p["expected_annual_loss"]
             return [(c, c, v) for c, v in totals.items()]
         units = {u.id: u for u in self.svc.list_business_units()}
@@ -264,7 +265,7 @@ class AggregationPage(Page):
         for p in points:
             b = branch(p["business_unit_id"])
             k = b or f"own:{top}"
-            labels[k] = units[b].name if b else f"{units[top].name if top in units else ''} (own risks)"
+            labels[k] = units[b].name if b else f"{units[top].name if top in units else ''} {tr('(own risks)')}"
             totals[k] = totals.get(k, 0.0) + p["expected_annual_loss"]
         return [(k, labels[k], v) for k, v in totals.items()]
 
@@ -441,7 +442,7 @@ class SensitivityPage(Page):
         name = MEASURE_NAMES[key]
         rows = [x for x in r["inputs"] if x.get("scalable")]
         rows.sort(key=lambda x: abs(x[f"swing_{key}"]), reverse=True)
-        self.chart.set_rows([(f"{x['risk']} ({x['input']})", x["low"][key], x["high"][key]) for x in rows[:12]],
+        self.chart.set_rows([(f"{x['risk']} ({tr(x['input'])})", x["low"][key], x["high"][key]) for x in rows[:12]],
                             r["base"][key], f"{name} of the total, base {money(r['base'][key])}")
 
         def appetite(x: Dict[str, Any]) -> str:

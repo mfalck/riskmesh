@@ -14,6 +14,7 @@ from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QImage, QLinearGr
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
 from . import theme
+from .i18n import tr
 
 DARK = QColor(theme.NAVY)       # cumulative curves
 LIGHT = QColor(theme.ACCENT)     # densities
@@ -102,13 +103,13 @@ class ChartBase(QWidget):
         font.setWeight(QFont.DemiBold)
         p.setFont(font)
         p.setPen(QColor(theme.INK))
-        p.drawText(QRectF(12, 7, self.width() - 24, 22), Qt.AlignLeft | Qt.AlignVCenter, self.title)
+        p.drawText(QRectF(12, 7, self.width() - 24, 22), Qt.AlignLeft | Qt.AlignVCenter, tr(self.title))
         p.setFont(self.font())
         return p
 
     def empty(self, p: QPainter) -> None:
         p.setPen(AXIS)
-        p.drawText(self.plot_rect(), Qt.AlignCenter, self.message)
+        p.drawText(self.plot_rect(), Qt.AlignCenter, tr(self.message))
 
     def draw_x_axis(self, p: QPainter, axis: Axis, label: str, fmt: Callable[[float], str] = short) -> None:
         r = self.plot_rect()
@@ -121,7 +122,7 @@ class ChartBase(QWidget):
                 p.drawText(QRectF(x - 40, r.bottom() + 4, 80, 16), Qt.AlignHCenter, fmt(t))
         p.setPen(QPen(AXIS, 1))
         p.drawLine(r.bottomLeft(), r.bottomRight())
-        p.drawText(QRectF(r.left(), r.bottom() + 22, r.width(), 18), Qt.AlignHCenter, label)
+        p.drawText(QRectF(r.left(), r.bottom() + 22, r.width(), 18), Qt.AlignHCenter, tr(label))
 
     def draw_y_axis(self, p: QPainter, axis: Axis, label: str, right: bool = False,
                     fmt: Callable[[float], str] = short, grid: bool = True, colour: QColor = AXIS) -> None:
@@ -141,13 +142,14 @@ class ChartBase(QWidget):
         p.save()
         p.translate(self.width() - 8 if right else 12, r.center().y())
         p.rotate(90 if right else -90)
-        p.drawText(QRectF(-r.height() / 2, -8, r.height(), 16), Qt.AlignHCenter, label)
+        p.drawText(QRectF(-r.height() / 2, -8, r.height(), 16), Qt.AlignHCenter, tr(label))
         p.restore()
 
     def legend(self, p: QPainter, items: Sequence[Tuple[str, QColor, bool]]) -> None:
         """(label, colour, dashed) in the top right corner of the plot."""
         r = self.plot_rect()
         fm = QFontMetrics(p.font())
+        items = [(tr(label), colour, dashed) for label, colour, dashed in items]
         width = max(fm.horizontalAdvance(label) for label, _, _ in items) + 34
         box = QRectF(r.right() - width - 6, r.top() + 6, width, 18 * len(items) + 6)
         p.setPen(QPen(GRID))
@@ -233,13 +235,13 @@ class LossCurveChart(ChartBase):
                 p.setPen(QPen(colour, 1, Qt.DotLine))
                 p.drawLine(QPointF(x(value), r.top()), QPointF(x(value), r.bottom()))
                 p.setPen(colour)
-                p.drawText(QRectF(x(value) + 3, r.top() + 2, 80, 14), Qt.AlignLeft, label)
+                p.drawText(QRectF(x(value) + 3, r.top() + 2, 80, 14), Qt.AlignLeft, tr(label))
         self.legend(p, items)
         p.setPen(TEXT)
         text = (f"Expected annual loss: {short(c['expected_annual_loss'])}     Value at Risk at 10%: "
                 f"{short(c['var_10'])}     Conditional Value at Risk at 10%: {short(c['cvar_10'])}     "
                 f"No loss in {c['p_no_loss']:.0%} of years")
-        p.drawText(QRectF(0, self.height() - 22, self.width(), 18), Qt.AlignHCenter, text)
+        p.drawText(QRectF(0, self.height() - 22, self.width(), 18), Qt.AlignHCenter, tr(text))
         p.end()
 
 
@@ -280,7 +282,7 @@ class EventChart(ChartBase):
                 p.setPen(QPen(colour, 1, Qt.DotLine))
                 p.drawLine(QPointF(x(value), r.top()), QPointF(x(value), r.bottom()))
                 p.setPen(colour)
-                p.drawText(QRectF(x(value) + 3, r.top() + 2 + 13 * (i % 3), 80, 14), Qt.AlignLeft, label)
+                p.drawText(QRectF(x(value) + 3, r.top() + 2 + 13 * (i % 3), 80, 14), Qt.AlignLeft, tr(label))
         p.end()
 
 
@@ -322,7 +324,7 @@ class BarChart(ChartBase):
             if i % step == 0:
                 p.drawText(QRectF(r.left() + i * slot - 20, r.bottom() + 4, slot + 40, 16), Qt.AlignHCenter, label)
         p.drawLine(r.bottomLeft(), r.bottomRight())
-        p.drawText(QRectF(r.left(), r.bottom() + 22, r.width(), 18), Qt.AlignHCenter, self.x_label)
+        p.drawText(QRectF(r.left(), r.bottom() + 22, r.width(), 18), Qt.AlignHCenter, tr(self.x_label))
         p.end()
 
 
@@ -451,7 +453,7 @@ class HeatMapChart(ChartBase):
             ly = value / lx
             if y0 <= ly <= y1:
                 p.setPen(QColor(30, 58, 138))
-                p.drawText(QPointF(x(lx) + 4, y(ly) + 12), short(value) + "/yr")
+                p.drawText(QPointF(x(lx) + 4, y(ly) + 12), tr(short(value) + "/yr"))
         if self.appetite and not self.tail:
             p.setPen(QPen(QColor("black"), 2.4))
             p.drawLine(QPointF(x(self.appetite / y0), y(y0)), QPointF(x(self.appetite / y1), y(y1)))

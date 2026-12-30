@@ -8,7 +8,9 @@ PostgreSQL and Neo4j tests run only when a test database is configured
 WARNING: these tests delete all RiskMesh data in those databases.
 """
 
+import gc
 import os
+import sys
 import time
 
 import pytest
@@ -17,6 +19,19 @@ from riskmesh.services import RiskService
 from riskmesh.storage import JsonRepository, MemoryRepository
 
 BACKENDS = ["memory", "json", "sql", "postgres", "neo4j"]
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_protocol(item):
+    """
+    Frees the windows of a desktop test in this thread. A window and its pages refer to each other, so only
+    the garbage collector frees them, and it runs in whichever thread happens to start it. When that was a
+    thread of a later API test, Qt objects were deleted outside Qt's own thread, and the process crashed.
+    """
+    result = yield           # the test is over, and pytest has let go of its fixtures
+    if "PySide6.QtWidgets" in sys.modules and "riskmesh.gui" in item.path.read_text(encoding="utf-8"):
+        gc.collect()
+    return result
 
 
 @pytest.fixture(autouse=True)
