@@ -118,8 +118,8 @@ cffi==2.1.1 \
 click==8.5.1 \
     --hash=sha256:8bb5376d2006950386f8c6427613334a2acadc5f559cb80e638d00b4df957e37 \
     --hash=sha256:9bbfada76703fd1d784b83eea012e3e8c6a001a876543ef104fa56aaaeb072b4
-coremesh @ https://github.com/mfalck/coremesh/releases/download/v0.2.1/coremesh-0.2.1-py3-none-any.whl \
-    --hash=sha256:ca0b4f5130a347fb5fbca0d682ae82408c178055fee65b30e326cd02101be9a6
+coremesh @ https://github.com/mfalck/coremesh/releases/download/v0.2.2/coremesh-0.2.2-py3-none-any.whl \
+    --hash=sha256:34ed6336b8b913be0de926f2c9ad2dd5d1b732c3958f7a15b487557f1fddb9bb
 cryptography==51.0.1 \
     --hash=sha256:0555f595f0c11827b2560d7f426cb8e7f149647fea4c51c459145864aca46d4c \
     --hash=sha256:0cef2293d42372bff229bf460f4f54901f57bc5cfdd3ad22db5eae905e28fd1b \

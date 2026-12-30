@@ -4,6 +4,7 @@
 
 ### Security
 
+- A database password is hidden in more cases when an address is shown (CoreMesh 0.2.2).
 - Calls to ContractMesh and AssuranceMesh on this computer never go through a
   proxy that is set for the network.
 
