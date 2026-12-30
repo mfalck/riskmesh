@@ -2,7 +2,7 @@
 The model card: one page that says what a set of figures is, what it rests on, how far it has been
 checked, and what it may and may not be used for.
 
-The service gathers the facts (services/risk_service.py, `model_card`); this module turns them into
+The service gathers the facts (services/model_card.py); this module turns them into
 conditions of use and into Markdown. The conditions follow from the facts by fixed rules, so the same
 data always gives the same card, and a reader can see why each condition is there.
 """
