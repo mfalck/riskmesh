@@ -272,7 +272,8 @@ class Evidence(ServiceCore):
                           "keep the estimate from before the data: the events used then count again now. Enter the "
                           "original estimate (it is in the audit log) before calibrating.")
         # the tail of the loss per event, when there are enough losses: the body is the calibrated lognormal
-        tail = cal.fit_tail(impact["suggested"] if impact else getattr(risk, impact_field), losses)
+        tail = cal.fit_tail(impact["suggested"] if impact else getattr(risk, impact_field), losses,
+                            self.tail_min_exceedances)
         has_evidence = bool(in_window or benchmarks or years)
         return {
             "risk": {"id": risk.id, "name": risk.name, "category": risk.category,
@@ -428,7 +429,11 @@ class Evidence(ServiceCore):
             suggested = c["frequency"].get("suggested_uncertain") if uncertain else None
             changes[c["frequency_field"]] = suggested or c["frequency"]["suggested"]
         if tail:
-            if not c["tail"].get("suggested"):
+            t = c["tail"]
+            if t.get("exceedances", self.tail_min_exceedances) < self.tail_min_exceedances:
+                raise ValidationError(f"The fitted tail rests on {t['exceedances']} losses above the threshold, and "
+                                      f"{self.tail_min_exceedances} are needed to use it.")
+            if not t.get("suggested"):
                 raise ValidationError("There is no fitted tail to apply: it needs at least "
                                       f"{c['tail']['min_losses']} observed losses and a finite average.")
             changes[c["impact_field"]] = c["tail"]["suggested"]
@@ -448,6 +453,10 @@ class Evidence(ServiceCore):
         record["priors"] = {**kept, **{f: {"prior": self._before_data(risk, f), "applied": (
             risk_model.normalise_frequency(spec) or spec) if f.endswith("frequency") else spec}
             for f, spec in changes.items()}}
+        if tail:       # what the tail rests on, for as long as it is in use (see Soundness)
+            u = c["tail"]["tail_uncertainty"]
+            record["priors"][c["impact_field"]]["tail"] = {
+                k: u[k] for k in ("n_exceedances", "min_exceedances", "p99_low", "p99_high", "ci_level")}
         changes["calibration_review"] = record
         f = c["frequency"]
         basis = (f"calibrated from {f['events']} observed events over {c['years']:g} years and "

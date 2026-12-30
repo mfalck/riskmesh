@@ -154,7 +154,9 @@ def calibrate_impact(impact: Dict[str, Any], losses: Sequence[float],
 
 TAIL_MIN_LOSSES = 50       # observed losses needed before the tail is fitted
 TAIL_SHARE = 0.20          # the threshold: the losses above it are the largest 20%
-TAIL_MIN_EXCEEDANCES = 10
+TAIL_MIN_EXCEEDANCES = 10  # fewer are not fitted at all, and [calibration] tail_min_exceedances cannot be lower
+TAIL_ENOUGH = 30           # losses above the threshold needed before the tail may replace the estimate's (its default)
+P99_LEVEL = 0.90           # of the interval for the fitted P99
 TAIL_DRAWS = 20_000        # simulated tails of the estimate, to hold the observed one against
 TAIL_SIGNIFICANCE = 0.05   # heavier or lighter is said only when chance gives it at most this often
 HEAVIER, LIGHTER = 1.25, 0.8   # GPD P99 / current P99 beyond these: the tail is heavier / lighter
@@ -184,7 +186,78 @@ def _tail_p_values(survival: Sequence[float]) -> Tuple[float, float]:
     return float((sums >= observed).mean()), float((sums <= observed).mean())
 
 
-def fit_tail(impact: Dict[str, Any], losses: Sequence[float]) -> Dict[str, Any]:
+def p99_interval(excess: Sequence[float], u: float, n: int) -> Tuple[float, Optional[float]]:
+    """
+    The 90% interval of the P99 per event, from how far k of n losses are above the threshold u: the lowest and the
+    highest P99 of every tail (shape, scale, share above u) that the losses do not rule out. That is every one whose log
+    likelihood is within half the chi-square(1) quantile of the best (the profile likelihood interval). No random draws:
+    the same losses give the same interval. The shape is taken to lie between -0.5 and 3; None as the upper end when the
+    losses do not rule out the heaviest of these.
+
+    Why not a bootstrap: refitting to losses drawn from the fitted tail held the true P99 in 75-77% of samples with 30
+    losses above the threshold and in 53-63% with 10, this in 89% and 82% (docs/MODEL.md).
+    """
+    x = np.asarray(excess, dtype=float)
+    k, unit = len(x), float(np.median(x))
+    x = x / unit
+    room = float(stats.chi2(1).ppf(P99_LEVEL)) / 2
+
+    # the share above u: how much likelihood each value loses
+    best = k / n
+    shares = np.linspace(best * 0.05, best + (1 - best) * 0.9, 8001)
+    lost = k * np.log(best / shares) + (n - k) * np.log((1 - best) / (1 - shares))
+    under, over = shares < best, shares > best
+
+    # shape and scale, through slope = shape / scale: only the slope meets the losses, so the grid is cheap
+    bend = 0.05                      # the grid is even in asinh(slope / bend): fine near 0, wide far out
+    slopes = (math.asinh(-(1 - 1e-9) / float(np.max(x)) / bend), math.asinh(60.0 / bend))
+    scales = (math.log(0.05), math.log(20.0))
+    top = -math.inf
+    for closer in range(3):          # the whole field first, then twice only what the losses do not rule out
+        w, s = np.linspace(*slopes, 401), np.linspace(*scales, 401)
+        slope = np.sinh(w) * bend
+        slope[np.abs(slope) < 1e-7] = 1e-7
+        scale = np.exp(s)
+        shape = slope[:, None] * scale[None, :]
+        logs = np.log1p(slope[:, None] * x[None, :]).sum(axis=1)
+        loglik = -k * s[None, :] - (1 + 1 / shape) * logs[:, None]
+        loglik[(shape < -0.5) | (shape > 3.0)] = -math.inf
+        top = max(top, float(np.max(loglik)))
+        i, j = np.nonzero(loglik >= top - room)
+        if closer < 2:
+            dw, ds = w[1] - w[0], s[1] - s[0]
+            slopes = (max(slopes[0], w[i.min()] - dw), min(slopes[1], w[i.max()] + dw))
+            scales = (s[j.min()] - ds, s[j.max()] + ds)
+    left = room - (top - loglik[i, j])
+    low_share = np.interp(-left, -lost[under], shares[under])
+    high_share = np.interp(left, lost[over], shares[over])
+    xi = shape[i, j]
+
+    def p99(share: Any) -> Any:
+        return u + unit * scale[j] / xi * np.expm1(xi * np.log(share / 0.01))
+
+    high = None if np.max(xi) > 2.9 else float(p99(high_share).max())
+    return max(float(u), float(p99(low_share).min())), high
+
+
+def _tail_uncertainty(excess: Sequence[float], u: float, n: int, enough: int) -> Dict[str, Any]:
+    """How sure the fitted P99 is, and whether it rests on losses enough to be used."""
+    k = len(excess)
+    low, high = p99_interval(excess, u, n)
+    warning = None
+    if k < enough:
+        more = max(math.ceil(enough / TAIL_SHARE) - n, 1)
+        warning = (f"P99 rests on {k} losses above the threshold, and {enough} are needed to use the fitted tail: about "
+                   f"{more} more losses. Until then it is for guidance only.")
+    elif k < TAIL_ENOUGH:
+        warning = (f"P99 rests on {k} losses above the threshold. The limit is set to {enough}, below the recommended "
+                   f"{TAIL_ENOUGH}: the interval is rather too narrow, and the true P99 is more often above it than below.")
+    return {"method": "profile_likelihood", "ci_level": P99_LEVEL, "n_exceedances": k, "min_exceedances": enough,
+            "p99_low": low, "p99_high": high, "status": "thin_gpd" if k < max(enough, TAIL_ENOUGH) else "empirical_gpd",
+            "warning": warning}
+
+
+def fit_tail(impact: Dict[str, Any], losses: Sequence[float], min_exceedances: int = TAIL_ENOUGH) -> Dict[str, Any]:
     """
     Peaks over threshold: a GPD fitted (maximum likelihood) to how far the largest 20% of the
     observed losses per event exceed the threshold u, the smallest of them. Its P99 and P99.9 per
@@ -200,7 +273,9 @@ def fit_tail(impact: Dict[str, Any], losses: Sequence[float]) -> Dict[str, Any]:
 
     `suggested` is a spliced loss (risk_model.Spliced): the current lognormal cut off at u for the
     events below it (or one fitted to the losses, if the estimate is not a lognormal), and the GPD
-    above it with the observed share. apply_calibration applies it only when asked (tail=True).
+    above it with the observed share. apply_calibration applies it only when asked (tail=True). It is
+    None with fewer than min_exceedances losses above u: the fit is then for guidance only.
+    `tail_uncertainty` has the 90% interval of the fitted P99 (p99_interval) and says whether it rests on enough.
     Only with at least TAIL_MIN_LOSSES positive losses; otherwise `status` says why not.
     """
     from . import risk_model
@@ -240,10 +315,11 @@ def fit_tail(impact: Dict[str, Any], losses: Sequence[float]) -> Dict[str, Any]:
         warnings.append("xi >= 1: the fitted tail has an infinite mean, so it cannot be used as it is.")
     elif xi >= 0.5:
         warnings.append("xi >= 0.5: the fitted tail has an infinite variance; TVaR and P99.9 are very uncertain.")
-    if k < 30:
-        warnings.append(f"Only {k} losses above the threshold: the shape is very uncertain.")
+    uncertainty = _tail_uncertainty(excess, u, len(data), min_exceedances)
+    if uncertainty["warning"]:
+        warnings.append(uncertainty["warning"])
     suggested = None
-    if xi < 1:
+    if xi < 1 and k >= min_exceedances:
         # the body: the current lognormal, or one fitted to the observed losses
         if impact.get("dist") == "lognorm_p10_p90":
             body = {"dist": "lognorm_p10_p90", "p10": impact["p10"], "p90": impact["p90"]}
@@ -263,8 +339,7 @@ def fit_tail(impact: Dict[str, Any], losses: Sequence[float]) -> Dict[str, Any]:
             "xi": xi, "sigma": sigma,
             "xi_interval": [float(xi - Z90_TWO_SIDED * se), float(xi + Z90_TWO_SIDED * se)] if se is not None else None,
             "gpd": gpd, "current": current, "ratio_p99": ratio, "p_heavier": p_heavier, "p_lighter": p_lighter, "verdict": verdict,
-            "warnings": warnings,
-            "suggested": suggested}
+            "tail_uncertainty": uncertainty, "warnings": warnings, "suggested": suggested}
 
 
 def years_between(first: str, last: str) -> float:

@@ -81,6 +81,11 @@ copula = "gaussian"                 # how correlated risks' bad years are joined
 # degrees_of_freedom = 4            # the t-copula's, 2-100: the fewer, the more the worst years come together
 # tail_stress = 0                   # 0-1: in 10% of the years every correlation moves this far towards 1
 
+[calibration]
+# Losses above the threshold (the largest 20%) needed before a tail fitted to them may replace the estimate's:
+# 30 is about 150 losses. Lower, down to 10, is followed with a warning: P99 is then more uncertain than it says.
+tail_min_exceedances = 30
+
 [scoring]
 # 1-5 likelihood from P(at least one event per year); 1-5 impact from the median loss per event
 likelihood_bands = [0.05, 0.20, 0.50, 0.80]
@@ -252,6 +257,7 @@ class Settings:
     anchor_on_period_close: bool = True
     segregation_of_duties: bool = False
     residual_check: str = "warn"       # warn | require
+    tail_min_exceedances: int = 30    # [calibration]; as domain/calibration.TAIL_ENOUGH, which would load scipy here
     require_anchor: Optional[bool] = None  # no closing without an anchor; None: only when users sign in
     model_governance: Dict[str, str] = field(default_factory=dict)   # [model] owner, validator, validated_on
     reference_urls: Dict[str, str] = field(default_factory=dict)   # [reference] epss_url, kev_url
@@ -503,6 +509,7 @@ KNOWN_KEYS: Dict[str, Any] = _keys(
     api=_keys("host", "port", "api_key", "api_key_env", "cors_origins", "allowed_hosts", "docs"),
     analysis=_keys("engine", "interactive", "reports", "prepare", "n_trials", "seed",
                    "copula", "degrees_of_freedom", "tail_stress"),
+    calibration=_keys("tail_min_exceedances"),
     scoring=_keys("likelihood_bands", "impact_bands", "currency"),
     nis2=_keys("significant_loss", "significant_outage_hours"),
     dora=True,
@@ -595,6 +602,11 @@ def load_settings(path: Optional[str] = None) -> Settings:
         s.likelihood_bands = tuple(scoring.get("likelihood_bands", s.likelihood_bands))
         s.impact_bands = tuple(scoring.get("impact_bands", s.impact_bands))
         s.currency = scoring.get("currency", s.currency)
+        enough = data.get("calibration", {}).get("tail_min_exceedances", s.tail_min_exceedances)
+        if not isinstance(enough, int) or isinstance(enough, bool) or enough < 10:
+            raise ValueError("[calibration] tail_min_exceedances must be a whole number of at least 10 "
+                             f"(got {enough!r}).")
+        s.tail_min_exceedances = enough
         nis2 = data.get("nis2", {})
         s.significant_loss = nis2.get("significant_loss", s.significant_loss)
         s.significant_outage_hours = nis2.get("significant_outage_hours", s.significant_outage_hours)

@@ -71,6 +71,7 @@ def make_service(settings: Settings, actor: Optional[str] = None, source: str = 
     svc.anchor_on_period_close = settings.anchor_on_period_close
     svc.segregation_of_duties = settings.segregation_of_duties
     svc.residual_check = settings.residual_check
+    svc.tail_min_exceedances = settings.tail_min_exceedances
     svc.reference_urls = dict(settings.reference_urls)
     svc.owned = owned_elsewhere(settings.contractmesh_url, settings.assurancemesh_url)
     svc.conclusion_max_age_days = settings.max_conclusion_age_days
@@ -95,7 +96,8 @@ def make_service(settings: Settings, actor: Optional[str] = None, source: str = 
         "anchoring": svc.anchoring_enabled(), "trusted_keys": sorted(svc.trusted_keys),
         "significant_loss": settings.significant_loss, "significant_outage_hours": settings.significant_outage_hours,
         "dora": {**settings.dora, "perspective": settings.dora_perspective}, "owned_elsewhere": sorted(svc.owned),
-        "model": svc.model_governance}))
+        "calibration": {"tail_min_exceedances": svc.tail_min_exceedances},
+        "max_conclusion_age_days": svc.conclusion_max_age_days, "model": svc.model_governance}))
     if any(not u.number for u in repo.list(BusinessUnit)):  # data from before department numbers
         with svc.context(actor="system", source="upgrade"):
             svc.register_organisation()
