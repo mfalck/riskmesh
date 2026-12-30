@@ -1,6 +1,6 @@
 # RiskMesh roadmap
 
-As of 28 December 2026. RiskMesh is one of four programs. What concerns contracts, controls, findings, follow-up and
+As of 30 December 2026. RiskMesh is one of four programs. What concerns contracts, controls, findings, follow-up and
 policies, and the order across the programs, is in
 [the shared roadmap](https://github.com/mfalck/coremesh/blob/main/ROADMAP.md). This one is about the risks and the
 calculation. What was built and when is in the [CHANGELOG](CHANGELOG.md).
@@ -21,7 +21,9 @@ Version 1.0.0 was released on 13 December 2026. On `main`:
   threats and weaknesses with MITRE ATT&CK, and an assessment sheet of your own read from Excel.
 - **How sure the figures are:** input uncertainty as ranges, also for estimates with a shared basis and in the management
   report, sensitivity of each input, which estimate is worth improving before a decision, dependence
-  bounds, a model card, calibration against incidents, and backtests of closed periods.
+  bounds, a model card, calibration against incidents, and backtests of closed periods. Every analysis says whether enough
+  years were simulated, which assumptions do not fit together, and whether each risk's tail is fitted to losses or only
+  assumed ([docs/MODEL.md](docs/MODEL.md)).
 - **Early signals:** the trend and forecast of a KRI, whether incidents follow it, and unusual months, changes of level, and how long
   vulnerabilities and findings stay open.
 - **Decisions:** what each control is worth, how often its risks must happen before it pays, investment
@@ -38,6 +40,15 @@ Version 1.0.0 was released on 13 December 2026. On `main`:
   assurance reports from AssuranceMesh, with `riskmesh sync`.
 - **Clients:** the desktop application (primary, in Danish and English), the command line, the API and Excel. The web app is
   parked in its own repository; new features are not built for it.
+
+## Being built
+
+1. **What AssuranceMesh concludes about a control counts.** Today `riskmesh sync` brings whether a control is in place, its
+   tests and its findings, but not the conclusions on design, implementation and operation, so a control that is in place but
+   does not work lowers the risk until someone gives it a failure rate. The rule being built: with AssuranceMesh, a control
+   lowers a risk only while it is concluded effective. Exceptions need a reason, a name and an end date.
+2. **An interval on P99 from the tail itself**, for a tail fitted to losses: with 50 losses it rests on about 10 of them.
+   By profile likelihood, which held the true P99 more often than a bootstrap when there were few losses.
 
 ## Next
 
@@ -62,6 +73,11 @@ Version 1.0.0 was released on 13 December 2026. On `main`:
    - A test that breaches in several years are independent (Christoffersen), when there are several years to test.
    - A plot to choose where a heavy tail starts, and a tail for risks with few losses of their own.
    - The t-copula's degrees of freedom estimated from incidents that came together.
+   - A control that fails for several risks in the same year. Shared weaknesses count controls that fail together on one
+     risk; across risks it takes a driver today. Waits for the control conclusions above, and for a decision on how long a
+     failure lasts. It will be off until it is chosen.
+   - Events that come in clusters. An uncertain rate or a driver covers part of it; more needs incidents with dates.
+   - Whether whole distributions fitted, not only P90 and P99 (PIT and QQ plots), when there are enough closed periods.
 5. **The risk model**
    - Kinds of events for risks assessed with a method, e.g. a FAIR assessment per event.
    - The rows of `riskmesh assess` grouped into risks with events.
@@ -123,4 +139,6 @@ change there reaches RiskMesh as a control's status or a test result, and never 
 
 - **Composite indices** ("overall risk score", "risk momentum"). RiskMesh expresses risk as probabilities and money, and measurements act through drivers.
 - **Black-box predictions of findings or breaches from sparse data.** They are hard to defend to auditors and supervisors.
+- **Copulas fitted to our own losses, vine copulas and attack graphs.** They need far more data than an organisation has, and
+  would look more exact than they are.
 - **A rewrite onto another framework.**
