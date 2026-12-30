@@ -74,8 +74,8 @@ def huber(values: Any) -> float:
         return at
     for _ in range(200):
         far: np.ndarray = np.abs(x - at) / scale
-        w: np.ndarray = np.where(far <= HUBER, 1.0, HUBER / np.maximum(far, HUBER))
-        new = float((w * x).sum() / w.sum())
+        w: np.ndarray = np.divide(HUBER, np.maximum(far, HUBER))      # 1 for all but those far out
+        new = float((w * x).sum()) / float(w.sum())
         if abs(new - at) < 1e-10 * scale:
             return new
         at = new
