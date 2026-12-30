@@ -909,6 +909,24 @@ def sampling_note(report: Dict[str, Any]) -> str:
             "more years make it narrower).")
 
 
+def checks_text(checks: Dict[str, Any]) -> str:
+    """What to look at before the figures are used, one line each."""
+    return "\n".join(w["text"] for w in checks["warnings"])
+
+
+TAIL_BASIS = (("assumed", "assumed by the chosen distribution"), ("entered", "entered by hand"),
+              ("fitted", "fitted to losses"), ("bounded", "none: a highest loss"))
+
+
+def tail_note(checks: Dict[str, Any]) -> str:
+    """How much of the expected loss has a tail that is data, and how much one that is assumed."""
+    if not checks.get("tail"):
+        return ""
+    by = checks["tail"]["by_basis"]
+    parts = [f"{label} {by[key]['share_of_expected_loss']:.0%}" for key, label in TAIL_BASIS if by[key]["risks"]]
+    return f"The tails behind P99 and TVaR 99, by share of the expected loss: {', '.join(parts)}." if parts else ""
+
+
 class AnalysisPage(Page):
     STATS = [("mean", "Expected annual loss"), ("p50", "Typical year (P50)"), ("p80", "One year in five (P80)"),
              ("p90", "Bad year (P90)"), ("p99", "Rare years: P99"), ("tvar99", "Rare years: TVaR 99")]
@@ -951,6 +969,11 @@ class AnalysisPage(Page):
         self.uncounted.setWordWrap(True)
         self.uncounted.hide()
         self.layout_.addWidget(self.uncounted)
+        self.checks = QLabel("")
+        role(self.checks, "warning")
+        self.checks.setWordWrap(True)
+        self.checks.hide()
+        self.layout_.addWidget(self.checks)
         self.appetite_info = QLabel("")
         self.appetite_info.setWordWrap(True)
         self.layout_.addWidget(self.appetite_info)
@@ -974,7 +997,10 @@ class AnalysisPage(Page):
         self.chart.setMinimumHeight(260)
         top_l.addWidget(self.chart, 3)
         split.addWidget(top)
-        self.per_risk = Table(["Risk", "Expected", "P(loss)", "P80", "P90", "Rare years: P99"], numeric=[1, 2, 3, 4, 5])
+        self.per_risk = Table(["Risk", "Expected", "P(loss)", "P80", "P90", "Rare years: P99", "Tail"],
+                              numeric=[1, 2, 3, 4, 5])
+        self.per_risk.setToolTip("Tail: what the losses above the estimate rest on. A fitted tail comes from observed "
+                                 "losses; an assumed one only from the distribution chosen")
         split.addWidget(self.per_risk)
         hist = QWidget()
         hist_l = QVBoxLayout(hist)
@@ -1047,17 +1073,21 @@ class AnalysisPage(Page):
                           money(inh[k] - res[k])] for k, label_ in self.STATS],
                         colors={(i, j): "#f1f5f9" for i, (k, _) in enumerate(self.STATS) if k in self.RARE
                                 for j in range(4)})
+        checks = report["checks"]
+        self.checks.setText(checks_text(checks))
+        self.checks.setVisible(bool(checks["warnings"]))
+        basis = {r["id"]: r["basis"] for r in (checks["tail"] or {"risks": []})["risks"]}
         rows = [[r["name"], money(r["mean"]), f"{r['prob_any_loss'] * 100:.0f}%", money(r["p80"]), money(r["p90"]),
-                 money(r["p99"])]
+                 money(r["p99"]), basis.get(r["id"], "")]
                 for r in report["residual"]["risks"]]
         cons = report["residual"].get("consequences") or {}
-        extra = [[f"{label}: {c['name']}", money(c["mean"]), "", money(c["p80"]), money(c["p90"]), money(c["p99"])]
+        extra = [[f"{label}: {c['name']}", money(c["mean"]), "", money(c["p80"]), money(c["p90"]), money(c["p99"]), ""]
                  for kind, label in (("customers", "↳ penalty"), ("services", "↳ own cost")) for c in cons.get(kind, [])]
         # outage consequences are already part of the risks above; listed to show who carries them
         self.per_risk.fill(rows + extra, colors={(len(rows) + i, 0): "#f1f5f9" for i in range(len(extra))})
         self.appetite_info.setText(appetite_summary(report["residual"]))
         self.insurance_info.setText(insurance_summary(report["residual"]))
-        self.margins.setText(sampling_note(report["residual"]))
+        self.margins.setText("\n".join(t for t in (sampling_note(report["residual"]), tail_note(checks)) if t))
         self._draw_chart(report)
 
     def _draw_chart(self, report: Dict[str, Any]) -> None:

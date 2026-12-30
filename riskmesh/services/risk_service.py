@@ -96,6 +96,7 @@ from .scenarios import SCENARIO_WRITE_METHODS, Scenarios
 from .shared_weakness import SHARED_WRITE_METHODS, SharedWeaknesses
 from .sheet_import import SHEET_IMPORT_WRITE_METHODS, SheetImport
 from .significance import Significance
+from .soundness import Soundness
 from .third_party import THIRD_PARTY_WRITE_METHODS, ThirdParty
 from .threats import THREAT_WRITE_METHODS, Threats
 from .tour import Tour
@@ -155,7 +156,7 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
                   Scenarios, CustomerReport, RoleDashboard, ManagementReport, Significance, ExcelExchange, KrisFindings,
                   ReferenceData, Organisation, Accountability, Tour, Sandboxes, Promotion, Branding, SheetImport, KriOutlook,
                   Patterns, ControlFrameworks, AssuranceReports, Horizon, RiskTreatment, DecisionLog, Dependencies,
-                  RiskRegister, CustomerAccess, Questions, SharedWeaknesses):
+                  RiskRegister, CustomerAccess, Questions, SharedWeaknesses, Soundness):
 
     # How much to calculate (analysis.interactive / analysis.reports in the config): "exact" adds the
     # risks up exactly with the analytic engine and leaves their dependence out (said in a note);
@@ -2223,6 +2224,7 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         returned instantly; otherwise it is calculated and stored as a new run.
         The report carries a "run" block saying which run it is and whether it
         was cached. Monte Carlo without a seed is never reused (not repeatable).
+        "checks" (report_checks) says what the tail figures can bear; it is made each time, not stored.
         """
         if mode not in ("single", "compare"):
             raise ValidationError("mode must be 'single' or 'compare'.")
@@ -2240,7 +2242,8 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
                 run = previous[-1]
                 if label and run.label != label:
                     run = self.label_run(run.id, label)
-                return {**run.report, "run": self.run_meta(run, cached=True, fingerprint=fingerprint)}
+                return {**run.report, "checks": self._run_checks(run, stale=False),
+                        "run": self.run_meta(run, cached=True, fingerprint=fingerprint)}
 
         for _ in range(3):
             started = datetime.now(timezone.utc)
@@ -2253,7 +2256,8 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
             duration = (datetime.now(timezone.utc) - started).total_seconds() * 1000
             new = self._store_run(fingerprint, mode, engine, params, report, round(duration, 1), label)
             if new is not None:
-                return {**report, "run": self.run_meta(new, cached=False, fingerprint=fingerprint)}
+                return {**report, "checks": self._run_checks(new, stale=False),
+                        "run": self.run_meta(new, cached=False, fingerprint=fingerprint)}
             fingerprint = self.analysis_fingerprint(params)
         raise ConflictError("The data was changed while the analysis was running. Run it again.")
 
@@ -2305,7 +2309,8 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
 
     def get_run(self, run_id: str) -> Dict[str, Any]:
         run = self._require(AnalysisRun, run_id, "Analysis run")
-        return {**run.report, "run": self.run_meta(run)}
+        meta = self.run_meta(run)
+        return {**run.report, "checks": self._run_checks(run, meta["stale"]), "run": meta}
 
     def record_analysis_request(self, run_id: str, request: Dict[str, Any]) -> Dict[str, Any]:
         """

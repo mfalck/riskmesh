@@ -366,6 +366,45 @@ distributions and the drivers' uncertainty) and should be read as such. The
 overview and the management report therefore use P50, P80 and P90 as the key
 figures (*a bad year* is P90, one in ten, everywhere) and show P99 and TVaR apart.
 
+### What the tail figures rest on (`riskmesh/domain/soundness.py`)
+
+A report comes with `checks`: warnings, and per risk what its tail rests on.
+They change no figure, are not stored with the run, and are made again each
+time it is shown. Of a run whose data has changed since, only the simulation is
+judged, and a closing's run states its own precision instead.
+
+| Tail | The losses above what was estimated |
+|---|---|
+| `fitted` | a generalised Pareto tail fitted to at least 50 observed losses, still as it was applied. Above the largest of those losses it is an extrapolation |
+| `entered` | the same form, with figures entered by hand or changed since |
+| `assumed` | that of the distribution chosen, also when data stands behind the points it goes through |
+| `bounded` | none: the loss has a highest value (PERT, uniform, fixed) |
+
+A risk with several losses, or that takes services down, counts as the first of
+`assumed`, `entered`, `fitted` and `bounded` that one of them has. The share of
+the expected loss with each is shown.
+
+| Warning | When | What to do |
+|---|---|---|
+| `too_few_years` | under 10,000 simulated years: no error can be given for P99 and TVaR 99 | more years, or the analytic engine |
+| `imprecise` | the 90% interval from the simulation is wider than 10% of P99 or TVaR 99 to each side | four times the years halve it |
+| `infinite_variance` | a loss whose tail has no finite variance (a Pareto tail with ξ of 0.5 or more) | cap the loss |
+| `at_most_once` | a yearly probability (`bernoulli`), but two or more dates with an event within 365 days. The incidents and the observations are counted apart, as they can be the same events | give a rate |
+| `joined_twice` | two risks with a positive correlation that also follow the same driver with variation | let the correlation be only what the driver does not explain |
+| `copula_without_pairs` | a t-copula or tail stress, but no correlated risks | nothing: it has no effect |
+| `dependence_left_out` | correlated risks, added up as independent | Monte Carlo |
+| `estimate` | an estimate that looks like a slip: a loss or frequency far off the scale, or higher after controls than before | correct it |
+
+The limits (10,000 years, 10%) are ours. That there is no warning does not say
+that the estimates are right. The number of years is set in `riskmesh.toml`:
+
+```toml
+[analysis]
+engine = "monte_carlo"
+n_trials = 100000        # 100 to 1,000,000; under 10,000 is too few for P99 and TVaR 99
+seed = 42
+```
+
 **How often must it happen?** A control that costs C a year and saves s each time
 its risk happens pays for itself from C / s events a year. Its expected saving is
 proportional to the frequency, so for a control in the register this is its cost
@@ -548,7 +587,8 @@ in a known direction.
    the large attack as an event of its own, with its own losses.
 3. **The tail of a loss distribution beyond the estimated points is the
    tail of the chosen family.** For a lognormal, two points fix it. P99 and
-   TVaR of the year depend strongly on it.
+   TVaR of the year depend strongly on it. Every report says which risks have
+   such a tail (section 7, *What the tail figures rest on*).
 4. **Risks are independent** unless a driver, an outage or a correlation
    joins them. Unmodelled common causes make the total's tail too light.
 5. **A correlation is a Gaussian copula by default.** It has no tail
