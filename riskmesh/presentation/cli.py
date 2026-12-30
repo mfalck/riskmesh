@@ -2312,7 +2312,7 @@ def build_parser() -> argparse.ArgumentParser:
     rcp.add_argument("--before", metavar="RISK", help="this risk's one estimate is the loss before its controls: "
                                                       "count the implemented ones")
     rcp.add_argument("--included", metavar="RISK", help="this risk's one estimate was made with its controls in place")
-    upe = sub.add_parser("unproven-effects", help="controls that AssuranceMesh does not conclude to work: they count 0%, "
+    upe = sub.add_parser("unproven-effects", help="controls that AssuranceMesh does not conclude to work: they count 0%%, "
                                                   "and where their effect is in the figures all the same")
     upx = upe.add_mutually_exclusive_group()
     upx.add_argument("--override", metavar="CONTROL", help="let its effect count for a while, with --reason and --until")
