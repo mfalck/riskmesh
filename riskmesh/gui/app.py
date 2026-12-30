@@ -302,7 +302,7 @@ class MainWindow(QMainWindow):
         listing = QListWidget()
         listing.setWordWrap(True)
         for n, step in enumerate(steps, 1):
-            place = step["gui"] or "web app"
+            place = tr(step["gui"] or "web app")
             listing.addItem(f"{n}. {step['title']}  [{place}]\n{step['text']}")
         column.addWidget(listing, 1)
 
@@ -404,7 +404,7 @@ class MainWindow(QMainWindow):
         except DomainError as e:
             QMessageBox.warning(self, "RiskMesh", str(e))
             return
-        self.statusBar().showMessage(f"Correlated risks are joined by a {info['name']}.", 8000)
+        self.statusBar().showMessage(tr(f"Correlated risks are joined by a {info['name']}."), 8000)
         self.refresh_all()
 
     def _set_interactive(self, full: bool) -> None:
@@ -463,7 +463,8 @@ class MainWindow(QMainWindow):
                 return self.svc.import_data(jsonfile.loads_object(raw), replace=replace == QMessageBox.Yes)
         counts = guarded(self, do_import)
         if counts:
-            QMessageBox.information(self, "Import", "Imported: " + ", ".join(f"{v} {k}" for k, v in counts.items()))
+            QMessageBox.information(self, "Import", "Imported: " + ", ".join(
+                f"{v} {tr(k.replace('_', ' '))}" for k, v in counts.items()))
             self.refresh_all()
 
     def export_excel(self) -> None:
@@ -474,7 +475,7 @@ class MainWindow(QMainWindow):
                     f.write(self.svc.export_excel())
                 return True
             if guarded(self, do_export):
-                self.statusBar().showMessage(f"Workbook written to {path}", 5000)
+                self.statusBar().showMessage(tr(f"Workbook written to {path}"), 5000)
 
     def import_excel(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "Import from Excel", "", "Excel workbook (*.xlsx)")
@@ -495,7 +496,7 @@ class MainWindow(QMainWindow):
         preview = guarded(self, lambda: self.svc.import_excel(content, replace=replace, dry_run=True))
         if not preview:
             return
-        rows = [f"<tr><td>{k.replace('_', ' ')}</td><td align=right>{c['created']}</td>"
+        rows = [f"<tr><td>{tr(k.replace('_', ' '))}</td><td align=right>{c['created']}</td>"
                 f"<td align=right>{c['updated']}</td><td align=right>{c['unchanged']}</td>"
                 f"<td align=right>{c['removed']}</td></tr>" for k, c in preview["changes"].items()]
         total = sum(c["created"] + c["updated"] + c["removed"] for c in preview["changes"].values())
@@ -512,7 +513,7 @@ class MainWindow(QMainWindow):
             with self.svc.context(source=source):
                 return self.svc.import_excel(content, replace=replace)
         if guarded(self, do_import):
-            self.statusBar().showMessage("Workbook imported (recorded in the audit log)", 5000)
+            self.statusBar().showMessage(tr("Workbook imported (recorded in the audit log)"), 5000)
             self.refresh_all()
 
     def anonymise_file(self) -> None:
@@ -575,10 +576,10 @@ class MainWindow(QMainWindow):
                     json.dump(self.svc.export_data(), f, indent=2, ensure_ascii=False)
                 return True
             if guarded(self, do_export):
-                self.statusBar().showMessage(f"Exported to {path}", 5000)
+                self.statusBar().showMessage(tr(f"Exported to {path}"), 5000)
 
     def load_demo(self) -> None:
-        labels = [f"{name}: {text}" for name, (_, text) in DATASETS.items()]
+        labels = [f"{name}: {tr(text)}" for name, (_, text) in DATASETS.items()]
         choice, ok = QInputDialog.getItem(self, "Load example data", "Example organisation:", labels, 0, False)
         if not ok:
             return
@@ -596,7 +597,7 @@ class MainWindow(QMainWindow):
         progress.show()
 
         def report(text: str) -> None:
-            progress.setLabelText(text + "…")
+            progress.setLabelText(tr(text + "…"))
             QApplication.processEvents()
         try:
             loaded = guarded(self, lambda: seed_dataset(self.svc, name, progress=report) or True)
@@ -604,7 +605,7 @@ class MainWindow(QMainWindow):
             progress.close()
         self.refresh_all()
         if loaded and self.svc.is_demo:
-            self.statusBar().showMessage("Demo data loaded. Help > Guided tour shows what to look at.", 10000)
+            self.statusBar().showMessage(tr("Demo data loaded. Help > Guided tour shows what to look at."), 10000)
 
     def _apply_role(self) -> None:
         """Viewers see everything but cannot change it; data-wide actions need admin."""

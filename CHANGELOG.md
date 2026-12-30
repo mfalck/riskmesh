@@ -38,6 +38,16 @@
   the drivers' levels, though every other calculation counts them. It changes
   only where a driver that affects the loss is not at level 1.
 
+### Danish throughout
+
+- **The rest of the desktop application is in Danish** when Danish is chosen:
+  confirmations, input dialogs, file dialogs, progress and status messages, the
+  painted charts, and the errors shown when something is refused. Those errors
+  were always in English, also where a translation existed. A new text in a
+  message box, a dialog or an error without a translation now fails the tests.
+- *Corrected*: a choice in an input dialog, such as an example to load, could be
+  translated and then not be recognised when it was chosen.
+
 ### A shorter menu
 
 - The desktop application starts with the ten pages most need: *Overview*,
