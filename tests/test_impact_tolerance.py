@@ -276,10 +276,11 @@ def test_detection_and_response_times_limit_the_outages():
     [row] = svc.response_times()
     # the restore works in 80% of the events; then the EDR detects in 1 hour (90%), otherwise the SOC in 5
     implied = 0.8 * (0.9 * 3 + 0.1 * 7) + 0.2 * 10        # 4.72 hours
-    assert row["limit_hours"] == 3 and row["works"] == pytest.approx(0.8, abs=0.01) and row["detected_by"] == "EDR"
+    # 20,000 draws, seeded by the risk's random id: the limits are 7 standard errors, so that no run fails by chance
+    assert row["limit_hours"] == 3 and row["works"] == pytest.approx(0.8, abs=0.02) and row["detected_by"] == "EDR"
     assert row["limit_hours_typical"] == 3
-    assert row["outage_hours_implied"] == pytest.approx(implied, rel=0.02)
-    assert row["outage_cost_implied"] == pytest.approx(1_000 * implied, rel=0.02)
+    assert row["outage_hours_implied"] == pytest.approx(implied, rel=0.03)
+    assert row["outage_cost_implied"] == pytest.approx(1_000 * implied, rel=0.03)
     assert row["outage_cost_before"] == pytest.approx(10_000)
     assert row["verdict"] == "lower"      # 3.5 is more than 25% below 4.96
     svc.update_risk(risk.id, residual_outage_hours={"dist": "fixed", "value": 5})
