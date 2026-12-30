@@ -23,6 +23,18 @@
   under *Calculations*, `riskmesh worth-knowing` and
   `POST /api/simulations/value-of-information`. Nothing else changes.
 
+### How sure a fitted tail is
+
+- **A tail fitted to observed losses comes with a 90% interval for its P99**, in
+  *Data > Calibration*, `riskmesh calibrate` and as `tail_uncertainty` in the
+  API's answer.
+- **Changed: a fitted tail can only be applied with at least 30 losses above its
+  threshold**, about 150 in all; it was 10 of 50. With fewer it is shown for
+  guidance. `[calibration] tail_min_exceedances` sets another limit, 10 or more.
+  A change of it is recorded in the audit log.
+- A tail already in use stays. An analysis warns when it rests on fewer than 30.
+- The desktop program shows the lines about the fitted tail in Danish.
+
 ### What the tail figures rest on
 
 - **Every analysis says what P99 and TVaR 99 can bear**: whether enough years

@@ -84,10 +84,10 @@ def test_infinite_variance_is_that_of_the_pareto_tail():
 
 def test_a_tail_fitted_to_losses_is_so_until_someone_changes_it(stored):
     r, _ = make(stored, {}, {"impact": FIXED})
-    losses = stats.lognorm(s=1.2, scale=60_000).rvs(size=80, random_state=7)
+    losses = stats.lognorm(s=1.2, scale=60_000).rvs(size=160, random_state=7)
     for i, x in enumerate(losses):
         stored.create_observation(f"{2020 + i % 6}-{1 + i % 12:02}-10", "Cyber", risk_id=r.id, loss=float(x))
-    stored.apply_calibration(r.id, frequency=False, tail=True, reason="80 losses")
+    stored.apply_calibration(r.id, frequency=False, tail=True, reason="160 losses")
     tail = stored.run_analysis("compare")["checks"]["tail"]
     assert {x["name"]: x["basis"] for x in tail["risks"]} == {"Risk 0": "fitted", "Risk 1": "bounded"}
     means = {x["name"]: x["expected_loss"] for x in tail["risks"]}

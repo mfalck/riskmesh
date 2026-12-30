@@ -1987,6 +1987,9 @@ def _print_tail_fit(t: Dict[str, Any]) -> None:
         print(f"  {q.upper():<6} per event: fitted {g:,.0f}" if g is not None else f"  {q.upper():<6} per event: -",
               end="")
         print(f", current estimate {cur:,.0f}" if cur is not None else "")
+    u = t["tail_uncertainty"]
+    print(f"  P99    per event, 90% interval: {u['p99_low']:,.0f} "
+          + (f"to {u['p99_high']:,.0f}" if u["p99_high"] is not None else "or more, with no upper end"))
     if t["verdict"]:
         print(f"  The observed tail is {t['verdict']} than the current estimate"
               + ("." if t["verdict"] == "similar" or not t["ratio_p99"] else f" (P99 x {t['ratio_p99']:.2f}).")

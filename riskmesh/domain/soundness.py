@@ -131,6 +131,18 @@ def tails(risks: Sequence[Dict[str, Any]], means: Dict[str, float]) -> Dict[str,
     return {"risks": rows, "by_basis": by}
 
 
+def thin_tails(risks: Sequence[Dict[str, Any]], enough: int) -> List[Dict[str, Any]]:
+    """risks: {"name", "exceedances": losses above the threshold that a fitted tail in use rests on, or None}."""
+    thin = [r for r in risks if r["exceedances"] is not None and r["exceedances"] < enough]
+    if not thin:
+        return []
+    listed = [f"{r['name']} ({r['exceedances']})" for r in thin]
+    return [_warning("thin_tail", (
+        f"The tail of the loss is fitted to fewer than {enough} losses above its threshold, so P99 and TVaR 99 are more "
+        f"uncertain than they look: {names(listed)}. Calibrate again when more "
+        "losses are recorded."), [r["name"] for r in thin])]
+
+
 # -- assumptions that do not fit together -----------------------------------------------------------------------------
 
 def contradictions(risks: Sequence[Dict[str, Any]], pairs: Sequence[Tuple[str, str, float]],

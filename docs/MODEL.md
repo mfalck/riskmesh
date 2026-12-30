@@ -375,7 +375,7 @@ judged, and a closing's run states its own precision instead.
 
 | Tail | The losses above what was estimated |
 |---|---|
-| `fitted` | a generalised Pareto tail fitted to at least 50 observed losses, still as it was applied. Above the largest of those losses it is an extrapolation |
+| `fitted` | a generalised Pareto tail fitted to observed losses, still as it was applied. Above the largest of those losses it is an extrapolation |
 | `entered` | the same form, with figures entered by hand or changed since |
 | `assumed` | that of the distribution chosen, also when data stands behind the points it goes through |
 | `bounded` | none: the loss has a highest value (PERT, uniform, fixed) |
@@ -388,6 +388,7 @@ the expected loss with each is shown.
 |---|---|---|
 | `too_few_years` | under 10,000 simulated years: no error can be given for P99 and TVaR 99 | more years, or the analytic engine |
 | `imprecise` | the 90% interval from the simulation is wider than 10% of P99 or TVaR 99 to each side | four times the years halve it |
+| `thin_tail` | a fitted tail in use that rests on fewer than 30 losses above its threshold (or than `tail_min_exceedances`, if that is higher). One applied before the number was kept: its share of the events counted then | calibrate again when more losses are recorded |
 | `infinite_variance` | a loss whose tail has no finite variance (a Pareto tail with ξ of 0.5 or more) | cap the loss |
 | `at_most_once` | a yearly probability (`bernoulli`), but two or more dates with an event within 365 days. The incidents and the observations are counted apart, as they can be the same events | give a rate |
 | `joined_twice` | two risks with a positive correlation that also follow the same driver with variation | let the correlation be only what the driver does not explain |
@@ -643,6 +644,15 @@ in a known direction.
 - **The tail check needs losses.** The observed tail is called heavier or lighter
   only when losses drawn from the estimate itself would look so in at most 5%
   of cases. With 50 losses a moderate difference is "undecided".
+- **The P99 of a fitted tail is uncertain, and its interval a little too narrow.** The
+  90% interval (`p99_interval` in `riskmesh/domain/calibration.py`) is a profile likelihood
+  interval: the lowest and highest P99 of every tail that the losses do not rule out, with the
+  shape between -0.5 and 3. Over samples from lognormal and Pareto losses it held the true P99
+  in 82% of them with 10 losses above the threshold, 89% with 30 and 88% with 100. Where it
+  missed, the true P99 was mostly above it. A parametric bootstrap held it in 53-63% and 75-77%
+  with 10 and 30. So a tail needs 30 to be applied (`[calibration] tail_min_exceedances`).
+  With 30 the upper end is still often three to four times the lower. The interval is about
+  one event and is not carried into the year's P99 or TVaR.
 - **The t-copula and tail stress reach only risks with a correlation.** The
   others stay independent in the worst years, so the stress depends on which
   pairs are entered. The dialog and the model card say how many risks and how

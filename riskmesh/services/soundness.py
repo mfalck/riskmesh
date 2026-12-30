@@ -45,13 +45,14 @@ class Soundness(ServiceCore):
         most = self._most_in_a_year()
         risks = [{"id": r.id, "name": r.name, "impact": self._loss_in_use(r, after), "fitted": self._tail_fitted(r, after),
                   "frequency": (r.residual_frequency if after else None) or r.frequency,
-                  "most_in_a_year": most.get(r.id, 0)} for r in scoped]
+                  "most_in_a_year": most.get(r.id, 0), "exceedances": self._tail_exceedances(r, after)} for r in scoped]
         varying: Dict[str, Set[str]] = {
             rid: {link["id"] for link in links if link["sigma"] > 0} for rid, links in self._driver_links().items()}
         pairs = self.correlation_pairs([r.id for r in scoped])
         joined = main.get("correlation")
         warnings += soundness.contradictions(risks, pairs, varying, copula or self.copula.as_dict(),
                                              bool(joined.get("applied")) if joined else None)
+        warnings += soundness.thin_tails(risks, max(self.tail_min_exceedances, calibration.TAIL_ENOUGH))
         warnings += [{"kind": "estimate", "text": text, "risks": [r.name]} for r in scoped for text in self._slips(r)]
         # the customer's own loss is not the risks' loss per event, so there is no tail of theirs to describe
         own = bool(unit_id and unit_id.startswith("customer-own:"))
@@ -87,6 +88,19 @@ class Soundness(ServiceCore):
         field = "residual_impact" if after and risk.residual_impact else "impact"
         kept = ((risk.calibration_review or {}).get("priors") or {}).get(field) or {}
         return bool(kept) and calibration.same_spec(kept.get("applied"), getattr(risk, field))
+
+    def _tail_exceedances(self, risk: Risk, after: bool) -> Optional[int]:
+        """
+        How many losses above the threshold a fitted tail in use rests on; None without one. One applied before this was
+        kept: at most its share of the events counted then.
+        """
+        field = "residual_impact" if after and risk.residual_impact else "impact"
+        loss = getattr(risk, field)
+        if not self._tail_fitted(risk, after) or loss.get("dist") != "spliced":
+            return None
+        review = risk.calibration_review or {}
+        kept = review["priors"][field].get("tail")
+        return int(kept["n_exceedances"]) if kept else round(loss["tail_share"] * int(review.get("events") or 0))
 
     def _most_in_a_year(self) -> Dict[str, int]:
         """
