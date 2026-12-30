@@ -303,7 +303,7 @@ class MainWindow(QMainWindow):
         listing.setWordWrap(True)
         for n, step in enumerate(steps, 1):
             place = tr(step["gui"] or "web app")
-            listing.addItem(f"{n}. {step['title']}  [{place}]\n{step['text']}")
+            listing.addItem(f"{n}. {tr(step['title'])}  [{place}]\n{tr(step['text'])}")
         column.addWidget(listing, 1)
 
         def go(row: int) -> None:

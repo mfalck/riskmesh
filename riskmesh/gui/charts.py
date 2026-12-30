@@ -149,6 +149,7 @@ class ChartBase(QWidget):
         """(label, colour, dashed) in the top right corner of the plot."""
         r = self.plot_rect()
         fm = QFontMetrics(p.font())
+        items = [(tr(label), colour, dashed) for label, colour, dashed in items]
         width = max(fm.horizontalAdvance(label) for label, _, _ in items) + 34
         box = QRectF(r.right() - width - 6, r.top() + 6, width, 18 * len(items) + 6)
         p.setPen(QPen(GRID))
