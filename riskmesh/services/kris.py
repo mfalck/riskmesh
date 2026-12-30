@@ -745,7 +745,7 @@ class KrisFindings(ServiceCore):
         acting: Dict[str, List[str]] = {}
         for c in self.repo.list(Control):
             # where another application says what is implemented, built_in says whether the effect was built in
-            did = (c.built_in or {}).get("driver") or (
+            did = None if (c.built_in or {}).get("driver_out") else (c.built_in or {}).get("driver") or (
                 c.driver_id if c.driver_reduction and c.implementation_status == "IMPLEMENTED"
                 and not self.status_kept_elsewhere() else None)
             if did:

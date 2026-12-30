@@ -169,7 +169,9 @@ RiskMesh works on its own, as in this guide. If you also run ContractMesh and
 AssuranceMesh, suppliers, services and customers are kept in the first, and
 controls, tests, findings and assurance reports in the second. `riskmesh sync`
 brings them here, and RiskMesh refuses to change them. The risks, the estimates
-and what a control is worth stay in RiskMesh.
+and what a control is worth stay in RiskMesh. A control
+that AssuranceMesh does not conclude to work counts 0% of its effect: *Not
+concluded effective…* under *Controls* shows which.
 
 ## Where to go next
 

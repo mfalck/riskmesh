@@ -11,6 +11,7 @@ from ..domain import analytic, horizon
 from ..domain import projection as proj
 from ..domain.errors import ValidationError
 from ..domain.models import Control, Risk, Threat
+from .control_assurance import credit
 from .core import ServiceCore
 
 
@@ -49,7 +50,7 @@ class Horizon(ServiceCore):
                 follows[r.id] = None
         controls = []
         for c in self.repo.list(Control):
-            if c.implementation_status == "RETIRED" or not set(c.risk_ids) & set(engine):
+            if c.implementation_status == "RETIRED" or not credit(c) or not set(c.risk_ids) & set(engine):
                 continue
             exposure = c.stops_exposure or c.exposure_confidentiality_years is not None
             if not (self._has_direct(c) or exposure):

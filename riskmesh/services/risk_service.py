@@ -72,6 +72,7 @@ from .decisions import DECISION_WRITE_METHODS, Decisions
 from .dependencies import Dependencies
 from .dora import DoraExtract
 from .drivers import DRIVER_WRITE_METHODS, Drivers
+from .effectiveness import EFFECTIVENESS_WRITE_METHODS, Effectiveness
 from .evidence import EVIDENCE_WRITE_METHODS, Evidence
 from .excel import ExcelExchange
 from .frameworks import FRAMEWORK_WRITE_METHODS, ControlFrameworks
@@ -156,7 +157,8 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
                   Scenarios, CustomerReport, RoleDashboard, ManagementReport, Significance, ExcelExchange, KrisFindings,
                   ReferenceData, Organisation, Accountability, Tour, Sandboxes, Promotion, Branding, SheetImport, KriOutlook,
                   Patterns, ControlFrameworks, AssuranceReports, Horizon, RiskTreatment, DecisionLog, Dependencies,
-                  RiskRegister, CustomerAccess, Questions, SharedWeaknesses, Soundness):
+                  RiskRegister, CustomerAccess, Questions, SharedWeaknesses, Effectiveness,
+                  Soundness):
 
     # How much to calculate (analysis.interactive / analysis.reports in the config): "exact" adds the
     # risks up exactly with the analytic engine and leaves their dependence out (said in a note);
@@ -929,6 +931,7 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
         """
         controls = [c for c in self.repo.list(Control) if risk.id in c.risk_ids
                     and c.implementation_status == "IMPLEMENTED" and (c.frequency_reduction or c.impact_reduction)]
+        # (one that AssuranceMesh does not conclude to work has no effect, so nothing is added back for it)
         out = []
         for e in risk.events:
             e = dict(e)
@@ -1200,7 +1203,9 @@ class RiskService(Currencies, UserAdmin, AnchorAdmin, Closing, Reporting, ThirdP
                 changes["event_ids"] = list(changes["event_ids"])
             self._check_event_ids(changes.get("event_ids", before.event_ids) if changes.get("event_ids") else None,
                                   changes.get("risk_ids", before.risk_ids) or [], before.name)
-        return self._follow_control(before, self._update(Control, control_id, changes))
+        after = self._follow_control(before, self._update(Control, control_id, changes))
+        # a failure rate says how much a partly effective control works (services/control_assurance.py)
+        return self._assure(after) if after.assurance and "failure_rate" in changes else after
 
     def delete_control(self, control_id: str) -> None:
         """Deletes the control and its test events, and takes an effect built into its risks out again."""
@@ -2685,7 +2690,7 @@ WRITE_METHODS = (
      + ORGANISATION_WRITE_METHODS + ACCOUNTABILITY_WRITE_METHODS + SANDBOX_WRITE_METHODS
      + SHEET_IMPORT_WRITE_METHODS + FRAMEWORK_WRITE_METHODS + ASSURANCE_WRITE_METHODS
      + ACCEPTANCE_WRITE_METHODS + DECISION_LOG_WRITE_METHODS + SHARED_WRITE_METHODS
-     + REGISTER_WRITE_METHODS + CUSTOMER_ACCESS_WRITE_METHODS)
+     + REGISTER_WRITE_METHODS + CUSTOMER_ACCESS_WRITE_METHODS + EFFECTIVENESS_WRITE_METHODS)
 
 
 # What needs more than the editor's role, as in the API: users, tokens and anchors, closing and reopening

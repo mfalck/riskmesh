@@ -1503,10 +1503,16 @@ number, the closing date and the matrix, but not the history. The API is under
 > outage costs. The command names each risk whose expected loss changed, with the figure before and after. What
 > is emptied there is emptied here; what is deleted there is listed, and deleted here with `--remove-missing`.
 > RiskMesh has one set of terms per customer: several agreements with a penalty are added up, as an upper
-> bound, and one under a contract that has ended is left out. A sync never builds a control's effect in. When AssuranceMesh says that a control is implemented, *Implement* on the
-> Decisions page builds its effect into its risks, once; do it only if the estimates do not include it already. When
-> it is no longer implemented there, `riskmesh sync` names the risks its effect is still in, and
-> `riskmesh sync --take-out-effects` takes it out. `riskmesh sync --last` (and `GET /api/integration/syncs`) says
+> bound, and one under a contract that has ended is left out. A sync never builds a control's effect in for the first time. When AssuranceMesh says that a control is implemented, *Implement* on the
+> Decisions page builds its effect into its risks, once; do it only if the estimates do not include it already.
+> From then on the figures follow AssuranceMesh's conclusions: **a control that is not concluded effective, or whose
+> conclusion is out of date, counts 0%**, and counts again when it is
+> ([how](docs/MODEL.md#controls-not-concluded-effective)). `riskmesh sync --preview` shows what a sync would change, in
+> the figures too, and changes nothing. `riskmesh unproven-effects` (*Not concluded effective…* under *Controls*,
+> `GET /api/unproven-effects`) lists those controls, lets one count for a while with a reason, and names the estimates
+> entered by hand that still have their effect in them. An effect is also taken out when the control is no longer
+> implemented there. With an AssuranceMesh that does not serve its conclusions no figure follows: `riskmesh sync` names
+> the risks the effect of a retired control is still in, and `riskmesh sync --take-out-effects` takes it out. `riskmesh sync --last` (and `GET /api/integration/syncs`) says
 > when each was last fetched, and the desktop program shows it at the bottom right, in amber after a week. An
 > analysis request from ContractMesh can name the request and the control status it was based on; RiskMesh records
 > them with the run in the audit log (`ANSWER`) and never calculates with them. Without `[integration]` nothing changes. To move existing data: `riskmesh export`, then `import-riskmesh` in each

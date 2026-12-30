@@ -22,6 +22,7 @@ from ..domain.models import (
     ThreatActor,
     Weakness,
 )
+from .control_assurance import credit
 from .core import ServiceCore
 
 
@@ -317,6 +318,8 @@ class Threats(ServiceCore):
                      if r["evidence"] > 0} if controls else {}
 
         def failure(c: Control) -> Tuple[float, str]:
+            if not credit(c):
+                return 1.0, "not concluded effective"
             if c.failure_rate is not None:
                 return c.failure_rate, "stored"
             if c.id in suggested:

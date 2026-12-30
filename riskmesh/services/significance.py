@@ -27,6 +27,7 @@ from ..domain.consequences import Severity, losses_by_term
 from ..domain.errors import ValidationError
 from ..domain.models import Asset, Control, Risk
 from ..domain.risk_model import sample_impact
+from .control_assurance import credit
 from .core import ServiceCore
 
 SAMPLES = 20_000
@@ -151,7 +152,8 @@ class Significance(ServiceCore):
         they detect an incident and how soon it is contained and restored once detected. Per event each control
         works or fails by its failure rate, on its own; an outage then lasts at most the fastest detection of the
         detecting controls that work plus the fastest response of the responding ones that work, and as long as
-        before controls when no detector or no responder works. So a fast control that often fails is backed by a
+        before controls when no detector or no responder works (one that AssuranceMesh does not conclude to work
+        always fails). So a fast control that often fails is backed by a
         slower one that does not. That gives the outage hours
         and their cost per event the controls imply, compared with the estimate after controls. Listed: every
         such risk, with a verdict when the estimate after controls is off by more than `tolerance`. Only reads.
@@ -190,7 +192,7 @@ class Significance(ServiceCore):
                 """Per event: the fastest time of the controls in the group that work (inf when none does)."""
                 best: np.ndarray = np.full(SAMPLES, np.inf)
                 for c in sorted(group, key=lambda c: c.id):
-                    working = rng.random(SAMPLES) >= (c.failure_rate or 0.0)
+                    working = rng.random(SAMPLES) >= ((c.failure_rate or 0.0) if credit(c) else 1.0)
                     best = np.where(working, np.minimum(best, float(getattr(c, hours) or 0.0)), best)
                 return best
             limits = fastest(detect, "detection_hours") + fastest(respond, "response_hours")
