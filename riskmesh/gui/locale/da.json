@@ -3522,6 +3522,7 @@
 "{#} controls are proposed but not in place ({}). The investment plan ranks them by the loss they would avoid for what they cost.": "{#} kontroller er foreslået, men ikke på plads ({}). Investeringsplanen rangordner dem efter det tab, de ville undgå, i forhold til hvad de koster.",
 "Every change is in the audit log": "Hver ændring står i revisionsloggen",
 "Loading the demo was recorded too. The log is a hash chain: verify it to see that nothing was changed afterwards.": "Indlæsningen af demoen blev også registreret. Loggen er en hashkæde: kontrollér den for at se, at intet er ændret bagefter.",
+"In the figures: {}, 0% of its effect counts.": "I tallene: {}, 0 % af dens virkning regnes med.",
 "<b>Shared weaknesses</b> between controls": "<b>Fælles svagheder</b> mellem kontroller",
 "Shared weakness": "Fælles svaghed",
 "If independent": "Hvis uafhængige",
