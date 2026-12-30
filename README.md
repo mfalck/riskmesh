@@ -1460,7 +1460,9 @@ became what, so risks and figures can be followed through a reorganisation.
   and risks whose scenarios are in one group of the current scenario overlap
   reference data (with the scenario the group keeps, if it says). A scenario
   id that no reference data knows is listed too: it may be a typing error.
-  This is for review: nothing is merged or left out of any calculation.
+  An analysis warns when it counts such risks, with the most of the expected
+  loss that can be counted twice. This is for review: nothing is merged or left
+  out of any calculation.
 
 ```
 riskmesh org history IT                      # changes, what it came from and became

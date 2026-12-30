@@ -143,6 +143,35 @@ def thin_tails(risks: Sequence[Dict[str, Any]], enough: int) -> List[Dict[str, A
         "losses are recorded."), [r["name"] for r in thin])]
 
 
+# -- one loss counted more than once ----------------------------------------------------------------------------------
+
+def double_counts(risks: Sequence[Dict[str, Any]], means: Dict[str, float],
+                  same: Iterable[Iterable[str]]) -> List[Dict[str, Any]]:
+    """
+    risks: {"id", "name"}, those in the report. means: each risk's expected loss a year there. same: sets of risk ids
+    that may describe one loss; sets with a risk in common are taken together. At least the largest risk of each is a
+    loss of its own, so the others are the most that can be counted twice.
+    """
+    name = {r["id"]: r["name"] for r in risks}
+    together: List[Set[str]] = []
+    for ids in same:
+        found = {i for i in ids if i in name}
+        if len(found) < 2:
+            continue
+        found = found.union(*(t for t in together if t & found))
+        together = [t for t in together if not t & found] + [found]
+    if not together:
+        return []
+    losses = {i: max(means.get(i, 0.0), 0.0) for i in name}
+    twice = {id(t): sum(losses[i] for i in t) - max(losses[i] for i in t) for t in together}
+    together.sort(key=lambda t: (-twice[id(t)], min(name[i] for i in t)))
+    listed = [" + ".join(sorted((name[i] for i in t), key=str.casefold)) for t in together]
+    return [_warning("double_count", (
+        f"May be the same loss, but all are counted: {names(listed)}. Up to {sum(twice.values()):,.0f} of the expected "
+        f"loss of {sum(losses.values()):,.0f} a year is then counted twice, and P99 and TVaR 99 are too high. Merge "
+        "them, or correct their scenarios if they are different losses."), listed)]
+
+
 # -- assumptions that do not fit together -----------------------------------------------------------------------------
 
 def contradictions(risks: Sequence[Dict[str, Any]], pairs: Sequence[Tuple[str, str, float]],
