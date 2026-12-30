@@ -23,6 +23,15 @@
   under *Calculations*, `riskmesh worth-knowing` and
   `POST /api/simulations/value-of-information`. Nothing else changes.
 
+### What the tail figures rest on
+
+- **Every analysis says what P99 and TVaR 99 can bear**: whether enough years
+  were simulated, which assumptions do not fit together, and for each risk
+  whether the tail of its loss is fitted to observed losses, entered by hand or
+  only assumed. On *Analysis*, in `riskmesh simulate` and `riskmesh runs show`,
+  and as `checks` in the API's answers. No figure is changed, and nothing is
+  stored with the run. The rules are in `docs/MODEL.md`.
+
 ### Controls that fail together
 
 - **Shared weaknesses**: say which controls tend to fail together, to what degree

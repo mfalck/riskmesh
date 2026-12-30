@@ -1014,8 +1014,12 @@ py -m riskmesh runs show 17
 py -m riskmesh runs reproduce 17
 ```
 
-API: `POST /api/simulations` and `/api/simulations/compare` (`cache`, `label`),
-`GET /api/runs`, `GET/PATCH /api/runs/{id}`, `POST /api/runs/{id}/reproduce`.
+The report ends with what its tail figures can bear: too few simulated years,
+assumptions that do not fit together, and whether each risk's tail is fitted to
+losses or only assumed ([docs/MODEL.md](docs/MODEL.md#what-the-tail-figures-rest-on-riskmeshdomainsoundnesspy)).
+
+API: `POST /api/simulations` and `/api/simulations/compare` (`cache`, `label`;
+the answer's `checks` has these), `GET /api/runs`, `GET/PATCH /api/runs/{id}`, `POST /api/runs/{id}/reproduce`.
 Reports are stored in the configured backend; storing whole distributions per
 risk (to recalculate only what changed) is a later step. A closing's run keeps
 what it was calculated from (the risks as the engine reads them, the units and

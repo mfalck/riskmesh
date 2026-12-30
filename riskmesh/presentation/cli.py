@@ -959,6 +959,24 @@ def print_report(report: Dict[str, Any], title: str) -> None:
                   f"{'  exceeded' if pt['breached'] else ''}")
 
 
+TAIL_BASIS = (("assumed", "assumed by the chosen distribution"), ("entered", "entered by hand"),
+              ("fitted", "fitted to losses"), ("bounded", "none, the loss has a highest value"))
+
+
+def print_checks(checks: Dict[str, Any]) -> None:
+    """What the tail figures can bear (services/soundness.py)."""
+    if checks.get("tail"):
+        by = checks["tail"]["by_basis"]
+        print("\nWhat P99 and TVaR 99 rest on: the losses above what was estimated")
+        for key, label in TAIL_BASIS:
+            if by[key]["risks"]:
+                print(f"  {label:<40}{by[key]['risks']:>4} risks{by[key]['share_of_expected_loss']:>7.0%} of the expected loss")
+    if checks["warnings"]:
+        print("\nTo look at before the figures are used:")
+        for w in checks["warnings"]:
+            print(f"  - {w['text']}")
+
+
 def print_insurance(block: Dict[str, Any]) -> None:
     """Gross, net and premium: the insurance in force (domain/insurance.py)."""
     t = block["total"]
@@ -3239,6 +3257,7 @@ def run(args, svc: RiskService) -> int:
             result = svc.run_analysis("single", args.engine, args.trials, args.seed, residual=not args.inherent,
                                       unit_id=scope, use_cache=not args.no_cache, label=args.label)
             print_report(result, "Inherent risk" if args.inherent else "Residual risk")
+        print_checks(result["checks"])
         run = result["run"]
         print(f"\nRun #{run['number']} ({'stored result reused' if run['cached'] else 'calculated now'}), "
               f"fingerprint {run['fingerprint'][:16]}" + (f", '{run['label']}'" if run.get("label") else ""))
@@ -4142,6 +4161,7 @@ def run(args, svc: RiskService) -> int:
                     print_report(report["residual"], "Residual risk (after controls)")
                 else:
                     print_report(report, "Report")
+                print_checks(report["checks"])
                 print(f"\nRun #{report['run']['number']}" + ("  (data has changed since)" if report["run"]["stale"] else ""))
             elif args.runs_command == "reproduce":
                 if svc.is_closing_run(run_id):
