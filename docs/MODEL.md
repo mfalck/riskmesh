@@ -173,10 +173,23 @@ the latest conclusions and moves the figures.
 | Partly effective | operating effectiveness is partly effective | 0%, unless a failure rate says how often it fails |
 | Not effective | any of the three is ineffective | 0%, and no override |
 | Not assessed | no conclusion, not enough evidence, or not applicable | 0% |
-| Out of date | a test failed since, an earlier version of the control, past its review, or older than `max_conclusion_age_days` (365) | 0% |
+| Out of date | a test failed since, an earlier version of the control, past its review, older than `max_conclusion_age_days` (365), or no recent proof that it ran | 0% |
 
 - A conclusion on a weak basis, or with places that are not assessed, still counts
   and is named.
+- **Recent proof.** A conclusion may be a year old, but the last proof that the
+  control ran may not, when it runs often: 90 days for one that runs
+  continuously, daily, weekly or monthly, 185 for a quarterly and 365 for a
+  half-yearly one. The others have the conclusion's limit only. Proof is a
+  test in operation, or evidence with a period; AssuranceMesh says how often the
+  control runs and the last day there is proof for (`proven_until`), in the place
+  where it is oldest. Without such a day, that of the conclusion counts. The
+  limits are ours; `max_proof_age_days` changes them.
+- **Not assessed is not the same as not working.** Both count 0%, but the
+  management report, *Not concluded effective…* and `if_they_work` in
+  `GET /api/unproven-effects` say how much lower the expected loss would be if
+  they did work, for each state by itself. Together it is less than the sum when
+  they act on the same risks.
 - **An override** needs a reason and a last day. It holds only for the state, and
   the doubts, it was given on.
 - **What follows**: the effect that *Implement* or *Before controls* built into a
@@ -189,7 +202,7 @@ the latest conclusions and moves the figures.
   the residual check names it. *Without the effect* takes the whole effect out, but
   never to more than an estimate before controls that was entered. The totals treat
   the risks as independent, before insurance.
-- **Time**: a conclusion becomes too old, and an override runs out, between syncs.
+- **Time**: a conclusion or its proof becomes too old, and an override runs out, between syncs.
   The figures move at the next sync, or with `riskmesh unproven-effects --apply`.
   Until then it is said, and closing a period needs a reason.
 - **Plans**: a planned control is valued by the effect it is expected to have.
@@ -430,11 +443,16 @@ the expected loss with each is shown.
 | `imprecise` | the 90% interval from the simulation is wider than 10% of P99 or TVaR 99 to each side | four times the years halve it |
 | `thin_tail` | a fitted tail in use that rests on fewer than 30 losses above its threshold (or than `tail_min_exceedances`, if that is higher). One applied before the number was kept: its share of the events counted then | calibrate again when more losses are recorded |
 | `infinite_variance` | a loss whose tail has no finite variance (a Pareto tail with ξ of 0.5 or more) | cap the loss |
+| `double_count` | two risks in the figures have the same scenario, or scenarios in one group of the scenario overlap reference data. Says the most that can be counted twice of the expected loss: all but the largest of each set | merge them, or correct their scenarios if they are different losses |
 | `at_most_once` | a yearly probability (`bernoulli`), but two or more dates with an event within 365 days. The incidents and the observations are counted apart, as they can be the same events | give a rate |
 | `joined_twice` | two risks with a positive correlation that also follow the same driver with variation | let the correlation be only what the driver does not explain |
 | `copula_without_pairs` | a t-copula or tail stress, but no correlated risks | nothing: it has no effect |
 | `dependence_left_out` | correlated risks, added up as independent | Monte Carlo |
 | `estimate` | an estimate that looks like a slip: a loss or frequency far off the scale, or higher after controls than before | correct it |
+
+`double_count` can only see risks that have scenarios. Any id will do, also
+without reference data: give two risks that may be one loss the same. All risks
+are still counted.
 
 The limits (10,000 years, 10%) are ours. That there is no warning does not say
 that the estimates are right. The number of years is set in `riskmesh.toml`:

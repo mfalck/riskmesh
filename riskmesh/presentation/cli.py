@@ -1626,6 +1626,8 @@ def _unproven_effects(args, svc: RiskService) -> int:
               + ("" if c["counts"] else ", counts 0%"))
         for text in remarks(c):
             print(f"  {_plain(text)}")
+        if "PROOF_OLD" in c["why"]:
+            print(f"  the last proof that it ran is from {c['proven_until'] or 'an unknown day'}")
         if c["taken_out"]:
             print(f"  taken out of: {_plain(', '.join(c['taken_out']))}")
         if c["driver_taken_back"]:
@@ -1638,6 +1640,12 @@ def _unproven_effects(args, svc: RiskService) -> int:
                   + ("" if o else "  (still in the estimate: assess the risk again)"))
         if c["driver"] and not o:
             print(f"  still in the level of the driver '{_plain(c['driver']['name'])}', which was set since: set it by hand")
+    work = found_["if_they_work"]
+    if work:
+        print("\nIf those that count 0% did work, the expected loss a year would be lower by:")
+        for x in work["by_state"]:
+            print(f"  {STATE[x['state']]:<20}{len(x['controls']):>4} controls{money(x['lower'])}")
+        print(f"  {'All together':<20}{'':>13}{money(work['lower'])}")
     t = found_["total"]
     if t:
         print(f"\nAll the risks: expected loss a year {money(t['eal']).strip()}, without the effects still in it "

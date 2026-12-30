@@ -35,8 +35,14 @@ NAME = "CTL-BACKUP-01 Backup of customer data"
 LATER = (date.today() + timedelta(days=30)).isoformat()
 
 
+def ago(days):
+    return (date.today() - timedelta(days=days)).isoformat()
+
+
 def said(conclusion="INEFFECTIVE", **more):
-    return assurancemesh(status=control_status(conclusion, **more))
+    """AssuranceMesh with a conclusion; how often the control runs and its last proof are said of the control itself."""
+    whole = {k: more.pop(k) for k in ("frequency", "proven_until") if k in more}
+    return assurancemesh(status={**control_status(conclusion, **more), **whole})
 
 
 def control(svc):  # noqa: F811
@@ -69,6 +75,14 @@ def built(svc, **effect):  # noqa: F811
     ("EFFECTIVE", {"assessed_on": (date.today() - timedelta(days=366)).isoformat()}, "stale", ["TOO_OLD"]),
     ("EFFECTIVE", {"assessed_on": (date.today() - timedelta(days=365)).isoformat()}, "effective", []),
     ("EFFECTIVE", {"assessed_on": None}, "stale", ["TOO_OLD"]),
+    ("EFFECTIVE", {"frequency": "DAILY", "proven_until": ago(91)}, "stale", ["PROOF_OLD"]),
+    ("EFFECTIVE", {"frequency": "DAILY", "proven_until": ago(90)}, "effective", []),
+    ("EFFECTIVE", {"frequency": "QUARTERLY", "proven_until": ago(185)}, "effective", []),
+    ("EFFECTIVE", {"frequency": "YEARLY", "proven_until": ago(400)}, "effective", []),
+    ("EFFECTIVE", {"frequency": None, "proven_until": ago(400)}, "effective", []),
+    ("EFFECTIVE", {"frequency": "DAILY", "proven_until": None, "assessed_on": ago(91)}, "stale", ["PROOF_OLD"]),
+    ("EFFECTIVE", {"frequency": "DAILY", "proven_until": ago(400), "assessed_on": ago(366)}, "stale", ["TOO_OLD"]),
+    ("INEFFECTIVE", {"frequency": "DAILY", "proven_until": ago(400)}, "ineffective", [OE]),
     ("PARTIALLY_EFFECTIVE", {}, "partly_effective", []),
     ("EFFECTIVE", {"weak_basis": ["NO_PERIOD"], "not_assessed_in": ["Data centre B"]}, "effective", []),
 ])
@@ -501,8 +515,17 @@ def test_the_management_report_says_so(svc):  # noqa: F811
     _sync(svc, am=said("NOT_ASSESSED"))
     d = svc.management_report(language="da")
     assert d["unproven"][0]["name"] == NAME and not d["unproven"][0]["still_in"]
+    told, = [s for s in d["summary"] if "er ikke vurderet endnu og tæller derfor 0 %" in s]
+    assert "manglende bevis, ikke en ny risiko" in told and not any("ikke er konkluderet effektive: " in s for s in d["summary"])
+    assert any(x["what"].startswith("Kontrol er ikke vurderet endnu") and x["name"] == NAME for x in d["decisions"])
+    with zipfile.ZipFile(io.BytesIO(svc.management_report_docx(language="da"))) as z:
+        assert "(ikke vurderet)" in z.read("word/document.xml").decode("utf-8")
+    assert svc.management_report_pptx(language="da")[:2] == b"PK"
+    _sync(svc, am=said("INEFFECTIVE"))
+    d = svc.management_report(language="da")
     assert any("tæller 0 %, fordi de ikke er konkluderet effektive" in s for s in d["summary"])
     assert any(x["what"].endswith("dens virkning tæller 0 %") and x["name"] == NAME for x in d["decisions"])
+    _sync(svc, am=said("NOT_ASSESSED"))
     svc.set_assurance_override(CTL, "Vurderes i næste måned", LATER)
     d = svc.management_report(language="da")
     assert any("er alligevel med i tallene" in s for s in d["summary"])
@@ -548,6 +571,68 @@ def test_the_api_and_the_command_line(tmp_path, capsys):
     assert "Tested by hand" in cli() and json.loads(cli("--json"))["total"]["eal_without"] > 0
     assert "counts 0% again" in cli("--withdraw", CTL)
     cli("--apply")
+
+
+@pytest.mark.parametrize("effect", [
+    {"frequency_reduction": 0.37}, {"impact_reduction": 0.6}, {"impact_reduction": 0.5, "failure_rate": 0.2},
+    {"frequency_reduction": 0.6, "in_place": 0.5}])
+def test_what_a_control_that_is_not_assessed_would_be_worth_if_it_works(svc, effect):  # noqa: F811
+    """The same as the figures fall by when it is assessed and found to work."""
+    loss, _ = built(svc, **effect)
+    works = loss()
+    _sync(svc, am=said("NOT_ASSESSED"))
+    unproven, before = svc.unproven_effects(), loss()
+    row, = unproven["if_they_work"]["by_state"]
+    assert (row["state"], row["controls"]) == ("unassessed", [NAME])
+    assert row["lower"] == pytest.approx(before - works) and unproven["if_they_work"]["lower"] == pytest.approx(before - works)
+    assert loss() == before and unproven["total"] is None                       # it only says so
+    _sync(svc)
+    assert loss() == pytest.approx(works) and svc.unproven_effects()["if_they_work"] is None
+
+
+def test_the_driver_a_control_moved_is_in_what_it_would_be_worth(svc):  # noqa: F811
+    _sync(svc)
+    _risk_with_effect(svc)
+    d, _ = _driver(svc)
+    svc.update_control(CTL, frequency_reduction=0, impact_reduction=0)
+    r, = [x for x in svc.list_risks() if x.name == "Loss of customer data"]
+    svc.create_driver_effect(d, r.id, frequency_sensitivity=1.0)
+    svc.implement_control(CTL)
+
+    def expected():
+        return svc.simulation_report(engine="analytic")["total"]["mean"]
+    works = expected()
+    _sync(svc, am=said("NOT_ASSESSED"))
+    assert expected() > works * 1.2
+    assert svc.unproven_effects()["if_they_work"]["lower"] == pytest.approx(expected() - works, rel=1e-3)
+
+
+def test_how_recent_the_proof_must_be_is_set_in_the_configuration(tmp_path):
+    from riskmesh.bootstrap import make_service
+    from riskmesh.config import load_settings
+    cfg = tmp_path / "riskmesh.toml"
+    cfg.write_text('[storage]\nbackend = "memory"\n[integration.max_proof_age_days]\nDAILY = 30\nMONTHLY = 0\n', encoding="utf-8")
+    made = make_service(load_settings(str(cfg)))
+    assert made.proof_max_age_days == {**effectiveness.MAX_PROOF_AGE_DAYS, "DAILY": 30, "MONTHLY": 0}
+    assert made.effective_settings["max_proof_age_days"]["DAILY"] == 30
+    about = {OE: {"conclusion": "EFFECTIVE", "assessed_on": RECENT, "proven_until": ago(300)}}
+
+    def state(how_often):
+        return state_of({OE: {**about[OE], "frequency": how_often}}, date.today(), 365, made.proof_max_age_days)["state"]
+    assert (state("DAILY"), state("MONTHLY"), state("WEEKLY")) == ("stale", "effective", "stale")
+    for wrong, what in (("DAILY = -1", "whole number of days"), ("HOURLY = 1", "HOURLY")):
+        cfg.write_text(f"[integration.max_proof_age_days]\n{wrong}\n", encoding="utf-8")
+        with pytest.raises(ValueError, match=what):
+            load_settings(str(cfg))
+
+
+def test_an_override_can_be_given_when_the_proof_is_old(svc):  # noqa: F811
+    built(svc)
+    _sync(svc, am=said("EFFECTIVE", frequency="DAILY", proven_until=ago(120)))
+    row, = svc.unproven_effects()["controls"]
+    assert row["proven_until"] == ago(120) and "PROOF_OLD" in row["why"]
+    assert svc.set_assurance_override(CTL, "The report is late", LATER).assurance["factor"] == 1
+    assert svc.verify_audit()["ok"]
 
 
 def test_the_age_of_a_conclusion_is_set_in_the_configuration(tmp_path):

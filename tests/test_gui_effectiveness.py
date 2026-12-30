@@ -85,8 +85,11 @@ def test_a_control_that_does_not_count_and_an_override_in_danish(window, monkeyp
         return QtWidgets.QDialog.Accepted
     monkeypatch.setattr(effectiveness.OverrideDialog, "exec", answered)
     dialog = effectiveness.UnprovenDialog(window.svc, window)
-    texts = (NAME, RISK, f"Forældet · {RECENT}")
     i18n.translate(dialog)
+    work = dialog.work.text().split("\n")
+    assert work[0] == "Hvis dem, der tæller 0 %, virkede, ville det forventede tab om året være lavere med:"
+    assert len(work) == 2 and work[1].startswith("Forældet (1): ")
+    texts = (NAME, RISK, f"Forældet · {RECENT}", dialog.work.text())
     assert english(dialog, *texts) == []
     dialog.table.selectRow(0)
     assert dialog.override.isEnabled() and not dialog.withdraw.isEnabled() and dialog.apply.isHidden()

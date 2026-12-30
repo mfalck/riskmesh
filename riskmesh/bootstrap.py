@@ -75,6 +75,7 @@ def make_service(settings: Settings, actor: Optional[str] = None, source: str = 
     svc.reference_urls = dict(settings.reference_urls)
     svc.owned = owned_elsewhere(settings.contractmesh_url, settings.assurancemesh_url)
     svc.conclusion_max_age_days = settings.max_conclusion_age_days
+    svc.proof_max_age_days = dict(settings.max_proof_age_days)
     svc.currency_defaults = CurrencyDefaults(code=settings.currency, impact_bands=tuple(settings.impact_bands),
                                              significant_loss=settings.significant_loss)
     svc.significant_outage_hours = settings.significant_outage_hours
@@ -97,7 +98,8 @@ def make_service(settings: Settings, actor: Optional[str] = None, source: str = 
         "significant_loss": settings.significant_loss, "significant_outage_hours": settings.significant_outage_hours,
         "dora": {**settings.dora, "perspective": settings.dora_perspective}, "owned_elsewhere": sorted(svc.owned),
         "calibration": {"tail_min_exceedances": svc.tail_min_exceedances},
-        "max_conclusion_age_days": svc.conclusion_max_age_days, "model": svc.model_governance}))
+        "max_conclusion_age_days": svc.conclusion_max_age_days,
+        "max_proof_age_days": svc.proof_max_age_days, "model": svc.model_governance}))
     if any(not u.number for u in repo.list(BusinessUnit)):  # data from before department numbers
         with svc.context(actor="system", source="upgrade"):
             svc.register_organisation()
