@@ -2613,6 +2613,7 @@ def build_parser() -> argparse.ArgumentParser:
                               "assessment sheet (.xlsx) (docs/ANONYMISE.md)")
     anp.add_argument("file", help="the data export (.json, File > Export data) or a sheet (.xlsx)")
     anp.add_argument("out", help="the anonymous file to write (the same kind)")
+    anp.add_argument("--danish-excel", action="store_true", help="the key opens in columns in a Danish Excel")
     anp.add_argument("--key", metavar="FILE", help="also write which pseudonym was which (CSV); keep it yourself, "
                                                    "never share it")
     anp.add_argument("--keep-amounts", action="store_true", help="leave the amounts as they are")
@@ -2710,6 +2711,8 @@ def build_parser() -> argparse.ArgumentParser:
     reg.add_argument("--unit", help="only this unit and those below it: its name, number or id")
     reg.add_argument("--risk", action="append", metavar="NAME", help="only this risk (name or id; can be repeated)")
     reg.add_argument("--language", choices=["en", "da"], default="en", help="the workbook's language (default en)")
+    reg.add_argument("--danish-excel", action="store_true", help="CSV that opens in columns in a Danish Excel: "
+                                                                 "separated with ; and with 1234,5")
 
     unc = sub.add_parser("uncertainty", help="the figures as ranges from the uncertainty of the estimates (by "
                                              "their source, calibration or the risk's own factors)")
@@ -3060,8 +3063,8 @@ def _anonymise(args: argparse.Namespace) -> int:
     print(f"Anonymous copy written to {args.out}: {len(names.by_text)} texts replaced"
           + ("" if args.keep_amounts else ", the amounts multiplied by a factor that is not shown") + ".")
     if args.key:
-        with open(args.key, "x", encoding="utf-8", newline="") as key_file:
-            key_file.write(an.key_file(names))
+        with open(args.key, "x", encoding="utf-8-sig", newline="") as key_file:     # with BOM, so Excel shows æøå
+            key_file.write(an.key_file(names, args.danish_excel))
         print(f"The key is in {args.key}. Keep it yourself: it undoes the anonymisation.")
     kept = an.kept(names)
     if kept:
@@ -3427,7 +3430,7 @@ def run(args, svc: RiskService) -> int:
                     raise ValidationError(f"There is no risk called {name!r}.")
                 chosen.append(risk.id)
         content = svc.export_register(suffix[1:], svc.find_unit(args.unit) if args.unit else None, chosen,
-                                      args.language)
+                                      args.language, args.danish_excel)
         with open(args.out, "wb") as register_file:
             register_file.write(content)
         print(f"Risk register written to {args.out}")

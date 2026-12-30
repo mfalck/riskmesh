@@ -8,6 +8,13 @@
 - Calls to ContractMesh and AssuranceMesh on this computer never go through a
   proxy that is set for the network.
 
+### CSV files
+
+- **CSV files that open in columns in a Danish Excel**: separated with `;` and with `1234,5`. Choose it as the file type
+  when the risk register is saved, with `--danish-excel` in `riskmesh register` and `riskmesh anonymise --key`, or with
+  `danish_excel=true` in `/api/register` and `/api/reports/facts.csv`. Without it the files are as before.
+- The key to an anonymised file shows æøå correctly in Excel.
+
 ### Decisions
 
 - **A decision log**: the question, the options, what was chosen, by whom, why

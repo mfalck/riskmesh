@@ -2936,6 +2936,9 @@ class ManagementReportDialog(QDialog):
         return path
 
 
+PLAIN_CSV, DANISH_CSV = "CSV file (*.csv)", "CSV for a Danish Excel (*.csv)"
+
+
 class RegisterDialog(QDialog):
     """The risk register for reading, as Excel or CSV (services/register.py)."""
 
@@ -2976,7 +2979,8 @@ class RegisterDialog(QDialog):
         self.excel.setProperty("primary", True)
         self.excel.clicked.connect(self.save_excel)
         self.csv = QPushButton("CSV…")
-        self.csv.setToolTip("The same figures with fixed column names, for a reporting tool")
+        self.csv.setToolTip("The same figures with fixed column names, for a reporting tool or a Danish Excel: choose "
+                            "which as the file type")
         self.csv.clicked.connect(self.save_csv)
         close = QPushButton("Close")
         close.clicked.connect(self.accept)
@@ -3016,13 +3020,21 @@ class RegisterDialog(QDialog):
 
     def save(self, kind: str) -> Optional[str]:
         from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
-        names = {"xlsx": "Excel workbook (*.xlsx)", "csv": "CSV file (*.csv)"}
-        path, _ = QFileDialog.getSaveFileName(self, "Save the risk register", f"riskmesh-register.{kind}", names[kind])
+
+        from . import i18n
+        kinds = ["Excel workbook (*.xlsx)"]
+        if kind == "csv":
+            # the first is what is chosen beforehand
+            kinds = [DANISH_CSV, PLAIN_CSV] if i18n.language() == "da" else [PLAIN_CSV, DANISH_CSV]
+        shown = [i18n.tr(k) for k in kinds]
+        path, chosen = QFileDialog.getSaveFileName(self, "Save the risk register", f"riskmesh-register.{kind}",
+                                                   ";;".join(shown))
         if not path:
             return None
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            content = self.svc.export_register(kind, *self.scope(), self.language.currentData())
+            content = self.svc.export_register(kind, *self.scope(), self.language.currentData(),
+                                               danish_excel=chosen in (DANISH_CSV, i18n.tr(DANISH_CSV)))
             with open(path, "wb") as f:
                 f.write(content)
         except (DomainError, OSError) as exc:

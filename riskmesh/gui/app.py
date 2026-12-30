@@ -559,8 +559,9 @@ class MainWindow(QMainWindow):
             f"shown.\n\nAlso save the key (which pseudonym was which) as {os.path.basename(key)}? Keep it "
             "yourself: it undoes the anonymisation.")
         if answer == QMessageBox.Yes:
-            with open(key, "w", encoding="utf-8", newline="") as f:
-                f.write(an.key_file(names))
+            from . import i18n
+            with open(key, "w", encoding="utf-8-sig", newline="") as f:      # with BOM, so Excel shows æøå
+                f.write(an.key_file(names, danish_excel=i18n.language() == "da"))
         kept = an.kept(names)
         QMessageBox.information(
             self, "Anonymise a file",

@@ -38,16 +38,10 @@ Version 1.0.0 was released on 13 December 2026. On `main`:
 - **Governance:** the audit log with signed anchors, closed periods, roles, single sign-on, segregation of duties,
   incidents with NIS2 deadlines, and sandboxes for temporary analyses.
 - **Together with the others:** suppliers, services and customers from ContractMesh, and controls, tests, findings and
-  assurance reports from AssuranceMesh, with `riskmesh sync`.
+  assurance reports from AssuranceMesh, with `riskmesh sync`. With AssuranceMesh, a control lowers a risk only while it is
+  concluded effective; exceptions need a reason, a name and an end date.
 - **Clients:** the desktop application (primary, in Danish and English), the command line, the API and Excel. The web app is
   parked in its own repository; new features are not built for it.
-
-## Being built
-
-1. **What AssuranceMesh concludes about a control counts.** Today `riskmesh sync` brings whether a control is in place, its
-   tests and its findings, but not the conclusions on design, implementation and operation, so a control that is in place but
-   does not work lowers the risk until someone gives it a failure rate. The rule being built: with AssuranceMesh, a control
-   lowers a risk only while it is concluded effective. Exceptions need a reason, a name and an end date.
 
 ## Next
 
@@ -74,8 +68,7 @@ Version 1.0.0 was released on 13 December 2026. On `main`:
    - A plot to choose where a heavy tail starts, and a tail for risks with few losses of their own.
    - The t-copula's degrees of freedom estimated from incidents that came together.
    - A control that fails for several risks in the same year. Shared weaknesses count controls that fail together on one
-     risk; across risks it takes a driver today. Waits for the control conclusions above, and for a decision on how long a
-     failure lasts. It will be off until it is chosen.
+     risk; across risks it takes a driver today. Waits for a decision on how long a failure lasts. It will be off until it is chosen.
    - Events that come in clusters. An uncertain rate or a driver covers part of it; more needs incidents with dates.
    - Whether whole distributions fitted, not only P90 and P99 (PIT and QQ plots), when there are enough closed periods.
 5. **The risk model**

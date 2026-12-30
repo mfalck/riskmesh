@@ -134,6 +134,21 @@ def test_csv_has_the_same_figures_under_stable_names(demo):
     assert {r["fingerprint"] for r in rows} == {d["run"]["fingerprint"]} and rows[0]["demo_data"].startswith("DEMO DATA")
 
 
+def test_a_csv_for_a_danish_excel(demo):
+    d = demo.risk_register()
+    content = demo.export_register("csv", danish_excel=True)
+    assert content.startswith(b"\xef\xbb\xbf")                      # æøå
+    rows = list(csv.DictReader(io.StringIO(content.decode("utf-8-sig"), newline=""), delimiter=";"))
+    plain = list(csv.DictReader(io.StringIO(demo.export_register("csv").decode("utf-8-sig"), newline="")))
+    assert len(rows) == len(plain) == 8 and rows[0].keys() == plain[0].keys()
+    for danish, other, risk in zip(rows, plain, [*d["risks"], d["total"]], strict=True):
+        assert "." not in danish["p90"] and float(danish["p90"].replace(",", ".")) == risk["p90"]
+        for column, value in other.items():       # everything but the decimals is the same
+            assert danish[column] == value or danish[column] == value.replace(".", ","), column
+    with pytest.raises(ValidationError, match="CSV"):
+        demo.export_register("xlsx", danish_excel=True)
+
+
 def test_text_is_never_a_formula():
     svc = RiskService(MemoryRepository())
     unit = svc.create_business_unit("=1+1")
@@ -142,7 +157,8 @@ def test_text_is_never_a_formula():
     svc.create_control(unit.id, "=3+3", risk_ids=[risk.id])
     book = load_workbook(io.BytesIO(svc.export_register()))
     assert not [c.coordinate for ws in book for r in ws.iter_rows() for c in r if c.data_type == "f"]
-    assert "'=2+2" in svc.export_register("csv").decode("utf-8")
+    for danish in (False, True):
+        assert "'=2+2" in svc.export_register("csv", danish_excel=danish).decode("utf-8")
 
 
 def test_every_file_is_in_the_audit_log_and_a_viewer_may_make_one():
@@ -182,6 +198,8 @@ def test_api():
     assert r.status_code == 200 and "riskmesh-register.xlsx" in r.headers["content-disposition"]
     assert sheet(r.content)[0].title == "Risikoregister"
     assert client.get("/api/register", params={"format": "csv"}).headers["content-type"].startswith("text/csv")
+    r = client.get("/api/register", params={"format": "csv", "danish_excel": True})
+    assert ";p90;" in r.text and client.get("/api/reports/facts.csv?danish_excel=true").text.startswith("\ufeffdemo_data;period_key;")
     assert client.get("/api/register", params={"format": "pdf"}).status_code in (400, 422)
 
 
@@ -196,6 +214,8 @@ def test_command_line(tmp_path, monkeypatch):
     assert "Finance" in sheet((tmp_path / "r.xlsx").read_bytes())[1][0][0]
     assert not cli.main([*data, "register", "r.csv", "--risk", "Payment fraud"])
     assert "Payment fraud" in (tmp_path / "r.csv").read_text("utf-8-sig")
+    assert not cli.main([*data, "register", "da.csv", "--danish-excel"])
+    assert ";p90;" in (tmp_path / "da.csv").read_text("utf-8-sig")
     assert cli.main([*data, "register", "r.pdf"])
     assert not (tmp_path / "r.pdf").exists()
 
@@ -212,6 +232,20 @@ def test_the_desktop_dialog(demo, tmp_path, monkeypatch):
     monkeypatch.setattr(widgets.QFileDialog, "getSaveFileName", lambda *a, **k: (str(target), ""))
     monkeypatch.setattr(widgets.QMessageBox, "information", lambda *a, **k: None)
     assert dialog.save("xlsx") == str(target) and sheet(target.read_bytes())[1][-1][11] is None
+    from riskmesh.gui import i18n
+    asked = []
+    target = tmp_path / "x.csv"
+    monkeypatch.setattr(widgets.QFileDialog, "getSaveFileName",
+                        lambda *a, **k: (asked.append(a[-1]), (str(target), a[-1].split(";;")[0]))[1])     # as it stands
+    before = i18n.language()
+    try:
+        for language, mark in (("en", ",p90,"), ("da", ";p90;")):
+            i18n.set_language(language)
+            dialog.save("csv")
+            assert mark in target.read_text("utf-8-sig")
+    finally:
+        i18n.set_language(before)
+    assert asked[1].startswith("CSV til dansk Excel") and asked[1].count(";;") == 1
     empty = RegisterDialog(RiskService(MemoryRepository()))
     assert not empty.excel.isEnabled()
     assert app

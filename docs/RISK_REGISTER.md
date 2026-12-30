@@ -43,3 +43,9 @@ It holds internal figures and names of people. Do not send it to a customer: use
 
 The CSV file has the same figures, with English column names that stay as they are. The column `row` is
 `risk` or `total`: filter on it, so that the total is not counted as a risk.
+
+It separates with `,` and writes `1234.5`. A Danish Excel then puts each row in one column and reads `1.5` as a date. For
+that, make one that separates with `;` and writes `1234,5`: `--danish-excel` with `riskmesh register`,
+`danish_excel=true` in the API, or *CSV for a Danish Excel* as the file type in the desktop program, where it is chosen
+beforehand when the program is in Danish. The API's `/api/reports/facts.csv` takes `danish_excel=true` too. Do not give
+such a file to a reporting tool that expects the other.
