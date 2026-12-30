@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Security
+
+- Calls to ContractMesh and AssuranceMesh on this computer never go through a
+  proxy that is set for the network.
+
 ### Decisions
 
 - **A decision log**: the question, the options, what was chosen, by whom, why

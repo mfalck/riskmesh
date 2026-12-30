@@ -108,7 +108,9 @@ def _client(base_url: str, owner: str) -> Any:
     token = os.environ.get(TOKEN_VARIABLES[owner])
     if not token:
         raise ValidationError(f"Put a {owner} API token (role viewer) in {TOKEN_VARIABLES[owner]}.")
+    # http is only to this computer: then no proxy is used, which would be given the token in clear text
     return httpx.Client(base_url=base_url.rstrip("/"), timeout=30.0, follow_redirects=False,
+                        trust_env=not base_url.strip().lower().startswith("http:"),
                         headers={"Authorization": f"Bearer {token}", "Accept": "application/json",
                                  "User-Agent": "RiskMesh"})
 
