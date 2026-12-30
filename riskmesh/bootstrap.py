@@ -73,6 +73,7 @@ def make_service(settings: Settings, actor: Optional[str] = None, source: str = 
     svc.residual_check = settings.residual_check
     svc.reference_urls = dict(settings.reference_urls)
     svc.owned = owned_elsewhere(settings.contractmesh_url, settings.assurancemesh_url)
+    svc.conclusion_max_age_days = settings.max_conclusion_age_days
     svc.currency_defaults = CurrencyDefaults(code=settings.currency, impact_bands=tuple(settings.impact_bands),
                                              significant_loss=settings.significant_loss)
     svc.significant_outage_hours = settings.significant_outage_hours

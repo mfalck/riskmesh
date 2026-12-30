@@ -3,6 +3,8 @@ RiskMesh next to ContractMesh and AssuranceMesh ([integration]): what they own i
 `riskmesh sync`, what RiskMesh models stays its own, and nothing changes without [integration].
 """
 
+from datetime import date, timedelta
+
 import httpx
 import pytest
 
@@ -48,7 +50,7 @@ class FakeApp:
 
     def get(self, path):
         self.asked.append(path)
-        if path == "/api/v1/audit-log/verify" and path not in self.routes:
+        if path in ("/api/v1/audit-log/verify", "/api/v1/controls/status") and path not in self.routes:
             return Answer(None, 404)            # an older version, or one that does not say
         return Answer(self.routes[path])
 
@@ -64,11 +66,27 @@ def contractmesh(supplier_name="Example Hosting A/S", rto=4.0):
     })
 
 
+RECENT = (date.today() - timedelta(days=60)).isoformat()     # a conclusion that is not too old
 ISO = {"framework": "ISO/IEC 27001", "version": "2022", "ref": "A.8.13"}
 
 
-def assurancemesh(result="PASSED", implementation="IMPLEMENTED", state="ACTIVE", refs=(ISO,)):
+def control_status(conclusion="EFFECTIVE", design="EFFECTIVE", places=("Data centre A",), **operating):
+    """AssuranceMesh's answer on the control, with its conclusion on each dimension."""
+    def said(value, **more):
+        return {"conclusion": value} if value == "NOT_ASSESSED" else {
+            "conclusion": value, "assessment_id": "a-1", "assessed_on": RECENT, "assessed_by": "Ann Example",
+            "implementation_id": None, "period_start": "2026-01-01", "period_end": "2026-03-31",
+            "on_current_version": True, "overdue_review": False, "failed_tests_since": 0, "weak_basis": [],
+            "not_assessed_in": [], **more}
+    return {"control": {"app": "assurancemesh", "type": "control", "id": CTL}, "key": "CTL-BACKUP-01",
+            "implementations": [{"id": f"i-{n}", "scope": p, "state": "IMPLEMENTED"} for n, p in enumerate(places)],
+            "dimensions": {"DESIGN": said(design), "IMPLEMENTATION": said("EFFECTIVE"),
+                           "OPERATING_EFFECTIVENESS": said(conclusion, **operating)}}
+
+
+def assurancemesh(result="PASSED", implementation="IMPLEMENTED", state="ACTIVE", refs=(ISO,), status=None):
     return FakeApp({
+        "/api/v1/controls/status": [status or control_status()],
         "/api/v1/controls": [{"id": CTL, "key": "CTL-BACKUP-01", "title": "Backup of customer data",
                               "state": state, "kind": "CORRECTIVE",
                               "framework_refs": list(refs)}],
@@ -241,21 +259,34 @@ def test_only_the_part_that_was_not_in_place_is_built_in(svc):
     assert loss() == pytest.approx(before * 0.5 / 0.75)
 
 
-def test_a_control_retired_there_is_retired_here_and_its_effect_taken_out_when_asked(svc):
+def test_a_control_retired_there_is_retired_here_and_its_effect_taken_out(svc):
     _sync(svc)
     loss = _risk_with_effect(svc)
     before = loss()
     svc.implement_control(CTL)
     _sync(svc, am=assurancemesh(state="RETIRED"))              # its implementation still says implemented
     assert svc.repo.get(Control, CTL).implementation_status == "RETIRED"
+    assert loss() == pytest.approx(before) and svc.effects_left() == [] and svc.take_out_effects() == []
+    _sync(svc)
+    svc.implement_control(CTL)                                 # in place again: it can be built in again
+    assert loss() == pytest.approx(before / 2) and svc.verify_audit()["ok"]
+
+
+def test_without_conclusions_the_effect_of_a_retired_control_is_taken_out_when_asked(svc):
+    def old(**state):
+        am = assurancemesh(**state)
+        del am.routes["/api/v1/controls/status"]
+        return am
+    _sync(svc, am=old())
+    loss = _risk_with_effect(svc)
+    before = loss()
+    svc.implement_control(CTL)
+    _sync(svc, am=old(state="RETIRED"))
     assert loss() == pytest.approx(before / 2)                 # a sync moves no figures, and says so
     assert [(c["name"], c["risks"]) for c in svc.effects_left()] == [("CTL-BACKUP-01 Backup of customer data",
                                                                       ["Loss of customer data"])]
     assert len(svc.take_out_effects()) == 1
     assert loss() == pytest.approx(before) and svc.effects_left() == [] and svc.take_out_effects() == []
-    _sync(svc)
-    svc.implement_control(CTL)                                 # in place again: it can be built in again
-    assert loss() == pytest.approx(before / 2) and svc.verify_audit()["ok"]
 
 
 def test_a_driver_is_moved_once(svc):
@@ -267,7 +298,7 @@ def test_a_driver_is_moved_once(svc):
     with pytest.raises(ValidationError, match="already built into"):
         svc.implement_control(CTL)
     _sync(svc, am=assurancemesh(state="RETIRED"))
-    assert svc.take_out_effects()[0]["driver"] == "Phishing" and svc.repo.get(Driver, driver.id).level == 1.0
+    assert svc.repo.get(Driver, driver.id).level == 2.0 and svc.effects_left() == []   # as it was without it
 
 
 def _outage_risk(svc):
@@ -391,6 +422,7 @@ def test_the_command_says_which_risks_still_have_an_effect(tmp_path, monkeypatch
     svc.implement_control(CTL)
     svc.repo.close()
     app = assurancemesh(state="RETIRED")
+    del app.routes["/api/v1/controls/status"]      # one that does not say what it concluded: nothing follows by itself
     assert cli.main(command) == 0
     out = capsys.readouterr().out
     assert "still in the estimates of: Loss of customer data" in out and "--take-out-effects" in out

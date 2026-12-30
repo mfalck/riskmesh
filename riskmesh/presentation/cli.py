@@ -1575,6 +1575,68 @@ def print_uncounted(rows: List[Dict[str, Any]]) -> None:
         print(f"  and {len(rows) - 20} more")
 
 
+def _unproven_effects(args, svc: RiskService) -> int:
+    """The implemented controls that are not concluded effective, and overrides (services/effectiveness.py)."""
+    from ..services.effectiveness import DOUBT, STATE
+    named = args.override or args.withdraw
+    if named:
+        found = [c for c in svc.list_controls() if named in (c.id, c.name)]
+        if len(found) != 1:
+            raise ValidationError(f"{'No' if not found else 'More than one'} control is called {named!r}.")
+        if args.override:
+            done = svc.set_assurance_override(found[0].id, args.reason or "", args.until or "")
+            print(f"The effect of '{_plain(done.name)}' counts until {done.assurance_override['expires']}.")
+        else:
+            svc.withdraw_assurance_override(found[0].id)
+            print(f"The effect of '{_plain(found[0].name)}' counts 0% again.")
+        return 0
+    if args.apply:
+        for x in svc.follow_assurance():
+            print(f"{_plain(x['name'])}: {STATE[x['state']].lower() if x['state'] else 'no longer in place'}, counts "
+                  f"{x['factor'] or 0:.0%}")
+    found_ = svc.unproven_effects(svc.find_unit(args.unit) if args.unit else None)
+    if args.json:
+        print(json.dumps(found_, indent=2, ensure_ascii=False))
+        return 0
+
+    def remarks(c: Dict[str, Any]) -> List[str]:
+        places = [f"not assessed in {', '.join(c['not_assessed_in'])}"] if c["not_assessed_in"] else []
+        return [DOUBT.get(d, d.replace("_", " ").lower()) for d in dict.fromkeys([*c["why"], *c["doubts"]])] + places
+    for c in found_["controls"]:
+        about = " ".join(x for x in (c["assessed_on"], f"in {c['place']}" if c["place"] else None) if x)
+        print(f"{_plain(c['name'])}: {STATE[c['state']].lower()}" + (f" ({_plain(about)})" if about else "")
+              + ("" if c["counts"] else ", counts 0%"))
+        for text in remarks(c):
+            print(f"  {_plain(text)}")
+        if c["taken_out"]:
+            print(f"  taken out of: {_plain(', '.join(c['taken_out']))}")
+        if c["driver_taken_back"]:
+            print(f"  the driver is as it was without it: {_plain(c['driver_taken_back'])}")
+        o = c["override"]
+        if o:
+            print(f"  counts until {o['expires']}: {_plain(o['reason'])} ({_plain(o['by'])}, {o['date']})")
+        for r in c["risks"]:
+            print(f"  {_plain(r['name'])[:40]:<41}{money(r['eal'])}  without the effect {money(r['eal_without']).strip()}"
+                  + ("" if o else "  (still in the estimate: assess the risk again)"))
+        if c["driver"] and not o:
+            print(f"  still in the level of the driver '{_plain(c['driver']['name'])}', which was set since: set it by hand")
+    t = found_["total"]
+    if t:
+        print(f"\nAll the risks: expected loss a year {money(t['eal']).strip()}, without the effects still in it "
+              f"{money(t['eal_without']).strip()}. P99 {money(t['p99']).strip()}, without {money(t['p99_without']).strip()}.")
+        print(found_["note"])
+    if not found_["controls"]:
+        print("Every control whose effect counts in the figures is concluded effective, or no conclusions are known.")
+    for c in found_["in_doubt"]:
+        print(f"Look again: {_plain(c['name'])} counts, but " + "; ".join(map(_plain, remarks(c))) + ".")
+    if found_["not_known"]:
+        print(f"Their conclusions have not been read, so they count as before: {_plain(', '.join(found_['not_known']))}.")
+    if found_["due"]:
+        print(f"Out of date since the figures were made: {_plain(', '.join(x['name'] for x in found_['due']))}. Bring the "
+              "figures up to date with `riskmesh sync` or `riskmesh unproven-effects --apply`.")
+    return 0
+
+
 def print_contradicted(rows: List[Dict[str, Any]]) -> None:
     """The estimates after controls that the figures just shown rest on although the controls contradict them."""
     if not rows:
@@ -2229,6 +2291,17 @@ def build_parser() -> argparse.ArgumentParser:
     rcp.add_argument("--before", metavar="RISK", help="this risk's one estimate is the loss before its controls: "
                                                       "count the implemented ones")
     rcp.add_argument("--included", metavar="RISK", help="this risk's one estimate was made with its controls in place")
+    upe = sub.add_parser("unproven-effects", help="controls that AssuranceMesh does not conclude to work: they count 0%, "
+                                                  "and where their effect is in the figures all the same")
+    upx = upe.add_mutually_exclusive_group()
+    upx.add_argument("--override", metavar="CONTROL", help="let its effect count for a while, with --reason and --until")
+    upx.add_argument("--withdraw", metavar="CONTROL", help="end its override")
+    upx.add_argument("--apply", action="store_true", help="move the figures where a conclusion has become too old or an "
+                                                          "override has run out, without a sync")
+    upe.add_argument("--reason", help="why its effect is to count")
+    upe.add_argument("--until", metavar="DATE", help="the last day it counts (YYYY-MM-DD)")
+    upe.add_argument("--unit", help="only the risks of this unit and those below it")
+    upe.add_argument("--json", action="store_true", help="as JSON")
     lep = sub.add_parser("lost-effects", help="implemented controls whose effect on an ISO 27005 or FAIR risk was lost")
     which = lep.add_mutually_exclusive_group()
     which.add_argument("--add", nargs=2, metavar=("CONTROL", "RISK"), help="add the control's effect to the risk")
@@ -2688,6 +2761,8 @@ def build_parser() -> argparse.ArgumentParser:
                      help="delete here what the application that owns it no longer has (without it, it is listed)")
     syn.add_argument("--take-out-effects", action="store_true",
                      help="also take the built-in effect of controls that are no longer implemented out of their risks")
+    syn.add_argument("--preview", action="store_true", help="show what it would change, also in the figures, and change "
+                                                            "nothing")
     syn.add_argument("--unit", help="the unit to put new services and controls in: its name, number or id (can be "
                                        "changed afterwards)")
     syn.add_argument("--last", action="store_true", help="only show when each application was last synced")
@@ -3385,8 +3460,11 @@ def run(args, svc: RiskService) -> int:
                 print(integration.describe_sync(row) + (f": {row['details']}" if row["details"] else ""))
             return 0
         for app, counts in integration.sync(svc, args.integration[0], args.integration[1], unit_id=args.unit,
-                                            remove_missing=args.remove_missing).items():
+                                            remove_missing=args.remove_missing, preview=args.preview).items():
             print(f"{app}: {counts['created']} new, {counts['updated']} changed")
+            for x in counts.get("controls", []):
+                print(f"  '{x['name']}' {(x['state'] or 'no longer in place').replace('_', ' ')}: its effect "
+                      + ("counts" if x["factor"] else "counts 0%"))
             for note in counts.get("notes", []):
                 print(f"  {note}.")
             for r in counts.get("moved", []):
@@ -3396,6 +3474,9 @@ def run(args, svc: RiskService) -> int:
                       + (": deleted here" if x["removed"] else ", and still counts here"))
             if any(not x["removed"] for x in counts.get("missing", [])):
                 print("  Delete those here too with `riskmesh sync --remove-missing`.")
+        if args.preview:
+            print("Only a preview: nothing was changed.")
+            return 0
         for owned in integration.describe(svc.owned):
             print(f"  kept there: {owned}")
         left = svc.take_out_effects() if args.take_out_effects else svc.effects_left()
@@ -3407,6 +3488,10 @@ def run(args, svc: RiskService) -> int:
                 print(f"  It also moved the driver '{c['driver']}': set its level by hand.")
         if left and not args.take_out_effects:
             print("Take it out with `riskmesh sync --take-out-effects`.")
+        unproven = [c["name"] for c in svc.unproven_effects(totals=False)["controls"] if c["risks"]]
+        if unproven:
+            print(f"Not concluded effective, but still in the figures: {', '.join(unproven)}. "
+                  "See `riskmesh unproven-effects`.")
 
     elif args.command == "export":
         with open(args.file, "w", encoding="utf-8") as f:
@@ -4062,6 +4147,8 @@ def run(args, svc: RiskService) -> int:
                   f"{hours(line.get('outage_hours_before')):>9}{hours(line.get('outage_hours_implied')):>9}"
                   f"{hours(line.get('outage_hours_stated')):>11}  {line['verdict']}")
         print("Hours of outage per event. " + "; ".join(sorted({x["explanation"] for x in rows if x["verdict"] != "agrees"})))
+    elif args.command == "unproven-effects":
+        return _unproven_effects(args, svc)
     elif args.command == "residual-check":
         return _residual_check(args, svc)
     elif args.command == "methods":

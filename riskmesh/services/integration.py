@@ -14,7 +14,7 @@ import dataclasses
 import os
 import re
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from typing import Any, Dict, FrozenSet, Iterable, Iterator, List, Optional, Tuple
 
 from ..domain.errors import ConflictError, ValidationError
@@ -34,7 +34,7 @@ OWNED: Dict[str, Tuple[str, FrozenSet[str]]] = {
                                                "exit_support", "penalty_per_hour", "penalty_grace_hours",
                                                "penalty_cap", "penalty_annual_cap"})),
     Control.kind: ("AssuranceMesh", frozenset({"name", "description", "iso_refs", "implementation_status",
-                                               "control_type"})),
+                                               "control_type", "conclusions"})),
     ControlEvent.kind: ("AssuranceMesh", ALL),
     Finding.kind: ("AssuranceMesh", ALL),
     # what RiskMesh adds to a report for its own analysis stays its own: SOC 2 criteria, the subservice suppliers
@@ -49,6 +49,7 @@ RECORDED_HERE = "recorded in RiskMesh"            # and as who performed a test 
 TEST_TYPES = {"REPERFORMANCE": ("TEST",), "AUTOMATED": ("TEST",), "INSPECTION": ("REVIEW", "AUDIT"),
               "OBSERVATION": ("REVIEW", "AUDIT"), "INQUIRY": ("REVIEW", "AUDIT")}
 STANDARDS = {"ISAE_3402": "ISAE 3402", "ISAE_3000": "ISAE 3000", "SOC_1": "SOC 1", "SOC_2": "SOC 2", "SOC_3": "SOC 3"}
+DIMENSIONS = ("DESIGN", "IMPLEMENTATION", "OPERATING_EFFECTIVENESS")   # what a control is concluded on
 TOKEN_VARIABLES = {"ContractMesh": "RISKMESH_CONTRACTMESH_TOKEN", "AssuranceMesh": "RISKMESH_ASSURANCEMESH_TOKEN"}
 
 
@@ -113,12 +114,15 @@ def _client(base_url: str, owner: str) -> Any:
                                  "User-Agent": "RiskMesh"})
 
 
-def _get(client: Any, path: str) -> Any:
+def _get(client: Any, path: str, may_lack: bool = False) -> Any:
+    """What the other application answers. may_lack: None when it does not have the address (an earlier version)."""
     import httpx
     try:
         r = client.get(path)
     except httpx.HTTPError as e:
         raise ValidationError(f"{client.base_url} could not be reached ({type(e).__name__}). Is it running?") from None
+    if may_lack and r.status_code == 404:
+        return None
     if r.status_code != 200:
         raise ValidationError(f"{client.base_url}{path} answered {r.status_code}.")
     try:
@@ -144,11 +148,15 @@ def _reason(owner: str, head: Optional[Dict[str, Any]]) -> str:
 
 
 def _record(svc: Any, owner: str, client: Any, head: Optional[Dict[str, Any]], counts: Dict[str, int],
-            missing: int) -> None:
+            missing: int, assured: Iterable[Dict[str, Any]] = (), moved: Iterable[Dict[str, Any]] = ()) -> None:
     """One entry in the audit log for each sync, also one that changed nothing: how fresh the copy is."""
     svc._audit("SYNC", "data", None, f"{owner}: {counts['created']} created, {counts['updated']} updated"
                + (f", {missing} no longer there" if missing else ""),
-               changes={"owner": [None, owner], "address": [None, str(client.base_url)], "source": [None, head]})
+               changes={"owner": [None, owner], "address": [None, str(client.base_url)], "source": [None, head],
+                        **({"controls": [None, [{k: v for k, v in x.items() if k != "name"} for x in assured]]}
+                           if assured else {}),
+                        **({"expected_loss": [{x["risk_id"]: round(x["before"], 2) for x in moved},
+                                              {x["risk_id"]: round(x["after"], 2) for x in moved}]} if moved else {})})
 
 
 def last_syncs(svc: Any) -> Dict[str, Dict[str, Any]]:
@@ -317,6 +325,27 @@ def _missing(svc: Any, there: Dict[Any, Iterable[str]], remove: bool) -> List[Di
     return out
 
 
+def _concluded(status: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    """AssuranceMesh's status of a control as RiskMesh keeps it: by dimension, and only what is set."""
+    places = [i for i in status.get("implementations") or [] if i.get("state") != "RETIRED"]
+    scopes = {i.get("id"): i.get("scope") for i in places}
+    out: Dict[str, Dict[str, Any]] = {}
+    for name in DIMENSIONS:
+        d = (status.get("dimensions") or {}).get(name)
+        if not d or not d.get("conclusion"):
+            continue
+        assessed = d["conclusion"] != "NOT_ASSESSED"
+        doubts = [code for code, on in (("FAILED_SINCE", d.get("failed_tests_since")),
+                                        ("OLD_VERSION", d.get("on_current_version") is False),
+                                        ("REVIEW_OVERDUE", d.get("overdue_review"))) if on]
+        kept = {"assessment_id": d.get("assessment_id"), "assessed_on": d.get("assessed_on"), "period_start": d.get("period_start"),
+                "period_end": d.get("period_end"), "place": scopes.get(d.get("implementation_id")),
+                "not_assessed_in": [p for p in (d.get("not_assessed_in") if assessed else scopes.values()) or [] if p],
+                "doubts": doubts + list(d.get("weak_basis") or [])}
+        out[name] = {"conclusion": str(d["conclusion"]), **{k: v for k, v in kept.items() if v}}
+    return out
+
+
 def _person_id(svc: Any, name: Optional[str]) -> Optional[str]:
     if not name:
         return None
@@ -354,14 +383,31 @@ def describe_sync(row: Dict[str, Any]) -> str:
     return f"{row['app']}: synced {row['at'][:16].replace('T', ' ')} UTC ({ago}) by {row['by']}"
 
 
+class _Previewed(Exception):
+    """Raised at the end of a sync that is only tried, so that nothing of it is kept."""
+
+
+def _as_one(svc: Any, work: Any, preview: bool) -> None:
+    def tried() -> None:
+        work()
+        raise _Previewed
+    if not preview:
+        svc.as_one_change(work)
+        return
+    with suppress(_Previewed):
+        svc.as_one_change(tried)
+
+
 def sync(svc: Any, contractmesh_url: Optional[str], assurancemesh_url: Optional[str],
          clients: Optional[Dict[str, Any]] = None, unit_id: Optional[str] = None,
-         remove_missing: bool = False) -> Dict[str, Any]:
+         remove_missing: bool = False, preview: bool = False) -> Dict[str, Any]:
     """
     Pulls what the configured applications own into RiskMesh, in one transaction per application: all of it
     or, if anything is refused, nothing. New services and controls go in unit_id (a name, a number or an id). Per application
     the report has the number created and updated and, when there are any, `moved` (risks whose expected loss
-    changed), `missing` (what is here but no longer there: deleted only with remove_missing) and `notes`.
+    changed), `missing` (what is here but no longer there: deleted only with remove_missing), `controls` (those whose
+    effect counts now and did not, or the other way round, see services/effectiveness.py) and `notes`. preview: the
+    same report, and nothing is kept.
 
     The sync has one correlation id (the request's, or a new one), sent to the other applications and kept in
     the audit entries here, so its calls can be followed in all three logs. The person who syncs is named to
@@ -370,7 +416,7 @@ def sync(svc: Any, contractmesh_url: Optional[str], assurancemesh_url: Optional[
     saved = svc.correlation_id
     svc.correlation_id = saved or str(uuid.uuid4())
     try:
-        return _pull(svc, contractmesh_url, assurancemesh_url, clients or {}, unit_id, remove_missing)
+        return _pull(svc, contractmesh_url, assurancemesh_url, clients or {}, unit_id, remove_missing, preview)
     finally:
         svc.correlation_id = saved
 
@@ -391,7 +437,7 @@ def _identify(client: Any, svc: Any) -> Any:
 
 
 def _pull(svc: Any, contractmesh_url: Optional[str], assurancemesh_url: Optional[str], clients: Dict[str, Any],
-          unit_id: Optional[str], remove_missing: bool) -> Dict[str, Any]:
+          unit_id: Optional[str], remove_missing: bool, preview: bool) -> Dict[str, Any]:
     if unit_id:
         named, unit_id = unit_id, svc.find_unit(unit_id)
         if unit_id not in {u.id for u in svc._open_units()}:
@@ -437,10 +483,12 @@ def _pull(svc: Any, contractmesh_url: Optional[str], assurancemesh_url: Optional
             missing.extend(_missing(svc, {Customer: [x["id"] for x in customers], Service: [x["id"] for x in services],
                                           Supplier: [x["id"] for x in suppliers]}, remove_missing))
             _record(svc, "ContractMesh", c, head_c, counts, len(missing))
+            after.update(_losses(svc))
         before = _losses(svc)
+        after: Dict[str, Tuple[str, float]] = {}
         with svc.syncing(), svc.context(source="sync:contractmesh", reason=_reason("ContractMesh", head_c)):
-            svc.as_one_change(pull_contractmesh)
-        counts.update({k: v for k, v in (("moved", _moved(before, _losses(svc))), ("missing", missing),
+            _as_one(svc, pull_contractmesh, preview)
+        counts.update({k: v for k, v in (("moved", _moved(before, after)), ("missing", missing),
                                          ("notes", notes)) if v})
         report["ContractMesh"] = counts
     if assurancemesh_url:
@@ -452,6 +500,12 @@ def _pull(svc: Any, contractmesh_url: Optional[str], assurancemesh_url: Optional
         reports = [r for r in _get(a, "/api/v1/reports")
                    if (r.get("subject") or {}).get("type") == "supplier"]   # RiskMesh's reports are on suppliers
         details = {c["id"]: _get(a, f"/api/v1/controls/{c['id']}") for c in controls}
+        # the conclusions on each control; those read before stay when this version does not serve them
+        statuses = _get(a, "/api/v1/controls/status", may_lack=True)
+        said = {x["control"]["id"]: _concluded(x) for x in statuses or []}
+        told = ["This AssuranceMesh does not say what it has concluded on the controls, so nothing here follows whether "
+                "they work: upgrade it"] if statuses is None and controls else []
+        assured: List[Dict[str, Any]] = []
         head = _source_head(a)
 
         def pull_assurancemesh() -> None:
@@ -471,7 +525,8 @@ def _pull(svc: Any, contractmesh_url: Optional[str], assurancemesh_url: Optional
                 _upsert(svc, Control, c["id"], {"name": numbered(c.get("key"), c["title"]),
                                                 "description": None if description == NO_DESCRIPTION else description,
                                                 "iso_refs": refs, "implementation_status": status,
-                                                **({"control_type": c["kind"]} if c.get("kind") else {})}, counts,
+                                                **({"control_type": c["kind"]} if c.get("kind") else {}),
+                                                **({"conclusions": said[c["id"]]} if c["id"] in said else {})}, counts,
                         unit_id)
                 places = {i["id"]: i for i in d.get("implementations") or [] if i.get("id")}
                 for t in d.get("tests") or []:
@@ -556,11 +611,18 @@ def _pull(svc: Any, contractmesh_url: Optional[str], assurancemesh_url: Optional
                 Finding: [x["id"] for x in findings], AssuranceReport: [x["id"] for x in reports],
                 ControlEvent: [t["id"] for d in details.values() for t in d.get("tests") or []],
                 Control: [x["id"] for x in controls]}, remove_missing))
-            _record(svc, "AssuranceMesh", a, head, counts, len(gone))
+            if statuses is not None:
+                assured.extend(svc.follow_assurance())
+            then.update(_losses(svc))
+            _record(svc, "AssuranceMesh", a, head, counts, len(gone), assured, _moved(before, then))
         before = _losses(svc)
+        then: Dict[str, Tuple[str, float]] = {}
         with svc.syncing(), svc.context(source="sync:assurancemesh", reason=_reason("AssuranceMesh", head)):
-            svc.as_one_change(pull_assurancemesh)
-        counts.update({k: v for k, v in (("moved", _moved(before, _losses(svc))), ("missing", gone)) if v})
+            _as_one(svc, pull_assurancemesh, preview)
+        # (before its conclusions were read it counted; no longer in place it does not)
+        turned = [x for x in assured if (1.0 if x["factor_before"] is None else x["factor_before"]) != (x["factor"] or 0.0)]
+        counts.update({k: v for k, v in (("moved", _moved(before, then)), ("missing", gone), ("controls", turned),
+                                         ("notes", told)) if v})
         report["AssuranceMesh"] = counts
     return report
 

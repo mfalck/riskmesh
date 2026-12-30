@@ -174,7 +174,9 @@ RiskMesh kan bruges alene, som i denne guide. Bruger I også ContractMesh og
 AssuranceMesh, ligger leverandører, services og kunder i det første og
 kontroller, tests, fund og erklæringer i det andet. `riskmesh sync` henter dem
 hertil, og RiskMesh afviser at ændre dem. Risiciene, estimaterne og en kontrols
-værdi bliver i RiskMesh.
+værdi bliver i RiskMesh. En kontrol, som AssuranceMesh ikke
+konkluderer virker, tæller 0 % af sin virkning: *Ikke konkluderet effektive…*
+under *Kontroller* viser hvilke.
 
 ## Læs videre
 

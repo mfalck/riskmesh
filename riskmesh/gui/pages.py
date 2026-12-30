@@ -40,7 +40,7 @@ from ..domain.models import FINDING_SOURCES, FINDING_STATUSES, RISK_EVENT_TYPES,
 from ..services import RiskService
 from ..services.closing import PreparationStopped, UncertainFigures, describe_uncertain
 from ..services.decision_log import LOOK
-from . import theme
+from . import effectiveness, theme
 from .dialogs import (
     AcceptanceDialog,
     AppetiteDialog,
@@ -679,6 +679,11 @@ class ControlsPage(Page):
         coverage.setToolTip("How your controls cover ISO 27001 Annex A or your own catalogue of controls")
         coverage.clicked.connect(self.framework_coverage)
         bar.addWidget(coverage)
+        self.unproven = QPushButton("Not concluded effective…")
+        self.unproven.setToolTip("Controls that AssuranceMesh does not conclude to work: they count 0%, and where their "
+                                 "effect is in the figures all the same")
+        self.unproven.clicked.connect(lambda: effectiveness.open_dialog(self))
+        bar.addWidget(self.unproven)
         times = QPushButton("Detection and response…")
         times.setToolTip("The outage hours the controls' times to detect and respond imply, per risk")
         times.clicked.connect(lambda: ResponseTimesDialog(self.svc, self).exec())
@@ -742,9 +747,13 @@ class ControlsPage(Page):
                 colors[(i, 5)] = {"PASSED": "#bbf7d0", "PARTIAL": "#fef08a", "FAILED": "#fecaca"}.get(t.status, "")
         self.table.fill(rows, keys=[c.id for c in controls], colors={k: v for k, v in colors.items() if v})
         gone = [x["name"] for x in self.svc.effects_left()]
-        self.left.setText("No longer in place, but their effect is still in the figures: " + ", ".join(gone)
-                          + ". `riskmesh sync --take-out-effects` takes it out." if gone else "")
-        self.left.setVisible(bool(gone))
+        found = self.svc.unproven_effects(totals=False)
+        self.unproven.setVisible(any(found[k] for k in ("controls", "in_doubt", "due")))
+        said = ["No longer in place, but their effect is still in the figures: " + ", ".join(gone)
+                + ". `riskmesh sync --take-out-effects` takes it out."] if gone else []
+        self.left.setText("\n".join(tr(x) for x in said + effectiveness.warnings(found)))
+        said += effectiveness.warnings(found)
+        self.left.setVisible(bool(said))
         self.show_tests()
 
     def show_tests(self) -> None:
@@ -773,6 +782,9 @@ class ControlsPage(Page):
                                  f"Estimated failure rate {row['failure_rate']:.0%} (the share of the time it does "
                                  f"not work); the control's own failure rate: {current}."
                                  + (f" {row['reference_note']}" if row["reference_note"] else ""))
+        concluded = effectiveness.control_text(self.svc.get_control(cid))
+        if concluded:
+            self.failure.setText(tr(self.failure.text() if row else "") + ("\n" if row else "") + concluded)
 
     def add_test(self):
         cid = self.table.selected_key()
@@ -2539,6 +2551,7 @@ class DecisionsPage(Page):
         if uncounted:
             said.append(f"The effect of the controls is not in the figures of {len(uncounted)} risks, until you say whether "
                         f"their estimate is from before or after controls: {', '.join(uncounted[:5])}")
+        said += effectiveness.warnings(self.svc.unproven_effects(totals=False))
         self.warning.setText("\n".join(tr(x) for x in said))
         self.warning.setVisible(bool(said))
         limited = [c["name"] for c in v["controls"] if c.get("limit_note")]

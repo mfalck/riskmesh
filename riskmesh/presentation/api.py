@@ -1432,6 +1432,13 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         """Risks with one estimate and implemented controls whose effect is not in it, or nobody has said (only reads)."""
         return svc.uncounted_controls()
 
+    @api.get("/unproven-effects", tags=["decisions"])
+    @figures
+    def unproven_effects(unit_id: Optional[str] = None):
+        """Implemented controls that AssuranceMesh does not conclude to work: where 0% of their effect counts, and where it
+        is in the figures all the same (an override, an estimate entered by hand), with the figures without it (only reads)."""
+        return svc.unproven_effects(unit_id)
+
     @api.post("/risks/{risk_id}/one-estimate", tags=["decisions"])
     async def one_estimate(risk_id: str, body: s.OneEstimate):
         """Says that the risk's one estimate is from before its controls (their effect is built in) or after them."""
@@ -1721,8 +1728,20 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
 
     @api.post("/controls/{control_id}/implement", response_model=s.ControlOut, tags=["decisions"])
     async def implement_control(control_id: str):
-        """Marks the control implemented and builds its effect into its risks' residual estimates."""
+        """Marks the control implemented and builds its effect into its risks' residual estimates (0% of it while
+        AssuranceMesh does not conclude that the control works)."""
         return svc.implement_control(control_id).to_dict()
+
+    @api.put("/controls/{control_id}/assurance-override", response_model=s.ControlOut, tags=["decisions"])
+    async def set_assurance_override(control_id: str, body: s.AssuranceOverride):
+        """Lets the effect of a control that is not concluded effective count until a day, with a reason. Not for one
+        that is concluded ineffective."""
+        return svc.set_assurance_override(control_id, body.reason, body.expires).to_dict()
+
+    @api.delete("/controls/{control_id}/assurance-override", response_model=s.ControlOut, tags=["decisions"])
+    async def withdraw_assurance_override(control_id: str):
+        """Ends the override: the effect counts 0% again."""
+        return svc.withdraw_assurance_override(control_id).to_dict()
 
     @api.get("/controls/{control_id}", response_model=s.ControlOut, tags=["controls"])
     async def get_control(control_id: str):

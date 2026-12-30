@@ -18,6 +18,33 @@
   under *Calculations*, `riskmesh worth-knowing` and
   `POST /api/simulations/value-of-information`. Nothing else changes.
 
+### Controls that are not concluded effective
+
+**With AssuranceMesh configured, the next sync can raise the risks after controls.**
+See what it would do first with `riskmesh sync --preview`, which changes nothing.
+Without AssuranceMesh nothing is different.
+
+- **A control counts only while AssuranceMesh concludes that it works.** The sync
+  reads the latest conclusion on each control's design, implementation and
+  operating effectiveness. One that is ineffective, partly effective, not assessed
+  or out of date (a test failed since, an earlier version, past its review, or older
+  than `[integration] max_conclusion_age_days`, 365) counts 0% of its effect. The
+  effect that was built into its risks is taken out, and its move of a driver taken
+  back, and both return when it is effective again. A failure rate lets a partly
+  effective control count for the share of the time it works. The sync lists each
+  risk's expected loss before and after, also in the audit log.
+- **An override** lets the effect count until a day, with a reason. It ends early
+  when the conclusion changes, and there is none for a control concluded
+  ineffective. In *Not concluded effective…* under *Controls*, with `riskmesh
+  unproven-effects --override` and `PUT /api/controls/{id}/assurance-override`.
+- **Estimates entered by hand do not follow**, as nobody knows what else is in
+  them. Those lower than the verified controls support are named under *Decisions*,
+  in the residual check, the management report and `GET /api/unproven-effects`.
+- **A control retired in AssuranceMesh** has its effect taken out by the sync
+  itself. `--take-out-effects` is only needed with an AssuranceMesh that does not
+  serve its conclusions: with one like that no figure follows them, and the sync
+  says so.
+
 ### Controls that fail together
 
 - **Shared weaknesses**: say which controls tend to fail together, to what degree

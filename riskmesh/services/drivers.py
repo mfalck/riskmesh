@@ -74,6 +74,10 @@ class Drivers(ServiceCore):
         return sorted(self.repo.list(Driver), key=lambda d: d.name)
 
     def update_driver(self, driver_id: str, **changes: Any) -> Driver:
+        """A level that is set replaces what controls had made of it (Driver.moved_by)."""
+        now = self.get_driver(driver_id)
+        if now.moved_by and changes.get("level", now.level) != now.level:
+            changes.setdefault("moved_by", {})
         return self._update(Driver, driver_id, changes)
 
     def delete_driver(self, driver_id: str) -> None:

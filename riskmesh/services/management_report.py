@@ -19,6 +19,7 @@ from ..domain import ooxml
 from ..domain.decisions import how_often
 from ..domain.errors import ValidationError
 from ..domain.models import Appetite, AuditEntry, BusinessUnit, Control, Finding, Objective, Person, Risk
+from .effectiveness import STATE
 
 LANGUAGES = ("en", "da")
 TOP_RISKS = 10
@@ -86,6 +87,12 @@ TEXT: Dict[str, Dict[str, str]] = {
     "d_sync": {"en": "Data not fetched for over a month", "da": "Data er ikke hentet i over en måned"},
     "d_left": {"en": "Control no longer in place, but still in the figures",
                "da": "Kontrol er ikke længere på plads, men er stadig med i tallene"},
+    "d_unproven": {"en": "Control not concluded effective: its effect counts 0%",
+                   "da": "Kontrol er ikke konkluderet effektiv: dens virkning tæller 0 %"},
+    "d_still_in": {"en": "Control not concluded effective, but still in an estimate: assess the risk again",
+                   "da": "Kontrol er ikke konkluderet effektiv, men stadig med i et estimat: vurdér risikoen igen"},
+    "d_override": {"en": "Control not concluded effective counts by an override until",
+                   "da": "Kontrol, der ikke er konkluderet effektiv, regnes med efter en undtagelse til"},
     "no_owner": {"en": "NO OWNER", "da": "INGEN EJER"},
     "failed": {"en": "Controls that did not pass their latest test",
                "da": "Kontroller, der ikke bestod deres seneste test"},
@@ -155,6 +162,23 @@ TEXT: Dict[str, Dict[str, str]] = {
     "cr_head": {"en": "Risk|Estimate a year|The controls imply|Explained",
                 "da": "Risiko|Estimat om året|Kontrollerne giver|Begrundet"},
     "cr_no": {"en": "NO", "da": "NEJ"},
+    "s_zero": {"en": "{} controls that are in place count 0%, because they are not concluded effective: {}.",
+               "da": "{} kontroller, der er på plads, tæller 0 %, fordi de ikke er konkluderet effektive: {}."},
+    "s_unproven": {"en": "The effect of {} controls that are not concluded effective is in the figures all the same: {}. "
+                         "Without it the expected loss a year would be {} higher.",
+                   "da": "Virkningen af {} kontroller, som ikke er konkluderet effektive, er alligevel med i tallene: {}. "
+                         "Uden den ville det forventede tab om året være {} højere."},
+    "unproven": {"en": "Controls in place that are not concluded effective",
+                 "da": "Kontroller på plads, der ikke er konkluderet effektive"},
+    "un_head": {"en": "Control|Conclusion|Risks|Loss a year|Without the effect|Counts",
+                "da": "Kontrol|Konklusion|Risici|Tab om året|Uden virkningen|Regnes med"},
+    "un_zero": {"en": "0%", "da": "0 %"},
+    "un_still": {"en": "In the estimate: assess the risk again", "da": "I estimatet: vurdér risikoen igen"},
+    "un_until": {"en": "Override until {}: {}", "da": "Undtagelse til {}: {}"},
+    "un_note": {"en": "All the risks together, calculated as independent and before insurance: expected loss {} a year, "
+                      "without the effects still in it {}; P99 {}, without {}.",
+                "da": "Alle risici tilsammen, regnet som uafhængige og før forsikring: forventet tab {} om året, uden "
+                      "de virkninger, der stadig er med, {}; P99 {}, uden {}."},
     "insurance": {"en": "Insurance", "da": "Forsikring"},
     "i_head": {"en": "Policy|Premium a year|Recovers a year|Net cost a year",
                "da": "Police|Præmie om året|Dækker om året|Nettoomkostning om året"},
@@ -358,6 +382,7 @@ class ManagementReport:
         def control_failure_rates(self, years: float = 3.0, by_reference: bool = False) -> List[Dict[str, Any]]: ...
         def latest_control_tests(self) -> Dict[str, Any]: ...
         def effects_left(self) -> List[Dict[str, Any]]: ...
+        def unproven_effects(self, unit_id: Optional[str] = None, totals: bool = True) -> Dict[str, Any]: ...
         def risk_scores(self, risk: Risk, g: Optional[Dict[str, Any]] = None) -> Dict[str, Any]: ...
         def _graph(self) -> Dict[str, Any]: ...
         def period_facts(self, key: Optional[str] = None, level: Optional[str] = None) -> List[Any]: ...
@@ -478,7 +503,8 @@ class ManagementReport:
                   for i in in_scope if i in stored)
         since = closed[-1].end if closed else (date.today() - timedelta(days=90)).isoformat()
         failed = self._failed_controls(values, in_scope)
-        decisions = self._to_decide(f, appetite, residual, top, in_scope, people)
+        unproven = self.unproven_effects(unit_id)
+        decisions = self._to_decide(f, appetite, residual, top, in_scope, people, unproven["controls"])
         limits, estimates = self._changed_limits(f, since, in_scope)
         card = self.model_card(unit_id=unit_id)
         ins = residual.get("insurance") or {}
@@ -541,6 +567,13 @@ class ManagementReport:
         if unexplained:
             summary.append(f.t("s_contradicted", len(unexplained), ", ".join(unexplained[:3])
                                + (" …" if len(unexplained) > 3 else "")))
+        zero = [c["name"] for c in unproven["controls"] if not c["counts"] and not c["risks"]]
+        if zero:
+            summary.append(f.t("s_zero", len(zero), ", ".join(zero[:3]) + (" …" if len(zero) > 3 else "")))
+        if unproven["total"]:
+            names = [c["name"] for c in unproven["controls"] if c["risks"]]
+            summary.append(f.t("s_unproven", len(names), ", ".join(names[:3]) + (" …" if len(names) > 3 else ""),
+                               f.rough(unproven["total"]["eal_without"] - unproven["total"]["eal"])))
         if insurance:
             summary.append(f.t("s_insurance", f.money(insurance["premium"]), f.rough(insurance["recovered_mean"]),
                                f.rough(insurance["net_with_premium"]["p99"]), f.rough(insurance["gross"]["p99"])))
@@ -572,6 +605,12 @@ class ManagementReport:
                         for o in sorted({owner for owner, _ in self.owned.values()})],
             "contradicted": [{"name": r["risk"], "estimate": r["after_controls"], "implied": r["implied_by_controls"],
                               "reason": (r["explained"] or {}).get("reason")} for r in contradicted],
+            "unproven": [{"name": c["name"], "state": c["state"], "assessed_on": c["assessed_on"],
+                          "risks": list(dict.fromkeys([*(r["name"] for r in c["risks"]), *c["taken_out"]])),
+                          "still_in": bool(c["risks"]), "eal": sum(r["eal"] for r in c["risks"]),
+                          "eal_without": sum(r["eal_without"] for r in c["risks"]),
+                          "override": c["override"]} for c in unproven["controls"]],
+            "unproven_total": unproven["total"],
             "insurance": insurance, "previous": previous,
             "conditions": self._conditions(card, language),
             "fingerprint": card["scope"].get("fingerprint"), "audit_seq": card["scope"].get("audit_seq"),
@@ -627,7 +666,8 @@ class ManagementReport:
         return out
 
     def _to_decide(self, f: Formatter, appetite: List[Dict[str, Any]], report: Dict[str, Any],
-                   top: List[Dict[str, Any]], in_scope: Set[str], people: Dict[str, Person]) -> List[Dict[str, Any]]:
+                   top: List[Dict[str, Any]], in_scope: Set[str], people: Dict[str, Person],
+                   unproven: Sequence[Dict[str, Any]] = ()) -> List[Dict[str, Any]]:
         """What somebody has to decide or follow up on, with who is responsible and when it is due."""
         def who(person_id: Optional[str]) -> str:
             p = people.get(person_id or "")
@@ -667,6 +707,11 @@ class ManagementReport:
                 add("d_owner", r["name"])
         for row in self.effects_left():
             add("d_left", row["name"])
+        for row in unproven:
+            if row["override"]:
+                add("d_override", row["name"], due=row["override"]["expires"])
+            else:
+                add("d_still_in" if row["risks"] else "d_unproven", row["name"])
         for text in stale_sources(self):
             add("d_sync", text)
         return out
@@ -807,6 +852,11 @@ class ManagementReport:
             doc.table([f.t("cr_head").split("|")] + [[r["name"], f.money(r["estimate"]), f.money(r["implied"]),
                                                       r["reason"] or f.t("cr_no")] for r in d["contradicted"]],
                       right=[1, 2])
+        if d["unproven"]:
+            doc.heading(f.t("unproven"), 1)
+            doc.table([f.t("un_head").split("|")] + self._unproven_rows(f, d), right=[3, 4])
+            if d["unproven_total"]:
+                doc.paragraph(self._unproven_note(f, d), size=9, color="595959")
         doc.heading(f.t("conditions"), 1)
         if d["conditions"].get("fit_for"):
             doc.paragraph(f.t("fit"), bold=True)
@@ -844,6 +894,21 @@ class ManagementReport:
         lines[1:1] = [f.t("source", s["name"], s["at"][:16].replace("T", " ")) if s["at"] else
                       f.t("source_never", s["name"]) for s in d["sources"]]
         return lines[:-1] + [f.t("m_range")] + lines[-1:] if d["bands"] else lines
+
+    @staticmethod
+    def _unproven_rows(f: Formatter, d: Dict[str, Any]) -> List[List[Any]]:
+        from ..gui.i18n import translated  # texts only: it needs no Qt
+        return [[c["name"], translated(STATE[c["state"]], f.language)
+                 + (f" ({c['assessed_on']})" if c["assessed_on"] else ""),
+                 ", ".join(c["risks"][:3]) + (" …" if len(c["risks"]) > 3 else ""),
+                 f.money(c["eal"]) if c["still_in"] else "", f.money(c["eal_without"]) if c["still_in"] else "",
+                 f.t("un_until", c["override"]["expires"], c["override"]["reason"]) if c["override"] else
+                 f.t("un_still" if c["still_in"] else "un_zero")] for c in d["unproven"]]
+
+    @staticmethod
+    def _unproven_note(f: Formatter, d: Dict[str, Any]) -> str:
+        t = d["unproven_total"]
+        return f.t("un_note", *(f.money(t[k]) for k in ("eal", "eal_without", "p99", "p99_without")))
 
     @staticmethod
     def _failed_rows(f: Formatter, d: Dict[str, Any]) -> List[List[Any]]:
@@ -938,6 +1003,12 @@ class ManagementReport:
             s.table(0.5, 1.5, [4.0, 2.1, 2.2, 4.0], [f.t("cr_head").split("|")] + [
                 [r["name"], f.money(r["estimate"]), f.money(r["implied"]), (r["reason"] or f.t("cr_no"))[:80]]
                 for r in d["contradicted"][:10]], right=[1, 2])
+        if d["unproven"]:
+            s = deck.slide(f.t("unproven"))
+            s.table(0.5, 1.5, [2.8, 2.1, 2.5, 1.5, 1.5, 1.9], [f.t("un_head").split("|")] + [
+                [str(x)[:60] for x in row] for row in self._unproven_rows(f, d)[:10]], right=[3, 4])
+            if d["unproven_total"]:
+                s.text(0.5, 6.5, 12.3, 0.8, [self._unproven_note(f, d)], size=10, color="595959")
         s = deck.slide(f.t("conditions"))
         lines = []
         if d["conditions"].get("fit_for"):

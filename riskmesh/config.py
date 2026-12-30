@@ -126,6 +126,7 @@ kev_url = ""                        # default CISA's known_exploited_vulnerabili
 # Their API tokens (role viewer) go in RISKMESH_CONTRACTMESH_TOKEN and RISKMESH_ASSURANCEMESH_TOKEN.
 contractmesh_url = ""               # suppliers, services, customers and their agreements
 assurancemesh_url = ""              # controls' definitions, their tests, findings and assurance reports
+max_conclusion_age_days = 365       # an older conclusion that a control works no longer counts: 0% of its effect
 
 [audit]
 # Anchoring makes removal of the newest audit entries detectable (see README).
@@ -258,6 +259,7 @@ class Settings:
     # tests and findings (AssuranceMesh); empty: RiskMesh owns them itself
     contractmesh_url: Optional[str] = None
     assurancemesh_url: Optional[str] = None
+    max_conclusion_age_days: int = 365   # AssuranceMesh's conclusion that a control works counts this long
     auth_mode: str = "none"            # none | local | oidc | local+oidc
     session_hours: float = 12
     oidc_session_hours: float = 8      # a session from single sign-on; the provider may close the user meanwhile
@@ -379,6 +381,9 @@ class Settings:
             if not is_secure_url(url):
                 raise ValueError(f"reference.{kind}_url must be an https address (got {url!r}); "
                                  "plain http is only accepted for a server on this computer")
+        age = self.max_conclusion_age_days
+        if isinstance(age, bool) or not isinstance(age, int) or age < 1:
+            raise ValueError(f"integration.max_conclusion_age_days must be a whole number of days from 1 (got {age!r}).")
         for name in ("contractmesh_url", "assurancemesh_url"):
             url = getattr(self, name)
             if url and not is_secure_url(url):
@@ -505,7 +510,7 @@ KNOWN_KEYS: Dict[str, Any] = _keys(
     ui=_keys("language"),
     branding=_keys("logo"),
     reference=_keys("epss_url", "kev_url"),
-    integration=_keys("contractmesh_url", "assurancemesh_url"),
+    integration=_keys("contractmesh_url", "assurancemesh_url", "max_conclusion_age_days"),
     audit=_keys("signing_key", "tsa_url", "tsa_ca_file", "trusted_keys", "anchor_on_period_close",
                 "segregation_of_duties", "residual_check", "require_anchor"),
     model=_keys("owner", "validator", "validated_on"),
@@ -613,6 +618,7 @@ def load_settings(path: Optional[str] = None) -> Settings:
         integration_cfg = data.get("integration", {})
         s.contractmesh_url = str(integration_cfg.get("contractmesh_url") or "").strip() or None
         s.assurancemesh_url = str(integration_cfg.get("assurancemesh_url") or "").strip() or None
+        s.max_conclusion_age_days = integration_cfg.get("max_conclusion_age_days", s.max_conclusion_age_days)
         audit_cfg = data.get("audit", {})
         if audit_cfg.get("signing_key"):
             s.audit_signing_key = _resolve_path(audit_cfg["signing_key"], base)

@@ -13,6 +13,7 @@ from ..domain.calibration import same_spec
 from ..domain.consequences import Severity
 from ..domain.errors import ConflictError, ValidationError
 from ..domain.models import Control, Risk, SharedWeakness, Supplier
+from .control_assurance import credit
 from .core import ServiceCore
 
 NOTE = ("The degree is a judgement, not a measurement: 0 is controls that fail independently, 1 is controls that "
@@ -86,7 +87,7 @@ class SharedWeaknesses(ServiceCore):
         if not groups:
             return {}
         controls = {c.id: c for c in self.repo.list(Control)
-                    if c.implementation_status != "RETIRED" and self._has_direct(c)}
+                    if c.implementation_status != "RETIRED" and credit(c) and self._has_direct(c)}
         out: Dict[str, Dict[str, Any]] = {}
         taken: set = set()     # imported data could name a control twice: the first one counts
         for w in groups:
