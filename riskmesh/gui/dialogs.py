@@ -95,6 +95,7 @@ from ..domain.models import (
     Weakness,
 )
 from ..services import RiskService
+from .i18n import tr
 from .theme import role
 from .widgets import LEVEL_COLORS, FrequencyEditor, ImpactEditor, money, often, title
 
@@ -500,7 +501,7 @@ class RiskDialog(BaseDialog):
             try:
                 specs = risk_events.derive(risk_events.check(self.events))
             except ValueError as e:
-                self.preview.setText(f"<span style='color:#b91c1c'>{html.escape(str(e))}</span>")
+                self.preview.setText(f"<span style='color:#b91c1c'>{html.escape(tr(str(e)))}</span>")
                 return
             self.freq.set_spec(specs["frequency"])
             self.impact.set_spec(specs["impact"])
@@ -561,7 +562,7 @@ class RiskDialog(BaseDialog):
                 impact = self.svc.risk_severity(probe, False)
             s = risk_model.risk_scores(freq, impact, self.svc.scoring.likelihood_bands, self.svc.scoring.impact_bands)
         except (ValueError, TypeError) as e:
-            return f"<b>{label}:</b> <span style='color:#b91c1c'>{html.escape(str(e))}</span>"
+            return f"<b>{label}:</b> <span style='color:#b91c1c'>{html.escape(tr(str(e)))}</span>"
         color = LEVEL_COLORS.get(s["level"], "#eee")
         return (f"<b>{label}:</b> <span style='background:{color}'>&nbsp;{s['score']} ({s['likelihood']} × "
                 f"{s['impact']}) {s['level']}&nbsp;</span> &nbsp; expected loss {money(s['expected_annual_loss'])} "
@@ -736,7 +737,6 @@ class EventDialog(BaseDialog):
         self.finish()
 
     def _show_consequences(self) -> None:
-        from .i18n import tr
         from .widgets import describe_impact
         self.consequence_list.clear()
         for c in self.consequences:
@@ -1977,12 +1977,12 @@ class PromoteDialog(QDialog):
         if not preview:
             return
         self.preview = preview
-        lines = [f"{self.STATUS.get(i['status'], i['status']):<16} {title(i['kind']):<16} {i['name']}"
+        lines = [f"{tr(self.STATUS.get(i['status'], i['status'])):<16} {tr(title(i['kind'])):<16} {i['name']}"
                  + (f"  ({i['reason']})" if i.get("reason") else "")
                  + (f"  ({', '.join(i['changes'])})" if i.get("changes") else "") for i in preview["items"]]
         for gap in preview["missing"]:
-            lines.append(f"missing          {title(gap['kind']):<16} {gap['name'] or gap['id']} (needed by "
-                         f"{', '.join(gap['needed_by'])}): tick it too")
+            lines.append(f"{tr('missing'):<16} {tr(title(gap['kind'])):<16} {gap['name'] or gap['id']} "
+                         + tr(f"(needed by {', '.join(gap['needed_by'])}): tick it too"))
         lines.append("")
         lines.append("Ready to move." if preview["ok"] else
                      "Nothing can be moved yet: resolve the conflicts and missing references first.")
@@ -2378,7 +2378,6 @@ class DecisionDialog(BaseDialog):
         self.options.setColumnWidth(0, 230)
         self.options.verticalHeader().setVisible(False)
         self.options.setFixedHeight(150)
-        from .i18n import tr
         given = d.options if d else [{"name": tr("Do nothing"), "cost": 0.0, "note": None}]
         self.options.setRowCount(max(6, len(given) + 2))
         for i, o in enumerate(given):

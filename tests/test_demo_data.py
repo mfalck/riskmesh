@@ -138,6 +138,23 @@ def test_the_tour_points_at_what_there_is_to_find(history):
     assert all(s["gui"] is None or s["gui"] in MainWindow.PAGES for s in steps)
 
 
+def test_the_tour_is_in_danish_in_the_desktop_application(history):
+    pytest.importorskip("PySide6")
+    from riskmesh.gui import i18n
+    steps = history.demo_tour()
+    i18n.set_language("da")
+    try:
+        english = [text for s in steps for text in (s["title"], s["text"]) if i18n.tr(text) == text]
+        text = {s["id"]: i18n.tr(s["text"]) for s in steps}
+    finally:
+        i18n.set_language("en")
+    assert english == []
+    # what is put together from the data is translated too, and the names in it are kept
+    assert "Sales and Marketing blev delt i Sales og Marketing den" in text["reorganisations"]
+    assert "status inddæmmet" in text["incident"]
+    assert "(kritisk, PT-2025-01)" in text["findings"]
+
+
 def test_the_large_set_has_500_risks_and_loads_quickly():
     svc = RiskService(MemoryRepository())
     began = time.perf_counter()

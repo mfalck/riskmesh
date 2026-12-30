@@ -8,6 +8,9 @@ English text to its translation; a text with `{}` is a pattern whose parts are k
 "of" in "Approval of payments", which is somebody's own name for a control. Once a language is chosen, every window is translated
 when it is shown and after each click or key, by walking its widgets: labels, buttons, group boxes,
 tabs, table and tree headers and cells, combo items, placeholders, tool tips, menus and message boxes.
+A text that is painted, shown in the status bar or set while nobody clicks is not reached by that: it is
+given to `tr` where it is set. The choices of an input dialog are not translated either, because the text
+chosen is what the dialog answers with.
 A text that is not in the file stays as it is. A name that is the same as one of the application's
 texts, such as a unit called "Suppliers", is kept where data is shown (cells, lists, choices and the
 parts of patterns): the window says with `own_names` where the names come from. A list one can also
@@ -27,9 +30,10 @@ LANGUAGES = {"en": "English", "da": "Dansk"}
 LOCALE = Path(__file__).with_name("locale")
 _language = "en"
 _table: Dict[str, str] = {}
-_patterns: List[Tuple["re.Pattern[str]", str]] = []
+_patterns: List[Tuple[str, "re.Pattern[str]", str]] = []     # with a piece every match has: see _longest
 _filter: Any = None
 _originals: Dict[str, Callable[..., Any]] = {}
+_file_dialogs: Dict[str, Callable[..., Any]] = {}
 _cache: Dict[str, str] = {}        # what each text became: a window is walked after every click
 CACHE_LIMIT = 100_000
 _own: Set[str] = set()             # the names in the data that would otherwise be translated
@@ -51,6 +55,12 @@ def load(code: str) -> Dict[str, str]:
     return data
 
 
+def _longest(text: str) -> str:
+    """The longest fixed piece of a pattern: looking for it first is much faster than trying the pattern."""
+    return max(PART.split(text), key=len)
+
+
+@functools.cache
 def _regex(text: str) -> "re.Pattern[str]":
     """What a pattern matches: `{}` is any text, `{#}` only a number."""
     kinds = [NUMBER if part == "{#}" else "(.*?)" for part in PART.findall(text)]
@@ -71,8 +81,8 @@ def set_language(code: Optional[str]) -> str:
     _cache.clear()
     for key, value in _table.items():
         if PART.search(key):
-            _patterns.append((_regex(key), value))
-    _patterns.sort(key=lambda p: -len(p[0].pattern.replace(NUMBER, "(.*?)")))   # the most specific first
+            _patterns.append((_longest(key), _regex(key), value))
+    _patterns.sort(key=lambda p: -len(p[1].pattern.replace(NUMBER, "(.*?)")))   # the most specific first
     _install()
     return code
 
@@ -126,10 +136,10 @@ def tr_lines(text: str) -> str:
 
 
 @functools.cache
-def _texts(code: str) -> Tuple[Dict[str, str], List[Tuple["re.Pattern[str]", str]]]:
+def _texts(code: str) -> Tuple[Dict[str, str], List[Tuple[str, "re.Pattern[str]", str]]]:
     table = load(code)
-    patterns = [(_regex(k), v) for k, v in table.items() if PART.search(k)]
-    return table, sorted(patterns, key=lambda p: -len(p[0].pattern.replace(NUMBER, "(.*?)")))
+    patterns = [(_longest(k), _regex(k), v) for k, v in table.items() if PART.search(k)]
+    return table, sorted(patterns, key=lambda p: -len(p[1].pattern.replace(NUMBER, "(.*?)")))
 
 
 def translated(text: str, code: str) -> str:
@@ -139,8 +149,8 @@ def translated(text: str, code: str) -> str:
     table, patterns = _texts(code)
     if text in table:
         return table[text]
-    for regex, value in patterns:
-        m = regex.match(text)
+    for piece, regex, value in patterns:
+        m = regex.match(text) if piece in text else None
         if m:
             parts = iter(m.groups())
             return PART.sub(lambda _, parts=parts: next(parts), value)
@@ -154,8 +164,8 @@ def _translate(text: str) -> str:
     stripped = text.strip()
     if stripped != text and stripped in _table:
         return text.replace(stripped, _table[stripped])
-    for regex, value in _patterns:
-        m = regex.match(text)
+    for piece, regex, value in _patterns:
+        m = regex.match(text) if piece in text else None
         if m:
             parts = iter(_part(g) for g in m.groups())
             return PART.sub(lambda _, parts=parts: next(parts), value)
@@ -182,13 +192,13 @@ def missing(text: str) -> bool:
     """Whether a text shown in the chosen language has no translation (for the CI check)."""
     if text in _table or tr(text) != text:
         return False
-    if any(regex.match(text) for regex, _ in _patterns):
+    if any(piece in text and regex.match(text) for piece, regex, _ in _patterns):
         return False
     # already translated: the text is a translation, or made from one of the patterns
     for value in _table.values():
         if value == text:
             return False
-        if PART.search(value) and _regex(value).match(text):
+        if PART.search(value) and _longest(value) in text and _regex(value).match(text):
             return False
     # several lines, each translated on its own
     lines = [line for line in text.split("\n") if line.strip()]
@@ -203,8 +213,10 @@ def translate(root: Any) -> None:
         return
     from PySide6.QtWidgets import (
         QAbstractButton,
+        QAbstractSpinBox,
         QComboBox,
         QGroupBox,
+        QInputDialog,
         QLabel,
         QLineEdit,
         QListWidget,
@@ -239,7 +251,13 @@ def translate(root: Any) -> None:
                         w.setPlainText(new)
             elif callable(getattr(w, "chart", None)):       # a QChartView
                 _translate_chart(w.chart())
+            elif isinstance(w, QAbstractSpinBox):
+                _set(w.specialValueText, w.setSpecialValueText)
+                if hasattr(w, "suffix"):
+                    _set(w.suffix, w.setSuffix)
             elif isinstance(w, QComboBox):
+                if isinstance(w.window(), QInputDialog):     # its answer is the text chosen
+                    continue
                 for i in range(0 if w.isEditable() else w.count()):
                     # a person, unit or risk to choose has its id with it; the application's own choices often not
                     _set(lambda i=i, w=w: w.itemText(i), lambda t, i=i, w=w: w.setItemText(i, t),
@@ -309,11 +327,11 @@ def _set(get: Callable[[], str], put: Callable[[str], Any], data: bool = False) 
 
 
 def _install() -> None:
-    """Translates windows when shown and after clicks and keys; message boxes as they are made."""
+    """Translates windows when shown and after clicks and keys; message boxes and file dialogs as they are made."""
     global _filter
     try:
         from PySide6.QtCore import QEvent, QObject, QTimer
-        from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
+        from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QWidget
     except ImportError:
         return
     if not _originals:
@@ -324,6 +342,11 @@ def _install() -> None:
             setattr(QMessageBox, name, original)
         else:
             setattr(QMessageBox, name, staticmethod(_translated_box(original)))
+    if not _file_dialogs:
+        for name in ("getOpenFileName", "getSaveFileName"):
+            _file_dialogs[name] = getattr(QFileDialog, name)
+    for name, original in _file_dialogs.items():       # the system's own window: there are no widgets to walk
+        setattr(QFileDialog, name, original if _language == "en" else staticmethod(_translated_file_dialog(original)))
     app = QApplication.instance()
     if app is None:
         return
@@ -354,6 +377,12 @@ def _translated_box(original: Callable[..., Any]) -> Callable[..., Any]:
     def box(parent: Any, title: Any, text: Any, *args: Any, **kwargs: Any) -> Any:
         return original(parent, tr(title), tr(text), *args, **kwargs)
     return box
+
+
+def _translated_file_dialog(original: Callable[..., Any]) -> Callable[..., Any]:
+    def dialog(parent: Any = None, caption: str = "", path: str = "", kinds: str = "", *args: Any, **kwargs: Any) -> Any:
+        return original(parent, tr(caption), path, ";;".join(tr(k) for k in kinds.split(";;")), *args, **kwargs)
+    return dialog
 
 
 def remembered() -> Optional[str]:
