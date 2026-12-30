@@ -176,7 +176,10 @@ def evaluate(data: Dataset) -> Dict[str, Any]:
         coverage[key(c.unit)].append(c)
         names.setdefault(key(c.unit), c.unit)
     unit_of = {key(r.id): key(r.unit) for r in data.records["risks"] if r.unit}
-    out: Dict[str, Any] = {"units": {}, "risks": {}}
+    # a loss that could not be read did happen, so what is counted here is then too low
+    sheets = {(s.file, s.sheet) for s in data.sheets if s.kind == "losses"}
+    lost = len({(q.file, q.sheet, q.row) for q in data.quarantine if (q.file, q.sheet) in sheets})
+    out: Dict[str, Any] = {"units": {}, "risks": {}, "in_quarantine": lost}
     for u in sorted({*by_unit, *coverage}):
         out["units"][names[u]] = history(by_unit[u], coverage[u], data.as_of)
     for r in sorted(by_risk):
