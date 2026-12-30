@@ -23,7 +23,8 @@ Version 1.0.0 was released on 13 December 2026. On `main`:
   report, sensitivity of each input, which estimate is worth improving before a decision, dependence
   bounds, a model card, calibration against incidents, and backtests of closed periods. Every analysis says whether enough
   years were simulated, which assumptions do not fit together, and whether each risk's tail is fitted to losses or only
-  assumed ([docs/MODEL.md](docs/MODEL.md)).
+  assumed ([docs/MODEL.md](docs/MODEL.md)). A tail fitted to losses shows a 90% interval for the P99 of one event, and can
+  only be used with 30 losses above its threshold, about 150 in all, unless the configuration sets another limit.
 - **Early signals:** the trend and forecast of a KRI, whether incidents follow it, and unusual months, changes of level, and how long
   vulnerabilities and findings stay open.
 - **Decisions:** what each control is worth, how often its risks must happen before it pays, investment
@@ -47,8 +48,6 @@ Version 1.0.0 was released on 13 December 2026. On `main`:
    tests and its findings, but not the conclusions on design, implementation and operation, so a control that is in place but
    does not work lowers the risk until someone gives it a failure rate. The rule being built: with AssuranceMesh, a control
    lowers a risk only while it is concluded effective. Exceptions need a reason, a name and an end date.
-2. **An interval on P99 from the tail itself**, for a tail fitted to losses: with 50 losses it rests on about 10 of them.
-   By profile likelihood, which held the true P99 more often than a bootstrap when there were few losses.
 
 ## Next
 
@@ -71,6 +70,7 @@ Version 1.0.0 was released on 13 December 2026. On `main`:
    - Insurance: several layers on one risk, and an insurer that does not pay.
    - Calibration that counts the incident register itself. Today it counts the observations and names the others.
    - A test that breaches in several years are independent (Christoffersen), when there are several years to test.
+   - The interval of a fitted tail carried into the year's P99 and TVaR. Today it is shown for one event only.
    - A plot to choose where a heavy tail starts, and a tail for risks with few losses of their own.
    - The t-copula's degrees of freedom estimated from incidents that came together.
    - A control that fails for several risks in the same year. Shared weaknesses count controls that fail together on one
