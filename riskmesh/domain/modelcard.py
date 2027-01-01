@@ -75,6 +75,9 @@ def conditions(facts: Dict[str, Any]) -> Dict[str, List[str]]:
                             f"({_pct(reach['share_of_expected_loss'])} of the expected loss); the others stay "
                             "independent also in the worst years, however strong the stress.")
 
+    if facts.get("common_failures"):
+        cautions.append(f"{facts['common_failures']} group(s) of controls fail together in some years, on every risk they act "
+                        "on; the chance per year is a judgement.")
     if facts.get("shared_weaknesses"):
         cautions.append(f"{facts['shared_weaknesses']} shared weakness(es) between controls are in the figures after "
                         "controls. To what degree the controls fail together is a judgement: compare with independent "

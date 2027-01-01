@@ -207,6 +207,24 @@ def correlation_matrix(ids: Sequence[str], pairs: Sequence[Pair]) -> Tuple[np.nd
     return fixed, True
 
 
+def strengthened(ids: Sequence[str], pairs: Sequence[Pair], share: float) -> List[Pair]:
+    """
+    Every pair of these risks moved `share` of the way from its correlation (0 when none is stated) to always having
+    their bad years together. 0: as stated. The result fits together whenever the stated correlations do, because it
+    is a weighted average of them and full correlation.
+    """
+    stated = {frozenset((a, b)): float(r) for a, b, r in pairs}
+    ids = sorted(ids)
+    if share <= 0:
+        return list(pairs)
+    out = []
+    for i, a in enumerate(ids):
+        for b in ids[i + 1:]:
+            r = stated.get(frozenset((a, b)), 0.0)
+            out.append((a, b, r + share * (1.0 - r)))
+    return out
+
+
 def strata(key: Optional[np.ndarray], n: int) -> Optional[np.ndarray]:
     """
     The stratum of each year: years with (almost) the same driver multiplier `key` are together.

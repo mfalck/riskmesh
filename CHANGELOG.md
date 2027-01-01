@@ -14,6 +14,11 @@
   [mesh_erm_eval/README.md](mesh_erm_eval/README.md). RiskMesh's own figures and
   data are not changed by it.
 
+### Installation
+
+- CoreMesh 0.2.3, the version ContractMesh and AssuranceMesh ask for, so that all
+  three can be installed together. No figure changes.
+
 ### Security
 
 - A database password is hidden in more cases when an address is shown (CoreMesh 0.2.2).
@@ -131,6 +136,14 @@ Without AssuranceMesh nothing is different.
   a sheet in the workbook. No figure changes until one is stated, and the
   estimates in the register are never changed. An earlier RiskMesh leaves them
   out when it reads an export made now.
+- **Years when they all fail**: give a shared weakness the chance that all its
+  controls fail for a whole year, on every risk at once, for example when a
+  subcontractor does. The expected loss, P90 and P99 are shown without such years
+  and with them. Off until a chance is given: no figure changes before that.
+  `riskmesh shared-weaknesses --chance`, `/api/shared-weaknesses/failures`.
+- **If the risks hang together more than stated**: *Check dependence* and
+  `riskmesh bounds` also show the total's P90 and P99 with every pair of risks moved
+  10%, 25% and 50% of the way to always together. It changes no other figure.
 - *Corrected*: the check of a service's tolerance used the outage hours without
   the drivers' levels, though every other calculation counts them. It changes
   only where a driver that affects the loss is not at level 1.

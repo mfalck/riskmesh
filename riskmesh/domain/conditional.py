@@ -71,7 +71,7 @@ from scipy import integrate
 from scipy.special import ndtr, ndtri, owens_t, stdtrit
 from scipy.stats import chi2
 
-from . import analytic
+from . import analytic, common_failure
 from .compound import CHECK_AT, YEAR_EPS, AccuracyError, LossDistribution, _merge, add_up
 from .compound import TOLERANCE as COMPOUND_TOLERANCE
 from .decisions import scale_frequency
@@ -79,6 +79,7 @@ from .decisions import scale_frequency
 VERSION = "conditional-4"        # bump when results change, so stored runs are not reused
                                  # (4: the t-copula and tail stress; the Gaussian copula is as in 3)
 STEPS = (6, 8, 12, 16, 24, 32)   # points per driver tried, fewest first
+MOST_FAILURES = 6                # failures of controls that act together in a group of risks; more: simulate
 MOST_POINTS = 300                # points (combinations of shock levels) for a group of drivers; more: simulate
 TOLERANCE = 1e-4                 # the quadrature's moments are this close to the exact ones (share)
 FACTOR_TOLERANCE = 0.005         # the factors' correlations are at most this far from the given ones
@@ -107,8 +108,11 @@ def varying_links(risk: Dict[str, Any]) -> List[Dict[str, Any]]:
             if float(link.get("sigma") or 0) > 0 and (link.get("f") or link.get("i"))]
 
 
-def driver_groups(risks: Dict[str, Dict[str, Any]]) -> List[Tuple[List[str], List[str]]]:
-    """[(driver ids, risk ids)]: the drivers that act together (through a risk), and their risks."""
+def driver_groups(risks: Dict[str, Dict[str, Any]], residual: bool = False) -> List[Tuple[List[str], List[str]]]:
+    """
+    [(driver ids, risk ids)]: the drivers that act together (through a risk), and their risks. With residual, the
+    failures of controls too (common_failure.py), which act in the same way.
+    """
     parent: Dict[str, str] = {}
 
     def find(d: str) -> str:
@@ -116,8 +120,8 @@ def driver_groups(risks: Dict[str, Dict[str, Any]]) -> List[Tuple[List[str], Lis
             parent[d] = parent[parent[d]]
             d = parent[d]
         return d
-    for risk in risks.values():
-        ids = [link["id"] for link in varying_links(risk)]
+    movers = {rid: [link["id"] for link in varying_links(r) + common_failure.links(r, residual)] for rid, r in risks.items()}
+    for ids in movers.values():
         for d in ids:
             parent.setdefault(d, d)
         for d in ids[1:]:
@@ -126,7 +130,7 @@ def driver_groups(risks: Dict[str, Dict[str, Any]]) -> List[Tuple[List[str], Lis
     for d in sorted(parent):
         groups.setdefault(find(d), ([], []))[0].append(d)
     for rid in sorted(risks):
-        ids = [link["id"] for link in varying_links(risks[rid])]
+        ids = movers[rid]
         if ids:
             groups[find(ids[0])][1].append(rid)
     return list(groups.values())
@@ -610,6 +614,13 @@ def _product(blocks: Sequence[Block]) -> Block:
 # The joint annual losses
 # ---------------------------------------------------------------------------------------------
 
+def _failure_states(chances: Sequence[float]) -> Tuple[np.ndarray, np.ndarray]:
+    """Every combination of independent failures (rows of 0 and 1), and how likely it is."""
+    states = np.array(list(np.ndindex(*([2] * len(chances)))), dtype=float)
+    p = np.array(chances)
+    return states, np.prod(np.where(states > 0, p, 1.0 - p), axis=1)
+
+
 class Group:
     """
     Drivers that act together, their risks, and the shock levels with their weights: at each, the
@@ -617,7 +628,14 @@ class Group:
     """
 
     def __init__(self, drivers: List[str], ids: List[str], shocks: np.ndarray, weights: np.ndarray,
-                 lo: np.ndarray, hi: np.ndarray, point: np.ndarray):
+                 lo: np.ndarray, hi: np.ndarray, point: np.ndarray, chances: Optional[Dict[str, float]] = None):
+        self.chances = chances or {}     # the failures of controls that act on these risks, and their chance a year
+        if self.chances:                 # every level of the drivers in every combination of failures
+            failed, chance = _failure_states(list(self.chances.values()))
+            n, m, width = len(weights), len(chance), int(point.max()) + 1
+            shocks, lo, hi = (np.tile(x, (m, 1)) for x in (shocks, lo, hi))
+            point = np.tile(point, m) + np.repeat(np.arange(1, m + 1) * width, n)
+            weights, self.failed = np.outer(chance, weights).ravel(), np.repeat(failed, n, axis=0)
         self.drivers, self.ids, self.shocks, self.weights, self.lo, self.hi = drivers, ids, shocks, weights, lo, hi
         self.point = point   # levels with the same point share their frequency
         self.column = {d: j for j, d in enumerate(drivers)}
@@ -627,7 +645,11 @@ class Group:
         """The risk's multipliers on frequency and loss at each level (rows 0 and 1)."""
         if rid not in self._multipliers:
             af, ai = _sensitivities(risk, self.column)
-            self._multipliers[rid] = _level_multipliers(af, ai, self.shocks, self.weights, self.lo, self.hi)
+            k = _level_multipliers(af, ai, self.shocks, self.weights, self.lo, self.hi)
+            for link in common_failure.links(risk, True) if self.chances else ():
+                more = common_failure.multipliers(link, self.failed[:, list(self.chances).index(link["id"])])
+                k = k * np.exp(np.vstack(more))
+            self._multipliers[rid] = k
         return self._multipliers[rid]
 
 
@@ -663,12 +685,24 @@ class Joint:
                       if a in risks and b in risks and a != b and float(r) != 0]
         self.groups: List[Group] = []
         self._at_point: Dict[Tuple[str, int], LossDistribution] = {}
-        for drivers, ids in driver_groups(risks):
+        for movers, ids in driver_groups(risks, residual):
+            drivers = [d for d in movers if not d.startswith(common_failure.PREFIX)]
+            chances = {x["id"]: float(x["p"]) for rid in ids for x in common_failure.links(risks[rid], residual)}
+            if len(chances) > MOST_FAILURES:
+                raise AccuracyError(f"{len(chances)} failures of controls act together through their risks, too many to "
+                                    "calculate without simulation")
+            if not drivers:
+                one = np.zeros((1, 0))
+                self.groups.append(Group([], ids, one, np.ones(1), one, one, np.zeros(1, dtype=int), chances))
+                continue
             e = Exposure(risks, ids, drivers, residual)
             n = points_for(len(drivers), e)
+            if n ** len(drivers) * 2 ** len(chances) > MOST_POINTS:
+                raise AccuracyError("drivers and failures of controls act together in too many combinations to calculate "
+                                    "without simulation")
             column = {d: j for j, d in enumerate(drivers)}
             step = min([self._split_step(rid, column, n) for rid in ids] + [math.inf])
-            self.groups.append(Group(drivers, ids, *_levels(n, e.spread, step)))
+            self.groups.append(Group(drivers, ids, *_levels(n, e.spread, step), chances))
         self.group_of = {rid: g for g in self.groups for rid in g.ids}
         self.components: List[Component] = []
         self.loading: Dict[str, np.ndarray] = {}
@@ -948,7 +982,13 @@ class Joint:
 
     def describe(self) -> List[Dict[str, Any]]:
         """For the report: each group of drivers, its risks and its number of shock levels."""
-        return [{"drivers": g.drivers, "risk_count": len(g.ids), "points": len(g.weights)} for g in self.groups]
+        return [{"drivers": g.drivers, "risk_count": len(g.ids), "points": len(g.weights)} for g in self.groups if g.drivers]
+
+    def describe_failures(self) -> List[Dict[str, Any]]:
+        """For the report: each failure of controls, its chance a year and how many risks it hits."""
+        return [{"id": f[len(common_failure.PREFIX):], "chance": p,
+                 "risk_count": sum(any(x["id"] == f for x in common_failure.links(self.risks[rid], True)) for rid in g.ids)}
+                for g in self.groups for f, p in g.chances.items()]
 
     def _means(self, rid: str, comp: Component, m: int) -> np.ndarray:
         """The risk's expected annual loss at each shock level of its drivers (one if none), at factor level m."""

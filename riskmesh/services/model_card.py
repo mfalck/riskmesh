@@ -4,7 +4,7 @@ domain/modelcard.py turns them into conditions and a page. Only reads.
 """
 
 from datetime import date, datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, FrozenSet, List, Optional, Sequence, Tuple
 
 from ..domain import analytic, risk_model
 from ..domain import dependence as copulas
@@ -31,6 +31,7 @@ class ModelCard(ServiceCore):
                         copula: Optional[copulas.Copula] = None) -> Dict[str, Any]: ...
         def _scoped_engine(self, risks: List[Risk], scope: Optional[str]) -> Dict[str, Dict[str, Any]]: ...
         def _scoped_risks(self, scope: Optional[str]) -> List[Risk]: ...
+        def _failure_links(self, leave_out: FrozenSet[str] = frozenset()) -> Dict[str, Dict[str, Any]]: ...
         def _shared_counted(self, risks: Sequence[Risk]) -> int: ...
         def analysis_fingerprint(self, params: Dict[str, Any]) -> str: ...
         def backtest(self, key: str, today: Optional[date] = None) -> Dict[str, Any]: ...
@@ -252,6 +253,8 @@ class ModelCard(ServiceCore):
             "checks": found, "check_lines": lines,
             "non_monetary": sum(1 for r in risks if r.non_monetary),
             "shared_weaknesses": self._shared_counted(risks),
+            "common_failures": len({g["id"] for rid, x in self._failure_links().items() if rid in {r.id for r in risks}
+                                    for g in x["groups"] if g["present"]}),
         }
         # the table shows "none" on its own row; its share is in judgement for the conditions only
         facts["inputs"]["share_by_source"]["judgement"] = share["judgement"] - share.get("none", 0.0)

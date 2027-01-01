@@ -16,7 +16,7 @@ from collections import defaultdict
 from datetime import date, timedelta
 from typing import TYPE_CHECKING, Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Set, Tuple, Union
 
-from ..domain import analytic, consequences, risk_model
+from ..domain import analytic, common_failure, consequences, risk_model
 from ..domain.compound import add_up
 from ..domain.errors import ConflictError, ValidationError
 from ..domain.models import (
@@ -46,6 +46,7 @@ class ThirdParty(ServiceCore):
         def _delete_observations_at(self, field: str, value: str) -> None: ...
         def _revoke_customer_tokens(self, customer_id: str) -> None: ...
         def _driver_links(self, levels: Optional[Dict[str, float]] = None) -> Dict[str, List[Dict[str, Any]]]: ...
+        def _failure_links(self, leave_out: FrozenSet[str] = frozenset()) -> Dict[str, Dict[str, Any]]: ...
         def _shared_links(self, leave_out: FrozenSet[str] = frozenset(), degree: Optional[float] = None
                           ) -> Dict[str, Dict[str, Any]]: ...
         def _apply_shared(self, d: Dict[str, Any], risk: Risk, shared: Dict[str, Any]) -> Dict[str, Any]: ...
@@ -211,7 +212,8 @@ class ThirdParty(ServiceCore):
                 contractors_of[sub].add(s.id)
         return {"suppliers": suppliers, "services": services, "customers": customers, "risks": risks,
                 "customers_of": customers_of, "direct_services": direct_services, "contractors_of": contractors_of,
-                "driver_links": self._driver_links(), "shared_links": self._shared_links()}
+                "driver_links": self._driver_links(), "shared_links": self._shared_links(),
+                "failure_links": self._failure_links()}
 
     @staticmethod
     def _chain(supplier_ids, suppliers: Dict[str, Supplier]) -> Dict[str, int]:
@@ -673,11 +675,15 @@ class ThirdParty(ServiceCore):
         if links:
             d = self._apply_driver_levels(d, links)
         shared = (g["shared_links"] if g and "shared_links" in g else self._shared_links()).get(risk.id)
-        return self._apply_shared(d, risk, shared) if shared else d
+        if shared:
+            d = self._apply_shared(d, risk, shared)
+        failures = (g["failure_links"] if g and "failure_links" in g else self._failure_links()).get(risk.id)
+        return common_failure.attach(d, **failures) if failures else d
 
     def engine_risks(self, risks: List[Risk]) -> Dict[str, Dict[str, Any]]:
         g = self._graph() if any(r.outage_hours or r.residual_outage_hours for r in risks) else {
-            "driver_links": self._driver_links(), "shared_links": self._shared_links()}
+            "driver_links": self._driver_links(), "shared_links": self._shared_links(),
+            "failure_links": self._failure_links()}
         return {r.id: self.engine_risk(r, g) for r in risks}
 
     def risk_severity(self, risk: Risk, residual: bool, g: Optional[Dict[str, Any]] = None):

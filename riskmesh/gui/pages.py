@@ -101,6 +101,7 @@ from .widgets import (
     Card,
     DependenceBox,
     Table,
+    busy,
     compact,
     danish_amounts,
     describe_frequency,
@@ -2065,6 +2066,14 @@ class PortfolioPage(Page):
                              "If always together", "Reason"], numeric=[2, 4, 5, 6])
         self.shared.doubleClicked.connect(lambda *_: self.edit_shared())
         wl.addWidget(self.shared)
+        self.failures = Table(["If all fail in a year", "Chance per year", "Risks hit", "Extra loss that year", "Mean",
+                               "P90", "P99"], numeric=[1, 2, 3, 4, 5, 6])
+        self.failures.setMaximumHeight(130)
+        self.failures_info = QLabel("")
+        role(self.failures_info, "muted")
+        self.failures_info.setWordWrap(True)
+        wl.addWidget(self.failures)
+        wl.addWidget(self.failures_info)
         split.addWidget(last)
         self.layout_.addWidget(split, 1)
 
@@ -2078,7 +2087,7 @@ class PortfolioPage(Page):
                 if x and x["note"]:
                     tips[(len(rows), 3)] = x["note"]
                 rows.append([w["name"], ", ".join(c["name"] for c in w["controls"]), f"{w['degree']:.2f}",
-                             x["name"] if x else "no risk has two of them with an effect",
+                             x["name"] if x else "no risk has two of them with an effect" if w["degree"] else "",
                              *([compact(x[k]) for k in ("loss", "loss_independent", "loss_together")] if x
                                else ["", "", ""]), w["reason"]])
                 keys.append(w["id"])
@@ -2092,9 +2101,35 @@ class PortfolioPage(Page):
                                  f"All risks lose {compact(t['stated']['mean'])} a year on average, with independent controls "
                                  f"{compact(t['independent']['mean'])}. The degree is a judgement.")
 
+        self.refresh_failures(any(w["chance"] for w in r["weaknesses"]))
+
+    def refresh_failures(self, stated: bool) -> None:
+        """What the years when controls fail on several risks at once do to the total; hidden until a chance is given."""
+        self.failures.setVisible(stated)
+        self.failures_info.setVisible(stated)
+        if not stated:
+            return
+        with busy():
+            r = guarded(self, self.svc.common_failure_report)
+        if r is None:
+            return
+
+        def figures(row: Optional[Dict[str, float]]) -> List[str]:
+            return [compact(row[k]) for k in ("mean", "p90", "p99")] if row else ["", "", ""]
+        rows = []
+        if r["all"]:
+            rows.append(["Without such years", "", "", "", *figures(r["all"]["without"])])
+        for w in r["weaknesses"]:
+            rows.append([w["name"], f"{w['chance']:.1%}", str(len(w["risks"])), compact(w["loss_when_failed"]),
+                         *figures(w["with_only"])])
+        if r["all"] and len(r["weaknesses"]) > 1:
+            rows.append(["All of them", "", "", "", *figures(r["all"]["with"])])
+        self.failures.fill(rows)
+        self.failures_info.setText(r["note"])
+
     def add_shared(self):
-        if len(self.svc.list_controls()) < 2:
-            QMessageBox.information(self, "Shared weakness", "A shared weakness needs at least two controls.")
+        if not self.svc.list_controls():
+            QMessageBox.information(self, "Shared weakness", "A shared weakness needs a control.")
             return
         dialog = SharedWeaknessDialog(self.svc, parent=self)
         if dialog.exec() and guarded(self, lambda: self.svc.create_shared_weakness(**dialog.values())):

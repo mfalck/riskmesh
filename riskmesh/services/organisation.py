@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Mapping, Optional, 
 
 import numpy as np
 
-from ..domain import analytic, audit, risk_model
+from ..domain import analytic, audit, common_failure, risk_model
 from ..domain import organisation as org
 from ..domain.errors import ConflictError, NotFoundError, ValidationError
 from ..domain.models import (
@@ -639,7 +639,7 @@ class Organisation(ServiceCore):
         names = {r.id: r.name for r in stored}
         cache: Dict[frozenset, Dict[str, Any]] = {}
         pairs = self.correlation_pairs(list(risks))
-        driven = sum(1 for r in risks.values() if any(link.get("sigma") for link in r.get("drivers") or []))
+        driven = sum(1 for r in risks.values() if common_failure.varies(r, residual))
         simulated = dependence == "simulated" or (dependence == "auto" and bool(pairs or driven))
         sim = None
         if simulated and risks:

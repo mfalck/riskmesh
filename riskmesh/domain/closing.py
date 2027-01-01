@@ -476,7 +476,7 @@ def control(risks: Dict[str, Dict[str, Any]], units: Dict[str, Dict[str, Any]],
         if progress:
             progress(0, CONTROLLING)
 
-    plain = {rid: {**r, "drivers": []} for rid, r in risks.items()}
+    plain: Dict[str, Dict[str, Any]] = {rid: {**r, "drivers": [], "failures": None} for rid, r in risks.items()}
     expected = {basis: analytic.analyse(plain, units, residual=residual, tick=tick)
                 for basis, residual in (("inherent", False), ("residual", True))}
     checks: List[Dict[str, Any]] = []
