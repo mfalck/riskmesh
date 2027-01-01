@@ -47,7 +47,7 @@ class AnalysisRuns(ServiceCore):
         """Exactly the data a report depends on (and nothing else)."""
         risks = self._scoped_risks(unit_id)
         fields = ("id", "name", "business_unit_id", "frequency", "impact", "residual_frequency", "residual_impact")
-        shock = ("outage_hours", "residual_outage_hours", "consequences", "drivers", "shared")
+        shock = ("outage_hours", "residual_outage_hours", "consequences", "drivers", "shared", "failures")
         engine = self._scoped_engine(risks, unit_id)
         risks = [r for r in risks if r.id in engine]
         # outage fields only when used, so the fingerprints of runs made before they existed stay valid

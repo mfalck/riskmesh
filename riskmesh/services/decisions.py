@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple
 
 import numpy as np
 
-from ..domain import analytic, risk_model
+from ..domain import analytic, common_failure, risk_model
 from ..domain import decisions as dec
 from ..domain import insurance as ins
 from ..domain.calibration import same_spec
@@ -791,7 +791,8 @@ class Decisions(ServiceCore):
         same draws; nothing when the risks are independent (the exact figures are right then).
         """
         pairs = self.correlation_pairs(list(before))
-        varies = any(link["sigma"] and (link["f"] or link["i"]) for r in before.values() for link in r.get("drivers") or [])
+        varies = any(common_failure.links(r, True) or any(link["sigma"] and (link["f"] or link["i"]) for link in r.get("drivers") or [])
+                     for state in (before, after) for r in state.values())
         if not (pairs or varies):
             return {}, None
         appetites = self.appetites_for(None)

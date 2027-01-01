@@ -1106,6 +1106,14 @@ with several seeds (1, 2, ...): the same seed always gives the same figures,
 while different seeds show whether the number of simulated years is enough,
 and where the exact figure exists the simulation is compared with it.
 
+Nobody can measure how much rare events hang together, so the same check also
+shows the total's P90 and P99 **if the risks hang together more than stated**:
+every pair of risks is moved 10%, 25% and 50% of the way from its correlation (0
+when none is stated) to always having their bad years together. If a small step
+raises the P99 a lot, the P99 rests on that assumption, and you should say so. The
+P90 can fall: bad years that come together are fewer. The steps change no other
+figure.
+
 ```powershell
 py -m riskmesh bounds                # 5 seeds of 50,000 simulated years
 py -m riskmesh bounds --seeds 10 --trials 100000 --inherent --json bounds.json
@@ -1829,12 +1837,35 @@ the degree. **The degree is a judgement**, and the model card says so.
   hold this already. Only effects that RiskMesh built in are combined anew.
 - Two controls count together only where both reduce the frequency, or both the
   loss. A control can be in one shared weakness.
-- It does not make the bad years of different risks come together. Use a driver
-  for that.
+- The degree alone does not make the bad years of different risks come together.
+  State the chance below for that, or use a driver.
+
+**When they fail on several risks at once.** If one subcontractor or one control
+fails, every risk it holds down gets worse in the same year. Give the chance that
+it happens in a year, and how often is all that is needed:
+
+```bash
+riskmesh shared-weaknesses --add "Hoster fails" --control "Backup" --control "Monitoring" \
+    --chance 0.05 --because "The hosting supplier runs both; one long failure in about 20 years"
+```
+
+- It is **off until you give a chance**. Without one, no figure changes.
+- In such a year none of these controls helps on any risk, and it lasts the whole
+  year. One control is enough, and the degree can be left out.
+- The estimates after controls are taken to be for a year when the controls work, so
+  the failures come on top: the expected loss rises by the chance times what the
+  controls remove, and the P90 and P99 by more, because the risks get worse together.
+  A risk never gets worse than its own estimate before controls.
+- Do not count the same thing twice. A control's failure rate, or a loss fitted to
+  what happened, may hold some of it already.
+- What a control does through a driver is not included.
+- The list shows the total without such years and with them. Figures before controls
+  do not change.
 
 In the desktop application it is under *Appetite and correlation*, in the
 workbook the sheet *Shared weaknesses*, in the API `/api/shared-weaknesses` and
-`/api/shared-weaknesses/report`.
+`/api/shared-weaknesses/report`, and `/api/shared-weaknesses/failures` for the years
+when they all fail.
 
 A control can also work **through a driver**: `driver_id` and
 `driver_reduction` (e.g. patch automation lowers "patch and access hygiene" by

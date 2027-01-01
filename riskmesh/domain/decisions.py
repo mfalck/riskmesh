@@ -113,6 +113,18 @@ def _outcomes(parts: List[Dict[str, Any]], spec: Dict[str, Any]) -> Dict[str, An
 def apply_effect(risk: Dict[str, Any], frequency_reduction: float, impact_reduction: float,
                  remove: bool = False, event_ids: Optional[List[str]] = None, failure: float = 0.0,
                  control: Optional[str] = None) -> Dict[str, Any]:
+    """_apply_effect; and what the risk's controls lose in a year they fail together follows (common_failure.py)."""
+    def change(r: Dict[str, Any]) -> Dict[str, Any]:
+        return _apply_effect(r, frequency_reduction, impact_reduction, remove, event_ids, failure, control)
+    if not risk.get("failures"):
+        return change(risk)
+    from .common_failure import changed
+    return changed(risk, control, (frequency_reduction or 0.0, impact_reduction or 0.0), failure, event_ids, remove, change)
+
+
+def _apply_effect(risk: Dict[str, Any], frequency_reduction: float, impact_reduction: float,
+                  remove: bool, event_ids: Optional[List[str]], failure: float,
+                  control: Optional[str]) -> Dict[str, Any]:
     """
     A copy of an engine risk dict whose current (residual) estimate has the effect added,
     or taken out with remove=True. The result always has residual fields. On a risk with events

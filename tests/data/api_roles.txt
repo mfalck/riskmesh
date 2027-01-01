@@ -187,6 +187,7 @@ GET    /api/services                                                          vi
 GET    /api/services/{service_id}                                             viewer
 GET    /api/services/{service_id}/exposure                                    viewer
 GET    /api/shared-weaknesses                                                 viewer
+GET    /api/shared-weaknesses/failures                                        viewer
 GET    /api/shared-weaknesses/report                                          viewer
 GET    /api/sheet-import/drafts                                               viewer
 GET    /api/sheet-import/mappings                                             viewer

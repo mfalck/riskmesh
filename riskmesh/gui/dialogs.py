@@ -1229,7 +1229,7 @@ class SharedWeaknessDialog(BaseDialog):
         self.controls = _check_list([c for c in svc.list_controls() if c.implementation_status != "RETIRED"
                                      or (w and c.id in w.control_ids)], w.control_ids if w else [])
         self.degree = QDoubleSpinBox()
-        self.degree.setRange(0.05, 1.0)
+        self.degree.setRange(0.0, 1.0)
         self.degree.setSingleStep(0.05)
         self.degree.setDecimals(2)
         self.degree.setValue(w.degree if w else 0.5)
@@ -1237,6 +1237,19 @@ class SharedWeaknessDialog(BaseDialog):
                       "the strongest counts. The degree is your judgement, not a measurement.")
         hint.setWordWrap(True)
         role(hint, "muted")
+        self.fails = QCheckBox("Include years when all of them fail at once")
+        self.fails.setChecked(bool(w and w.chance))
+        self.chance = QDoubleSpinBox()
+        self.chance.setRange(0.1, 99.0)
+        self.chance.setDecimals(1)
+        self.chance.setSuffix(" %")
+        self.chance.setValue(w.chance * 100 if w and w.chance else 5.0)
+        self.chance.setEnabled(self.fails.isChecked())
+        self.fails.toggled.connect(self.chance.setEnabled)
+        more = QLabel("In such a year none of them helps on any risk, the whole year. 5 % is about one year in 20. It raises the "
+                      "expected loss a little and the bad years more. Then one control is enough, and the degree can be 0.")
+        more.setWordWrap(True)
+        role(more, "muted")
         self.supplier = QComboBox()
         self.supplier.addItem("(none)", None)
         for s in svc.list_suppliers():
@@ -1247,13 +1260,15 @@ class SharedWeaknessDialog(BaseDialog):
         self.why.setPlaceholderText("Why do they fail together, and what does the degree rest on?")
         self.why.setFixedHeight(60)
         for label, x in (("Name", self.name), ("Controls", self.controls), ("Degree", self.degree),
-                         ("", hint), ("Supplier", self.supplier), ("Reason", self.why)):
+                         ("", hint), ("", self.fails), ("Chance per year", self.chance), ("", more),
+                         ("Supplier", self.supplier), ("Reason", self.why)):
             self.form.addRow(label, x)
         self.finish()
 
     def values(self) -> Dict[str, Any]:
         return {"name": self.name.text().strip(), "control_ids": _checked(self.controls),
-                "degree": round(self.degree.value(), 2), "supplier_id": self.supplier.currentData(),
+                "degree": round(self.degree.value(), 2),
+                "chance": round(self.chance.value() / 100, 4) if self.fails.isChecked() else None, "supplier_id": self.supplier.currentData(),
                 "reason": self.why.toPlainText().strip()}
 
 

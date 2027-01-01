@@ -59,7 +59,6 @@ Version 1.0.0 was released on 13 December 2026. On `main`:
    - Overlaps are never merged automatically, and the exploited list is never used as a frequency.
 4. **What the figures still leave out**
    - Reverse stress tests are built (*What breaks the limit*). Left: a combination it finds kept as a scenario to discuss.
-   - The sensitivity of the correlations.
    - Uncertainty ranges stored with the analysis runs.
    - Insurance: several layers on one risk, and an insurer that does not pay.
    - Calibration that counts the incident register itself. Today it counts the observations and names the others.
@@ -67,8 +66,8 @@ Version 1.0.0 was released on 13 December 2026. On `main`:
    - The interval of a fitted tail carried into the year's P99 and TVaR. Today it is shown for one event only.
    - A plot to choose where a heavy tail starts, and a tail for risks with few losses of their own.
    - The t-copula's degrees of freedom estimated from incidents that came together.
-   - A control that fails for several risks in the same year. Shared weaknesses count controls that fail together on one
-     risk; across risks it takes a driver today. Waits for a decision on how long a failure lasts. It will be off until it is chosen.
+   - Controls that fail on several risks in the same year are built (a chance on a shared weakness). Left: failures shorter
+     than a year, and what a control does through a driver.
    - Events that come in clusters. An uncertain rate or a driver covers part of it; more needs incidents with dates.
    - Whether whole distributions fitted, not only P90 and P99 (PIT and QQ plots), when there are enough closed periods.
 5. **The risk model**

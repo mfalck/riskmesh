@@ -203,6 +203,10 @@ class AggregationPage(Page):
         self.bounds = Table(["", "Mean", "P99", "TVaR 99", "TVaR / P99"], numeric=[1, 2, 3, 4])
         self.bounds.setMaximumHeight(130)
         self.layout_.addWidget(self.bounds)
+        self.stronger = Table(["If the risks hang together more", "P90", "Change", "P99", "Change"], numeric=[1, 2, 3, 4])
+        self.stronger.setMaximumHeight(160)
+        self.stronger.hide()
+        self.layout_.addWidget(self.stronger)
         self.bounds_notes = QLabel()
         self.bounds_notes.setWordWrap(True)
         self.layout_.addWidget(self.bounds_notes)
@@ -224,6 +228,13 @@ class AggregationPage(Page):
         colors = {(i, 4): "#fecaca" for i, key in enumerate(("independent", "modelled", "full_correlation"))
                   if (r["rows"][key]["tail_ratio"] or 0) > 2}
         self.bounds.fill(rows, colors=colors)
+        more = r.get("stronger")
+        self.stronger.setVisible(bool(more))
+        if more:
+            self.stronger.fill([
+                [f"As stated{' (simulated)' if more['source'] == 'simulation' else ''}" if not s["share"] else f"{s['share']:.0%} of the way to always together",
+                 *(x for k in ("p90", "p99") for x in (money(s[k]), "" if not s["share"] or s[f"{k}_change"] is None
+                                                       else f"{s[f'{k}_change']:+.1%}"))] for s in more["steps"]])
         st = r["stability"]
         seeds = f"Simulation: {len(st['seeds'])} seeds of {st['n_trials']:,} years"
         if "var_spread" in st:
@@ -232,7 +243,7 @@ class AggregationPage(Page):
             a = st["against_exact"]
             seeds += "; against the exact figure " + ", ".join(
                 f"{k} {v:+.1%}" for k, v in (("P99", a["var"]), ("TVaR", a["tvar"])) if v is not None)
-        self.bounds_notes.setText(seeds + ".\n" + "\n".join(r["notes"]))
+        self.bounds_notes.setText(seeds + ".\n" + "\n".join(r["notes"] + ([more["note"]] if more else [])))
 
     def items(self, points: List[Dict[str, Any]]) -> List[Tuple[str, str, float]]:
         key = self.group.currentData()
@@ -275,6 +286,7 @@ class AggregationPage(Page):
         self.up.setEnabled(unit_id is not None)
         self.bounds.fill([])  # the figures were for other data or another selection: check again
         self.bounds_notes.setText("")
+        self.stronger.hide()
         points = self.svc.heatmap(residual=residual, unit_id=unit_id)["points"]
         self.treemap.set_items(self.items(points))
         if not points:

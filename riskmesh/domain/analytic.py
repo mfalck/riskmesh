@@ -217,7 +217,11 @@ def analyse(risks: Dict[str, Dict[str, Any]], business_units: Dict[str, Dict[str
         "risks": per_risk,
         "business_units": per_unit,
     }
-    if joint and joint.groups:
+    if joint and joint.describe_failures():
+        report["failures"] = {"groups": joint.describe_failures(),
+                              "note": "Controls that fail in the same year are included, without simulation: every "
+                                      "combination of failures, by how likely it is."}
+    if joint and joint.describe():
         report["drivers"] = {"varying": True, "groups": joint.describe(),
                              "note": "The drivers' variation from year to year is included, without simulation: "
                                      "each group of drivers is integrated over its shocks."}
