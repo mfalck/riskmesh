@@ -77,15 +77,19 @@ def test_no_cell_in_the_csv_is_a_formula_whatever_it_is_split_at(text, delimiter
     if delimiter == ",":
         row = next(csv.DictReader(io.StringIO(content[1:], newline="")))
         assert row["p50"] == "-5.5" and row["name"].replace("'", "") == text
+    if delimiter == ";":
+        danish = facts_to_csv([fact], danish_excel=True)
+        row = next(csv.DictReader(io.StringIO(danish[1:], newline=""), delimiter=";"))
+        assert row["p50"] == "-5,5" and row["name"].replace("'", "") == text
 
 
 def test_every_export_uses_the_safe_functions():
     """A new export cannot write users' text directly to a workbook or a CSV file by accident."""
-    makes_files = re.compile(r"\bWorkbook\(\)|csv\.(writer|DictWriter)\(")
+    makes_files = re.compile(r"\bWorkbook\(\)|csv\.(writer|DictWriter)\(|\bCsvWriter\(")
     found = set()
     for path in Path(riskmesh.__file__).parent.rglob("*.py"):
         code = path.read_text(encoding="utf-8")
-        if makes_files.search(code):
+        if path.name != "spreadsheet.py" and makes_files.search(code):      # which has the functions
             found.add(path.name)
             assert "spreadsheet import" in code, path
             assert not re.search(r"\b(ws|s|sheet)\.append\(|\.cell\([^)]*value=(?!cls\.__name__)", code), path

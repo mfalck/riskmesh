@@ -2216,9 +2216,10 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
     @api.get("/register", tags=["reports"])
     @figures
     def risk_register(unit_id: Optional[str] = None, risk_id: Optional[List[str]] = Query(None),
-                      language: str = "en", format: str = "json"):
+                      language: str = "en", format: str = "json", danish_excel: bool = False):
         """The risk register for reading (docs/RISK_REGISTER.md), every figure from one stored run: `format` json,
-        csv (the same figures, for a reporting tool) or xlsx (`language` en or da); `unit_id` for one unit and those
+        csv (the same figures, for a reporting tool; `danish_excel=true`
+        separates with ; and writes 1234,5 for a Danish Excel) or xlsx (`language` en or da); `unit_id` for one unit and those
         below it; `risk_id`, repeated, for chosen risks. Each file is recorded in the audit log."""
         if format == "json":
             return svc.risk_register(unit_id, risk_id)
@@ -2226,7 +2227,7 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
                  "csv": "text/csv; charset=utf-8"}
         if format not in media:
             raise ValidationError("format must be json, csv or xlsx.")
-        return Response(svc.export_register(format, unit_id, risk_id, language), media_type=media[format], headers={
+        return Response(svc.export_register(format, unit_id, risk_id, language, danish_excel), media_type=media[format], headers={
             "Content-Disposition": f'attachment; filename="{_demo_prefix()}riskmesh-register.{format}"'})
 
     @api.get("/periods/{key}/facts", tags=["reports"])
@@ -2235,12 +2236,13 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         return svc.facts_with_certainty(key, level)
 
     @api.get("/reports/facts.csv", tags=["reports"])
-    async def facts_csv():
-        """All frozen period figures as CSV (for Excel / Power BI)."""
+    async def facts_csv(danish_excel: bool = False):
+        """All frozen period figures as CSV, for Power BI and other tools. `danish_excel=true` separates with ; and
+        writes 1234,5, so that it opens in columns in a Danish Excel."""
         from ..services.reporting import facts_to_csv
         facts = svc.period_facts()
         return Response(facts_to_csv(facts, svc.period_details(), svc.facts_certainty(facts), svc.demo_notice(),
-                                     svc.sandbox_notice(), svc.currency_code), media_type="text/csv; charset=utf-8",
+                                     svc.sandbox_notice(), svc.currency_code, danish_excel), media_type="text/csv; charset=utf-8",
                         headers={"Content-Disposition": f'attachment; filename="{_demo_prefix()}riskmesh-period-facts.csv"'})
 
     # -- sandboxes: temporary analyses of the workspace (docs/SANDBOXES.md) ----------------------

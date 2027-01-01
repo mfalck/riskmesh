@@ -3,17 +3,34 @@ Writing users' text to files that are opened in a spreadsheet.
 
 A name such as =HYPERLINK(...) must stay text: in a workbook or CSV file it would otherwise run as a
 formula on the computer of whoever opens it, also at a customer. Use these functions for every
-workbook and CSV file; never give a spreadsheet library or csv.writer a user's text directly.
+workbook and CSV file (CsvWriter); never give a spreadsheet library or csv.writer a user's text directly.
 """
 
+import csv
 import re
-from typing import Any, Iterable
+from typing import Any, Iterable, TextIO
 
 FORMULA_START = "=+-@＝＋－＠"  # also the full-width forms, which some programs accept
 
 # A spreadsheet may split a CSV file at other characters than the comma (Danish Excel uses ;), so
 # text after one of them can start a cell of its own. Quotes and spaces in front make no difference.
 _CSV_FORMULA = re.compile(rf'(^|[;\t\r\n])(?=[\s"]*[{re.escape(FORMULA_START)}])')
+
+
+class CsvWriter:
+    """
+    A CSV file safe to open in a spreadsheet. As it is, it separates with , and writes 1234.5, for reporting tools.
+    danish_excel: it separates with ; and writes 1234,5, since a Danish Excel puts each row of the other in one column
+    and reads 1.5 as a date. The file must start with BOM to show æøå.
+    """
+
+    def __init__(self, file: TextIO, danish_excel: bool = False) -> None:
+        self._writer = csv.writer(file, delimiter=";" if danish_excel else ",", lineterminator="\r\n")
+        self._danish = danish_excel
+
+    def row(self, values: Iterable[Any]) -> None:
+        self._writer.writerow([str(v).replace(".", ",") if self._danish and isinstance(v, float) else csv_value(v)
+                               for v in values])
 
 
 def csv_value(value: Any) -> Any:
