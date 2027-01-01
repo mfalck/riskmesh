@@ -152,7 +152,7 @@ def test_the_tour_is_in_danish_in_the_desktop_application(history):
     # what is put together from the data is translated too, and the names in it are kept
     assert "Sales and Marketing blev delt i Sales og Marketing den" in text["reorganisations"]
     assert "status inddæmmet" in text["incident"]
-    assert "(kritisk, PT-2025-01)" in text["findings"]
+    assert f"(kritisk, PT-{date.today().year - 1}-01)" in text["findings"]
 
 
 def test_the_large_set_has_500_risks_and_loads_quickly():

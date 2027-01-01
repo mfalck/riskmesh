@@ -652,9 +652,16 @@ def ask_one_estimate(parent: QWidget, svc: RiskService, risk_ids: Optional[List[
         box.setWindowTitle(tr("Before or after controls?"))
         box.setText(tr(f"'{r['risk']}' has one estimate: {money(r['estimate']).strip()} a year. Is it the loss before these "
                        f"controls, or with them in place?"))
-        box.setInformativeText(", ".join(c["name"] for c in r["controls"]) + "\n\n" + tr(
-            f"Before: their effect is counted, and the loss after controls becomes {money(r['with_controls']).strip()}. "
-            "With them in place: no figure changes."))
+        waiting = [c["name"] for c in r["controls"] if not c["counts"]]     # 0% until AssuranceMesh concludes they work
+        if len(waiting) == len(r["controls"]):
+            what = tr("Before: no figure changes now, because none of them is concluded to work in AssuranceMesh. Their "
+                      "effect is counted once they are. With them in place: no figure changes, now or then.")
+        else:
+            what = tr(f"Before: their effect is counted, and the loss after controls becomes "
+                      f"{money(r['with_controls']).strip()}. With them in place: no figure changes.")
+            if waiting:
+                what += "\n\n" + tr(f"Not counted until AssuranceMesh concludes that they work: {', '.join(waiting)}.")
+        box.setInformativeText(", ".join(c["name"] for c in r["controls"]) + "\n\n" + what)
         before = box.addButton(tr("Before the controls"), QMessageBox.AcceptRole)
         after = box.addButton(tr("With them in place"), QMessageBox.AcceptRole)
         box.addButton(tr("Decide later"), QMessageBox.RejectRole)

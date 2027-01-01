@@ -68,6 +68,10 @@
 See what it would do first with `riskmesh sync --preview`, which changes nothing.
 Without AssuranceMesh nothing is different.
 
+- **Corrected**: the question whether a risk's one estimate is from before or
+  after its controls said that their effect is counted, also of controls that
+  count 0% for now. It now names them and says when they count, and so does
+  `riskmesh residual-check --before`. The API says it per control (`counts`).
 - **A control counts only while AssuranceMesh concludes that it works.** The sync
   reads the latest conclusion on each control's design, implementation and
   operating effectiveness. One that is ineffective, partly effective, not assessed
