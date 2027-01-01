@@ -14,6 +14,11 @@
   [mesh_erm_eval/README.md](mesh_erm_eval/README.md). RiskMesh's own figures and
   data are not changed by it.
 
+### Installation
+
+- CoreMesh 0.2.3, the version ContractMesh and AssuranceMesh ask for, so that all
+  three can be installed together. No figure changes.
+
 ### Security
 
 - A database password is hidden in more cases when an address is shown (CoreMesh 0.2.2).
