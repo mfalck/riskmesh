@@ -1059,30 +1059,30 @@ class Reporting(ServiceCore):
 
 def facts_to_csv(facts: List[PeriodFact], details: Optional[Dict[str, Dict[str, Any]]] = None,
                  certainty: Optional[List[Dict[str, Optional[bool]]]] = None, demo_notice: Optional[str] = None,
-                 sandbox_notice: Optional[str] = None, currency: Optional[str] = None) -> str:
+                 sandbox_notice: Optional[str] = None, currency: Optional[str] = None,
+                 danish_excel: bool = False) -> str:
     """
     All facts as CSV (UTF-8 with BOM, so Excel shows æøå correctly). With the details of the
     periods and the certainty of the facts (see period_details and facts_certainty), also the
     method and which figures are uncertain: true, false, or empty when it is not known. On demo data
     (demo_notice) and in a sandbox (sandbox_notice) every row starts with a column that says so. The
-    column `currency` says what each period's amounts are in (`currency` for periods that do not say).
+    column `currency` says what each period's amounts are in (`currency` for periods that do not say). danish_excel: see spreadsheet.CsvWriter.
     """
-    import csv
     import io
 
-    from .spreadsheet import csv_value
+    from .spreadsheet import CsvWriter
     columns = [c for c in PeriodFact.field_names() if c not in ("id", "created_at", "updated_at", "superseded")]
     buf = io.StringIO()
-    writer = csv.writer(buf, lineterminator="\r\n")
+    writer = CsvWriter(buf, danish_excel)
     extra = details is not None and certainty is not None
     marks = [n for n in (demo_notice, sandbox_notice) if n]
-    writer.writerow([*(["demo_data"] if demo_notice else []), *(["sandbox"] if sandbox_notice else []), *columns,
-                     "currency", *(["method", *(f"{field}_uncertain" for field in CERTAINTY)] if extra else [])])
+    writer.row([*(["demo_data"] if demo_notice else []), *(["sandbox"] if sandbox_notice else []), *columns,
+                "currency", *(["method", *(f"{field}_uncertain" for field in CERTAINTY)] if extra else [])])
     for n, f in enumerate(facts):
         row = [getattr(f, c) for c in columns] + [(details or {}).get(f.period_key, {}).get("currency") or currency]
         if details is not None and certainty is not None:
             row += [details.get(f.period_key, {}).get("method"), *certainty[n].values()]
-        writer.writerow([*marks, *(csv_value(v) for v in row)])
+        writer.row([*marks, *row])
     return "\ufeff" + buf.getvalue()
 
 

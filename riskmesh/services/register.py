@@ -12,7 +12,6 @@ It is for reading. The workbook carries a mark, and domain/xlsx.py refuses to op
 workbook that has it, so figures changed in it cannot come back as estimates by mistake.
 """
 
-import csv
 import hashlib
 import io
 from datetime import date
@@ -24,7 +23,7 @@ from ..domain.errors import ConflictError, ValidationError
 from ..domain.models import BusinessUnit, Control, Person, Risk
 from .core import ServiceCore, _package_version
 from .management_report import LANGUAGES, REPORT_TRIALS, Formatter
-from .spreadsheet import append_row, csv_value, set_value
+from .spreadsheet import CsvWriter, append_row, set_value
 
 if TYPE_CHECKING:
     from ..domain.branding import Logo
@@ -225,14 +224,18 @@ class RiskRegister(ServiceCore):
     # -- files ---------------------------------------------------------------------------------------
 
     def export_register(self, kind: str = "xlsx", unit_id: Optional[str] = None,
-                        risk_ids: Optional[Sequence[str]] = None, language: str = "en") -> bytes:
-        """The register as an Excel workbook or a CSV file. Each one is recorded in the audit log."""
+                        risk_ids: Optional[Sequence[str]] = None, language: str = "en",
+                        danish_excel: bool = False) -> bytes:
+        """The register as an Excel workbook or a CSV file (danish_excel: one that opens in columns there, see CsvWriter).
+        Each one is recorded in the audit log."""
         if kind not in FORMATS:
             raise ValidationError(f"format must be {' or '.join(FORMATS)}.")
         if language not in LANGUAGES:
             raise ValidationError(f"language must be one of {', '.join(LANGUAGES)}.")
+        if danish_excel and kind != "csv":
+            raise ValidationError("danish_excel is for CSV: an Excel workbook opens in columns everywhere.")
         d = self.risk_register(unit_id, risk_ids)
-        content = self._register_workbook(d, language) if kind == "xlsx" else self._register_csv(d)
+        content = self._register_workbook(d, language) if kind == "xlsx" else self._register_csv(d, danish_excel)
         self._record_register(d, kind, hashlib.sha256(content).hexdigest())
         return content
 
@@ -364,20 +367,20 @@ class RiskRegister(ServiceCore):
         excel_logo(ws, self.logo(), "D1")
 
     @staticmethod
-    def _register_csv(d: Dict[str, Any]) -> bytes:
+    def _register_csv(d: Dict[str, Any], danish_excel: bool = False) -> bytes:
         """The same figures for a reporting tool (UTF-8 with BOM): English column names that stay as they are."""
         buf = io.StringIO()
-        writer = csv.writer(buf, lineterminator="\r\n")
+        writer = CsvWriter(buf, danish_excel)
         marks = [(k, d[f"{k}_notice"]) for k in ("demo", "sandbox") if d.get(f"{k}_notice")]
         names = {"demo": "demo_data", "sandbox": "sandbox"}
-        writer.writerow([*(names[k] for k, _ in marks), *CSV_COLUMNS])
+        writer.row([*(names[k] for k, _ in marks), *CSV_COLUMNS])
         same = {"currency": d["currency"], "run": d["run"]["number"], "fingerprint": d["run"]["fingerprint"],
                 "made": d["made"]}
         rows = [{**r, "row": "risk", "controls": "; ".join(c["name"] for c in r["controls"]),
                  "converted_from_score": "yes" if r["converted_from_score"] else "no"} for r in d["risks"]]
         rows.append({**d["total"], "row": "total"})
         for row in rows:
-            writer.writerow([*(text for _, text in marks), *(csv_value({**row, **same}.get(c)) for c in CSV_COLUMNS)])
+            writer.row([*(text for _, text in marks), *({**row, **same}.get(c) for c in CSV_COLUMNS)])
         return ("\ufeff" + buf.getvalue()).encode("utf-8")
 
 

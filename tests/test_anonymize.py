@@ -134,7 +134,7 @@ def test_the_command_line(tmp_path, capsys):
     assert main(["anonymise", str(source), str(out), "--key", str(key)]) == 0
     text = capsys.readouterr().out
     assert "texts replaced" in text and "Keep it yourself" in text
-    assert "Nedbrud af lønsystem" in key.read_text(encoding="utf-8")
+    assert "Nedbrud af lønsystem" in key.read_text(encoding="utf-8-sig") and key.read_bytes().startswith(b"\xef\xbb\xbf")
     assert main(["anonymise", str(source), str(out)]) == 1                    # never over an existing file
     assert main(["anonymize", str(source), str(source)]) == 1                 # nor over the original
     assert main(["anonymise", str(source), str(tmp_path / "x.json")]) == 1

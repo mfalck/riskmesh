@@ -22,7 +22,7 @@ import re
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from ..domain import sheet_import
-from .spreadsheet import csv_value, set_value
+from .spreadsheet import CsvWriter, set_value
 
 UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 DATE = re.compile(r"^\d{4}-\d{2}(-\d{2}([T ][\d:.]+(Z|[+-]\d{2}:?\d{2})?)?)?$|^\d{4}(-Q[1-4])?$")
@@ -318,15 +318,13 @@ def random_factor(rng: Optional[random.Random] = None) -> float:
             return round(f, 3)
 
 
-def key_file(names: Pseudonyms) -> str:
+def key_file(names: Pseudonyms, danish_excel: bool = False) -> str:
     """The pseudonyms and what they were, as CSV text (for the person sharing only)."""
-    import csv
-
     buf = io.StringIO()
-    w = csv.writer(buf)
-    w.writerow(["pseudonym", "original"])
+    w = CsvWriter(buf, danish_excel)
+    w.row(["pseudonym", "original"])
     for pseudonym, original in names.key_rows():
-        w.writerow([csv_value(pseudonym), csv_value(original)])
+        w.row([pseudonym, original])
     return buf.getvalue()
 
 
