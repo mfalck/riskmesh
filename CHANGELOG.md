@@ -31,6 +31,15 @@
   under *Calculations*, `riskmesh worth-knowing` and
   `POST /api/simulations/value-of-information`. Nothing else changes.
 
+### Through the organisation
+
+- **Risks by unit**: a page to click down through the organisation on. Each unit
+  has the risks of every unit below it, with the expected loss before and after
+  controls, how bad a bad year is, whether the unit is above its limit, and how
+  many of the controls work, work partly, are not shown to work or do not work.
+  The bad years are worked out for each unit's risks together and never added up.
+  *Risks by unit* under *Status* in the desktop application. No figure changes.
+
 ### One loss counted twice
 
 - **An analysis warns when it counts risks that may be the same loss**: two with
@@ -123,11 +132,17 @@ Without AssuranceMesh nothing is different.
 
 ### A shorter menu
 
-- The desktop application starts with the ten pages most need: *Overview*,
-  *Risks*, *Controls*, *Third parties*, *KRIs*, *Incidents*, *Findings*, *Weak
+- The desktop application starts with the eleven pages most need: *Overview*,
+  *Risks by unit*, *Risks*, *Controls*, *Third parties*, *KRIs*, *Incidents*, *Findings*, *Weak
   links*, *Reports* and *Organisation*. **Show all pages** at the bottom of the
   menu shows the other 29, and the choice is remembered. Nothing is removed, and
   a page opened from elsewhere, such as the guided tour, shows in the menu.
+- *Corrected*: the window could not be made smaller than about 1750 x 1130, because
+  every page made it as large as the largest. It now fits a laptop's screen, and a
+  page that needs more has scroll bars.
+- All the pages are in six groups instead of seven, with submenus for those used
+  less often, and opening a group shuts the others. A field at the top finds a
+  page by its name (Ctrl+K), and *Go to* in the menu bar has every page.
 
 ### Further questions
 

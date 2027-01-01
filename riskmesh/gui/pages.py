@@ -383,6 +383,8 @@ class OrganisationPage(Page):
         self.tree.expandAll()
         for col in range(7):
             self.tree.resizeColumnToContents(col)
+        self.tree.header().setStretchLastSection(False)       # the spare width to the names, not to the figures
+        self.tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
         self.show_assets()
 
     def show_assets(self) -> None:

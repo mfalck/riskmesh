@@ -7,7 +7,8 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QObject, QPointF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -32,7 +33,7 @@ from PySide6.QtWidgets import (
 from ..domain.decisions import how_often
 from ..domain.errors import DomainError
 from .i18n import tr, translate
-from .theme import NAV_GROUP, NAV_ROW, SIDEBAR_MUTED, tint
+from .theme import NAV_GROUP, NAV_ROW, SIDEBAR_MUTED, SIDEBAR_TEXT, tint
 
 LEVEL_COLORS = {"Very High": "#fecaca", "High": "#fed7aa", "Medium": "#fef08a", "Low": "#bbf7d0", "Very Low": "#bbf7d0"}
 
@@ -578,24 +579,37 @@ class DependenceBox(QCheckBox):
         self.blockSignals(False)
 
 
-def _chevron(open_: bool) -> Any:
-    """A small triangle in the sidebar's muted colour: pointing down when the group is open."""
-    from PySide6.QtCore import QPointF
-    from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap, QPolygonF
-    pix = QPixmap(24, 24)
-    pix.fill(Qt.transparent)
-    painter = QPainter(pix)
-    painter.setRenderHint(QPainter.Antialiasing)
-    painter.setPen(Qt.NoPen)
-    painter.setBrush(QColor(SIDEBAR_MUTED))
-    points = [(6, 8), (18, 8), (12, 16)] if open_ else [(8, 6), (16, 12), (8, 18)]
-    painter.drawPolygon(QPolygonF([QPointF(x, y) for x, y in points]))
-    painter.end()
-    return QIcon(pix)
+class PageStack(QStackedWidget):
+    """The pages, as large as the one shown needs: a wide one does not make the window wide on all the others."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.currentChanged.connect(lambda _index: self.updateGeometry())
+
+    def sizeHint(self) -> QSize:
+        page = self.currentWidget()
+        return page.sizeHint() if page is not None else super().sizeHint()
+
+    def minimumSizeHint(self) -> QSize:
+        page = self.currentWidget()
+        return page.minimumSizeHint() if page is not None else super().minimumSizeHint()
+
+
+# the pictures of the sidebar's groups, as lines on a 20 x 20 square
+NAV_ICONS: Dict[str, List[List[tuple]]] = {
+    "Status": [[(3, 17), (3, 11)], [(8, 17), (8, 4)], [(13, 17), (13, 8)], [(18, 17), (18, 2)]],
+    "Risk register": [[(10, 2), (17, 5), (17, 10), (14, 15), (10, 18), (6, 15), (3, 10), (3, 5), (10, 2)]],
+    "Events and data": [[(2, 11), (6, 11), (9, 4), (12, 17), (15, 11), (18, 11)]],
+    "Calculations": [[(4, 2), (16, 2), (16, 18), (4, 18), (4, 2)], [(7, 6), (13, 6)], [(7, 11), (8, 11)],
+                     [(12, 11), (13, 11)], [(7, 15), (8, 15)], [(12, 15), (13, 15)]],
+    "Reporting": [[(4, 2), (12, 2), (16, 6), (16, 18), (4, 18), (4, 2)], [(7, 10), (13, 10)], [(7, 14), (13, 14)]],
+    "Setup": [[(2, 6), (18, 6)], [(2, 14), (18, 14)], [(7, 3), (7, 9)], [(13, 11), (13, 17)]]}
 
 
 class NavTree(QTreeWidget):
-    """The sidebar: the pages in groups that fold open and shut with a click on the group.
+    """
+    The sidebar: the pages in groups that fold open and shut with a click, and in a group its pages and perhaps some
+    submenus, given as (title, pages) among them. One group is open at a time, so that the list stays short.
 
     A page is still addressed by its row: its place in the flat list of pages, group after group,
     so ``setCurrentRow`` and ``currentRowChanged`` work as they did on the plain list."""
@@ -607,36 +621,74 @@ class NavTree(QTreeWidget):
         super().__init__()
         self.setHeaderHidden(True)
         self.setRootIsDecorated(False)
-        self.setIndentation(14)  # the pages a little in from their group
+        self.setIndentation(16)  # the pages a little in from their group
         self.setExpandsOnDoubleClick(False)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setFocusPolicy(Qt.NoFocus)
         self.on_toggle = on_toggle
         self._rows: List[QTreeWidgetItem] = []
         self._heads: List[QTreeWidgetItem] = []
+        self._subs: List[QTreeWidgetItem] = []
+        self._places: List[tuple] = []           # the menu as it is with every page: (parent, its items)
         self._usual: Optional[set] = None        # the pages shown when not all are
-        wanted = set(open_groups)
-        for title, pages in groups:
+        self._found: Optional[str] = None        # what is searched for
+        self._before: List[str] = []             # the groups open before the search
+
+        def fold(title: str) -> QTreeWidgetItem:
             head = QTreeWidgetItem([title])
             head.setFlags(Qt.ItemIsEnabled)          # opens and shuts; never the current page
             head.setData(0, Qt.UserRole, title)      # its English name, whatever the language shown
             head.setSizeHint(0, NAV_GROUP)
+            return head
+        for title, pages in groups:
+            head = fold(title)
             font = head.font(0)
             font.setBold(True)
             head.setFont(0, font)
+            head.setIcon(0, _nav_icon(title))
             self.addTopLevelItem(head)
             self._heads.append(head)
+            items = []
             for page in pages:
-                item = QTreeWidgetItem([page])
-                item.setSizeHint(0, NAV_ROW)
-                head.addChild(item)
-                self._rows.append(item)
-            head.setExpanded(title in wanted)
-            head.setIcon(0, _chevron(head.isExpanded()))
+                if isinstance(page, tuple):
+                    sub = fold(page[0])
+                    self._subs.append(sub)
+                    inside = [self._page(name) for name in page[1]]
+                    self._places.append((sub, inside))
+                    items.append(sub)
+                else:
+                    items.append(self._page(page))
+            self._places.insert(0, (head, items))    # a group before what is in it
+        self._arrange()
+        self._open(open_groups)
         self.itemClicked.connect(self._clicked)
         self.currentItemChanged.connect(self._changed)
-        self.itemExpanded.connect(lambda head: head.setIcon(0, _chevron(True)))
-        self.itemCollapsed.connect(lambda head: head.setIcon(0, _chevron(False)))
+
+    def _page(self, name: str) -> QTreeWidgetItem:
+        item = QTreeWidgetItem([name])
+        item.setSizeHint(0, NAV_ROW)
+        self._rows.append(item)
+        return item
+
+    def _arrange(self) -> None:
+        """Every page in its place, or, when only a few are shown, straight under their group without the submenus."""
+        here = self.currentItem()
+        self.blockSignals(True)
+        for parent in [*self._subs, *self._heads]:
+            parent.takeChildren()
+        for parent, items in self._places:
+            parent.addChildren(items)
+        if self._usual is not None and self._found is None:
+            for sub in self._subs:
+                sub.parent().addChildren(sub.takeChildren())
+        if here is not None:
+            self.setCurrentItem(here)
+        self.blockSignals(False)
+
+    def _open(self, titles: Iterable[str]) -> None:
+        wanted = set(titles)
+        for head in [*self._heads, *self._subs]:
+            head.setExpanded(head.data(0, Qt.UserRole) in wanted)
 
     def count(self) -> int:
         return len(self._rows)
@@ -651,31 +703,112 @@ class NavTree(QTreeWidget):
         one that is opened from elsewhere comes back (setCurrentRow).
         """
         self._usual = None if rows is None else set(rows)
-        wanted, here = set(open_groups), self.currentRow()
+        here = self.currentRow()
+        self._arrange()
         for row, item in enumerate(self._rows):
             item.setHidden(self._usual is not None and row not in self._usual and row != here)
-        for head in self._heads:
+        self._hide_empty()
+        if self._usual is None:
+            self._open(open_groups)
+            self._open_to(self.currentItem())
+        else:
+            self._open(head.data(0, Qt.UserRole) for head in self._heads)
+
+    def _hide_empty(self) -> None:
+        for head in [*self._subs, *self._heads]:
             head.setHidden(all(head.child(i).isHidden() for i in range(head.childCount())))
-            head.setExpanded(self._usual is not None or head.data(0, Qt.UserRole) in wanted
-                             or any(head.child(i) is self.currentItem() for i in range(head.childCount())))
+
+    def find(self, text: str) -> None:
+        """Only the pages with the text in their name, from every group; nothing to look for: as it was."""
+        text = text.strip().lower()
+        if not text:
+            if self._found is not None:
+                self._found = None
+                usual = self._usual
+                self.show_only(usual, self._before)
+            return
+        if self._found is None:
+            self._before = self.open_groups()
+            self._found = text
+            self._arrange()
+        self._found = text
+        for item in self._rows:
+            item.setHidden(text not in item.text(0).lower())
+        self._hide_empty()
+        for head in [*self._heads, *self._subs]:
+            head.setExpanded(True)
+
+    def first_found(self) -> int:
+        """The row of the first page a search shows, or -1."""
+        return next((i for i, item in enumerate(self._rows) if not item.isHidden()), -1)
 
     def setCurrentRow(self, row: int) -> None:
         item = self._rows[row]
         item.setHidden(False)
-        item.parent().setHidden(False)
-        item.parent().setExpanded(True)          # a page is never hidden in a shut group
+        parent = item.parent()
+        while parent is not None:
+            parent.setHidden(False)
+            parent = parent.parent()
+        self._open_to(item)          # a page is never hidden in a shut group
         self.setCurrentItem(item)
 
+    def _open_to(self, item: Optional[QTreeWidgetItem]) -> None:
+        """The groups an item is in, open; with every page shown the other groups shut."""
+        above = []
+        while item is not None and item.parent() is not None:
+            item = item.parent()
+            above.append(item)
+        for head in above:
+            head.setExpanded(True)
+        if above and self._usual is None and self._found is None:
+            for head in self._heads:
+                head.setExpanded(head is above[-1])
+
     def open_groups(self) -> List[str]:
-        """The open groups by their English names, so the choice survives a change of language."""
-        return [head.data(0, Qt.UserRole) for head in self._heads if head.isExpanded()]
+        """The open groups and submenus by their English names, so the choice survives a change of language."""
+        return [head.data(0, Qt.UserRole) for head in [*self._heads, *self._subs] if head.isExpanded()]
 
     def _clicked(self, item: QTreeWidgetItem, _column: int) -> None:
-        if item in self._heads:
-            item.setExpanded(not item.isExpanded())
-            if self.on_toggle is not None and self._usual is None:     # with few pages it is not the lasting choice
-                self.on_toggle(self.open_groups())
+        if item in self._heads or item in self._subs:
+            opens = not item.isExpanded()
+            item.setExpanded(opens)
+            if self._usual is None and self._found is None:     # with few pages it is not the lasting choice
+                if opens and item in self._heads:
+                    for head in self._heads:
+                        head.setExpanded(head is item)
+                if self.on_toggle is not None:
+                    self.on_toggle(self.open_groups())
 
     def _changed(self, current: Optional[QTreeWidgetItem], _previous: Any) -> None:
         if current in self._rows:
             self.currentRowChanged.emit(self._rows.index(current))
+
+    def drawBranches(self, painter: Any, rect: Any, index: Any) -> None:
+        """Nothing before the names: the selected page would otherwise be marked there too."""
+
+    def drawRow(self, painter: Any, option: Any, index: Any) -> None:
+        """A group and a submenu have an arrow at the right: down when open."""
+        super().drawRow(painter, option, index)
+        item = self.itemFromIndex(index)
+        if item not in self._heads and item not in self._subs:
+            return
+        x, y = self.viewport().width() - 22, option.rect.center().y() + 0.5
+        points = [(-4, -2), (0, 2), (4, -2)] if item.isExpanded() else [(-2, -4), (2, 0), (-2, 4)]
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(QPen(QColor(SIDEBAR_MUTED), 1.6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        painter.drawPolyline(QPolygonF([QPointF(x + a, y + b) for a, b in points]))
+        painter.restore()
+
+
+def _nav_icon(group: str) -> QIcon:
+    pix = QPixmap(40, 40)
+    pix.fill(Qt.transparent)
+    painter = QPainter(pix)
+    painter.setRenderHint(QPainter.Antialiasing)
+    painter.scale(2, 2)
+    painter.setPen(QPen(QColor(SIDEBAR_TEXT), 1.5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    for line in NAV_ICONS.get(group, []):
+        painter.drawPolyline(QPolygonF([QPointF(x, y) for x, y in line]))
+    painter.end()
+    return QIcon(pix)

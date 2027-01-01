@@ -30,7 +30,7 @@ def window(app, monkeypatch):
 
 
 def test_every_page_is_in_exactly_one_group(window):
-    names = [p for _, pages in window.GROUPS for p in pages]
+    names = [n for _, pages in window.GROUPS for p in pages for n in (p[1] if isinstance(p, tuple) else [p])]
     assert len(names) == len(set(names)) == len(window.pages) == window.nav.count()
     assert names == window.PAGES
 
@@ -44,6 +44,9 @@ def test_a_page_opens_its_shut_group_and_keeps_its_row(window):
     assert calc.isExpanded() and nav.currentRow() == row
     assert window.stack.currentWidget() is window.pages[row]
     assert window.stored == []                     # opening it for a page is not the user's choice
+    checks = nav._rows[row].parent()
+    assert checks.text(0) == "Checks of the estimates" and checks.isExpanded() and checks.parent() is calc
+    assert not nav._heads[0].isExpanded()          # one group open at a time
 
 
 def test_a_click_on_a_group_folds_it_and_is_remembered(window):
@@ -53,10 +56,58 @@ def test_a_click_on_a_group_folds_it_and_is_remembered(window):
     before = nav.currentRow()
     nav._clicked(status, 0)
     assert not status.isExpanded()
-    assert window.stored[-1] == ["Risk register"]
+    assert window.stored[-1] == []
     assert nav.currentRow() == before              # a group is never the current page
     nav._clicked(status, 0)
-    assert status.isExpanded() and window.stored[-1] == ["Status", "Risk register"]
+    assert status.isExpanded() and window.stored[-1] == ["Status"]
+    nav._clicked(nav._heads[1], 0)
+    assert window.stored[-1] == ["Risk register"] and not status.isExpanded()    # the others shut
+
+
+def test_a_submenu_folds_and_is_remembered_with_its_group(window):
+    nav = window.nav
+    nav._clicked(nav._heads[1], 0)
+    treatment = next(s for s in nav._subs if s.text(0) == "Treatment")
+    assert not treatment.isExpanded()
+    nav._clicked(treatment, 0)
+    assert window.stored[-1] == ["Risk register", "Treatment"]
+    nav._clicked(treatment, 0)
+    assert window.stored[-1] == ["Risk register"]
+
+
+@pytest.mark.parametrize("everything", [True, False])
+def test_a_search_finds_a_page_in_any_group_and_leaves_the_menu_as_it_was(window, everything):
+    window._show_pages(everything)
+    before = shown(window), window.nav.open_groups()
+    window.search.setText("ACC")
+    assert shown(window) == ["Acceptances"] and window.nav._subs[1].isExpanded()
+    window.search.clear()
+    assert (shown(window), window.nav.open_groups()) == before
+    window.search.setText("sensi")
+    window.search.returnPressed.emit()
+    assert window.PAGES[window.nav.currentRow()] == "Sensitivity" and window.search.text() == ""
+    window.search.setText("no such page")
+    window.search.returnPressed.emit()             # nothing found: nothing happens
+    assert window.PAGES[window.nav.currentRow()] == "Sensitivity" and shown(window) == []
+
+
+def test_every_page_is_in_the_go_to_menu(window):
+    def names(menu):
+        return [n for a in menu.actions() for n in (names(a.menu()) if a.menu() else [a.text()])]
+    go = next(a.menu() for a in window.menuBar().actions() if a.text() == "&Go to")
+    assert names(go) == window.PAGES
+    next(a for a in go.actions()[1].menu().actions() if a.text() == "Controls").trigger()
+    assert window.PAGES[window.nav.currentRow()] == "Controls"
+
+
+def test_the_window_fits_a_small_screen_and_only_the_page_shown_sets_its_size(app, window):
+    size = window.minimumSizeHint()
+    assert size.width() <= 700 and size.height() <= 700
+    wide = max(window.pages, key=lambda p: p.minimumSizeHint().width())
+    window.nav.setCurrentRow(0)
+    assert window.stack.minimumSizeHint().width() < wide.minimumSizeHint().width()
+    window.nav.setCurrentRow(window.pages.index(wide))
+    assert window.stack.minimumSizeHint() == wide.minimumSizeHint()
 
 
 def shown(window):
@@ -65,14 +116,16 @@ def shown(window):
 
 def test_the_usual_pages_first_and_all_with_one_click(app, window):
     window._show_pages(False)
-    assert shown(window) == [p for p in window.PAGES if p in window.USUAL] and len(window.USUAL) == 10
+    assert shown(window) == [p for p in window.PAGES if p in window.USUAL] and len(window.USUAL) == 11
     visible = [h for h in window.nav._heads if not h.isHidden()]
-    assert all(h.isExpanded() for h in visible) and "Calculations" not in [h.text(0) for h in visible]
+    assert all(h.isExpanded() for h in visible)
+    assert window.nav._rows[window.PAGES.index("Weak links")].parent().text(0) == "Calculations"   # no submenus here
     window.nav._clicked(visible[0], 0)             # folding one here does not change what is open among all pages
     assert window.stored == []
     window.all_pages.click()
     assert shown(window) == window.PAGES and window.stored == [True]
-    assert window.nav.open_groups() == ["Status", "Risk register"]
+    assert window.nav.open_groups() == ["Status"]
+    assert window.nav._rows[window.PAGES.index("Weak links")].parent().text(0) == "Further questions"
     window.all_pages.click()
     assert window.stored == [True, False] and window.all_pages.text() == "Show all pages"
 
@@ -94,6 +147,6 @@ def test_groups_are_remembered_by_their_english_names(app, window):
         heads = [h.text(0) for h in window.nav._heads]
         assert "Beregninger" in heads and "Opsætning" in heads
         window.nav._clicked(window.nav._heads[-1], 0)
-        assert window.stored[-1] == ["Status", "Risk register", "Setup"]
+        assert window.stored[-1] == ["Setup"]
     finally:
         i18n.set_language("en")

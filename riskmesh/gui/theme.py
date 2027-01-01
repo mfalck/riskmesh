@@ -89,9 +89,18 @@ QToolTip {{ background: {INK}; color: white; border: none; padding: 5px 8px; bor
 #Nav::item:selected {{ background: rgba(37, 99, 235, 0.22); color: white; border-left: 2px solid {ACCENT}; }}
 #Nav {{ show-decoration-selected: 0; }}
 #Nav::branch, #Nav::branch:selected, #Nav::branch:hover {{ background: transparent; border: none; }}
+#NavSearch {{ background: {SIDEBAR_HOVER}; color: white; border: 1px solid #26374f; border-radius: 6px; padding: 5px 8px; }}
+#NavSearch:focus {{ border: 1px solid {ACCENT}; }}
 #AllPages {{ color: {SIDEBAR_TEXT}; background: transparent; border: none; text-align: left; padding: 4px 18px; }}
 #AllPages:hover {{ color: white; }}
 #SidebarFooter {{ color: {SIDEBAR_MUTED}; font-size: 8pt; }}
+
+/* the way down to the unit shown */
+#Crumb {{ border: none; background: transparent; padding: 2px 6px; color: {ACCENT}; font-weight: 600; }}
+#Crumb:hover {{ text-decoration: underline; }}
+#Crumb:disabled {{ color: {INK}; background: transparent; border: none; }}
+
+#PageScroll, #PageScroll > QWidget > QStackedWidget {{ background: transparent; }}
 
 /* page header */
 #PageTitle {{ font-size: 15pt; font-weight: 600; color: {INK}; }}
