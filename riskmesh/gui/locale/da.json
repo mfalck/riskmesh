@@ -1879,6 +1879,8 @@
   "Before or after controls?": "Før eller efter kontroller?",
   "'{}' has one estimate: {} a year. Is it the loss before these controls, or with them in place?": "'{}' har ét estimat: {} om året. Er det tabet før disse kontroller, eller med dem på plads?",
   "Before: their effect is counted, and the loss after controls becomes {}. With them in place: no figure changes.": "Før: Deres virkning regnes med, og tabet efter kontroller bliver {}. Med dem på plads: Ingen tal ændres.",
+  "Before: no figure changes now, because none of them is concluded to work in AssuranceMesh. Their effect is counted once they are. With them in place: no figure changes, now or then.": "Før: Ingen tal ændres nu, fordi AssuranceMesh ikke konkluderer, at nogen af dem virker. Deres virkning regnes med, når det er konkluderet. Med dem på plads: Ingen tal ændres, hverken nu eller da.",
+  "Not counted until AssuranceMesh concludes that they work: {}.": "Regnes ikke med, før AssuranceMesh konkluderer, at de virker: {}.",
   "Before the controls": "Før kontrollerne",
   "With them in place": "Med dem på plads",
   "Decide later": "Afgør det senere",

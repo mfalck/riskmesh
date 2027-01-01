@@ -1549,8 +1549,15 @@ def _residual_check(args, svc: RiskService) -> int:
                 print(f"Error: no risk called {name!r}", file=sys.stderr)
                 return 1
             if before:
+                controls: List[Dict[str, Any]] = next((r["controls"] for r in svc.uncounted_controls() if r["risk_id"] == risk.id), [])
                 svc.count_controls(risk.id)
-                print(f"The controls' effect is built into the estimate after controls of '{risk.name}'.")
+                waiting = [c["name"] for c in controls if not c["counts"]]
+                if len(waiting) < len(controls):
+                    print(f"The controls' effect is built into the estimate after controls of '{risk.name}'.")
+                else:
+                    print(f"Noted: the estimate of '{risk.name}' is from before its controls. No figure changed.")
+                if waiting:
+                    print(f"Not counted until AssuranceMesh concludes that they work: {', '.join(waiting)}.")
             else:
                 svc.controls_in_estimate(risk.id)
                 print(f"Noted: the estimate of '{risk.name}' was made with its controls in place. No figure changed.")

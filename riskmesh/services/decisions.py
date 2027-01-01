@@ -1425,7 +1425,8 @@ class Decisions(ServiceCore):
         Risks with implemented controls whose effect is not in their estimate after controls, because the risk has
         only one estimate and nobody has said what that is: the loss before the controls (count_controls builds them
         in) or with them in place (controls_in_estimate). Until then before and after are the same figure, which
-        does not mean that the controls remove nothing. `said`: who told that they are in the estimate. Only reads.
+        does not mean that the controls remove nothing. `said`: who told that they are in the estimate. `counts` on a
+        control: whether its effect counts now (not while AssuranceMesh does not conclude that it works). Only reads.
         """
         controls = [c for c in self.repo.list(Control)
                     if c.implementation_status == "IMPLEMENTED" and self._has_direct(c) and (c.in_place or 0.0) < 1]
@@ -1454,7 +1455,8 @@ class Decisions(ServiceCore):
                 continue
             out.append({"risk_id": risk.id, "risk": risk.name, "estimate": round(estimate, 2),
                         "with_controls": round(counted, 2), "said": told,
-                        "controls": [{"id": c.id, "name": c.name} for c in sorted(acting, key=lambda c: c.name.lower())]})
+                        "controls": [{"id": c.id, "name": c.name, "counts": credit(c) > 0}
+                                     for c in sorted(acting, key=lambda c: c.name.lower())]})
         return out
 
     def _uncounted(self, risk_id: str) -> Dict[str, Any]:
