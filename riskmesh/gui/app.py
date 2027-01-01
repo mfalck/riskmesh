@@ -8,21 +8,23 @@ import zipfile
 from typing import Optional
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QAction
+from PySide6.QtGui import QAction, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
+    QFrame,
     QHBoxLayout,
     QInputDialog,
     QLabel,
+    QLineEdit,
     QListWidget,
     QMainWindow,
     QMessageBox,
     QProgressDialog,
     QPushButton,
-    QStackedWidget,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
@@ -70,27 +72,30 @@ from .pages import (
 )
 from .questions import CommonCausesPage, ExpertWeightsPage, LateFixesPage, ReverseStressPage, WeakLinksPage
 from .theme import brand_pixmap
+from .unit_risks import UnitRisksPage
 from .views import AggregationPage, ConsequencesPage, HeatMapPage, InformationPage, OwnersPage, SensitivityPage
-from .widgets import DependenceBox, NavTree, guarded
+from .widgets import DependenceBox, NavTree, PageStack, guarded
 
 
 class MainWindow(QMainWindow):
-    # the pages in the sidebar, in groups that fold; PAGES is the same pages in one list
-    GROUPS = [("Status", ["Overview", "Heat map", "Matrix", "Owners"]),
-              ("Risk register", ["Risks", "Objectives", "Controls", "Insurance", "Acceptances", "Threats",
-                                 "Third parties", "Dependencies", "Drivers", "KRIs"]),
+    # the pages in the sidebar, in groups that fold; a (title, pages) among a group's pages is a submenu
+    GROUPS = [("Status", ["Overview", "Risks by unit", "Heat map", "Matrix", "Owners"]),
+              ("Risk register", ["Risks", "Controls", "Third parties", "KRIs", "Objectives",
+                                 ("Causes", ["Threats", "Drivers", "Dependencies"]),
+                                 ("Treatment", ["Insurance", "Acceptances"])]),
               ("Events and data", ["Incidents", "Risk events", "Findings", "Data", "Reference data"]),
-              ("Calculations", ["Analysis", "Aggregation", "Sensitivity", "Worth knowing", "Non-monetary", "Scenarios",
-                                "Appetite", "Forecast checks", "Sandboxes"]),
-              ("Further questions", ["What breaks the limit", "Weak links", "Fixed too late", "Common causes",
-                                     "Weight of the experts"]),
+              ("Calculations", ["Analysis", "Aggregation", "Appetite", "Scenarios", "Non-monetary",
+                                ("Further questions", ["What breaks the limit", "Weak links", "Fixed too late",
+                                                       "Common causes", "Weight of the experts"]),
+                                ("Checks of the estimates", ["Sensitivity", "Worth knowing", "Forecast checks"])]),
               ("Reporting", ["Reports", "Decisions", "Decision log"]),
-              ("Setup", ["Organisation", "Users", "Audit log"])]
-    OPEN_GROUPS = ("Status", "Risk register")  # open until the user chooses otherwise
-    PAGES = [page for _, pages in GROUPS for page in pages]
+              ("Setup", ["Organisation", "Users", "Audit log", "Sandboxes"])]
+    OPEN_GROUPS = ("Status",)  # open until the user chooses otherwise
+    # the same pages in one list
+    PAGES = [name for _, pages in GROUPS for page in pages for name in (page[1] if isinstance(page, tuple) else [page])]
     # what most need from day to day; the others are one click away (Show all pages)
-    USUAL = ("Overview", "Risks", "Controls", "Third parties", "KRIs", "Incidents", "Findings", "Weak links", "Reports",
-             "Organisation")
+    USUAL = ("Overview", "Risks by unit", "Risks", "Controls", "Third parties", "KRIs", "Incidents", "Findings",
+             "Weak links", "Reports", "Organisation")
 
     def __init__(self, settings: Settings, svc=None, user=None):
         super().__init__()
@@ -113,10 +118,11 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         sidebar = self._build_sidebar()
-        self.stack = QStackedWidget()
+        self.stack = PageStack()
         defaults = {"engine": settings.engine, "n_trials": settings.n_trials, "seed": settings.seed}
         made = {"Overview": DashboardPage(self.svc, self.refresh_all),
                 "Organisation": OrganisationPage(self.svc, self.refresh_all),
+                "Risks by unit": UnitRisksPage(self.svc, self.refresh_all),
                 "Matrix": MatrixPage(self.svc, self.refresh_all),
                 "Objectives": ObjectivesPage(self.svc, self.refresh_all),
                 "Risks": RisksPage(self.svc, self.refresh_all), "Heat map": HeatMapPage(self.svc, self.refresh_all),
@@ -153,6 +159,7 @@ class MainWindow(QMainWindow):
                 "Sandboxes": SandboxesPage(self.svc, self.refresh_all, settings, self.open_sandbox),
                 "Audit log": AuditPage(self.svc, self.refresh_all), "Users": UsersPage(self.svc, self.refresh_all)}
         self.pages = [made[name] for name in self.PAGES]
+        made["Risks by unit"].open_risk = self.open_risk
         for p in self.pages:
             self.stack.addWidget(p)
         body = QWidget()
@@ -164,7 +171,12 @@ class MainWindow(QMainWindow):
         self.demo_banner.setStyleSheet("background: #fef3c7; color: #78350f; border: 1px solid #b45309; "
                                        "border-radius: 6px; padding: 6px 10px; font-weight: 600;")
         body_layout.addWidget(self.demo_banner)
-        body_layout.addWidget(self.stack)
+        scroll = QScrollArea()           # bars only where the page shown does not fit the window
+        scroll.setObjectName("PageScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setWidget(self.stack)
+        body_layout.addWidget(scroll)
         layout.addWidget(sidebar)
         layout.addWidget(body, 1)
         self.setCentralWidget(central)
@@ -181,7 +193,7 @@ class MainWindow(QMainWindow):
         sidebar = QWidget()
         sidebar.setObjectName("Sidebar")
         sidebar.setAttribute(Qt.WA_StyledBackground, True)
-        sidebar.setFixedWidth(200)
+        sidebar.setFixedWidth(224)
         column = QVBoxLayout(sidebar)
         column.setContentsMargins(0, 14, 0, 10)
         column.setSpacing(10)
@@ -203,9 +215,21 @@ class MainWindow(QMainWindow):
         brand.addWidget(mark)
         brand.addLayout(names, 1)
         column.addLayout(brand)
+        self.search = QLineEdit()
+        self.search.setObjectName("NavSearch")
+        self.search.setPlaceholderText("Find a page (Ctrl+K)")
+        self.search.setClearButtonEnabled(True)
+        self.search.setFocusPolicy(Qt.ClickFocus)        # not where one starts
+        around = QHBoxLayout()
+        around.setContentsMargins(14, 0, 14, 0)
+        around.addWidget(self.search)
+        column.addLayout(around)
         self.nav = NavTree(self.GROUPS, self._open_groups(), self._store_open_groups)
         self.nav.setObjectName("Nav")
         column.addWidget(self.nav, 1)
+        self.search.textChanged.connect(self.nav.find)
+        self.search.returnPressed.connect(self._open_found)
+        QShortcut(QKeySequence("Ctrl+K"), self, self._focus_search)
         self.all_pages = QPushButton()
         self.all_pages.setObjectName("AllPages")
         self.all_pages.setFlat(True)
@@ -226,7 +250,8 @@ class MainWindow(QMainWindow):
         from PySide6.QtCore import QSettings
         stored = QSettings("RiskMesh", "RiskMesh").value("sidebar/open")
         if isinstance(stored, str):
-            names = {title for title, _ in self.GROUPS}
+            names = {title for title, _ in self.GROUPS} | {p[0] for _, pages in self.GROUPS for p in pages
+                                                           if isinstance(p, tuple)}
             return [g for g in stored.split("|") if g in names]
         return list(self.OPEN_GROUPS)
 
@@ -234,7 +259,34 @@ class MainWindow(QMainWindow):
         """Every page in the sidebar, or the usual ones."""
         self.showing_all = everything
         self.nav.show_only(None if everything else [self.PAGES.index(p) for p in self.USUAL], self._open_groups())
+        self.search.clear()
         self.all_pages.setText(tr("Show fewer pages") if everything else tr("Show all pages"))
+
+    def _focus_search(self) -> None:
+        self.search.setFocus()
+        self.search.selectAll()
+
+    def _open_found(self) -> None:
+        """Enter in the search: to the first page found, and the menu as it was."""
+        row = self.nav.first_found() if self.search.text().strip() else -1
+        if row >= 0:
+            self.search.clear()
+            self.nav.setCurrentRow(row)
+
+    def open_page(self, name: str) -> None:
+        self.nav.setCurrentRow(self.PAGES.index(name))
+
+    def open_risk(self, risk_id: str) -> None:
+        """One risk on the Risks page, whatever was searched for there."""
+        page = self.pages[self.PAGES.index("Risks")]
+        page.search.clear()
+        page.unit.setCurrentIndex(0)
+        self.open_page("Risks")
+        for i in range(page.table.rowCount()):
+            if page.table.item(i, 0).data(Qt.UserRole) == risk_id:
+                page.table.selectRow(i)
+                page.table.scrollToItem(page.table.item(i, 0))
+                return
 
     def _choose_pages(self, everything: bool) -> None:
         self._show_pages(everything)
@@ -351,6 +403,13 @@ class MainWindow(QMainWindow):
             if slot == self.switch_workspace and len(self.settings.workspace_ids()) < 2:
                 action.setEnabled(False)  # only the default workspace is configured
             file_menu.addAction(action)
+        go_menu = self.menuBar().addMenu("&Go to")      # every page, whatever the sidebar shows
+        for group, pages in self.GROUPS:
+            menu = go_menu.addMenu(group)
+            for page in pages:
+                inner = menu.addMenu(page[0]) if isinstance(page, tuple) else menu
+                for name in page[1] if isinstance(page, tuple) else [page]:
+                    inner.addAction(name).triggered.connect(lambda _=False, to=name: self.open_page(to))
         calc_menu = self.menuBar().addMenu("&Calculation")
         self.full_action = QAction("Simulate dependence while browsing", self)
         self.full_action.setCheckable(True)
