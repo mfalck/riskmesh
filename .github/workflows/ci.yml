@@ -25,7 +25,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - run: pip install -e ".[dev]" pytest-github-actions-annotate-failures
-      - run: python -m ruff check riskmesh tests
+      - run: python -m ruff check riskmesh mesh_erm_eval tests
       - run: python -m mypy
       - run: python -m pytest -q -rf
 

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Untidy sheets and expert ratings (`mesh_erm_eval`)
+
+- **A new command, `mesh-erm-eval`**: reads losses, expert ratings, declarations
+  and links from Excel and CSV files with changing headings, and findings and
+  declarations from AssuranceMesh. A row that cannot be read for certain goes to
+  quarantine with the reason. It gives robust measures of the losses, how far the
+  experts agree, single points of failure, and flags for a person, e.g. a risk
+  rated low while a finding behind it is open. The year's losses come from
+  RiskMesh's own engine, and every step is in a trail. See
+  [mesh_erm_eval/README.md](mesh_erm_eval/README.md). RiskMesh's own figures and
+  data are not changed by it.
+
 ### Security
 
 - A database password is hidden in more cases when an address is shown (CoreMesh 0.2.2).
