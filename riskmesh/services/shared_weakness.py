@@ -4,20 +4,29 @@ why. Stated by a person; the degree is a judgement. The estimates in the registe
 controls share is put on where the risks enter the calculations, so it is gone again when it is deleted.
 """
 
+import math
 from collections import defaultdict
-from typing import TYPE_CHECKING, Any, Dict, FrozenSet, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
 
 from ..domain import analytic, risk_model
+from ..domain import common_failure as cf
 from ..domain import shared as sh
 from ..domain.calibration import same_spec
 from ..domain.consequences import Severity
 from ..domain.errors import ConflictError, ValidationError
-from ..domain.models import Control, Risk, SharedWeakness, Supplier
+from ..domain.models import Control, Driver, Risk, SharedWeakness, Supplier
 from .control_assurance import credit
 from .core import ServiceCore
+from .decisions import _already_in
 
 NOTE = ("The degree is a judgement, not a measurement: 0 is controls that fail independently, 1 is controls that "
         "always fail together, so that only the strongest counts.")
+
+
+FAILURE_NOTE = ("In a year it happens, none of these controls helps on any risk, for the whole year. The estimates after "
+                "controls are taken to be for a year when the controls work, so the failures come on top. A control's failure "
+                "rate and a loss fitted to what happened may hold some of it already; what a control does through a driver is "
+                "not included.")
 
 
 class SharedWeaknesses(ServiceCore):
@@ -30,13 +39,27 @@ class SharedWeaknesses(ServiceCore):
         def _effect(c: Control) -> Tuple[float, float]: ...
         @staticmethod
         def _has_direct(c: Control) -> bool: ...
+        def _counts_in(self, c: Control, drivers: Dict[str, Driver], uncounted: Set[Tuple[str, str]]
+                       ) -> Tuple[List[str], Optional[str]]: ...
+        def uncounted_controls(self) -> List[Dict[str, Any]]: ...
+        def _scoped_risks(self, scope: Optional[str]) -> List[Risk]: ...
+        def _open_units(self) -> List[Any]: ...
+        def correlation_pairs(self, risk_ids: Any = None) -> List[Tuple[str, str, float]]: ...
+        def _remembered(self, kind: str, params: Dict[str, Any], unit_id: Optional[str], calculate: Any) -> Any: ...
+        def _totals_alike(self, cases: Any, units: Dict[str, Dict[str, Any]], residual: bool, n_trials: int, seed: int
+                          ) -> Tuple[List[Dict[str, float]], str]: ...
 
     def _validate_shared(self, e: Any) -> bool:
         if not isinstance(e, SharedWeakness):
             return False
         self._name(e, "Shared weakness")
         e.control_ids = list(dict.fromkeys(e.control_ids or []))
-        if isinstance(e.degree, bool) or not isinstance(e.degree, (int, float)) or not 0 < e.degree <= 1:
+        if e.chance is not None:
+            if isinstance(e.chance, bool) or not isinstance(e.chance, (int, float)) or not 0 < e.chance < 1:
+                raise ValidationError("chance must be above 0 and below 1 (0.05: about one year in 20).")
+            e.chance = float(e.chance)
+        degree = e.degree if not isinstance(e.degree, bool) and isinstance(e.degree, (int, float)) else -1
+        if not (0 < degree <= 1 or (degree == 0 and e.chance is not None)):
             raise ValidationError("degree must be above 0 and at most 1 (1: the controls always fail together).")
         e.reason = str(e.reason or "").strip()
         if not e.reason:
@@ -46,8 +69,9 @@ class SharedWeaknesses(ServiceCore):
     def _check_shared(self, e: SharedWeakness) -> None:
         """What needs the other data. A deleted control may leave a group with one, which then does nothing."""
         ids = set(e.control_ids or [])
-        if len(ids) < 2:
-            raise ValidationError("A shared weakness needs at least two controls.")
+        if len(ids) < 2 and (not ids or e.chance is None):
+            raise ValidationError("A shared weakness needs at least two controls, or one and the chance that it fails "
+                                  "in a year.")
         for other in self.repo.list(SharedWeakness):
             both = ids & set(other.control_ids)
             if other.id != e.id and both:
@@ -110,6 +134,41 @@ class SharedWeaknesses(ServiceCore):
                         s["present"].append(c.id)
         for s in out.values():
             s["present"].sort()
+        return out
+
+    def _failure_links(self, leave_out: FrozenSet[str] = frozenset()) -> Dict[str, Dict[str, Any]]:
+        """risk id -> the years when its controls fail together (domain/common_failure.py), for weaknesses with a chance."""
+        weaknesses = [w for w in sorted(self.repo.list(SharedWeakness), key=lambda w: w.id)
+                      if w.chance and w.id not in leave_out]
+        if not weaknesses:
+            return {}
+        controls = {c.id: c for c in self.repo.list(Control)
+                    if c.implementation_status != "RETIRED" and credit(c) and self._has_direct(c)}
+        uncounted = {(r["risk_id"], c["id"]) for r in self.uncounted_controls() if not r["said"] for c in r["controls"]}
+        risks = {r.id: r for r in self.repo.list(Risk)}
+        out: Dict[str, Dict[str, Any]] = {}
+        taken: set = set()
+        for w in weaknesses:
+            mine = [controls[i] for i in w.control_ids if i in controls and i not in taken]
+            taken.update(w.control_ids)
+            groups: Dict[str, Dict[str, Any]] = {}
+            for c in mine:
+                in_figures = self._counts_in(c, {}, uncounted)[0] if c.implementation_status == "IMPLEMENTED" else []
+                how = {"effect": list(self._effect(c)), "failure_rate": c.failure_rate or 0.0,
+                       "events": list((c.built_in or {}).get("event_ids") or c.event_ids)}
+                for rid in dict.fromkeys([*c.risk_ids, *in_figures]):
+                    if rid not in risks:
+                        continue
+                    g = groups.setdefault(rid, {"id": w.id, "chance": w.chance, "controls": {}, "present": []})
+                    g["controls"][c.id] = how
+                    if rid in in_figures:
+                        g["present"] = sorted([*g["present"], c.id])
+            for rid, g in groups.items():
+                out.setdefault(rid, {"groups": [], "bounded": not risks[rid].estimates_after_controls})["groups"].append(g)
+        already = _already_in(list(controls.values()))
+        for rid, x in out.items():     # the estimate before controls has these in it too: it is no upper limit
+            if already.get(rid, set()) & {c for g in x["groups"] for c in g["present"]}:
+                x["bounded"] = False
         return out
 
     def _built_into(self, risk: Risk) -> FrozenSet[str]:
@@ -181,6 +240,58 @@ class SharedWeaknesses(ServiceCore):
         return {"weaknesses": [self._shared_row(w, controls, risks, links, *losses) for w in weaknesses],
                 "total": {"stated": total(stated), "independent": total(apart), "together": total(together)},
                 "note": NOTE}
+
+    def common_failure_report(self, n_trials: int = 100_000, seed: int = 42) -> Dict[str, Any]:
+        """
+        For each weakness with a chance: the risks it hits with their loss in an ordinary year and in a year it
+        happens, and the total's mean, P90 and P99 with that failure only (`with_only`), drivers and correlations
+        included. `all`: without any of them and with all. Remembered while the data is unchanged; nothing is stored.
+        """
+        if not 1_000 <= n_trials <= 1_000_000:
+            raise ValidationError("n_trials must be between 1,000 and 1,000,000.")
+        return self._remembered("common failures", {"n_trials": n_trials, "seed": seed}, None,
+                                lambda: self._common_failures(n_trials, seed))
+
+    def _common_failures(self, n_trials: int, seed: int) -> Dict[str, Any]:
+        weaknesses = [w for w in self.list_shared_weaknesses() if w.chance]
+        risks = self._scoped_risks(None)
+        out: Dict[str, Any] = {"weaknesses": [], "all": None, "source": None, "note": FAILURE_NOTE}
+        if not weaknesses or not risks:
+            return out
+        g = self._graph()
+        with_all = {r.id: self.engine_risk(r, g) for r in risks}
+
+        def without(ids: FrozenSet[str]) -> Dict[str, Dict[str, Any]]:
+            left = {**g, "failure_links": self._failure_links(ids)}
+            return {r.id: self.engine_risk(r, left) for r in risks}
+        none = without(frozenset(w.id for w in weaknesses))
+        hit = [w for w in weaknesses if any(x["id"] == cf.PREFIX + w.id for r in with_all.values() for x in cf.links(r, True))]
+        pairs = self.correlation_pairs([r.id for r in risks])
+        totals: List[Dict[str, float]] = []
+        if hit:
+            states = [with_all, none] + ([without(frozenset(x.id for x in weaknesses if x is not w)) for w in hit] if len(hit) > 1 else [])
+            totals, out["source"] = self._totals_alike([(s, pairs) for s in states],
+                                                       {u.id: u.to_dict() for u in self._open_units()}, True, n_trials, seed)
+            out["all"] = {"without": totals[1], "with": totals[0]}
+        controls = {c.id: c for c in self.repo.list(Control)}
+        for w in weaknesses:
+            rows: List[Dict[str, Any]] = []
+            for r in risks:
+                link = next((x for x in cf.links(with_all[r.id], True) if x["id"] == cf.PREFIX + w.id), None)
+                if link is None:
+                    continue
+                n = none[r.id]
+                loss = risk_model.expected_annual_loss(n.get("residual_frequency") or n["frequency"], Severity.from_risk(n, True))
+                present = next(x["present"] for x in with_all[r.id]["failures"]["groups"] if x["id"] == w.id)
+                rows.append({"id": r.id, "name": r.name, "controls": [controls[c].name for c in present],
+                             "loss": loss, "loss_when_failed": loss * math.exp(link["f"] + link["i"]),
+                             "from_data": bool(self._from_data(r))})
+            rows.sort(key=lambda x: x["loss"] - x["loss_when_failed"])
+            out["weaknesses"].append({
+                "id": w.id, "name": w.name, "chance": w.chance, "once_in_years": 1.0 / float(w.chance or 1.0), "risks": rows,
+                "loss_when_failed": sum(x["loss_when_failed"] - x["loss"] for x in rows),
+                "with_only": None if w not in hit else totals[2 + hit.index(w)] if len(hit) > 1 else totals[0]})
+        return out
 
     def _shared_row(self, w: SharedWeakness, controls: Dict[str, Control], risks: Dict[str, Risk],
                     links: Dict[str, Dict[str, Any]], stated: Dict[str, float], apart: Dict[str, float],

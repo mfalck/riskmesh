@@ -10,7 +10,7 @@ from contextvars import ContextVar
 from datetime import date
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
-from ..domain import analytic, audit, risk_model
+from ..domain import analytic, audit, common_failure, risk_model
 from ..domain import dependence as copulas
 from ..domain.errors import NotFoundError, ValidationError
 from ..domain.models import BusinessUnit, Customer, Risk
@@ -19,6 +19,12 @@ from .core import ServiceCore, _package_version
 log = logging.getLogger(__name__)
 # the copula of the calculation this thread is in (None: the one chosen), see RiskService._with_copula
 _PINNED_COPULA: ContextVar[Optional[copulas.Copula]] = ContextVar("riskmesh_copula", default=None)
+
+
+# How far every pair of risks is moved from what is stated towards always having their bad years together.
+STRONGER = (0.0, 0.1, 0.25, 0.5)
+STRONGER_NOTE = ("Nobody can measure how much rare events hang together. If a small step raises the P99 a lot, the P99 rests on "
+                 "that assumption: say so when you report it. The steps change no other figure.")
 
 
 class Quantification(ServiceCore):
@@ -451,10 +457,51 @@ class Quantification(ServiceCore):
                                   dependent, any(rho < 0 for _, _, rho in pairs),
                                   copula=self.copula if pairs else None)
         report["residual"] = residual
+        report["stronger"] = self._stronger(engine, pairs, units, residual, n_trials, seeds[0])
         if exact is None and dependent:
             report["notes"].append("The modelled figures are the average of the seeds, because the dependence "
                                    f"cannot be calculated exactly here ({why[:1].lower() + why[1:].rstrip('.')}).")
         return report
+
+    def _total_with(self, engine: Dict[str, Dict[str, Any]], pairs: Sequence[Tuple[str, str, float]],
+                    residual: bool) -> Dict[str, float]:
+        """The total's figures with the dependence, without simulation (AccuracyError when it cannot be done)."""
+        from ..domain.conditional import Joint
+        caps = analytic.binding_caps(engine, residual)
+        if caps:
+            raise analytic.AccuracyError("An annual cap on penalties joins the risks behind it.")
+        s = Joint(engine, residual, pairs, self.copula).total(engine).statistics((90, 99))
+        return {k: float(s[k]) for k in ("mean", "p90", "p99", "tvar99")}
+
+    def _total_simulated(self, engine: Dict[str, Dict[str, Any]], pairs: Sequence[Tuple[str, str, float]],
+                         units: Dict[str, Dict[str, Any]], residual: bool, n_trials: int, seed: int) -> Dict[str, float]:
+        s = risk_model.run_simulation(engine, units, n_trials=n_trials, seed=seed, residual=residual,
+                                      correlations=list(pairs), copula=self.copula).report()["total"]
+        return {k: float(s[k]) for k in ("mean", "p90", "p99", "tvar99")}
+
+    def _totals_alike(self, cases: Sequence[Tuple[Dict[str, Dict[str, Any]], Sequence[Tuple[str, str, float]]]],
+                      units: Dict[str, Dict[str, Any]], residual: bool, n_trials: int, seed: int
+                      ) -> Tuple[List[Dict[str, float]], str]:
+        """The total of each (risks, correlations), all exactly or all simulated with the same draws, and which."""
+        try:
+            return [self._total_with(e, p, residual) for e, p in cases], "exact"
+        except (analytic.AccuracyError, ValueError):
+            return [self._total_simulated(e, p, units, residual, n_trials, seed) for e, p in cases], "simulation"
+
+    def _stronger(self, engine: Dict[str, Dict[str, Any]], pairs: Sequence[Tuple[str, str, float]],
+                  units: Dict[str, Dict[str, Any]], residual: bool, n_trials: int, seed: int) -> Optional[Dict[str, Any]]:
+        """
+        What the total would be if the risks had their bad years together more than stated: every pair moved a share of
+        the way to full correlation (dependence.strengthened). Changes no other figure. None with one risk only.
+        """
+        if len(engine) < 2:
+            return None
+        found, source = self._totals_alike([(engine, copulas.strengthened(list(engine), pairs, s)) for s in STRONGER],
+                                           units, residual, n_trials, seed)
+        base = found[0]
+        steps = [{"share": s, **row, **{f"{k}_change": (row[k] / base[k] - 1.0) if base[k] > 0 else None
+                                        for k in ("p90", "p99", "tvar99")}} for s, row in zip(STRONGER, found)]
+        return {"steps": steps, "source": source, "note": STRONGER_NOTE}
 
     def dependence(self, unit_id: Optional[str] = None) -> Optional[str]:
         """What makes the risks (of a unit, with the units below it) depend on each other, or None."""
@@ -516,6 +563,8 @@ class Quantification(ServiceCore):
         what = []
         if any(float(link.get("sigma") or 0) > 0 for d in engine.values() for link in d.get("drivers") or []):
             what.append("the drivers' variation from year to year")
+        if any(common_failure.links(d, True) for d in engine.values()):
+            what.append("the years when controls fail together")
         if self.correlation_pairs([r.id for r in risks]):
             what.append("the correlations" if self.copula.is_default else f"the correlations ({self.copula.name()})")
         return f"Exact, with {' and '.join(what)} ({why})."
@@ -546,6 +595,9 @@ class Quantification(ServiceCore):
             reasons.append(f"{len(pairs)} pairs of risks are correlated")
         if varying:
             reasons.append(f"{varying} risks depend on drivers that vary from year to year")
+        failing = sum(bool(common_failure.links(d, True)) for d in engine.values())
+        if failing:
+            reasons.append(f"{failing} {'risk gets' if failing == 1 else 'risks get'} worse in the years when controls fail together")
         caps = self._binding_caps(engine)
         if caps:
             reasons.append(f"the annual cap on the penalties to {', '.join(caps)} can be reached")
@@ -626,6 +678,8 @@ class Quantification(ServiceCore):
             notes.append("The correlations between risks are left out of the approximation.")
         if any(float(link.get("sigma") or 0) > 0 for d in engine.values() for link in d.get("drivers") or []):
             notes.append("The drivers' variation from year to year is left out of the approximation.")
+        if residual and any(common_failure.links(d, True) for d in engine.values()):
+            notes.append("The years when controls fail together are in the mean only, not in the approximation's tail.")
         if compare:
             if not 100 <= n_trials <= 1_000_000:
                 raise ValidationError("n_trials must be between 100 and 1,000,000.")

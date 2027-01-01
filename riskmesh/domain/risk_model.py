@@ -42,7 +42,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 import numpy as np
 from scipy import stats
 
-from . import concentration
+from . import common_failure, concentration
 from .errors import ValidationError
 
 Z90 = stats.norm.ppf(0.9)  # ~1.2816
@@ -900,12 +900,17 @@ def driver_multipliers(links: List[Dict[str, Any]], shocks: Dict[str, np.ndarray
     sigma (log-scale spread) and the sensitivities f and i; the multiplier of one link is
     exp(s*sigma*Z - (s*sigma)^2/2), so on average it is 1 (frequency times loss together, too): the
     drivers' levels are already in the specs, the variation only makes the years differ - together
-    for all risks of a driver.
+    for all risks of a driver. A link with a chance "p" is a failure of controls (common_failure.py).
     """
     log_f = np.zeros(n_trials)
     log_i = np.zeros(n_trials)
     for link in links:
         z = shocks[link["id"]]
+        if "p" in link:      # controls that fail together: it happens in the year or it does not
+            more_f, more_i = common_failure.multipliers(link, z > stats.norm.isf(float(link["p"])))
+            log_f += more_f
+            log_i += more_i
+            continue
         af = float(link.get("f") or 0.0) * float(link["sigma"])
         ai = float(link.get("i") or 0.0) * float(link["sigma"])
         log_f += af * z - af * af / 2
@@ -1450,9 +1455,11 @@ def simulate_each(risks: Dict[str, Dict[str, Any]], n_trials: int, seed: Optiona
     waiting: Dict[str, np.ndarray] = {}
     waiting_parts: Dict[str, Dict[str, np.ndarray]] = {}
     shocks: Dict[str, np.ndarray] = {}   # one standard normal per driver and simulated year
-    for risk in risks.values():
-        for link in risk.get("drivers") or []:
-            if link["id"] not in shocks and float(link.get("sigma") or 0) > 0:
+    moved_by = {rid: [x for x in r.get("drivers") or [] if float(x.get("sigma") or 0) > 0] + common_failure.links(r, residual)
+                for rid, r in risks.items()}
+    for mine in moved_by.values():
+        for link in mine:
+            if link["id"] not in shocks:
                 d_rng = (np.random.default_rng([seed, _stable_key("driver:" + link["id"])])
                          if seed is not None else shared_rng)
                 shocks[link["id"]] = (stats.norm.ppf(stratified(batch_edges(n_trials), d_rng)) if stratify
@@ -1465,7 +1472,7 @@ def simulate_each(risks: Dict[str, Dict[str, Any]], n_trials: int, seed: Optiona
         # change the random numbers drawn for the others.
         rng = (np.random.default_rng([seed, _stable_key(risk_id)])
                if seed is not None else shared_rng)
-        links = [link for link in risk.get("drivers") or [] if link["id"] in shocks]
+        links = moved_by[risk_id]
         multipliers = driver_multipliers(links, shocks, n_trials) if links else None
         events = expected_count(freq, n_trials)
         if split and events > PIECE_EVENTS:
@@ -1495,7 +1502,7 @@ def simulate_each(risks: Dict[str, Dict[str, Any]], n_trials: int, seed: Optiona
     rng = np.random.default_rng([seed, _stable_key("correlation")]) if seed is not None else shared_rng
     def key_of(risk_id: str) -> Optional[np.ndarray]:
         """The risk's yearly multiplier of its expected loss, from its varying drivers."""
-        links = [link for link in risks[risk_id].get("drivers") or [] if link["id"] in shocks]
+        links = moved_by[risk_id]
         if not links:
             return None
         log_f, log_i = (np.log(m) for m in driver_multipliers(links, shocks, n_trials))

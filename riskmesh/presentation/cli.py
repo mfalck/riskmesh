@@ -192,20 +192,22 @@ def _shared_weaknesses(args, svc: RiskService) -> int:
     if args.delete:
         svc.delete_shared_weakness(_named(svc.list_shared_weaknesses(), args.delete, "shared weakness"))
     if args.add:
-        if args.degree is None or not args.because:
-            raise ValidationError("Give --degree (above 0, at most 1) and --because (why they fail together).")
+        if (args.degree is None and args.chance is None) or not args.because:
+            raise ValidationError("Give --degree (above 0, at most 1), --chance (above 0, below 1) or both, and --because "
+                                  "(why they fail together).")
         svc.create_shared_weakness(
-            args.add, [_named(svc.list_controls(), c, "control") for c in args.control], args.degree, args.because,
+            args.add, [_named(svc.list_controls(), c, "control") for c in args.control], args.degree or 0.0, args.because,
+            chance=args.chance,
             supplier_id=_named(svc.list_suppliers(), args.supplier, "supplier") if args.supplier else None)
     r = svc.shared_weakness_report()
     for w in r["weaknesses"]:
-        print(f"{w['name']}: degree {w['degree']:g}" + (f", supplier {w['supplier']}" if w["supplier"] else ""))
+        print(f"{w['name']}: degree {w['degree']:g}" + (f", all fail in {w['chance']:.1%} of years" if w["chance"] else "") + (f", supplier {w['supplier']}" if w["supplier"] else ""))
         print(f"  controls: {', '.join(c['name'] for c in w['controls'])}\n  because: {w['reason']}")
         for x in w["risks"]:
             print(f"  {x['name'][:40]:<41} {money(x['loss']).strip()} a year; independent "
                   f"{money(x['loss_independent']).strip()}, always together {money(x['loss_together']).strip()}"
                   + (f" ({x['note']})" if x["note"] else ""))
-        if not w["risks"]:
+        if not w["risks"] and w["degree"]:
             print("  No risk has two of these controls with an effect: no figure changes.")
     if not r["weaknesses"]:
         print("No shared weaknesses: the controls are taken to fail independently of each other.")
@@ -216,6 +218,7 @@ def _shared_weaknesses(args, svc: RiskService) -> int:
             t = r["total"][key]
             print(f"{text:<22}{money(t['mean']).strip():>16}{money(t['p90']).strip():>16}{money(t['p99']).strip():>16}")
     print(f"\n{r['note']}")
+    _print_common_failures(svc.common_failure_report())
     return 0
 
 
@@ -469,6 +472,7 @@ def print_bounds(r: dict) -> None:
         ratio = f"{row['tail_ratio']:.2f}" if row["tail_ratio"] is not None else "-"
         label = names[key] + (" (simulated)" if row.get("source") == "simulation" else "")
         print(f"{label:28}{money(row['mean']):>16}{money(row['var']):>16}{money(row['tvar']):>16}{ratio:>12}")
+    print_stronger(r.get("stronger"))
     st = r["stability"]
     print(f"\nSimulation: {st['n_trials']:,} years per seed")
     for s in st["seeds"]:
@@ -481,6 +485,41 @@ def print_bounds(r: dict) -> None:
             f"{k} {v:+.1%}" for k, v in ((f"P{level}", a["var"]), ("TVaR", a["tvar"])) if v is not None))
     for note in r["notes"]:
         print(f"Note: {note}")
+
+
+def print_stronger(r: Optional[dict]) -> None:
+    """The total if the risks hang together more than stated."""
+    if not r:
+        return
+    print("\nIf the risks hang together more than stated" + (" (simulated)" if r["source"] == "simulation" else ""))
+    print(f"{'Moved towards always together':30}{'P90':>16}{'':>8}{'P99':>16}{'':>8}")
+    for s in r["steps"]:
+        p90, p99 = ("" if not s["share"] or s[k] is None else f"{s[k]:+.1%}" for k in ("p90_change", "p99_change"))
+        label = f"{s['share']:.0%}" if s["share"] else "as stated"
+        print(f"{label:30}{money(s['p90']):>16}{p90:>8}{money(s['p99']):>16}{p99:>8}")
+    print(f"Note: {r['note']}")
+
+
+def _print_common_failures(r: dict) -> None:
+    """What a year costs when controls fail on several risks at once."""
+    if not r["weaknesses"]:
+        return
+    print("\nYears when the controls fail together" + (" (simulated)" if r["source"] == "simulation" else ""))
+    for w in r["weaknesses"]:
+        print(f"{w['name']}: about one year in {w['once_in_years']:,.0f}; that year the expected loss is "
+              f"{money(w['loss_when_failed']).strip()} higher")
+        for x in w["risks"]:
+            print(f"  {x['name'][:40]:<41} {money(x['loss']).strip()} in an ordinary year, {money(x['loss_when_failed']).strip()}"
+                  + (" (from what happened: it may hold some of this already)" if x["from_data"] else ""))
+        if not w["risks"]:
+            print("  None of these controls has an effect in a risk's estimate after controls: no figure changes.")
+    if r["all"]:
+        print(f"\n{'All risks':<22}{'Mean':>16}{'P90':>16}{'P99':>16}")
+        for text, row in [("without such years", r["all"]["without"])] + [
+                (f"with {w['name']}"[:21], w["with_only"]) for w in r["weaknesses"] if w["with_only"] and len(r["weaknesses"]) > 1
+                ] + [("with them", r["all"]["with"])]:
+            print(f"{text:<22}{money(row['mean']):>16}{money(row['p90']):>16}{money(row['p99']):>16}")
+    print(f"Note: {r['note']}")
 
 
 def print_sensitivity(r: dict, measure: str = "p99", top: int = 15) -> None:
@@ -2544,6 +2583,8 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--add", metavar="NAME", help="state one, with --control twice or more, --degree and --because")
     x.add_argument("--control", action="append", default=[], metavar="NAME", help="a control it joins; repeat it")
     x.add_argument("--degree", type=float, help="above 0 and at most 1: 1 is that they always fail together")
+    x.add_argument("--chance", type=float, metavar="SHARE", help="the chance that all of them fail for a whole year, on "
+                                                                 "every risk at once, e.g. 0.05 (then one control is enough)")
     x.add_argument("--because", metavar="WHY", help="why they fail together, and what the degree rests on")
     x.add_argument("--supplier", help="the supplier they all rest on")
     x.add_argument("--delete", metavar="NAME")

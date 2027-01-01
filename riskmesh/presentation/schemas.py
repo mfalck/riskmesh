@@ -2,7 +2,7 @@
 
 from typing import Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 Spec = Dict[str, Any]
 OrgType = Literal["COMPANY", "DEPARTMENT", "SUBSIDIARY", "SUPPLIER"]
@@ -1125,18 +1125,28 @@ class CorrelationOut(_Out):
 
 class SharedWeaknessCreate(_In):
     name: str = Field(..., min_length=1)
-    control_ids: List[str] = Field(..., min_length=2, description="controls that tend to fail together")
-    degree: float = Field(..., gt=0, le=1, description="a judgement; 1: they always fail together")
+    control_ids: List[str] = Field(..., min_length=1, description="controls that tend to fail together; one is enough "
+                                                                  "with a chance")
+    degree: float = Field(..., ge=0, le=1, description="a judgement; 1: they always fail together; 0 only with a chance")
     reason: str = Field(..., min_length=1, description="why, and what the degree rests on")
     supplier_id: Optional[str] = Field(None, description="the supplier they all rest on, if that is why")
+    chance: Optional[float] = Field(None, gt=0, lt=1, description="the chance that all of them fail for a whole year, on "
+                                                                  "every risk at once; left out of the figures without it")
+
+    @model_validator(mode="after")
+    def _enough(self) -> "SharedWeaknessCreate":
+        if self.chance is None and (len(self.control_ids) < 2 or self.degree == 0):
+            raise ValueError("give two controls or more and a degree above 0, or a chance")
+        return self
 
 
 class SharedWeaknessUpdate(_In):
     name: Optional[str] = Field(None, min_length=1)
-    control_ids: Optional[List[str]] = Field(None, min_length=2)
-    degree: Optional[float] = Field(None, gt=0, le=1)
+    control_ids: Optional[List[str]] = Field(None, min_length=1)
+    degree: Optional[float] = Field(None, ge=0, le=1)
     reason: Optional[str] = Field(None, min_length=1)
     supplier_id: Optional[str] = None
+    chance: Optional[float] = Field(None, gt=0, lt=1)
 
 
 class SharedWeaknessOut(_Out):
@@ -1145,6 +1155,7 @@ class SharedWeaknessOut(_Out):
     degree: float
     reason: str
     supplier_id: Optional[str] = None
+    chance: Optional[float] = None
 
 
 class AppetitePoint(BaseModel):

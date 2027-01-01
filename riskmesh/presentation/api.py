@@ -1120,6 +1120,11 @@ def create_app(service: Optional[RiskService] = None, settings: Optional[Setting
         """Each shared weakness and the losses as stated, with independent controls, and if they always failed together."""
         return svc.shared_weakness_report()
 
+    @api.get("/shared-weaknesses/failures", tags=["portfolio"])
+    def common_failure_report(n_trials: int = 100_000, seed: int = 42):
+        """What a year costs when controls fail on several risks at once: the total without and with such years."""
+        return svc.common_failure_report(n_trials, seed)
+
     @api.post("/shared-weaknesses", response_model=s.SharedWeaknessOut, status_code=201, tags=["portfolio"])
     async def create_shared_weakness(body: s.SharedWeaknessCreate):
         return svc.create_shared_weakness(**body.model_dump()).to_dict()

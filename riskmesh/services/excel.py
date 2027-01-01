@@ -362,10 +362,12 @@ SHEETS: List[Tuple[str, Type[Entity], List[Col]]] = [
         Col("Description", "description", width=40)]),
     ("Shared weaknesses", SharedWeakness, [
         Col("Name", "name", required=True, width=30),
-        Col("Controls", "control_ids", "refs", required=True, ref=Control, width=44, note="two or more"),
+        Col("Controls", "control_ids", "refs", required=True, ref=Control, width=44, note="two or more, or one with a chance per year"),
         Col("Degree 0 to 1", "degree", "number", required=True, width=10, note="1: they always fail together"),
         Col("Reason", "reason", required=True, width=50),
-        Col("Supplier", "supplier_id", "ref", ref=Supplier, width=24)]),
+        Col("Supplier", "supplier_id", "ref", ref=Supplier, width=24),
+        Col("All fail in a year %", "chance", "percent", width=12,
+            note="empty: not in the figures; 5: one year in 20 none of them helps on any risk")]),
     ("Insurance", InsurancePolicy, [
         Col("Name", "name", required=True, width=28),
         Col("Status", "status", "enum", values=POLICY_STATUSES, width=12),

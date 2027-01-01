@@ -142,6 +142,18 @@ from the controls' effects:
   the risks enter a calculation, and only on effects RiskMesh has built in. An
   estimate after controls made by hand, or from what happened, is left as it
   is. A control added or taken out is valued with what it shares.
+- A shared weakness can have a **chance per year that all its controls fail**
+  (`domain/common_failure.py`); without one, nothing of this is in the figures. With
+  chance p, a year is either ordinary or, with probability p, one where none of
+  those controls acts on any risk, the whole year. In a failed year a risk's events
+  and loss per event are those with the controls' effects taken out, at most its
+  estimate before controls. The stored residual estimate is read as the ordinary
+  year, so the average frequency and loss are raised to the mean over both kinds of
+  years, and the year's multiplier has mean 1, as a driver's. The analytic engine
+  adds up over every combination of failures (at most 6 that act together), Monte
+  Carlo draws them. On a risk with several kinds of event, the multiplier is the
+  risk's as a whole. Failures of different weaknesses are independent of each other,
+  of the drivers and of the correlations.
 - A control that fails part of the time (`failure_rate`) lowers the frequency
   by its effect times the share of the time it works. A reduction of the loss
   (and of the outage) is drawn per event instead: the reduced loss where the
@@ -397,6 +409,13 @@ upper bound for any dependence, because TVaR is subadditive; the P99 is not
 bounded by it with heavy tails, and the independent total is not a lower
 bound when a correlation is negative. Where the modelled total lies in this
 band shows how much the dependence assumptions carry the result.
+
+The same check moves every pair of risks a share s of the way to full correlation,
+r + s(1 - r), for s = 10%, 25% and 50%, and gives the P90, P99 and TVaR of each step.
+That is a weighted average of two valid correlation matrices, so it is valid too.
+The steps use the chosen copula, and all of them are exact or all are simulated
+with the same draws, so the differences between them are not noise between engines.
+They are a sensitivity, not an estimate.
 
 ## 7. The figures
 
@@ -663,9 +682,10 @@ in a known direction.
    multiplicatively, and fail independently of the events and of each other
    unless a shared weakness is stated (section 3). Its degree is a judgement.
    It raises what is left on each risk; it does not make several risks have
-   their bad years together: a driver does that.
-   A failure rate scales the effect in every year: a control never fails for a
-   whole year, or for several risks at once, so the tail is somewhat too light
+   their bad years together: a driver does that, or a stated chance that the
+   controls all fail in a year (section 3).
+   A failure rate scales the effect in every year: without such a chance, a control
+   never fails for a whole year, or for several risks at once, so the tail is somewhat too light
    where many risks rest on one control. A driver with variation on those risks
    models that. The failure rates before any test (from the effectiveness
    rating) are our judgement, not taken from a source.

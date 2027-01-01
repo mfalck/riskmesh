@@ -673,6 +673,10 @@ class SharedWeakness(Entity):
     Controls that tend to fail together, e.g. because the same supplier operates them all. The degree (0-1) says
     how much: at 1 they always fail together, and only the strongest counts. A person's judgement, with the
     reason; the estimates stay as they are and the calculations take it into account (domain/shared.py).
+
+    With `chance` they also all stop working at once in some years, on every risk they act on
+    (domain/common_failure.py). Without it nothing of that is in the figures. Then one control is enough, and the
+    degree can be 0.
     """
     kind: ClassVar[str] = "shared_weakness"
     collection: ClassVar[str] = "shared_weaknesses"
@@ -681,6 +685,7 @@ class SharedWeakness(Entity):
     degree: float = 0.5
     reason: str = ""                             # why they fail together, and what the degree rests on
     supplier_id: Optional[str] = None            # the supplier they all rest on, if that is why
+    chance: Optional[float] = None               # the chance that they all fail, for the whole of a year; None: left out
 
 
 @dataclass
