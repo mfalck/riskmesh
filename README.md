@@ -380,12 +380,23 @@ decisions, reports, forecast checks (the backtest and the transitions between
 heat-map levels), sandboxes, the audit log with integrity check, and users (for
 administrators: roles, passwords, sessions and API tokens). Changes are recorded
 with source `gui`, your configured name and an optional reason. The menu starts with
-the ten pages most need; *Show all pages* at its bottom shows the others. File menu:
+the eleven pages most need; *Show all pages* at its bottom shows the others, in
+six groups with submenus, one group open at a time. The field at its top finds a
+page by its name (Ctrl+K), and *Go to* in the menu bar has every page. File menu:
 import/export JSON, load example data (the demo or one of the example
 organisations), open another configuration file.
 
 The quantitative views, drawn from the analytic engine (no simulation needed):
 
+- **Risks by unit** (under *Status*): click down through the organisation. Each
+  unit has the risks of every unit below it: the expected loss a year before and
+  after controls, its share of the whole, the loss exceeded one year in ten and one
+  in a hundred, and whether it is above its limit. Expected losses add up from level
+  to level; the bad years do not, so they are worked out for each unit's risks
+  together. The controls are counted by how they stand - works, works partly, not
+  shown to work, does not work - by AssuranceMesh's conclusion where there is one,
+  else by the latest test. There is no average score, because it would hide the
+  control that does not work. With more than 40 risks the bad years wait for a click
 - **Risk profile** (under the risk list, and under the heat map): the inputs of a
   risk or one of its events as in a spreadsheet - events a year, and the loss of
   one event as minimum, median and downside (P90), a lognormal shifted to the
@@ -1158,7 +1169,7 @@ py -m riskmesh worth-knowing --effect-factor 3 --remaining 0.3 --top 20
 API: `POST /api/simulations/value-of-information` (`effect_factor`,
 `remaining`). In the desktop application: the *Worth knowing* page.
 
-**Five further questions** (*Further questions* in the desktop application). They
+**Five further questions** (*Calculations > Further questions* in the desktop application). They
 only read, and no figure depends on them.
 
 ```powershell

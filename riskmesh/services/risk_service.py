@@ -81,6 +81,7 @@ from .third_party import THIRD_PARTY_WRITE_METHODS, ThirdParty
 from .threats import THREAT_WRITE_METHODS, Threats
 from .tour import Tour
 from .transfer import TRANSFER_WRITE_METHODS, DataTransfer
+from .unit_view import UnitView
 from .users import USER_WRITE_METHODS, UserAdmin, token_state
 from .validation import CONTROL_TEST_SCORE, RECORDED_RESULTS, Validation  # noqa: F401
 
@@ -92,7 +93,7 @@ class RiskService(AnalysisRuns, ModelCard, Quantification, Validation, AuditVeri
                   ReferenceData, Organisation, Accountability, Tour, Sandboxes, Promotion, Branding, SheetImport, KriOutlook,
                   Patterns, ControlFrameworks, AssuranceReports, Horizon, RiskTreatment, DecisionLog, Dependencies,
                   RiskRegister, CustomerAccess, Questions, SharedWeaknesses, Effectiveness,
-                  Soundness):
+                  Soundness, UnitView):
 
     def as_one_change(self, work: Callable[[], Any]) -> Any:
         """Runs work (calls of this service) as one write: all of it or nothing, stored once at the end."""
